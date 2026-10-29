@@ -384,6 +384,7 @@ def _recording_etag(
     change_sequence: int | None,
     notes_status: str | None,
     notes_updated_at: datetime | None,
+    has_proxy: bool,
 ) -> str:
     # Carries the reported notes status, so a lost claim's expiry reaches pollers.
     notes = (
@@ -391,7 +392,8 @@ def _recording_etag(
         if notes_status
         else ""
     )
-    return f'W/"{status.value}-{change_sequence or 0}-{notes}"'
+    proxy = "p" if has_proxy else ""
+    return f'W/"{status.value}-{change_sequence or 0}-{notes}-{proxy}"'
 
 
 async def _unchanged_since(
@@ -404,6 +406,7 @@ async def _unchanged_since(
             Transcript.change_sequence,
             Transcript.notes_status,
             Transcript.updated_at,
+            Recording.proxy_path,
         )
         .outerjoin(Transcript, col(Transcript.recording_id) == Recording.id)
         .where(Recording.public_id == recording_id)
@@ -418,7 +421,15 @@ async def _unchanged_since(
         ).first()
     if row is None:
         return None
-    etag = _recording_etag(*row)
+    status, change_sequence, notes_status, notes_updated_at, proxy_path = row
+    proxy = confined_recording_path(proxy_path)
+    etag = _recording_etag(
+        status,
+        change_sequence,
+        notes_status,
+        notes_updated_at,
+        bool(proxy and os.path.exists(proxy)),
+    )
     held = {tag.strip() for tag in if_none_match.split(",")}
     return etag if etag in held else None
 
@@ -435,10 +446,10 @@ async def get_recording(
     """
     Get a specific recording by ID with all relationships loaded.
 
-    The ETag covers only the status, the transcript change counter and the
-    notes status: a finished recording's page sends it back as If-None-Match
-    and gets a 304 until one of them moves. no-store keeps browsers from revalidating ordinary
-    reads with it.
+    The ETag covers only the status, the transcript change counter, the
+    notes status and whether the playback proxy exists: a finished recording's
+    page sends it back as If-None-Match and gets a 304 until one of them moves.
+    no-store keeps browsers from revalidating ordinary reads with it.
     """
     grant = await resolve_grant(
         grant, db, recording_id, current_user, owned=_get_owned_recording
@@ -579,14 +590,15 @@ async def get_recording(
             transcript_text_override = ""
 
     transcript = recording.transcript
+    has_proxy = _recording_has_proxy(recording)
     response.headers["ETag"] = _recording_etag(
         recording.status,
         transcript.change_sequence if transcript else None,
         transcript.notes_status if transcript else None,
         transcript.updated_at if transcript else None,
+        has_proxy,
     )
     response.headers["Cache-Control"] = "no-store"
-    has_proxy = _recording_has_proxy(recording)
     read = serialize_recording(
         recording,
         has_proxy=has_proxy,
