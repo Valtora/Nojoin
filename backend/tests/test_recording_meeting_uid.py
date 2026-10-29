@@ -23,6 +23,7 @@ from backend.tests.sqlite_schemas import (
 TEST_TIMESTAMP = datetime(2026, 4, 12, 12, 0, 0)
 RECORDINGS_SCHEMA = """
 CREATE TABLE recordings (
+    gist TEXT,
     max_speakers INTEGER,
     id INTEGER PRIMARY KEY,
     created_at DATETIME NOT NULL,

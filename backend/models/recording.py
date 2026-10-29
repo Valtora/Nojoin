@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    Text,
     event,
     false,
     or_,
@@ -101,6 +102,7 @@ class Recording(BaseDBModel, table=True):
     __tablename__ = "recordings"  # pyright: ignore[reportAssignmentType]
 
     name: str
+    gist: Optional[str] = Field(default=None, sa_column=Column(Text, nullable=True))
     # The user chose this name: a rename, or a name given at import or at the
     # start of a capture. Meeting intelligence then leaves the name alone and
     # only an unchosen name takes the AI title (issue #837).
@@ -381,6 +383,7 @@ class TagRead(BaseDBModel):
 
 class RecordingRead(BaseDBModel):
     name: str
+    gist: Optional[str] = None
     meeting_uid: str
     audio_path: str
     has_proxy: bool = False

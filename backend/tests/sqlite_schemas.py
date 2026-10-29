@@ -56,6 +56,7 @@ CREATE TABLE user_tasks (
 
 RECORDINGS_SCHEMA = """
 CREATE TABLE recordings (
+    gist TEXT,
     max_speakers INTEGER,
     id INTEGER PRIMARY KEY,
     created_at DATETIME NOT NULL,

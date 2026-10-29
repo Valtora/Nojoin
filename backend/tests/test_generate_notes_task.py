@@ -54,6 +54,7 @@ CREATE TABLE users (
 );
 
 CREATE TABLE recordings (
+    gist TEXT,
     max_speakers INTEGER,
     id INTEGER PRIMARY KEY,
     created_at DATETIME NOT NULL,

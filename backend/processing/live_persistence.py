@@ -19,6 +19,7 @@ from backend.utils.audio_windows import (
 from backend.utils.canonical_pipeline import append_utterances_from_segments
 from backend.utils.capture_resume import load_resume_boundaries, mark_capture_intervals
 from backend.utils.config_manager import config_manager, is_meeting_edge_enabled
+from backend.utils.meeting_brief import get_live_title_delay_minutes
 from backend.utils.recording_audio_sync import lock_recording_audio
 from backend.utils.speaker_names.live_suggestions import has_unnamed_live_labels
 from backend.utils.speaker_names.preferences import (
@@ -42,6 +43,8 @@ class LivePublicationResult:
     accepted: bool
     dispatch_meeting_edge: bool = False
     queue_live_naming: bool = False
+    # The owner's live title delay while the recording still has no gist, else 0.
+    live_title_delay_minutes: int = 0
 
 
 def _load_recording_audio_window_manifests(
@@ -100,6 +103,7 @@ def _persist_live_run(
 
     should_dispatch_meeting_edge = False
     should_queue_live_naming = False
+    live_title_delay_minutes = 0
     session = get_sync_session()
     try:
         lock_recording_audio(session, recording_id)
@@ -167,6 +171,10 @@ def _persist_live_run(
                     and live_name_suggestions_enabled(user_settings)
                     and has_unnamed_live_labels(session, transcript)
                 )
+                if recording.gist is None:
+                    live_title_delay_minutes = get_live_title_delay_minutes(
+                        user_settings
+                    )
 
             manifest_rows = _load_recording_audio_window_manifests(
                 session, recording_id
@@ -201,7 +209,10 @@ def _persist_live_run(
                     log=logger,
                 )
             return LivePublicationResult(
-                True, should_dispatch_meeting_edge, should_queue_live_naming
+                True,
+                should_dispatch_meeting_edge,
+                should_queue_live_naming,
+                live_title_delay_minutes,
             )
     finally:
         session.close()

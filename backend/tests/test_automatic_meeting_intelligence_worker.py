@@ -41,6 +41,7 @@ def _note(kind: str, body: str, **anchor: int) -> TimelineNote:
 
 BASE_SCHEMA = """
 CREATE TABLE recordings (
+    gist TEXT,
     max_speakers INTEGER,
     id INTEGER PRIMARY KEY,
     created_at DATETIME NOT NULL,
@@ -420,6 +421,7 @@ def test_run_automatic_meeting_intelligence_stage_persists_suggestions_title_and
                 title="Launch Readiness Review",
                 # A user-notes section the model wrote itself is replaced.
                 notes_markdown="# Meeting Notes\n\n## Summary\nGenerated notes.\n\n## User Notes\n- [User] Invented",
+                gist="The team confirmed the rollout date.",
             )
 
     monkeypatch.setattr(
@@ -484,6 +486,7 @@ def test_run_automatic_meeting_intelligence_stage_persists_suggestions_title_and
         assert suggestions[0]["resolution_reason"] is None
         assert suggestions[0]["origin"] == "automatic_meeting_intelligence"
         assert recording.name == "Launch Readiness Review"
+        assert recording.gist == "The team confirmed the rollout date."
         # Inline, the pipeline running the stage owns the status (issue #828).
         assert recording.status == "PROCESSING"
         assert recording.processing_step == "Generating meeting notes... (CPU)"

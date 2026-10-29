@@ -170,6 +170,8 @@ def _apply_automatic_meeting_intelligence_result(
     )
 
     _apply_automatic_title(session, recording, result.title)
+    if result.gist is not None:
+        recording.gist = result.gist
     transcript.notes = result.notes_markdown
     transcript.notes_status = "completed"
     transcript.notes_run_id = None
