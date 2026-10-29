@@ -34,7 +34,8 @@ export const hasInFlightTranscriptFeed = (recording: Recording | null | undefine
 
 // Processed, with audio a proxy can be made from, and no proxy yet.
 const isWaitingForProxy = (recording: Recording) =>
-  recording.status === RecordingStatus.PROCESSED &&
+  (recording.status === RecordingStatus.PROCESSED ||
+    (recording.status === RecordingStatus.ERROR && (recording.capture_playback_sequence ?? -1) >= 0)) &&
   recording.has_proxy === false &&
   recording.has_audio !== false &&
   !isDemoRecording(recording);
@@ -177,6 +178,7 @@ export const hasPolledRecordingChanged = (current: Recording, polled: Recording)
   polled.processing_eta_sample_size !== current.processing_eta_sample_size ||
   !!polled.discardable !== !!current.discardable ||
   polled.has_proxy !== current.has_proxy ||
+  polled.capture_playback_sequence !== current.capture_playback_sequence ||
   polled.has_audio !== current.has_audio ||
   // The live Max Speakers field follows it, so a cap set here or in another
   // tab survives the field remounting (#871).
