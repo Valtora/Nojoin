@@ -73,7 +73,9 @@ Live sync needs no extra Microsoft setup: `Calendars.Read` covers change-notific
 2. Select **Connect** beside **Google Calendar** or **Outlook Calendar**, then sign in and approve access at the provider.
 3. Back in Nojoin, your primary calendar is selected and synced. Tick any other calendars you want, and change a calendar's colour if you like.
 
-Each connected account has **Sync now** and **Disconnect** buttons, and shows its status: **Up to date**, **Syncing**, **Needs attention** or **Reconnect required**.
+You can connect more than one account from each provider. Once you have one, the provider's row shows **Connected**, or the number of accounts such as **2 connected**, and its button reads **Connect another**.
+
+Each connected account has **Sync now** and **Disconnect** buttons and a **Connected** badge. Once the provider stops accepting Nojoin's sign-in, the badge reads **Reconnect required**, and so does the provider's row. Under the account's name are its status (**Up to date**, **Syncing** or **Needs attention**), when it last synced successfully, such as **Last synced 4 minutes ago** or **Not synced yet**, and, for an account without live sync, **Syncs every 15 minutes**.
 
 If the connection fails after you approve access, the **Calendars** card says why, with the provider's own reason, and no account is added. [Connecting Fails After Sign-In](#connecting-fails-after-sign-in) lists the common causes.
 
@@ -87,7 +89,7 @@ When a recording finishes processing, Nojoin links it to the calendar event it c
 
 ## Sync Behaviour
 
-Nojoin keeps events from 12 months back to 12 months ahead. Every 15 minutes the worker syncs each connected account with at least one selected calendar, fetching only what changed since the last run. When the provider's change cursor cannot be used, for example once a month when the 12-month range moves on, Nojoin fetches the calendar in full and updates each stored event in place, so linked recordings stay linked. An account shows **Reconnect required** when the provider refuses Nojoin's stored sign-in, for example because access was revoked, the password changed or the sign-in expired. Nojoin then skips the account, live sync included, until you reconnect it: select **Connect** again and sign in to the same account.
+Nojoin keeps events from 12 months back to 12 months ahead. Every 15 minutes the worker syncs each connected account with at least one selected calendar, fetching only what changed since the last run. When the provider's change cursor cannot be used, for example once a month when the 12-month range moves on, Nojoin fetches the calendar in full and updates each stored event in place, so linked recordings stay linked. An account shows **Reconnect required** when the provider refuses Nojoin's stored sign-in, for example because access was revoked, the password changed or the sign-in expired. Nojoin then skips the account, live sync included, until you reconnect it: select **Reconnect** on the account and sign in to the same account.
 
 Deleting an event at the provider, removing a calendar from the account, or disconnecting the account removes those events from Nojoin and unlinks their recordings. An event that has only fallen out of the 12-month range is kept for as long as a recording links to it.
 
@@ -103,7 +105,7 @@ An Owner or Admin turns it on per provider with the **Live sync** switch in **Se
   - `<public-origin>/api/v1/calendar/webhooks/google`
   - `<public-origin>/api/v1/calendar/webhooks/microsoft`
 
-An account with live sync running shows a **Live sync** badge in **Settings > Integrations > Calendars**. If Nojoin cannot set up a subscription, it logs the provider's reason and carries on with the 15-minute sync. It tries again after 30 minutes when the provider could not be reached, had a server error or asked Nojoin to slow down, and after 6 hours when the provider refused the request.
+An account with live sync running shows a **Live sync** badge in **Settings > Integrations > Calendars**, where other accounts say **Syncs every 15 minutes**. If Nojoin cannot set up a subscription, it logs the provider's reason and carries on with the 15-minute sync. It tries again after 30 minutes when the provider could not be reached, had a server error or asked Nojoin to slow down, and after 6 hours when the provider refused the request.
 
 ## Proton Calendar (Unofficial)
 
