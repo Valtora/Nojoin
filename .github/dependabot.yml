@@ -109,6 +109,15 @@ updates:
       # matches go-proton-api's own go.mod.
       - dependency-name: "github.com/ProtonMail/go-proton-api"
         versions: [">=0.1.0"]
+      # gluon is pinned to the master pseudo-version go-proton-api builds
+      # against; its v0.x tags are older but rank above a v0.0.0
+      # pseudo-version, so the same backwards move applies.
+      - dependency-name: "github.com/ProtonMail/gluon"
+        versions: [">=0.1.0"]
+      # v2.11.1-proton is Proton's own build, the one go-proton-api requires.
+      # Semver ranks the upstream v2.11.1 above it, so an update would swap
+      # Proton's build for upstream. Move both by hand with go-proton-api.
+      - dependency-name: "github.com/ProtonMail/gopenpgp/v2"
 
   # --- Container base images ---
   - package-ecosystem: docker
