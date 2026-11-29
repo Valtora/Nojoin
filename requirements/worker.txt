@@ -8,8 +8,8 @@ onnx-asr==0.12.0
 silero-vad==6.3
 numpy==2.4.6
 pandas==3.1.1
-openai>=3.58.0
-anthropic>=2.13.0
+openai>=3.59.0
+anthropic>=2.14.0
 google-genai>=3.6.1
 watchdog==7.1.1
 
@@ -53,7 +53,7 @@ opentelemetry-exporter-otlp==1.45.2
 # Arrives with opentelemetry-exporter-otlp. Pinned because 1.84.1 is the first
 # release whose bundled roots.pem drops the distrusted emSign ECC Root CA - G3
 # (#585), and an image built while 1.84.0 was current would otherwise keep it.
-grpcio==1.85.3
+grpcio==1.85.4
 pyannote-core==6.1.0
 pyannote-database==6.3.0
 pyannote-metrics==4.2.0
@@ -69,7 +69,7 @@ safetensors==0.8.0
 # Native Nemotron inference. No broad Transformers extras or NeMo dependency.
 # Dependabot moves this pin; run the opt-in Nemotron inference regression
 # (docs/DEVELOPMENT.md) to check a bump's outputs.
-transformers==5.24.0
+transformers==5.24.1
 librosa==1.0.1
 soxr==1.1.0
 lazy-loader==0.6
