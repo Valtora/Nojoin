@@ -29,7 +29,7 @@ from backend.services.recording_access import (
     require_recording,
     resolve_grant,
 )
-from backend.services.restore_requests import settle_asks
+from backend.services.restore_requests import close_asks_for_deleted, settle_asks
 from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.document_storage import (
     delete_document_files,
@@ -155,6 +155,7 @@ async def delete_recording(
     # committed, so a failed commit keeps them for the row it leaves.
     artifacts = [(recording.id, recording.audio_path, recording.proxy_path)]
     document_paths = await recording_document_paths(db, [recording.id])
+    await close_asks_for_deleted(db, [recording.id])
 
     await db.delete(recording)
     await db.commit()
@@ -396,6 +397,7 @@ async def permanently_delete_recording(
     # Read under the lock and removed after the commit, as in delete_recording.
     artifacts = [(recording.id, recording.audio_path, recording.proxy_path)]
     document_paths = await recording_document_paths(db, [recording.id])
+    await close_asks_for_deleted(db, [recording.id])
 
     await db.delete(recording)
     await db.commit()

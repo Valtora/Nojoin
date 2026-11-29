@@ -5,6 +5,10 @@ remove themselves (``DELETE .../shares/me``); a group share applies to the
 group as a whole, so its members cannot leave it one by one. Anyone it is
 shared with can ask the owner to bring it back once it is archived or binned
 (``POST .../shares/me/restore-request``).
+
+Removing or leaving a share settles what the people who lose the meeting left
+on it (services/share_endings.py): their tasks keep its name as it is now, and
+their ask to bring it back is withdrawn.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from backend.services.recording_access import (
     resolve_grant,
 )
 from backend.services.restore_requests import ask_to_bring_back
+from backend.services.share_endings import ShareEndingWatch
 from backend.services.user_identities import display_names, groups_of
 
 from .router import router
@@ -184,7 +189,10 @@ async def leave_recording_share(
             status_code=409,
             detail="shared_through_group",
         )
+    ending = await ShareEndingWatch.for_recording(db, grant.recording)
     await db.delete(share)
+    await db.flush()
+    await ending.settle(db)
     await db.commit()
 
 
@@ -236,7 +244,10 @@ async def delete_recording_share(
     share = await db.get(RecordingShare, share_id)
     if share is None or share.recording_id != grant.recording.id:
         raise HTTPException(status_code=404, detail="Share not found")
+    ending = await ShareEndingWatch.for_recording(db, grant.recording)
     await db.delete(share)
+    await db.flush()
+    await ending.settle(db)
     await db.commit()
     assert grant.recording.id is not None
     return await _share_reads(db, grant.recording.id)

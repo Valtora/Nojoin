@@ -5,7 +5,9 @@ is shared with can only read it, and can ask the owner to unarchive or restore
 it (``POST /recordings/{id}/shares/me/restore-request``). The ask is a task in
 the owner's list; this row ties that task to the meeting and the kind of ask,
 so there is at most one per meeting and kind whatever the meeting is called,
-and the task is completed when the meeting comes back.
+and the task is completed when the meeting comes back. Deleting the meeting for
+good completes it with a note, and it is withdrawn once its asker can no longer
+open the meeting (services/restore_requests.py).
 """
 
 from __future__ import annotations

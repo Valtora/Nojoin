@@ -646,6 +646,11 @@ export interface UserTaskRecordingLink {
   status: RecordingStatus;
   is_archived: boolean;
   is_deleted: boolean;
+  /**
+   * False once the meeting is no longer shared with you: `name` is then the
+   * name it had when your access ended (issue #1093). Absent means true.
+   */
+  can_open?: boolean;
 }
 
 export interface CalendarEventLink {

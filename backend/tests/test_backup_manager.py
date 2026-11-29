@@ -159,6 +159,8 @@ async def test_backup_restore_round_trip_includes_calendar_dashboard_and_voicepr
     assert user_task_tags[0]["tag_id"] == 25
     assert user_task_recordings[0]["task_id"] == 20
     assert user_task_recordings[0]["recording_id"] == 40
+    # The name a task keeps once its meeting is no longer shared (#1093).
+    assert user_task_recordings[0]["recording_name"] == "Quarterly planning draft"
     assert global_speakers[0]["embedding"] == [0.11, 0.22, 0.33]
     assert users[0]["settings"]["gemini_api_key"] == "REDACTED"
 
@@ -243,6 +245,7 @@ async def test_backup_restore_round_trip_includes_calendar_dashboard_and_voicepr
     assert restored_task_tag.task_id == restored_task.id
     assert restored_task_recording.task_id == restored_task.id
     assert restored_task_recording.recording_id == restored_recording.id
+    assert restored_task_recording.recording_name == "Quarterly planning draft"
     assert restored_user.settings["gemini_api_key"] is None
     assert restored_global_speaker.embedding == [0.11, 0.22, 0.33]
     assert restored_global_speaker.is_voiceprint_locked is True

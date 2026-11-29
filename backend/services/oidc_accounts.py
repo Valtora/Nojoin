@@ -24,6 +24,7 @@ from backend.models.user import User, UserRole
 from backend.models.user_identity import UserIdentity
 from backend.services.jwt_revocation_service import bump_user_token_version
 from backend.services.oidc_service import OIDCError, VerifiedIdentity
+from backend.services.share_endings import ShareEndingWatch
 from backend.services.user_identities import forget_cached_groups, identity_of
 from backend.utils.time import utc_now
 
@@ -181,6 +182,11 @@ async def resolve_user(
     if not user.is_active:
         raise OIDCError("sso_inactive", "The account is deactivated")
 
+    # A group the provider no longer lists ends access to the meetings shared
+    # with it; what the person left on those is settled once the groups change.
+    ending = (
+        await ShareEndingWatch.for_user(db, user) if existing is not None else None
+    )
     row.email = identity.email
     row.display_name = identity.display_name
     row.groups = list(identity.groups)
@@ -193,6 +199,8 @@ async def resolve_user(
     user.role = new_role
     db.add(user)
     await db.flush()
+    if ending is not None:
+        await ending.settle(db)
     if role_changed:
         # Sessions minted under the old role stop working; the one about to be
         # issued carries the new version.

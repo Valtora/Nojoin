@@ -34,6 +34,7 @@ from backend.processing.speaker_cap import (
     MIN_SPEAKER_CAP,
     normalize_speaker_cap,
 )
+from backend.services.restore_requests import close_asks_for_deleted
 from backend.utils.browser_capture_audio import (
     BROWSER_FLAC_SEGMENT_SUFFIX,
     BrowserAudioFormatError,
@@ -891,6 +892,7 @@ async def discard_upload(
     # so a failed commit keeps them for the capture it leaves.
     artifacts = [(recording.id, recording.audio_path, recording.proxy_path)]
     document_paths = await recording_document_paths(db, [recording.id])
+    await close_asks_for_deleted(db, [recording.id])
 
     await db.execute(
         delete(RecordingAudioChunk).where(

@@ -162,6 +162,7 @@ class TestUserTaskRecording(TestBase, table=True):
 
     task_id: int = Field(foreign_key="backup_test_user_tasks.id")
     recording_id: int = Field(foreign_key="backup_test_recordings.id")
+    recording_name: Optional[str] = None
 
 
 class TestRecording(TestBase, table=True):
@@ -618,6 +619,7 @@ async def seed_source_data(
                 id=27,
                 task_id=20,
                 recording_id=40,
+                recording_name="Quarterly planning draft",
             )
         )
         await _add(
