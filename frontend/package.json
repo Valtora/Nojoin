@@ -61,7 +61,7 @@
     "postcss-selector-parser": "7.2.1",
     "tailwindcss": "^4",
     "typescript": "^6",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "eslint-plugin-react-hooks": "7.0.1",
