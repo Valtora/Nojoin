@@ -441,7 +441,8 @@ SCHEMA_STATEMENTS = [
         sync_cursor TEXT,
         last_synced_at DATETIME,
         sync_window_start DATETIME,
-        sync_window_end DATETIME
+        sync_window_end DATETIME,
+        sender_email VARCHAR(320)
     )
     """,
     """

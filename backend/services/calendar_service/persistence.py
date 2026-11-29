@@ -39,6 +39,8 @@ from .models_dto import (
 from .text_utils import _utc_now
 from .zones import event_range
 
+# calendar_sources.sender_email's length, the longest address RFC 5321 allows.
+_SENDER_EMAIL_MAX = 320
 # The fields copied from a provider's record onto the stored event as they are.
 _COPIED_EVENT_FIELDS = (
     "title",
@@ -106,6 +108,14 @@ async def _upsert_connection(
     return connection
 
 
+def _sender_address(value: str | None) -> str | None:
+    """A calendar's sending address as stored: trimmed, or None if unusable."""
+    cleaned = (value or "").strip()
+    if not cleaned or "@" not in cleaned or len(cleaned) > _SENDER_EMAIL_MAX:
+        return None
+    return cleaned
+
+
 async def _refresh_connection_calendars(
     db: AsyncSession,
     connection: CalendarConnection,
@@ -141,6 +151,9 @@ async def _refresh_connection_calendars(
         calendar.colour = provider_calendar.colour
         calendar.is_primary = provider_calendar.is_primary
         calendar.is_read_only = provider_calendar.is_read_only
+        # Every sync rewrites it, so a calendar whose list entry is unchanged
+        # still gains or corrects its address.
+        calendar.sender_email = _sender_address(provider_calendar.sender_email)
         if is_new:
             calendar.is_selected = (
                 provider_calendar.is_primary and not selected_existing

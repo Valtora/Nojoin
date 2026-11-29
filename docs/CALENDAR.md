@@ -141,6 +141,10 @@ Assistants can create, change and cancel events on writable Proton calendars, ma
 
 Limits: descriptions of at most 3,000 characters, at most 100 attendees, and recurrence rules Proton's apps accept (daily, weekly, monthly or yearly, at most 49 occurrences by count, ending no later than 2037). An invitation from outside Proton that you have not opened in Proton Mail is not in your calendar yet, so Nojoin cannot see it.
 
+### Which Address Invitations Come From
+
+Proton ties each calendar to one of your Proton addresses and sends everything about that calendar's events from it: invitations, updates, cancellations and your replies, whichever address you signed in to Nojoin with. If your Personal calendar is on alice@example.com and your Work calendar on alice@work.example, an invitation to an event on Work comes from alice@work.example, and that address is the event's organiser. Nojoin reads each calendar's address from Proton at every sync, and assistants see it as `sends_from` in `list_calendars` ([MCP.md](MCP.md#calendars)). To have an invitation sent from a particular address, ask the assistant to put the event on the calendar that uses it; an event cannot be sent from another address. After upgrading, each calendar gains its address at its account's next sync, normally within 15 minutes.
+
 ### Reconnecting and Disconnecting
 
 An account shows **Reconnect required** when Proton refuses the stored session: after a Proton password change, a session ended in Proton's session list, or a restore from a backup, which never carries Proton sign-ins. Select **Reconnect** on the account and sign in again; its calendars, events and linked recordings are kept. **Disconnect** ends the session at Proton, then removes the account from Nojoin.

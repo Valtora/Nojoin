@@ -173,8 +173,14 @@ async def _read_connecting_account(
         fetch_identity = _fetch_google_identity if google else _fetch_microsoft_identity
         identity = await fetch_identity(token_bundle.access_token)
         step = "calendar list"
-        list_calendars = _list_google_calendars if google else _list_microsoft_calendars
-        provider_calendars = await list_calendars(token_bundle.access_token)
+        if google:
+            provider_calendars = await _list_google_calendars(
+                token_bundle.access_token, account_email=identity.email
+            )
+        else:
+            provider_calendars = await _list_microsoft_calendars(
+                token_bundle.access_token
+            )
     except (httpx.HTTPError, KeyError, ValueError) as exc:
         raise CalendarConnectFailed(step, exc) from exc
     return token_bundle, identity, provider_calendars
@@ -461,7 +467,9 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
             db, connection, runtime_config
         )
         if connection.provider == CalendarProvider.GOOGLE.value:
-            provider_calendars = await _list_google_calendars(access_token)
+            provider_calendars = await _list_google_calendars(
+                access_token, account_email=connection.email
+            )
         else:
             provider_calendars = await _list_microsoft_calendars(access_token)
 

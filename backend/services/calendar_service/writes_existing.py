@@ -229,8 +229,12 @@ async def update_event(
     snapshot["scope"] = scope
     who = await _update_people(db, event, state, patch_plan, request.notify_attendees)
     if request.dry_run or who.nothing:
+        record = patched_record(event, patch_plan, zone)
+        if not who.nothing:
+            # What the provider adds on the way, such as a hold's title prefix.
+            record = backend.preview_record(record, update=True)
         preview = _preview(
-            patched_record(event, patch_plan, zone),
+            record,
             state,
             actor.user_zone,
             event_id=event.id,

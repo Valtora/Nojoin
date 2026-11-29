@@ -358,6 +358,8 @@ async def test_connect_with_two_factor_saves_the_session_and_queues_the_sync(
         events = list((await session.execute(select(CalendarEvent))).scalars())
     assert sources["cal-proton"].is_selected and sources["cal-proton"].is_primary
     assert sources["cal-holidays"].is_read_only
+    # Each calendar's member address, which its mail goes out from.
+    assert sources["cal-proton"].sender_email == "alice@example.com"
     # The first sync is queued on worker-io; the sign-in does not wait for it.
     assert events == []
     assert queued == [[connection.id]]
@@ -491,6 +493,47 @@ async def test_sync_replaces_a_changed_series_in_place(session_maker, helper) ->
     assert connection.sync_status == "success"
     # One full fetch: the 25-month window in chunks of at most 93 days.
     assert helper.ops().count("list_events") >= 8
+
+
+@pytest.mark.anyio
+async def test_every_sync_refreshes_each_calendars_sending_address(
+    session_maker, helper
+) -> None:
+    """The address comes from the calendar list on every sync, so a calendar
+    stored before Nojoin kept it gains it, and a changed one is corrected,
+    though nothing else in the list moved."""
+    await _proton_connection(session_maker)
+
+    async def senders() -> dict[str, str | None]:
+        async with session_maker() as session:
+            await sync_connection_in_session(session, 7)
+            return {
+                row.provider_calendar_id: row.sender_email
+                for row in (await session.execute(select(CalendarSource))).scalars()
+            }
+
+    helper.ok("list_calendars", calendars_result(personal_email="alice@work.example"))
+    helper.ok("list_events", {"events": [], "cursor": "cursor-1"})
+    assert await senders() == {
+        "cal-proton": "alice@work.example",
+        "cal-holidays": "alice@example.com",
+    }
+
+    helper.ok("list_calendars", calendars_result(personal_email=" alice@example.com "))
+    helper.ok(
+        "changes",
+        {
+            "cursor": "cursor-2",
+            "more": False,
+            "refresh_required": False,
+            "series": [],
+            "deleted_event_ids": [],
+        },
+    )
+    assert (await senders())["cal-proton"] == "alice@example.com"
+
+    helper.ok("list_calendars", calendars_result(personal_email="not an address"))
+    assert (await senders())["cal-proton"] is None
 
 
 @pytest.mark.anyio

@@ -135,6 +135,7 @@ def add_calendar(  # noqa: PLR0913 - one keyword per stored column
     primary: bool = False,
     read_only: bool = False,
     time_zone: str | None = None,
+    sender_email: str | None = None,
     last_synced_at: datetime | None = NOW - timedelta(minutes=5),
     window: tuple[datetime, datetime] | None = (
         datetime(2025, 11, 1),
@@ -151,6 +152,7 @@ def add_calendar(  # noqa: PLR0913 - one keyword per stored column
             is_primary=primary,
             is_read_only=read_only,
             time_zone=time_zone,
+            sender_email=sender_email,
             last_synced_at=last_synced_at,
             sync_window_start=window[0] if window else None,
             sync_window_end=window[1] if window else None,

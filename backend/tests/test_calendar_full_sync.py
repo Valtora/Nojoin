@@ -396,7 +396,7 @@ async def test_window_shift_keeps_recording_links(
     async def _access_token(*_args):
         return "token"
 
-    async def _calendars(_access_token):
+    async def _calendars(_access_token, **_kwargs):
         return [
             ProviderCalendarRecord(
                 remote_id=REMOTE_CALENDAR_ID,

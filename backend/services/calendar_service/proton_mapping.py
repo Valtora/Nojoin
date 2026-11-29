@@ -32,6 +32,16 @@ def without_hold_prefix(title: str) -> str:
     return title[len(HOLD_PREFIX) :] if title.startswith(HOLD_PREFIX) else title
 
 
+def stored_title(title: str, *, hold: bool, update: bool) -> str:
+    """The title Nojoin gives Proton: a hold's carries the prefix, and an
+    update that leaves the event confirmed strips it. A new confirmed event
+    keeps the title it was given. Writes and dry-run previews both use this,
+    so a preview shows the title the write stores."""
+    if hold:
+        return with_hold_prefix(title)
+    return without_hold_prefix(title) if update else title
+
+
 def _date(value: Any) -> date | None:
     return date.fromisoformat(str(value)) if value else None
 
@@ -106,7 +116,7 @@ def event_fields(draft: EventDraft) -> dict[str, Any]:
     """A draft as the helper's event fields, the hold prefix added."""
     hold = draft.status == "tentative"
     return {
-        "title": with_hold_prefix(draft.title) if hold else draft.title,
+        "title": stored_title(draft.title, hold=hold, update=False),
         "description": draft.description,
         "location": draft.location,
         "url": draft.meeting_url,
