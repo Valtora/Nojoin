@@ -7,6 +7,11 @@ linked to the meeting, and a ``recording_restore_requests`` row records it by
 meeting and kind (``unarchive`` or ``restore``): there is at most one open ask
 of each kind per meeting, whatever the meeting is called, and the owner
 restoring the meeting completes it.
+
+Two other ends complete the task with a note in its body (issue #1093): the
+owner deleting the meeting for good (:func:`close_asks_for_deleted`), and the
+person who asked losing access to it (:func:`withdraw_asks_of`, called from
+services/share_endings.py).
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from backend.services.user_identities import display_names
 from backend.utils.time import utc_now
 
 TASK_TITLE_MAX_LENGTH = 255
+DELETED_NOTE = "The meeting was deleted, so this ask is closed."
 
 
 @dataclass(frozen=True)
@@ -90,7 +96,11 @@ async def ask_to_bring_back(
     db.add(task)
     await db.flush()
     assert task.id is not None
-    db.add(UserTaskRecording(task_id=task.id, recording_id=recording.id))
+    db.add(
+        UserTaskRecording(
+            task_id=task.id, recording_id=recording.id, recording_name=recording.name
+        )
+    )
     if row is None:
         db.add(
             RecordingRestoreRequest(
@@ -150,3 +160,73 @@ async def settle_asks(db: AsyncSession, recording_ids: Sequence[int]) -> None:
             RecordingRestoreRequest.recording_id.in_(ids)
         )
     )
+
+
+def _close_with_note(task: UserTask, note: str) -> None:
+    """Complete an ask's task that is still open, saying why in its body."""
+    if task.completed_at is not None or task.archived_at is not None:
+        return
+    task.completed_at = utc_now()
+    task.body = f"{task.body}\n\n{note}" if task.body else note
+
+
+async def close_asks_for_deleted(
+    db: AsyncSession, recording_ids: Sequence[int]
+) -> None:
+    """Complete the open asks for meetings about to be deleted for good.
+
+    Call it before the delete: the ask rows and the tasks' links to the
+    meeting go with it by cascade, and the task would otherwise stay open,
+    linked to nothing. The caller commits.
+    """
+    ids = [recording_id for recording_id in recording_ids if recording_id is not None]
+    if not ids:
+        return
+    task_ids = (
+        (
+            await db.execute(
+                select(RecordingRestoreRequest.task_id).where(
+                    RecordingRestoreRequest.recording_id.in_(ids)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for task_id in task_ids:
+        task = await db.get(UserTask, task_id)
+        if task is not None:
+            _close_with_note(task, DELETED_NOTE)
+            db.add(task)
+
+
+async def withdraw_asks_of(db: AsyncSession, recording_id: int, asker: User) -> None:
+    """Withdraw what ``asker`` asked for this meeting: they can no longer open it.
+
+    The owner's task is completed with a note and the row removed, so anyone
+    the meeting is still shared with can ask again. The caller commits.
+    """
+    rows = (
+        (
+            await db.execute(
+                select(RecordingRestoreRequest).where(
+                    RecordingRestoreRequest.recording_id == recording_id,
+                    RecordingRestoreRequest.requested_by_id == asker.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not rows:
+        return
+    assert asker.id is not None
+    names = await display_names(db, [asker.id])
+    who = names.get(asker.id) or asker.username
+    note = f"{who} can no longer open the meeting, so this ask is withdrawn."
+    for row in rows:
+        task = await db.get(UserTask, row.task_id)
+        if task is not None:
+            _close_with_note(task, note)
+            db.add(task)
+        await db.delete(row)

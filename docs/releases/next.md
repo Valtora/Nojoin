@@ -52,6 +52,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - In a window narrower than 1024 px, such as a phone's, a double click on a recording's name in the list only opens the meeting. It also started a rename in the list behind the meeting. **Rename** in the recording's **⋯** menu renames it at any width (#974).
 - Notifications rise above the recordings list's batch bar rather than cover its buttons, on a phone or wherever the two meet, and a recording's **⋯** menu opens over a notification rather than under it (#974).
 - **Share** in a meeting's header gives other people on the installation access to it, to view or to edit, one by one or through a single sign-on group you are in. Editors change the transcript, speakers, notes and documents with you, and can generate notes and analyses on their own AI settings. A new speaker name an editor types stays in that meeting rather than joining the owner's **People**. Deleting, reprocessing, voiceprints and sharing stay with the owner. Documents and note pictures an editor adds are read with the editor's own AI settings. A meeting shared with you shows who shared it, and **Leave** removes it from your list when it was shared with you by name. While its owner has it archived or in the bin it is read-only for you, with a button that asks the owner to bring it back. When two people save the meeting notes at once, the second gets **Show their version** and **Keep mine** instead of overwriting the first (#1088).
+- An ask to bring back a shared meeting is completed, with a note on the owner's task, when the owner deletes the meeting for good. It is withdrawn the same way once the person who asked can no longer open the meeting: their share removed, the meeting left, or their group dropped at a sign-in (#1093).
 
 ### Notes and AI providers
 
@@ -79,6 +80,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - **Proton Calendar** can be connected under **Settings > Integrations > Calendars**, through an unofficial route: Proton's private API, with the risks shown before you sign in. Signing in answers as soon as the account is connected, and the first sync runs in the background with a progress bar you can close. Its calendars then sync like Google and Outlook ones, and assistants can write to them (#1094).
 - **Settings > Integrations > Calendars** shows what you have connected. A provider's row shows **Connected**, or how many accounts, and its button reads **Connect another**. Each account shows **Connected** or **Reconnect required**, when it last synced and, without live sync, that it syncs every 15 minutes. A Google or Outlook account that needs reconnecting gets its own **Reconnect** button (#1094).
 - Calendar events keep the time zone they were written in, the organiser, each attendee's answer and your own, whether they show as busy or free, and their series. An Outlook event you organise that shows as tentative is now a hold (#1094).
+- A task linked to a meeting that is no longer shared with you keeps the name the meeting had when your access ended, marked **No longer shared with you**, and no longer opens it. Editing the task keeps the link (#1093).
 
 ### Settings and administration
 
@@ -98,6 +100,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Seven MCP calendar tools are new: `list_calendars`, `get_calendar_event`, `get_free_busy`, `create_calendar_event`, `update_calendar_event`, `cancel_calendar_event` and `respond_to_calendar_invitation`. Writes email nobody unless `notify_attendees` is true, except a reply to an invitation, which goes to the organiser unless `notify_organiser` is false; they support holds, recurring events, dry runs, idempotency keys and revisions ([MCP.md](../MCP.md#calendars)). New routes: `POST /api/v1/calendar/proton/connect` with its `/totp` and `/unlock` steps, and `GET /api/v1/calendar/assistant-changes` (#1094).
 - `list_calendars` and the `calendar` block of every calendar event, write results included, carry `sends_from`: the address that calendar's invitations, updates, cancellations and replies go out from, which on Proton can differ from the address you sign in with. To send from a particular address, an assistant uses the calendar whose `sends_from` matches (#1100).
 - A calendar dry run shows the event the write would store: a hold's title carries its `Hold: ` prefix, and the organiser is the calendar's sending address, where it was the sign-in address. A Proton event of yours without attendees reports that address as organiser, where it had none, so a dry run, the result and later reads agree (#1100).
+- Each of a task's `linked_recordings` carries `can_open`. It is `false` for a meeting no longer shared with the task's user, whose `name` is then the name it had when their access ended and whose `is_archived` and `is_deleted` read false, and MCP's `list_tasks` gives the same name. Updating a task's `recording_ids` keeps a meeting it already links that is no longer shared (#1093).
 
 ### Deployment and dependencies
 
@@ -131,6 +134,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Three more Alembic revisions run after `ed5d42732014`. `04b28b70a1fb` adds the `user_identities` table, which links an account to its single sign-on identity and holds its groups. `3885627f5053` adds `recording_shares`. `7c1d2e9a4b60` adds `recording_restore_requests`, which ties an ask to bring back a shared meeting to the owner's task for it. None changes an existing table. Eleven environment variables are new, all optional: `NOJOIN_OIDC_ISSUER`, `NOJOIN_OIDC_CLIENT_ID`, `NOJOIN_OIDC_CLIENT_SECRET`, `NOJOIN_OIDC_DISPLAY_NAME`, `NOJOIN_OIDC_SCOPES`, `NOJOIN_OIDC_USERNAME_CLAIM`, `NOJOIN_OIDC_GROUPS_CLAIM`, `NOJOIN_OIDC_ALLOWED_GROUPS`, `NOJOIN_OIDC_ADMIN_GROUPS`, `NOJOIN_OIDC_AUTO_CREATE` and `NOJOIN_PASSWORD_LOGIN`. Backups carry all three tables (#1088).
 - `ac4dec3c4483` adds the event fields above to `calendar_events` with `range_start` and `range_end` backfilled (all-day events at midnight UTC until the next sync moves them into their calendar's zone), `calendar_connections.provider_secrets_encrypted`, and the `calendar_attendee_invites` and `mcp_write_audit` tables, and clears every sync cursor. Backups stay in format 3, carry both new tables, and never carry a Proton session or key passphrase: a restored Proton account shows **Reconnect required** (#1094).
 - `6e20171d1ef9` adds the nullable `calendar_sources.sender_email`, with no backfill: each calendar gains its address at its account's next sync, and `sends_from` is null until then. Backups carry it (#1100).
+- `9287d5e583ea` adds the nullable `user_task_recordings.recording_name`, backfilled with each linked meeting's current name, which a task shows once its meeting is no longer shared with its user. Backups carry it (#1093).
 
 ## Rollback
 
@@ -141,6 +145,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - 3.1.0 restores an archive made on 3.2.0, without the acceptance times.
 - The downgrade also drops `recording_restore_requests`, `recording_shares` and `user_identities`: every share goes, the asks to bring a meeting back become ordinary tasks, and accounts created through single sign-on are left without a way to sign in until an administrator gives them a password (#1088).
 - Downgrading past `ac4dec3c4483` deletes Proton connections, with their calendars and events, and drops the change log and the invite records (#1094).
+- Downgrading past `9287d5e583ea` drops `user_task_recordings.recording_name`, so tasks show each linked meeting's current name again (#1093).
 
 ## Known issues
 

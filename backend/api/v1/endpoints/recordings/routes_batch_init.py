@@ -23,7 +23,7 @@ from backend.models.recording import (
 )
 from backend.models.transcript import Transcript
 from backend.models.user import User
-from backend.services.restore_requests import settle_asks
+from backend.services.restore_requests import close_asks_for_deleted, settle_asks
 from backend.utils.document_storage import (
     delete_document_files,
     recording_document_paths,
@@ -196,6 +196,7 @@ async def batch_permanently_delete_recordings(
         db, [recording.id for recording in binned]
     )
     result = _batch_result(binned, requested)
+    await close_asks_for_deleted(db, [recording.id for recording in binned])
     for recording in binned:
         await db.delete(recording)
 

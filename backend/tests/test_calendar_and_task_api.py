@@ -2278,6 +2278,7 @@ async def test_create_task_links_owned_recordings(
             "status": "PROCESSED",
             "is_archived": False,
             "is_deleted": False,
+            "can_open": True,
         },
         {
             "id": "rec-retro",
@@ -2289,6 +2290,7 @@ async def test_create_task_links_owned_recordings(
             "status": "PROCESSED",
             "is_archived": False,
             "is_deleted": False,
+            "can_open": True,
         },
     ]
 

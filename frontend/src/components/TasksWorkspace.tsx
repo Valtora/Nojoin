@@ -752,17 +752,30 @@ export default function TasksWorkspace({ initialTaskId }: { initialTaskId?: numb
                             </span>
                           );
                         })}
-                        {task.linked_recordings?.map((recording) => (
-                          <Link
-                            key={recording.id}
-                            href={`/recordings/${recording.id}`}
-                            className="inline-flex flex-wrap items-center gap-2 rounded-pill border border-status-info-border bg-status-info-bg px-3 py-1 text-xs font-semibold text-status-info-fg transition-colors hover:border-status-info-border hover:text-status-info-fg"
-                          >
-                            <FileAudio className="h-3.5 w-3.5" />
-                            {recording.name}
-                            <RecordingAttentionBadge recordingId={recording.id} />
-                          </Link>
-                        ))}
+                        {task.linked_recordings?.map((recording) =>
+                          recording.can_open === false ? (
+                            // No longer shared with you: the name it had then,
+                            // and nothing to open (issue #1093).
+                            <span
+                              key={recording.id}
+                              className="inline-flex flex-wrap items-center gap-2 rounded-pill border border-surface-border bg-surface-inset px-3 py-1 text-xs font-semibold text-contrast-muted"
+                            >
+                              <FileAudio className="h-3.5 w-3.5" />
+                              {recording.name}
+                              <span className="font-normal">No longer shared with you</span>
+                            </span>
+                          ) : (
+                            <Link
+                              key={recording.id}
+                              href={`/recordings/${recording.id}`}
+                              className="inline-flex flex-wrap items-center gap-2 rounded-pill border border-status-info-border bg-status-info-bg px-3 py-1 text-xs font-semibold text-status-info-fg transition-colors hover:border-status-info-border hover:text-status-info-fg"
+                            >
+                              <FileAudio className="h-3.5 w-3.5" />
+                              {recording.name}
+                              <RecordingAttentionBadge recordingId={recording.id} />
+                            </Link>
+                          ),
+                        )}
                       </div>
                     </div>
 

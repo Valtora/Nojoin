@@ -396,6 +396,7 @@ SCHEMA_STATEMENTS = [
         updated_at DATETIME NOT NULL,
         task_id INTEGER NOT NULL,
         recording_id INTEGER NOT NULL,
+        recording_name VARCHAR,
         UNIQUE(task_id, recording_id)
     )
     """,

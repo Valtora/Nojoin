@@ -68,6 +68,7 @@ COLUMNS_ADDED_AFTER_BEFORE = {
     ("calendar_connections", "sync_progress_done"): "INTEGER",
     ("calendar_connections", "sync_progress_total"): "INTEGER",
     ("calendar_sources", "sender_email"): "VARCHAR(320)",
+    ("user_task_recordings", "recording_name"): "VARCHAR",
     ("calendar_events", "start_time_zone"): "VARCHAR(64)",
     ("calendar_events", "end_time_zone"): "VARCHAR(64)",
     ("calendar_events", "range_start"): "TIMESTAMP",
