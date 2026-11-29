@@ -184,9 +184,7 @@ async def resolve_user(
 
     # A group the provider no longer lists ends access to the meetings shared
     # with it; what the person left on those is settled once the groups change.
-    ending = (
-        await ShareEndingWatch.for_user(db, user) if existing is not None else None
-    )
+    ending = await ShareEndingWatch.for_user(db, user) if existing is not None else None
     row.email = identity.email
     row.display_name = identity.display_name
     row.groups = list(identity.groups)

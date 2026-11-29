@@ -182,24 +182,22 @@ async def close_asks_for_deleted(
     ids = [recording_id for recording_id in recording_ids if recording_id is not None]
     if not ids:
         return
-    tasks = (
+    task_ids = (
         (
             await db.execute(
-                select(UserTask).where(
-                    UserTask.id.in_(
-                        select(RecordingRestoreRequest.task_id).where(
-                            RecordingRestoreRequest.recording_id.in_(ids)
-                        )
-                    )
+                select(RecordingRestoreRequest.task_id).where(
+                    RecordingRestoreRequest.recording_id.in_(ids)
                 )
             )
         )
         .scalars()
         .all()
     )
-    for task in tasks:
-        _close_with_note(task, DELETED_NOTE)
-        db.add(task)
+    for task_id in task_ids:
+        task = await db.get(UserTask, task_id)
+        if task is not None:
+            _close_with_note(task, DELETED_NOTE)
+            db.add(task)
 
 
 async def withdraw_asks_of(db: AsyncSession, recording_id: int, asker: User) -> None:
