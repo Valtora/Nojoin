@@ -7,7 +7,7 @@ require (
 	github.com/ProtonMail/go-proton-api v0.0.0-20261102101905-79fbe0626d9b
 	github.com/ProtonMail/go-srp v0.0.7
 	github.com/ProtonMail/gopenpgp/v2 v2.11.1-proton
-	github.com/sirupsen/logrus v1.9.4
+	github.com/sirupsen/logrus v1.10.2
 	github.com/teambition/rrule-go v1.8.2
 )
 
