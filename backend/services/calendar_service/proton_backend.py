@@ -21,11 +21,11 @@ from .proton_mapping import (
     attendee_value,
     event_fields,
     records,
+    stored_title,
     target,
     time_value,
     tool_error,
     window,
-    with_hold_prefix,
     without_hold_prefix,
 )
 from .proton_session import LOCK_WAIT_SECONDS, run_op
@@ -132,6 +132,14 @@ class ProtonBackend:
                 for message in proton_problems(parse_rrule(rule), first)
             ]
         return problems
+
+    def preview_record(
+        self, record: ProviderEventRecord, *, update: bool
+    ) -> ProviderEventRecord:
+        record.title = stored_title(
+            record.title, hold=record.status == "tentative", update=update
+        )
+        return record
 
     async def get_event(
         self, ctx: ProviderContext, ref: EventRef
@@ -351,7 +359,7 @@ def patch_fields(
         fields["hold"] = hold
     base = changes.get("title", row.title if row is not None else None)
     if base is not None:
-        title = with_hold_prefix(base) if hold else without_hold_prefix(base)
+        title = stored_title(base, hold=hold, update=True)
         if title != (row.title if row is not None else None) or "title" in changes:
             fields["title"] = title
     if patch.add_attendees:
@@ -398,7 +406,12 @@ def itip_args(
     record = ctx.scratch.get("summary")
     title = without_hold_prefix(record.title) if record is not None else "an event"
     when = _when(record, ctx.user_zone)
-    sender = ctx.connection.display_name or ctx.connection.email or "Someone"
+    sender = (
+        ctx.connection.display_name
+        or ctx.source.sender_email
+        or ctx.connection.email
+        or "Someone"
+    )
     kinds = {mail.kind for mail in mails}
     response = ctx.scratch.get("response")
     if method == "REPLY":

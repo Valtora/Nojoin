@@ -137,7 +137,11 @@ def helper_event(uid: str, **fields: Any) -> dict[str, Any]:
     return record
 
 
-def calendars_result() -> dict[str, Any]:
+def calendars_result(
+    personal_email: str | None = "alice@example.com",
+) -> dict[str, Any]:
+    """The helper's list_calendars result. ``personal_email`` is the member
+    address of the writable calendar, the one its mail goes out from."""
     return {
         "settings": {
             "default_calendar_id": "cal-proton",
@@ -150,6 +154,7 @@ def calendars_result() -> dict[str, Any]:
                 "description": "",
                 "colour": "#5252cc",
                 "type": "personal",
+                "email": personal_email,
                 "writable": True,
                 "read_only_reason": None,
                 "is_default": True,
@@ -159,6 +164,7 @@ def calendars_result() -> dict[str, Any]:
                 "id": "cal-holidays",
                 "name": "Holidays",
                 "type": "holidays",
+                "email": "alice@example.com",
                 "writable": False,
                 "read_only_reason": "calendar_read_only",
                 "is_default": False,

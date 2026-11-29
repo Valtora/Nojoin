@@ -292,6 +292,7 @@ async def test_only_selected_calendars_and_their_stale_flags(session_maker) -> N
         "provider": "google",
         "writable": False,
         "stale": False,
+        "sends_from": None,
     }
 
     with pytest.raises(ToolError) as unselected:

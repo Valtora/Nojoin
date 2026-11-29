@@ -607,6 +607,7 @@ CREATE TABLE calendar_sources (
     last_synced_at DATETIME,
     sync_window_start DATETIME,
     sync_window_end DATETIME,
+    sender_email VARCHAR(320),
     UNIQUE(connection_id, provider_calendar_id)
 )
 """

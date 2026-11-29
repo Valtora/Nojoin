@@ -99,6 +99,9 @@ def calendar_records(listing: dict[str, Any]) -> list[ProviderCalendarRecord]:
                 colour=item.get("colour"),
                 is_primary=bool(item.get("is_default")),
                 is_read_only=not item.get("writable"),
+                # The member's own address: Proton sends this calendar's
+                # invitations and replies from it.
+                sender_email=item.get("email") or None,
             )
         )
     return found

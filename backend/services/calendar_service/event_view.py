@@ -78,6 +78,27 @@ def calendar_state(
     )
 
 
+def sends_from(state: CalendarState) -> str | None:
+    """The address the provider sends this calendar's mail from, if known."""
+    return state.source.sender_email or None
+
+
+def own_organiser(state: CalendarState) -> dict[str, Any] | None:
+    """The user as organiser of an event on this calendar: its sending address.
+
+    None when Nojoin does not know that address: a calendar not synced since
+    the upgrade that began storing it, or one its provider names none for.
+    """
+    address = sends_from(state)
+    if address is None:
+        return None
+    return {
+        "name": state.connection.display_name or address,
+        "email": address,
+        "is_self": True,
+    }
+
+
 def calendar_summary(state: CalendarState) -> dict[str, Any]:
     return {
         "id": state.source.id,
@@ -85,6 +106,7 @@ def calendar_summary(state: CalendarState) -> dict[str, Any]:
         "provider": state.connection.provider,
         "writable": state.capabilities.writable,
         "stale": state.stale,
+        "sends_from": sends_from(state),
     }
 
 
@@ -158,28 +180,51 @@ def _times(event: CalendarEvent, zone: str) -> dict[str, Any]:
     }
 
 
-def _is_you(entry: dict[str, Any], account_email: str | None) -> bool:
-    if entry.get("is_self"):
-        return True
-    email = entry.get("email")
-    return bool(
-        account_email
-        and isinstance(email, str)
-        and email.strip().casefold() == account_email.strip().casefold()
+def own_addresses(state: CalendarState) -> frozenset[str]:
+    """The user's addresses on this calendar, casefolded: the account's sign-in
+    address and the calendar's sending address, which can differ."""
+    return frozenset(
+        address.strip().casefold()
+        for address in (state.connection.email, sends_from(state))
+        if address and address.strip()
     )
 
 
+def _is_you(entry: dict[str, Any], own: frozenset[str]) -> bool:
+    if entry.get("is_self"):
+        return True
+    email = entry.get("email")
+    return isinstance(email, str) and email.strip().casefold() in own
+
+
+def _organiser(event: CalendarEvent, state: CalendarState) -> dict[str, Any] | None:
+    """The organiser as stored, else the user's sending address for an event of
+    their own on a calendar they can write to.
+
+    Proton stores no organiser on an event without attendees, and gives the
+    calendar's address as organiser once it has some; reporting that address
+    either way keeps a dry run, the write's result and later reads in step.
+    """
+    entry = event.organiser
+    if not isinstance(entry, dict):
+        if not owns_event(event) or state.source.is_read_only:
+            return None
+        entry = own_organiser(state)
+        if entry is None:
+            return None
+    return {
+        "name": entry.get("name"),
+        "email": entry.get("email"),
+        "is_you": _is_you(entry, own_addresses(state)),
+    }
+
+
 def _people(
-    event: CalendarEvent, account_email: str | None, *, full: bool
+    event: CalendarEvent, state: CalendarState, *, full: bool
 ) -> dict[str, Any]:
     attendees = [entry for entry in event.attendees or [] if isinstance(entry, dict)]
-    organiser = None
-    if isinstance(event.organiser, dict):
-        organiser = {
-            "name": event.organiser.get("name"),
-            "email": event.organiser.get("email"),
-            "is_you": _is_you(event.organiser, account_email),
-        }
+    own = own_addresses(state)
+    organiser = _organiser(event, state)
     shown = attendees if full else attendees[:LIST_ATTENDEE_LIMIT]
     return {
         "organiser": organiser,
@@ -192,7 +237,7 @@ def _people(
                 "email": entry.get("email"),
                 "response": entry.get("response"),
                 "role": entry.get("role") or "required",
-                "is_you": _is_you(entry, account_email),
+                "is_you": _is_you(entry, own),
             }
             for entry in shown
         ],
@@ -261,7 +306,7 @@ def event_view(
         "is_hold": is_hold(event),
         "show_as": event.show_as or "busy",
         "calendar": calendar_summary(state),
-        **_people(event, state.connection.email, full=full),
+        **_people(event, state, full=full),
         "recurrence": _recurrence(event, zone),
         "description": description,
         "description_truncated": truncated,

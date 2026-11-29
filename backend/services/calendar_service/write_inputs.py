@@ -23,7 +23,7 @@ from backend.utils.timezones import (
     utc_naive_to_aware,
 )
 
-from .event_view import CalendarState
+from .event_view import CalendarState, own_addresses, own_organiser
 from .models_dto import ProviderEventRecord
 from .rrule_limits import parse_rrule
 from .time_input import parse_all_day, parse_moment, require_zone, to_utc_naive
@@ -134,13 +134,17 @@ def replace_join_line(
 
 
 def normalise_attendees(
-    attendees: list[AttendeeDraft], account_email: str | None, field_name: str
+    attendees: list[AttendeeDraft], own: frozenset[str], field_name: str
 ) -> tuple[list[AttendeeDraft], list[str]]:
-    """Valid, distinct attendees other than the user, and a warning per drop."""
+    """Valid, distinct attendees other than the user, and a warning per drop.
+
+    ``own`` is the user's addresses on the calendar, casefolded
+    (``event_view.own_addresses``): the sign-in address and the calendar's
+    sending address, either of which a provider leaves off the attendees.
+    """
     kept: list[AttendeeDraft] = []
     seen: set[str] = set()
     warnings: list[str] = []
-    own = _casefold(account_email)
     for attendee in attendees:
         email = attendee.email.strip()
         if not _EMAIL.match(email):
@@ -150,7 +154,7 @@ def normalise_attendees(
                 field=field_name,
             )
         key = email.casefold()
-        if own and key == own:
+        if key in own:
             warnings.append(
                 "The user's own address was left out of the attendees; they "
                 "organise the event."
@@ -260,7 +264,7 @@ def build_draft(
         user_zone=user_zone,
     )
     attendees, warnings = normalise_attendees(
-        request.attendees, state.connection.email, "attendees"
+        request.attendees, own_addresses(state), "attendees"
     )
     meeting_url = check_https(request.meeting_url)
     draft = EventDraft(
@@ -276,10 +280,9 @@ def build_draft(
         show_as=request.show_as or "busy",
         recurrence=check_recurrence(request.recurrence),
         attendees=attendees,
-        organiser={
-            "name": state.connection.display_name or state.connection.email,
-            "email": state.connection.email,
-        },
+        # The calendar's sending address, which the provider makes organiser;
+        # never the sign-in address, which can differ.
+        organiser=own_organiser(state),
     )
     if not draft.title:
         raise CalendarToolError(
@@ -303,7 +306,7 @@ def _attendee_entries(attendees: list[AttendeeDraft]) -> list[dict[str, Any]]:
 
 def draft_record(draft: EventDraft, remote_id: str, *, uid: str) -> ProviderEventRecord:
     """The record an event created from ``draft`` would have."""
-    organiser = draft.organiser or {}
+    organiser = draft.organiser
     return ProviderEventRecord(
         remote_id=remote_id,
         title=draft.title,
@@ -324,7 +327,9 @@ def draft_record(draft: EventDraft, remote_id: str, *, uid: str) -> ProviderEven
             "name": organiser.get("name"),
             "email": organiser.get("email"),
             "is_self": True,
-        },
+        }
+        if organiser
+        else None,
         is_organiser=True,
         series_key=uid if draft.recurrence else None,
         occurrence_type="occurrence" if draft.recurrence else "single",
@@ -527,16 +532,14 @@ def _text_changes(request: UpdateRequest, event: CalendarEvent) -> dict[str, Any
 
 
 def _attendee_changes(
-    request: UpdateRequest, event: CalendarEvent, account_email: str | None
+    request: UpdateRequest, event: CalendarEvent, own: frozenset[str]
 ) -> tuple[list[AttendeeDraft], list[str], list[str]]:
     present = {
         _casefold(entry.get("email")): entry
         for entry in event.attendees or []
         if isinstance(entry, dict) and entry.get("email")
     }
-    added, warnings = normalise_attendees(
-        request.add_attendees, account_email, "add_attendees"
-    )
+    added, warnings = normalise_attendees(request.add_attendees, own, "add_attendees")
     added = [attendee for attendee in added if attendee.email.casefold() not in present]
     removed: list[str] = []
     for email in request.remove_attendees:
@@ -609,7 +612,7 @@ def build_patch(
         if not same_time(new_time, old_time):
             values[name] = new_time
             log.append(_change(name, time_text(old_time), time_text(new_time)))
-    added, removed, warnings = _attendee_changes(request, event, state.connection.email)
+    added, removed, warnings = _attendee_changes(request, event, own_addresses(state))
     log += [
         _change(name, current, values[name])
         for name, current in _current_values(event).items()

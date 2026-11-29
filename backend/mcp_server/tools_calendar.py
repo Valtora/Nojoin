@@ -30,6 +30,7 @@ from backend.services.calendar_service.event_refresh import refresh_event
 from backend.services.calendar_service.event_view import (
     CalendarState,
     event_view,
+    sends_from,
 )
 from backend.services.calendar_service.free_busy import free_busy, resolve_window
 from backend.services.calendar_service.reads import (
@@ -123,7 +124,8 @@ async def list_calendar_events(  # noqa: PLR0913 - one parameter per filter
     full.
 
     Each event says which calendar it came from, and `calendar.stale` is
-    true when that calendar may be out of date.
+    true when that calendar may be out of date. `calendar.sends_from` is the
+    address mail about the event goes out from (see list_calendars).
 
     Args:
         start_date: Only events ending after this date or date-time.
@@ -213,6 +215,7 @@ def _calendar_entry(state: CalendarState, event_count: int) -> dict[str, Any]:
         "name": source.name,
         "provider": connection.provider,
         "account": connection.email or connection.display_name,
+        "sends_from": sends_from(state),
         "connection_id": connection.id,
         "is_primary": source.is_primary,
         "selected": source.is_selected,
@@ -246,6 +249,15 @@ async def list_calendars(include_unselected: bool = False) -> list[dict[str, Any
     `write_unavailable_reason` says why: `provider_read_only` (Nojoin cannot
     change this provider's calendars yet), `calendar_read_only` (the user can
     only view this calendar), `not_selected`, or `reconnect_required`.
+
+    `sends_from` is the address this calendar's invitations, updates,
+    cancellations and replies are emailed from, and the organiser of events
+    the user makes on it. It can differ from `account`, the address the
+    account signs in with: a user may keep a personal calendar on one address
+    and a work calendar on another. To email people from a particular
+    address, use the calendar whose `sends_from` is that address. It is null
+    when Nojoin does not know the address, such as before the calendar's next
+    sync.
 
     Args:
         include_unselected: Also list calendars the user has not selected.
@@ -410,9 +422,15 @@ async def create_calendar_event(  # noqa: PLR0913 - one parameter per event fiel
     Who it notifies: nobody unless notify_attendees is true. With it false,
     the default, no email or invitation is sent and nothing reaches the
     attendees; they are only written onto the event. With it true, every
-    attendee is emailed an invitation from the user's own address, and the
-    mail shows in the user's Sent folder. The result's `notifications` says
-    who was emailed or would have been.
+    attendee is emailed an invitation, and the mail shows in the user's Sent
+    folder. The result's `notifications` says who was emailed or would have
+    been.
+
+    Sending address: the invitation, and any later update or cancellation,
+    goes out from the calendar's `sends_from` address in list_calendars,
+    which is also the event's organiser. To send from a particular address,
+    create the event on the calendar whose `sends_from` matches; an event
+    cannot be sent from any other address.
 
     Times: start and end are ISO 8601. A date-time with an offset
     (2026-12-01T10:00:00+00:00) is an exact moment. One without an offset
@@ -514,8 +532,10 @@ async def update_calendar_event(  # noqa: PLR0913 - one parameter per event fiel
     attendees are not told about any change, including being added or
     removed. With it true, every attendee is emailed the update, new
     attendees get an invitation, and removed attendees get a cancellation,
-    all from the user's address. Confirming a hold with notify_attendees
-    true is how its attendees get invited.
+    all from the calendar's `sends_from` address in list_calendars.
+    Confirming a hold with notify_attendees true is how its attendees get
+    invited. The mail cannot come from another address: to send from one,
+    the event has to be on the calendar whose `sends_from` it is.
 
     Pass the event's `revision` as expected_revision to refuse the change if
     the event was edited since you read it. dry_run true returns what would
@@ -577,8 +597,8 @@ async def cancel_calendar_event(  # noqa: PLR0913 - one parameter per option
     Who it notifies: nobody unless notify_attendees is true. With it false,
     attendees are not told, and anyone invited earlier still has the meeting
     in their calendar; the result warns when that is the case. With it true,
-    every attendee who was invited is emailed a cancellation from the user's
-    address.
+    every attendee who was invited is emailed a cancellation from the
+    calendar's `sends_from` address in list_calendars, and from no other.
 
     dry_run true returns what would be removed and who would be notified,
     and removes nothing.
@@ -618,7 +638,9 @@ async def respond_to_calendar_invitation(  # noqa: PLR0913 - one parameter per o
 
     Who it notifies: the organiser IS EMAILED by default. With
     notify_organiser true, the default, a reply is emailed to the organiser
-    from the user's address, carrying note if you pass one. Pass
+    from the calendar's `sends_from` address in list_calendars, carrying
+    note if you pass one. The reply cannot come from another address; it
+    goes from the calendar the invitation is on. Pass
     notify_organiser false to answer without sending any email; organisers
     who use Proton still see the answer in their own calendar, because Proton
     shares the event between the two accounts, and the result lists them

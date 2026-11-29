@@ -136,6 +136,7 @@ async def test_list_calendars_orders_by_account_and_says_why_not_writable(
         "name": "Personal",
         "provider": "google",
         "account": "alice@example.com",
+        "sends_from": None,
         "connection_id": 1,
         "is_primary": True,
         "selected": True,

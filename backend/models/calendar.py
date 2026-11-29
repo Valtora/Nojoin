@@ -203,6 +203,13 @@ class CalendarSource(BaseDBModel, table=True):
     sync_window_end: Optional[datetime] = Field(
         default=None, sa_column=Column(DateTime, nullable=True)
     )
+    # The address the provider sends this calendar's invitations, updates,
+    # cancellations and replies from, refreshed on every sync: for Proton the
+    # calendar member's address, for Google the account on calendars it owns.
+    # Null where Nojoin does not know it.
+    sender_email: Optional[str] = Field(
+        default=None, sa_column=Column(String(320), nullable=True)
+    )
 
     connection: Optional[CalendarConnection] = Relationship(back_populates="calendars")
     events: List["CalendarEvent"] = Relationship(

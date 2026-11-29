@@ -120,6 +120,9 @@ class FakeBackend:
             ]
         return []
 
+    def preview_record(self, record, *, update: bool) -> ProviderEventRecord:
+        return record
+
     def _fail(self) -> None:
         if self.fail_with is not None:
             raise self.fail_with

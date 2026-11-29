@@ -45,7 +45,12 @@ from .text_utils import (
 )
 
 
-async def _list_google_calendars(access_token: str) -> list[ProviderCalendarRecord]:
+async def _list_google_calendars(
+    access_token: str, account_email: str | None = None
+) -> list[ProviderCalendarRecord]:
+    """The account's calendars. Google sends a calendar's invitations from the
+    account that owns it, so ``account_email`` is the sending address of every
+    calendar the account owns; others have none Nojoin knows."""
     next_page_token: str | None = None
     calendars: list[ProviderCalendarRecord] = []
     while True:
@@ -69,6 +74,7 @@ async def _list_google_calendars(access_token: str) -> list[ProviderCalendarReco
                     colour=item.get("backgroundColor"),
                     is_primary=bool(item.get("primary")),
                     is_read_only=access_role not in {"owner", "writer"},
+                    sender_email=account_email if access_role == "owner" else None,
                 )
             )
         next_page_token = payload.get("nextPageToken")

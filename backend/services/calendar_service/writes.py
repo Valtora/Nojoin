@@ -137,7 +137,9 @@ async def create_event(
     uid = derived_uid(actor.user_id, key) if key else f"{uuid.uuid4()}@nojoin"
     if request.dry_run:
         preview = _preview(
-            draft_record(draft, f"preview:{uid}", uid=uid),
+            backend.preview_record(
+                draft_record(draft, f"preview:{uid}", uid=uid), update=False
+            ),
             state,
             actor.user_zone,
             event_id=None,

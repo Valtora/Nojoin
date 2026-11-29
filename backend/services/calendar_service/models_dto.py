@@ -51,6 +51,8 @@ class ProviderCalendarRecord:
     colour: str | None
     is_primary: bool
     is_read_only: bool
+    # The address the provider sends this calendar's mail from, if known.
+    sender_email: str | None = None
 
 
 @dataclass

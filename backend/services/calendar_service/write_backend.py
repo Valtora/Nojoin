@@ -64,7 +64,8 @@ class EventDraft:
     show_as: str = "busy"
     recurrence: str | None = None
     attendees: list[AttendeeDraft] = field(default_factory=list)
-    # {name, email} of the calendar's account.
+    # {name, email, is_self} of the calendar's sending address, or None when
+    # Nojoin does not know it yet.
     organiser: dict[str, Any] | None = None
 
 
@@ -185,6 +186,18 @@ class CalendarWriteBackend(Protocol):
         self, source: CalendarSource, draft: EventDraft | EventPatch
     ) -> list[FieldProblem]: ...
 
+    def preview_record(
+        self, record: ProviderEventRecord, *, update: bool
+    ) -> ProviderEventRecord:
+        """The record as this provider would store it, for a dry run.
+
+        ``record`` is the neutral record of a new event, or with ``update``
+        of an existing one after the change. A backend applies what its
+        writes add on the way, such as a title prefix, so a dry run shows
+        what the write would return.
+        """
+        ...
+
     async def get_event(
         self, ctx: ProviderContext, ref: EventRef
     ) -> ProviderEventRecord | None: ...
@@ -260,6 +273,11 @@ class ReadOnlyBackend:
         self, source: CalendarSource, draft: EventDraft | EventPatch
     ) -> list[FieldProblem]:
         return []
+
+    def preview_record(
+        self, record: ProviderEventRecord, *, update: bool
+    ) -> ProviderEventRecord:
+        return record
 
     async def get_event(
         self, ctx: ProviderContext, ref: EventRef
