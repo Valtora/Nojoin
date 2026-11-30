@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
 import re
 import textwrap
+from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import create_engine, select, update
 
 from backend.models.recording_share import RecordingShare
 from backend.services.recording_access import (
@@ -454,3 +457,199 @@ async def test_document_route_follows_its_recordings_level(
             assert response.status_code == 403, (level, response.text)
         else:
             assert response.status_code not in (403, 422), (level, response.text)
+
+
+# Meeting chat is open to viewers (VIEW above), but its update_meeting_notes
+# tool replaces the notes, so the tool follows PUT /notes's level: the owner and
+# editors get it, a viewer never does, and neither does an editor of a meeting
+# its owner archived or binned (shelved_cap). Each case is the share the asker
+# holds (None for the owner) and the flag the owner set on the meeting.
+CHAT_NOTES_TOOL_CASES = {
+    "viewer": ("view", None, False),
+    "editor": ("edit", None, True),
+    "editor-archived": ("edit", "is_archived", False),
+    "editor-binned": ("edit", "is_deleted", False),
+    "owner": (None, None, True),
+    "owner-archived": (None, "is_archived", True),
+}
+CHAT_NOTES = "# Rewritten by chat\n- Launch moves to May"
+ALICE_NOTES = "# Notes\n- Alice Example's own edit"
+
+
+class _NotesToolStream:
+    """An Anthropic chat stream that asks to rewrite the notes, offered the tool
+    or not, as a provider that ignored the request might. ``before_stop`` runs
+    just before the tool call completes."""
+
+    def __init__(self, before_stop) -> None:
+        self.before_stop = before_stop
+
+    def __iter__(self):
+        yield SimpleNamespace(
+            type="content_block_start",
+            content_block=SimpleNamespace(type="tool_use", name="update_meeting_notes"),
+        )
+        yield SimpleNamespace(
+            type="content_block_delta",
+            delta=SimpleNamespace(
+                type="input_json_delta",
+                partial_json=json.dumps({"content": CHAT_NOTES}),
+            ),
+        )
+        self.before_stop()
+        yield SimpleNamespace(type="content_block_stop")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        return False
+
+
+@pytest.fixture
+async def chat_harness(tmp_path, monkeypatch, stub_celery_dispatch):
+    """The harness on a file, so the chat tool's sync save reaches it too, with
+    meeting chat on an Anthropic backend whose stream is faked."""
+    from sqlmodel import Session
+
+    from backend.api.v1.endpoints.transcripts import routes_chat
+    from backend.processing.llm_backends.base import LLMBackend
+    from backend.utils.llm_config import ResolvedLLMConfig
+
+    database = tmp_path / "chat.db"
+    async for built in build_harness(f"sqlite+aiosqlite:///{database}"):
+        sync_engine = create_engine(f"sqlite:///{database}")
+        monkeypatch.setattr(
+            "backend.core.db.get_sync_session", lambda: Session(sync_engine)
+        )
+        monkeypatch.setattr(routes_chat, "async_session_maker", built.session_maker)
+        config = ResolvedLLMConfig(
+            provider="anthropic",
+            api_key="test-key",
+            model="claude-test",
+            api_url=None,
+            merged_config={},
+        )
+
+        async def _config(*_args, **_kwargs):
+            return config
+
+        monkeypatch.setattr(routes_chat, "resolve_llm_config_async", _config)
+        monkeypatch.setattr(
+            LLMBackend,
+            "get_mapped_transcript_for_llm",
+            staticmethod(lambda *a, **k: "[00:01] Alice Example: May it is."),
+        )
+        try:
+            yield built, sync_engine
+        finally:
+            sync_engine.dispose()
+
+
+def _faked_anthropic(monkeypatch, before_stop=lambda: None) -> dict:
+    """Serve meeting chat from a real Anthropic backend over a fake SDK client.
+    Returns the keyword arguments of the request it sends."""
+    from backend.processing.llm_services import AnthropicLLMBackend
+
+    sent: dict = {}
+
+    class FakeMessages:
+        def stream(self, **kwargs):
+            sent.update(kwargs)
+            return _NotesToolStream(before_stop)
+
+    backend = object.__new__(AnthropicLLMBackend)
+    backend.model = "claude-test"
+    backend.client = SimpleNamespace(messages=FakeMessages())
+    monkeypatch.setattr(
+        "backend.api.v1.endpoints.transcripts.get_llm_backend_with_secondary",
+        lambda _config: backend,
+    )
+    return sent
+
+
+async def _stored_notes(harness, recording) -> str | None:
+    from backend.models.transcript import Transcript
+
+    async with harness.session_maker() as session:
+        return await session.scalar(
+            select(Transcript.notes).where(Transcript.recording_id == recording.id)
+        )
+
+
+async def _chat(harness, user, recording) -> str:
+    async with harness.client(user) as client:
+        response = await client.post(
+            f"/api/v1/transcripts/{recording.public_id}/chat",
+            json={"message": "Move the launch to May in the notes."},
+        )
+    assert response.status_code == 200, response.text
+    return response.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", list(CHAT_NOTES_TOOL_CASES))
+async def test_chat_offers_and_saves_the_notes_tool_at_the_notes_edit_level(
+    chat_harness, monkeypatch, case: str
+) -> None:
+    from backend.models.recording import Recording
+
+    harness, _sync_engine = chat_harness
+    share, shelved, may_edit = CHAT_NOTES_TOOL_CASES[case]
+    owner = await harness.add_user("owner")
+    recording = await harness.add_recording(owner)
+    asker = owner
+    if share is not None:
+        asker = await harness.add_user("alice")
+        await _share(harness, recording, asker, share)
+    if shelved is not None:
+        async with harness.session_maker() as session:
+            await session.execute(
+                update(Recording)
+                .where(Recording.id == recording.id)
+                .values({shelved: True})
+            )
+            await session.commit()
+    sent = _faked_anthropic(monkeypatch)
+
+    body = await _chat(harness, asker, recording)
+
+    offered = {tool["name"] for tool in sent.get("tools") or []}
+    assert ("update_meeting_notes" in offered) is may_edit
+    assert ("event: notes_update" in body) is may_edit
+    assert await _stored_notes(harness, recording) == (
+        CHAT_NOTES if may_edit else "# Notes\n"
+    )
+
+
+@pytest.mark.anyio
+async def test_chat_notes_tool_keeps_a_save_made_while_it_answered(
+    chat_harness, monkeypatch
+) -> None:
+    """The tool saves as PUT /notes does, from the notes the chat was given:
+    notes another editor saved meanwhile are kept, and the reply says so."""
+    from backend.models.transcript import Transcript
+    from backend.processing.llm_backends.base import NOTES_CHANGED_DURING_CHAT
+
+    harness, sync_engine = chat_harness
+    owner = await harness.add_user("owner")
+    recording = await harness.add_recording(owner)
+    editor = await harness.add_user("alice")
+    await _share(harness, recording, editor, "edit")
+
+    def alice_saves() -> None:
+        with sync_engine.begin() as connection:
+            connection.execute(
+                update(Transcript)
+                .where(Transcript.recording_id == recording.id)
+                .values(notes=ALICE_NOTES)
+            )
+
+    sent = _faked_anthropic(monkeypatch, before_stop=alice_saves)
+
+    body = await _chat(harness, editor, recording)
+
+    assert "update_meeting_notes" in {tool["name"] for tool in sent["tools"]}
+    assert "event: notes_update" not in body
+    assert json.dumps({"token": NOTES_CHANGED_DURING_CHAT}) in body
+    assert await _stored_notes(harness, recording) == ALICE_NOTES

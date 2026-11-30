@@ -264,7 +264,7 @@ A line whose text was changed by hand in the web app is marked `Edited`. `AI cor
 - **Can edit** also changes the transcript, speakers and their names, the meeting notes, timeline notes and documents, and renames the meeting. It can also generate the notes, run the analyses and parse documents again. Generating, analysing, and reading a document or a note's picture with AI all use the AI settings of whoever uploads or starts them, and an analysis counts against their own daily allowance.
 - A speaker's name is the owner's to manage. Someone who can edit can pick a person already in the meeting, but a new name they type stays a name in this meeting only and is not added to the owner's **People**. The owner can add it later with **Add to People**.
 - Deleting, archiving, reprocessing, voiceprints, **Add to People**, linking a calendar event and sharing stay with the owner.
-- **Meeting Chat** and tags are your own: others don't see your questions or your tags, and chat answers use your own AI settings.
+- **Meeting Chat** and tags are your own: others don't see your questions or your tags, and chat answers use your own AI settings. Chat changes the meeting notes when asked only for someone who can edit them.
 - An assistant connected through the [MCP connector](MCP.md) has the same access as you: it sees the meetings shared with you, and changes them only where you can.
 
 A meeting shared with you shows a people icon in the recordings list and **Shared by** with the owner's name in its header. **Leave** in the header, or **Leave Shared Meeting** in the list's **⋯** menu, removes it from your list. A meeting shared with a group you are in has neither: only its owner can remove it.
