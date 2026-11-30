@@ -8,11 +8,20 @@ from .constants import *
     base=DatabaseTask,
     bind=True,
 )
-def update_speaker_embedding_task(
-    self, recording_id: int, start: float, end: float, recording_speaker_id: int
+def update_speaker_embedding_task(  # noqa: PLR0913 - Celery task arguments
+    self,
+    recording_id: int,
+    start: float,
+    end: float,
+    recording_speaker_id: int,
+    teach_person: bool = True,
 ):
     """
     Update the speaker embedding for a specific segment (Active Learning).
+
+    ``teach_person`` is False when someone the meeting is shared with moved
+    the line: the meeting's speaker learns from it, but the owner's person
+    does not.
     """
     from backend.processing.embedding_core import extract_embedding_for_segments
 
@@ -47,8 +56,12 @@ def update_speaker_embedding_task(
             )
             session.add(target_recording_speaker)
 
-            if gs and _segment_teaches_person(
-                session, recording, target_recording_speaker
+            if (
+                gs
+                and teach_person
+                and _segment_teaches_person(
+                    session, recording, target_recording_speaker
+                )
             ):
                 _learn_person_voiceprint(gs, voiceprint)
                 session.add(gs)

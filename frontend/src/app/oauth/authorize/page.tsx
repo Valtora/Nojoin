@@ -36,8 +36,8 @@ import {
   type OAuthAuthorizeInfo,
   type OAuthAuthorizeParams,
   type OAuthRedirectKind,
-  type OAuthVerifiedApp,
 } from "@/lib/api";
+import { VERIFIED_APPS } from "@/lib/connectedAppIdentity";
 import { getErrorMessage } from "@/lib/errors";
 import { passwordChangePath } from "@/lib/passwordChangeReturn";
 import { loadingButtonProps } from "@/components/ui/loadingButton";
@@ -45,11 +45,8 @@ import { loadingButtonProps } from "@/components/ui/loadingButton";
 // The server names an app from the host its redirect URI sends the browser to
 // (VERIFIED_REDIRECT_HOSTS in backend/api/services/oauth_service.py). The name
 // a client registered with never picks a logo, since any client can register
-// under any name.
-const VERIFIED_APPS: Record<OAuthVerifiedApp, { name: string; logo: string }> = {
-  claude: { name: "Claude", logo: "/assets/connectors/claude.png" },
-};
-
+// under any name. VERIFIED_APPS is shared with Settings, which names
+// connected apps the same way.
 const HEADINGS: Record<Exclude<OAuthRedirectKind, "verified">, string> = {
   local: "Connect an app on this computer to Nojoin",
   unverified: "Connect an unverified app to Nojoin",

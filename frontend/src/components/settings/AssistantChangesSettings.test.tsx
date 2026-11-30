@@ -25,6 +25,9 @@ function change(id: number, overrides: Partial<AssistantChange> = {}): Assistant
     event_start: "2026-12-01T14:00:00Z",
     outcome: "succeeded",
     client_name: "Claude",
+    redirect_kind: "verified",
+    verified_app: "claude",
+    redirect_host: "claude.ai",
     emailed: [],
     notifications_summary: "Nobody was told.",
     ...overrides,
@@ -67,6 +70,35 @@ describe("AssistantChangesSettings", () => {
     await waitFor(() =>
       expect(getAssistantChanges).toHaveBeenLastCalledWith({ connectionId: null, skip: 2, limit: 20 }),
     );
+  });
+
+  it("names only a verified app, and gives any other's name as its own", async () => {
+    vi.mocked(getAssistantChanges).mockResolvedValue({
+      items: [
+        change(2),
+        change(1, {
+          event_title: "Planning",
+          client_name: "Codex",
+          redirect_kind: "local",
+          verified_app: null,
+          redirect_host: "127.0.0.1",
+        }),
+        change(0, {
+          event_title: "Retro",
+          redirect_kind: "unverified",
+          verified_app: null,
+          redirect_host: "connector.example.net",
+        }),
+      ],
+      total: 3,
+      skip: 0,
+      limit: 20,
+    });
+    render(<AssistantChangesSettings />);
+
+    expect(await screen.findByText(/ · Claude · Personal · /)).toBeTruthy();
+    expect(screen.getByText(/ · An app on this computer calling itself “Codex” · Personal · /)).toBeTruthy();
+    expect(screen.getByText(/ · An unverified app calling itself “Claude” · Personal · /)).toBeTruthy();
   });
 
   it("says when there is nothing yet", async () => {

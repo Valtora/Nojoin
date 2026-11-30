@@ -262,7 +262,7 @@ A line whose text was changed by hand in the web app is marked `Edited`. `AI cor
 
 - **Can view** opens the meeting, its transcript, notes, documents and analytics, plays the audio and exports it.
 - **Can edit** also changes the transcript, speakers and their names, the meeting notes, timeline notes and documents, and renames the meeting. It can also generate the notes, run the analyses and parse documents again. Generating, analysing, and reading a document or a note's picture with AI all use the AI settings of whoever uploads or starts them, and an analysis counts against their own daily allowance.
-- A speaker's name is the owner's to manage. Someone who can edit can pick a person already in the meeting, but a new name they type stays a name in this meeting only and is not added to the owner's **People**. The owner can add it later with **Add to People**.
+- A speaker's name is the owner's to manage. Someone who can edit can pick a person already in the meeting, but a new name they type stays a name in this meeting only and is not added to the owner's **People**. The owner can add it later with **Add to People**. Names they give and lines they move leave a person's voiceprint as it is: only the owner's own edits teach it.
 - Deleting, archiving, reprocessing, voiceprints, **Add to People**, linking a calendar event and sharing stay with the owner.
 - **Meeting Chat** and tags are your own: others don't see your questions or your tags, and chat answers use your own AI settings. Chat changes the meeting notes when asked only for someone who can edit them.
 - An assistant connected through the [MCP connector](MCP.md) has the same access as you: it sees the meetings shared with you, and changes them only where you can.
@@ -495,11 +495,13 @@ Without one, Ollama writes notes for parts of the meeting and combines them. Tha
 
 Nojoin has a built-in MCP connector, so AI assistants such as Claude can read your meeting library and make recoverable changes for you. Add `https://your-nojoin-domain/mcp` as a custom connector in the assistant and approve access on Nojoin's authorisation page. [MCP.md](MCP.md) covers setup, the tools and revoking access.
 
+Any app can register under any name, so Nojoin names a connected app by where its sign-in returns, on the authorisation page and in **Settings > Integrations**. Claude, returning to `claude.ai`, is called Claude. An app such as Claude Code or Codex, which signs in through a port on your own computer, is **An app on this computer**, and any other is **An unverified app**; for both, the name the app gave itself is shown as its own, as in **An unverified app calling itself "Claude"**.
+
 ### Approving Calendar Sends
 
 An assistant can change a calendar Nojoin writes to, such as a Proton one, but anything that would email people waits for you: an invitation, an update mailed to an event's attendees, or a cancellation. The assistant gets a pending request and tells you to approve it, and nothing is written to the calendar or sent until you do.
 
-1. When a request arrives, a notification says which app asked, whom it would email and about which event. It stays until you close it. Select **Review**.
+1. When a request arrives, a notification says which app asked, named as above, whom it would email and about which event. It stays until you close it. Select **Review**.
 2. **Settings > Integrations > Pending approvals** shows each waiting request in full: what kind it is (**New invitation**, **Update** or **Cancellation**), the title, when the event is, the calendar and the address it sends from, every recipient, what an update changes, the description as plain text, and which app asked and when.
 3. Select **Approve** to make the change and send its mail, or **Decline** to drop it. Nothing is sent on a decline.
 

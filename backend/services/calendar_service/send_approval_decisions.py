@@ -184,10 +184,12 @@ async def _run(
     db: AsyncSession, user: User, row: CalendarSendApproval
 ) -> dict[str, Any]:
     if not await _grant_can_write(db, row):
+        # Not the client_name: any app can register under any name, and this
+        # reason is shown beside the label the web app gives the app.
         raise _Failure(
             ACCESS_REVOKED,
-            f"{row.client_name or 'The app that asked'} no longer has write access "
-            "to Nojoin, so this was not sent.",
+            "The app that asked no longer has write access to Nojoin, so this "
+            "was not sent.",
         )
     actor = Actor(
         user=user,

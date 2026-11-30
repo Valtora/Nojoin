@@ -18,6 +18,7 @@ import {
   eventWhen,
   sendApprovalToastId,
 } from "@/lib/calendarSendApprovals";
+import { chosenName, connectedAppInline, connectedAppSubject } from "@/lib/connectedAppIdentity";
 import { getErrorMessage } from "@/lib/errors";
 import { useNotificationStore } from "@/lib/notificationStore";
 import { useServiceStatusStore } from "@/lib/serviceStatusStore";
@@ -70,6 +71,7 @@ function PendingRequest({
   const event = approval.event;
   const changes = changedFields(approval);
   const description = event?.description?.trim();
+  const chosen = chosenName(approval);
   const headingId = `send-approval-${approval.id}-title`;
 
   return (
@@ -115,7 +117,12 @@ function PendingRequest({
             )}
           </Field>
           <Field label="Asked by">
-            {approval.client_name || "An assistant"}, {when(approval.created_at, timeZone)}
+            {connectedAppSubject(approval)}, {when(approval.created_at, timeZone)}
+            {chosen && (
+              <span className="block text-xs contrast-helper">
+                It gave its name as &ldquo;{chosen}&rdquo;, which any app can choose.
+              </span>
+            )}
           </Field>
           <Field label="Expires">{when(approval.expires_at, timeZone)}</Field>
         </dl>
@@ -167,7 +174,7 @@ function HistoryRow({ approval, timeZone }: { approval: CalendarSendApproval; ti
       <p className="text-xs contrast-helper">
         {[
           when(decided, timeZone),
-          approval.client_name || "An assistant",
+          connectedAppInline(approval),
           approval.calendar_name,
           `${approval.recipients.length} ${approval.recipients.length === 1 ? "recipient" : "recipients"}`,
         ]

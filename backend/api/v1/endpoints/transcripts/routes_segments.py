@@ -89,6 +89,15 @@ async def _apply_segment_replace(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _segment_learning_kwargs(grant: RecordingGrant) -> dict[str, bool] | None:
+    """A moved line teaches the person's voiceprint only when the owner moved it.
+
+    The meeting's speaker still learns from it. The owner's call stays as it
+    was, with no keyword, so a worker older than this API still accepts it.
+    """
+    return None if grant.is_owner else {"teach_person": False}
+
+
 @router.put("/{recording_id}/segments/{segment_index}")
 async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are parameters
     recording_id: str,
@@ -209,6 +218,7 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
                     await dispatch_task(
                         "backend.worker.tasks.update_speaker_embedding_task",
                         args=[recording.id, start, end, target_speaker_id],
+                        kwargs=_segment_learning_kwargs(grant),
                     )
         except Exception as e:  # noqa: BLE001 -- boundary: the embedding update is a courtesy; the speaker change was saved
             logger.error(f"Failed to dispatch embedding update task: {e}")
@@ -458,6 +468,7 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
                         end,
                         target_speaker_id,
                     ],
+                    kwargs=_segment_learning_kwargs(grant),
                 )
     except Exception as e:  # noqa: BLE001 -- boundary: the embedding update is a courtesy; the speaker change was saved
         logger.error(f"Failed to dispatch embedding update task: {e}")

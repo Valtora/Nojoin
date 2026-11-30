@@ -25,6 +25,7 @@ from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing.embedding import (
     LibraryVoiceprintUpdate,
+    judge_drift,
     lock_blocks_user_link,
     offer_linked_voiceprint,
 )
@@ -120,7 +121,8 @@ async def apply_recording_speaker_update(  # noqa: PLR0913 - one keyword per cal
     route and name review). Without it, as from the MCP naming tool, the
     caller must be able to edit the recording. Names link to the recording owner's people
     library, whoever edits; for an editor only to the people already in the
-    meeting (:func:`people_in_reach`).
+    meeting (:func:`people_in_reach`). Only the owner's link offers the
+    speaker's voiceprint to the person: an editor's leaves it as it is.
 
     Shared by the REST handler (source="api") and the MCP naming tool
     (source="mcp"). `source` is deliberately not a request field: exposing it
@@ -143,6 +145,7 @@ async def apply_recording_speaker_update(  # noqa: PLR0913 - one keyword per cal
         raise HTTPException(status_code=404, detail="Recording not found")
 
     await _require_recording_speaker_mutations_supported(db, recording)
+    owns_library = recording.user_id == current_user.id
 
     # An editor's name links only to someone already in the meeting; any other
     # name stays local to it rather than reaching into the owner's library.
@@ -253,7 +256,10 @@ async def apply_recording_speaker_update(  # noqa: PLR0913 - one keyword per cal
             rs.local_name = None
             rs.name = None
 
-            if rs.embedding:
+            if not owns_library:
+                # The owner's voiceprint stays theirs; the link is still judged.
+                judge_drift(rs, global_speaker)
+            elif rs.embedding:
                 library_update = offer_linked_voiceprint(
                     global_speaker,
                     rs,

@@ -26,6 +26,9 @@ function request(id: number, overrides: Partial<CalendarSendApproval> = {}): Cal
     expires_at: "2026-12-01T09:05:00Z",
     status: "pending_approval",
     client_name: "Claude",
+    redirect_kind: "verified",
+    verified_app: "claude",
+    redirect_host: "claude.ai",
     tool: "create_calendar_event",
     action: "create",
     scope: "single",
@@ -96,6 +99,31 @@ describe("CalendarSendApprovalsSettings", () => {
     expect(description.textContent).toBe("<b>Agenda</b>\n<img src=x onerror=alert(1)>");
     expect(container.querySelector("b")).toBeNull();
     expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("names only a verified app, and gives any other's name as its own", async () => {
+    getCalendarSendApprovals.mockResolvedValue(
+      page(
+        request(5, { redirect_kind: "unverified", verified_app: null, redirect_host: "connector.example.net" }),
+        request(4, {
+          status: "declined",
+          client_name: "Codex",
+          redirect_kind: "local",
+          verified_app: null,
+          redirect_host: "127.0.0.1",
+          decided_at: "2026-11-30T09:06:00Z",
+        }),
+      ),
+    );
+    render(<CalendarSendApprovalsSettings />);
+
+    const card = within(await screen.findByRole("article", { name: "Design review" }));
+    expect(card.getByText("An unverified app, 30 Nov 2026, 09:05")).toBeTruthy();
+    expect(card.getByText("It gave its name as “Claude”, which any app can choose.")).toBeTruthy();
+    expect(card.queryByText(/^Claude,/)).toBeNull();
+    expect(
+      screen.getByText("30 Nov 2026, 09:06 · An app on this computer calling itself “Codex” · Work · 2 recipients"),
+    ).toBeTruthy();
   });
 
   it("approves a send and moves it to the earlier requests", async () => {

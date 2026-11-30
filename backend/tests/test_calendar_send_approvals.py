@@ -500,7 +500,9 @@ async def test_approval_fails_once_the_app_that_asked_is_disconnected(
         "failed",
         "access_revoked",
     )
-    assert decision.row.error_message.startswith("Claude no longer has write access")
+    assert decision.row.error_message.startswith(
+        "The app that asked no longer has write access"
+    )
     assert backend.calls == []
 
 

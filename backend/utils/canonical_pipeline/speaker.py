@@ -731,7 +731,8 @@ def update_recording_speaker_identity(
     moves to the person it now names and stays pending.
 
     Returns, per recording speaker id, what happened to the linked person's
-    library voiceprint; speakers whose voiceprint was not offered are absent.
+    library voiceprint; speakers whose voiceprint was not offered are absent,
+    as are all of them when ``actor_user_id`` is not the recording's owner.
     """
     from .core import (
         list_active_utterances,
@@ -789,6 +790,8 @@ def update_recording_speaker_identity(
             # A rename or promote is the user's link, and takes the same lock
             # rule as the legacy rename path (``lock_blocks_user_link``).
             user_link=True,
+            # Only the library owner's own link changes their person's voiceprint.
+            owner_acting=actor_user_id in (None, recording.user_id),
         )
         if library_update is not None and recording_speaker.id is not None:
             library_updates[recording_speaker.id] = library_update

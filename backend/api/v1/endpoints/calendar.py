@@ -55,6 +55,7 @@ from backend.services.calendar_service.persistence import (
     _serialise_connection_with_push,
 )
 from backend.services.calendar_service.write_audit import list_changes
+from backend.services.oauth_client_identity import identities_for_grants, identity_for
 from backend.utils.rate_limit import enforce_rate_limit
 from backend.utils.timezones import utc_naive_to_aware
 
@@ -271,15 +272,20 @@ async def read_assistant_changes(
     rows, total = await list_changes(
         db, current_user.id, connection_id=connection_id, skip=skip, limit=limit
     )
+    clients = await identities_for_grants(db, (row.grant_id for row in rows))
     items = []
     for row in rows:
         notifications = row.notifications if isinstance(row.notifications, dict) else {}
+        client = identity_for(clients, row.grant_id)
         items.append(
             McpWriteAuditRead(
                 id=row.id,
                 created_at=utc_naive_to_aware(row.created_at),
                 completed_at=utc_naive_to_aware(row.completed_at),
                 client_name=row.client_name,
+                redirect_kind=client.kind,
+                verified_app=client.verified_app,
+                redirect_host=client.host,
                 tool=row.tool,
                 action=row.action,
                 scope=row.scope,
