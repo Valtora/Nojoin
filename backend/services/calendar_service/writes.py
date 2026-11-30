@@ -34,6 +34,14 @@ from .notifications import (
     record_invites,
 )
 from .reads import user_calendars
+from .send_approvals import (
+    ApprovedSend,
+    Hold,
+    check_approved,
+    hold_for_approval,
+    keyed_approval,
+    needs_approval,
+)
 from .tool_errors import CalendarToolError
 from .write_audit import (
     Actor,
@@ -101,8 +109,16 @@ def _fingerprint_of(request: CreateRequest) -> str:
 
 
 async def create_event(
-    db: AsyncSession, actor: Actor, request: CreateRequest
+    db: AsyncSession,
+    actor: Actor,
+    request: CreateRequest,
+    *,
+    approved: ApprovedSend | None = None,
 ) -> dict[str, Any]:
+    """Create the event, or hold it for the user's approval if it would email.
+
+    ``approved`` is the user's approval of a held create, which then runs.
+    """
     (state,) = await user_calendars(db, actor.user, [request.calendar_id])
     key = request.idempotency_key
     if key is not None and not _IDEMPOTENCY_KEY.match(key):
@@ -134,30 +150,18 @@ async def create_event(
         raise
     attendees = [Person(a.email, a.name) for a in draft.attendees]
     plan = plan_create(attendees, notify=request.notify_attendees, hold=hold)
+    if approved is not None:
+        check_approved(approved, plan)
     uid = derived_uid(actor.user_id, key) if key else f"{uuid.uuid4()}@nojoin"
-    if request.dry_run:
-        preview = _preview(
-            backend.preview_record(
-                draft_record(draft, f"preview:{uid}", uid=uid), update=False
-            ),
-            state,
-            actor.user_zone,
-            event_id=None,
-        )
-        return _result(
-            "would_create",
-            dry_run=True,
-            verified=False,
-            scope=scope,
-            event=event_view(preview, state, user_zone=actor.user_zone, full=True),
-            notifications=notifications_object(
-                plan, notify_requested=request.notify_attendees, dry_run=True
-            ),
-            warnings=warnings,
-        )
     job = _Create(
         db, actor, state, backend, request, draft, plan, attendees, uid, scope, warnings
     )
+    waits = approved is None and needs_approval(
+        notify=request.notify_attendees, dry_run=request.dry_run, plan=plan
+    )
+    if request.dry_run or waits:
+        preview = job.preview()
+        return await job.hold(preview) if waits else preview
     if key is None:
         return await job.run(save_audit_row=new_audit_row(actor, **snapshot))
     async with advisory_lock(
@@ -181,6 +185,65 @@ class _Create:
     uid: str
     scope: str
     warnings: list[str]
+
+    def preview(self) -> dict[str, Any]:
+        """The dry run's answer: the event as it would be stored, unwritten."""
+        record = draft_record(self.draft, f"preview:{self.uid}", uid=self.uid)
+        preview = _preview(
+            self.backend.preview_record(record, update=False),
+            self.state,
+            self.actor.user_zone,
+            event_id=None,
+        )
+        return _result(
+            "would_create",
+            dry_run=True,
+            verified=False,
+            scope=self.scope,
+            event=event_view(
+                preview, self.state, user_zone=self.actor.user_zone, full=True
+            ),
+            notifications=notifications_object(
+                self.plan, notify_requested=self.request.notify_attendees, dry_run=True
+            ),
+            warnings=self.warnings,
+        )
+
+    async def hold(self, preview: dict[str, Any]) -> dict[str, Any]:
+        """Store the create for the user's approval, replaying a keyed retry."""
+        key = self.request.idempotency_key
+        digest = _fingerprint_of(self.request) if key else None
+        if (
+            key is not None
+            and await keyed_approval(self.db, self.actor.user_id, key) is None
+        ):
+            # The key already wrote, before writes waited for approval.
+            row = await keyed_audit(self.db, self.actor.user_id, key)
+            if row is not None and row.request_fingerprint != digest:
+                raise CalendarToolError(
+                    "idempotency_conflict",
+                    "This idempotency_key was used for a different request. Use a "
+                    "new key.",
+                    field="idempotency_key",
+                )
+            if row is not None and row.outcome == "succeeded" and row.response_snapshot:
+                return await self._replay(row)
+        return await hold_for_approval(
+            self.db,
+            self.actor,
+            Hold(
+                action="create",
+                scope=self.scope,
+                state=self.state,
+                request=self.request,
+                preview=preview,
+                plan=self.plan,
+                title=self.draft.title,
+                start=naive_utc(self.draft.start.at),
+                idempotency_key=key,
+                fingerprint=digest,
+            ),
+        )
 
     async def run_keyed(self, key: str, snapshot: dict[str, Any]) -> dict[str, Any]:
         digest = _fingerprint_of(self.request)

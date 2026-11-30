@@ -129,6 +129,22 @@ describe("OAuth consent page", () => {
     expect(screen.queryByRole("img", { name: "Claude logo" })).toBeNull();
   });
 
+  it("says calendar mail waits for approval, naming the app only as Nojoin knows it", async () => {
+    openConsent("https://connector.example.net/callback", {
+      client_name: "Your Calendar Helper",
+      redirect_host: "connector.example.net",
+      redirect_kind: "unverified",
+    });
+
+    expect(await screen.findByText(/wait for your approval in Nojoin/)).toBeTruthy();
+    expect(pageText()).toContain(
+      "Invitations, updates and cancellations wait for your approval in Nojoin before anyone is emailed. This app can answer an invitation without it, and the reply goes to the organiser.",
+    );
+    expect(pageText()).toContain("email the people on them once you approve it in Nojoin");
+    // The name the client chose appears once, in the line that says it chose it.
+    expect(pageText().split("Your Calendar Helper")).toHaveLength(2);
+  });
+
   it("sends the decision for the request on the link", async () => {
     submitOAuthDecision.mockResolvedValue({ redirect_to: "#denied" });
     openConsent("https://connector.example.net/callback", {});

@@ -17,6 +17,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import docker
@@ -384,10 +385,12 @@ class SetupRequest(BaseModel):
 @router.get("/health")
 async def get_system_health(
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> Any:
     """
     Return authenticated system health detail.
     """
+    from backend.services.calendar_service.send_approvals import pending_ids
     from backend.utils import telemetry
 
     status = await get_system_health_status()
@@ -396,6 +399,14 @@ async def get_system_health(
     # setting, so telling them about it would be noise.
     if current_user.role in ("owner", "admin") or current_user.is_superuser:
         status["telemetry_notice_pending"] = telemetry.notice_pending()
+    # The caller's own calendar sends waiting for approval, which the web app
+    # raises a notification for. Health still answers with the database down.
+    try:
+        status["calendar_send_approvals_pending"] = await pending_ids(
+            db, current_user.id
+        )
+    except (SQLAlchemyError, OSError):
+        logger.warning("Could not read pending calendar sends for the health poll.")
     return status
 
 

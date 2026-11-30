@@ -109,4 +109,41 @@ describe("serviceStatusStore health content", () => {
       backendVersion: "1.2.3",
     });
   });
+
+  it("keeps the waiting calendar sends' ids until they change", async () => {
+    const answer = (pending?: number[]) =>
+      ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          version: "1.2.3",
+          deployment_warnings: [],
+          components: { db: "connected", worker: "active" },
+          ...(pending ? { calendar_send_approvals_pending: pending } : {}),
+        }),
+      }) as Response;
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(answer([7, 5]))
+      .mockResolvedValueOnce(answer([7, 5]))
+      .mockResolvedValueOnce(answer())
+      .mockResolvedValueOnce(answer([7]));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { useServiceStatusStore } = await import("./serviceStatusStore");
+    const store = useServiceStatusStore.getState;
+    await store().refreshHealth();
+    const first = store().pendingSendApprovalIds;
+    await store().refreshHealth();
+    const same = store().pendingSendApprovalIds;
+    // A poll whose server could not read them leaves the last known in place.
+    await store().refreshHealth();
+    const unread = store().pendingSendApprovalIds;
+    await store().refreshHealth();
+
+    expect(first).toEqual([7, 5]);
+    expect(same).toBe(first);
+    expect(unread).toBe(first);
+    expect(store().pendingSendApprovalIds).toEqual([7]);
+  });
 });

@@ -1,6 +1,8 @@
 import type {
   AssistantChangePage,
   CalendarConnection,
+  CalendarSendApproval,
+  CalendarSendApprovalPage,
   CalendarOAuthProvider,
   CalendarDashboardSummary,
   CalendarOverview,
@@ -176,6 +178,40 @@ export const getAssistantChanges = async (options: {
   params.set("limit", String(options.limit ?? 20));
   const response = await api.get<AssistantChangePage>(
     `/calendar/assistant-changes?${params.toString()}`,
+  );
+  return response.data;
+};
+
+/** The user's calendar sends: those waiting for approval first, then 30 days' history. */
+export const getCalendarSendApprovals = async (options: {
+  skip?: number;
+  limit?: number;
+} = {}): Promise<CalendarSendApprovalPage> => {
+  const params = new URLSearchParams();
+  params.set("skip", String(options.skip ?? 0));
+  params.set("limit", String(options.limit ?? 20));
+  const response = await api.get<CalendarSendApprovalPage>(
+    `/calendar/send-approvals?${params.toString()}`,
+  );
+  return response.data;
+};
+
+/** Approve a send: Nojoin makes the change and sends its mail. Answers how it went. */
+export const approveCalendarSendApproval = async (
+  approvalId: number,
+): Promise<CalendarSendApproval> => {
+  const response = await api.post<CalendarSendApproval>(
+    `/calendar/send-approvals/${approvalId}/approve`,
+  );
+  return response.data;
+};
+
+/** Decline a send. Nothing is changed or sent. */
+export const declineCalendarSendApproval = async (
+  approvalId: number,
+): Promise<CalendarSendApproval> => {
+  const response = await api.post<CalendarSendApproval>(
+    `/calendar/send-approvals/${approvalId}/decline`,
   );
   return response.data;
 };

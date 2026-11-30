@@ -33,6 +33,7 @@ _LOGGABLE_ARG_NAMES = frozenset(
         "task_id",
         "utterance_id",
         "calendar_event_id",
+        "approval_id",
         "notes_template_id",
         "diarization_label",
         "on_conflict",

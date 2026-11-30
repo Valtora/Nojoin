@@ -1178,6 +1178,82 @@ export interface AssistantChangePage {
   limit: number;
 }
 
+export type CalendarSendApprovalStatus =
+  | "pending_approval"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "declined"
+  | "expired";
+
+export interface CalendarSendApprovalRecipient {
+  email: string;
+  name?: string | null;
+  kind: "invitation" | "update" | "cancellation";
+}
+
+/** A time in the calendar tools' event shape: a date-time with its zone, or a date. */
+export interface CalendarSendApprovalTime {
+  date_time?: string | null;
+  time_zone?: string | null;
+  date?: string | null;
+}
+
+/** The event as the held write would leave it; a cancel's is its last state. */
+export interface CalendarSendApprovalEvent {
+  id?: number | null;
+  title: string;
+  is_all_day: boolean;
+  start: CalendarSendApprovalTime;
+  end: CalendarSendApprovalTime;
+  last_date?: string | null;
+  time_zone?: string | null;
+  location?: string | null;
+  meeting_url?: string | null;
+  description?: string | null;
+  is_hold?: boolean;
+  recurrence?: { rule?: string | null } | null;
+}
+
+export interface CalendarSendApprovalChange {
+  field: string;
+  before?: unknown;
+  after?: unknown;
+}
+
+/** A calendar send an assistant asked for, waiting for or past the user's decision. */
+export interface CalendarSendApproval {
+  id: number;
+  created_at: string;
+  expires_at: string;
+  decided_at?: string | null;
+  completed_at?: string | null;
+  status: CalendarSendApprovalStatus;
+  client_name?: string | null;
+  tool: string;
+  action: "create" | "update" | "cancel";
+  scope?: "single" | "occurrence" | "series" | null;
+  provider?: CalendarProvider | null;
+  calendar_name?: string | null;
+  sends_from?: string | null;
+  title?: string | null;
+  event?: CalendarSendApprovalEvent | null;
+  recipients: CalendarSendApprovalRecipient[];
+  changes: CalendarSendApprovalChange[];
+  warnings: string[];
+  error_code?: string | null;
+  error_message?: string | null;
+  result_summary?: string | null;
+}
+
+export interface CalendarSendApprovalPage {
+  items: CalendarSendApproval[];
+  total: number;
+  pending: number;
+  skip: number;
+  limit: number;
+}
+
 export interface CalendarProviderConfigUpdate {
   client_id?: string | null;
   client_secret?: string | null;

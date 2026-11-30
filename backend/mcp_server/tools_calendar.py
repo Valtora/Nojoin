@@ -2,7 +2,10 @@
 
 Read tools need ``mcp:read``; the four write tools need ``mcp:write``, and
 change the user's real calendar where list_calendars shows it writable. The
-writes run in ``backend/services/calendar_service/writes.py``. Each refusal is a ToolError whose text is one
+writes run in ``backend/services/calendar_service/writes.py``. A create,
+update or cancel that would email someone waits for the user's approval in
+the web app (``send_approvals``) and returns the request, which
+get_calendar_send_approval reads. Each refusal is a ToolError whose text is one
 JSON object, ``{"error": {"code", "message", "retryable", "field",
 "details"}}`` (``backend/services/calendar_service/tool_errors.py``), so an
 agent can act on the code whatever its client does with errors. The call log
@@ -41,6 +44,11 @@ from backend.services.calendar_service.reads import (
     resolve_series,
     user_calendars,
     user_event,
+)
+from backend.services.calendar_service.send_approvals import (
+    expire_overdue,
+    tool_view,
+    user_approval,
 )
 from backend.services.calendar_service.time_input import resolve_filter_bound
 from backend.services.calendar_service.tool_errors import CalendarToolError
@@ -421,10 +429,18 @@ async def create_calendar_event(  # noqa: PLR0913 - one parameter per event fiel
 
     Who it notifies: nobody unless notify_attendees is true. With it false,
     the default, no email or invitation is sent and nothing reaches the
-    attendees; they are only written onto the event. With it true, every
-    attendee is emailed an invitation, and the mail shows in the user's Sent
-    folder. The result's `notifications` says who was emailed or would have
-    been.
+    attendees; they are only written onto the event, and the event is
+    created at once. With it true, every attendee is emailed an invitation,
+    and the mail shows in the user's Sent folder. The result's
+    `notifications` says who was emailed or would have been.
+
+    Approval: a call that would email anyone is not carried out at once. It
+    returns outcome "pending_approval" with an `approval` (id, status
+    "pending_approval", expires_at) and nothing created or sent. Tell the
+    user to approve it in Nojoin under Settings > Integrations > Pending
+    approvals within 24 hours; Nojoin then creates the event and sends the
+    invitations exactly as asked. Read the outcome with
+    get_calendar_send_approval.
 
     Sending address: the invitation, and any later update or cancellation,
     goes out from the calendar's `sends_from` address in list_calendars,
@@ -457,7 +473,8 @@ async def create_calendar_event(  # noqa: PLR0913 - one parameter per event fiel
     idempotency_key makes a retry safe: a second call with the same key
     returns the first call's event instead of creating another.
 
-    Returns the event as the provider stored it, read back after the write.
+    Returns the event as the provider stored it, read back after the write,
+    or, while it waits for approval, the event as it would be created.
     """
     from backend.core.db import async_session_maker
 
@@ -537,6 +554,11 @@ async def update_calendar_event(  # noqa: PLR0913 - one parameter per event fiel
     invited. The mail cannot come from another address: to send from one,
     the event has to be on the calendar whose `sends_from` it is.
 
+    Approval: a change that would email anyone waits for the user, as
+    create_calendar_event describes. It returns outcome "pending_approval"
+    with an `approval`, and nothing is changed or sent until the user
+    approves it in Nojoin. Read the outcome with get_calendar_send_approval.
+
     Pass the event's `revision` as expected_revision to refuse the change if
     the event was edited since you read it. dry_run true returns what would
     change and who would be notified, and changes nothing.
@@ -599,6 +621,9 @@ async def cancel_calendar_event(  # noqa: PLR0913 - one parameter per option
     in their calendar; the result warns when that is the case. With it true,
     every attendee who was invited is emailed a cancellation from the
     calendar's `sends_from` address in list_calendars, and from no other.
+    A cancel that would email anyone waits for the user, as
+    create_calendar_event describes: it returns outcome "pending_approval",
+    and the event stays until the user approves it in Nojoin.
 
     dry_run true returns what would be removed and who would be notified,
     and removes nothing.
@@ -648,7 +673,8 @@ async def respond_to_calendar_invitation(  # noqa: PLR0913 - one parameter per o
     notify_organiser true.
 
     dry_run true says what would change and who would hear (the reply shows
-    under would_email), and changes nothing.
+    under would_email), and changes nothing. A reply does not wait for the
+    user's approval in Nojoin: it reaches only the organiser.
     """
     from backend.core.db import async_session_maker
 
@@ -664,3 +690,40 @@ async def respond_to_calendar_invitation(  # noqa: PLR0913 - one parameter per o
     async with async_session_maker() as db:
         actor = await _actor(db, "respond_to_calendar_invitation")
         return await writes.respond_to_invitation(db, actor, request)
+
+
+@mcp_tool()
+@calendar_tool
+async def get_calendar_send_approval(approval_id: RowId) -> dict[str, Any]:
+    """Read a calendar send that waits for, or had, the user's approval. Changes nothing.
+
+    create_calendar_event, update_calendar_event and cancel_calendar_event
+    return `approval.id` when the call would email someone, because Nojoin
+    holds such a send until the user approves it in the web app. Pass that
+    id here to learn what happened.
+
+    `status` is "pending_approval" (waiting; nothing has been sent),
+    "sending" (approved, being carried out), "sent" (approved and done; the
+    event's id is `event_id`), "failed" (approved, but not carried out, or
+    carried out without its mail; `error` says why), "declined" (the user
+    said no; nothing was sent) or "expired" (not approved within 24 hours;
+    nothing was sent). `message` says the same in a sentence for the user.
+    Only the user can approve or decline; no tool can.
+
+    Args:
+        approval_id: The `approval.id` a calendar write returned.
+    """
+    from backend.core.db import async_session_maker
+
+    user = get_current_mcp_user()
+    assert user.id is not None
+    async with async_session_maker() as db:
+        await expire_overdue(db, user_id=user.id)
+        row = await user_approval(db, user.id, approval_id)
+    if row is None:
+        raise CalendarToolError(
+            "not_found",
+            f"No calendar send {approval_id} among the user's requests.",
+            field="approval_id",
+        )
+    return tool_view(row)

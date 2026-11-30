@@ -8,6 +8,8 @@ interface DetailedHealthStatus {
   deployment_warnings: DeploymentWarning[];
   /** Admin-only: absent for standard users, who cannot act on the notice. */
   telemetry_notice_pending?: boolean;
+  /** The caller's calendar sends waiting for approval, newest first. */
+  calendar_send_approvals_pending?: number[];
   components: {
     db: string;
     worker: string;
@@ -27,6 +29,12 @@ interface ServiceStatusState {
   deploymentWarnings: DeploymentWarning[];
   /** True only for admins of an install that has not yet answered the notice. */
   telemetryNoticePending: boolean;
+  /**
+   * Ids of the user's calendar sends waiting for approval, newest first. The
+   * array is replaced only when its contents change, so subscribers re-render
+   * for a new or decided request and not for every poll.
+   */
+  pendingSendApprovalIds: number[];
   isPolling: boolean;
   refreshHealth: () => Promise<void>;
   startPolling: () => void;
@@ -63,6 +71,7 @@ export const useServiceStatusStore = create<ServiceStatusState>((set, get) => {
     backendVersion: null,
     deploymentWarnings: [],
     telemetryNoticePending: false,
+    pendingSendApprovalIds: [],
     isPolling: false,
 
     refreshHealth: async () => {
@@ -103,6 +112,13 @@ export const useServiceStatusStore = create<ServiceStatusState>((set, get) => {
 
         if (response.ok) {
           const data: DetailedHealthStatus = await response.json();
+          // Absent when the server could not read them: keep the last known.
+          const pending = data.calendar_send_approvals_pending;
+          const current = get().pendingSendApprovalIds;
+          const pendingChanged =
+            Array.isArray(pending) &&
+            (pending.length !== current.length ||
+              pending.some((id, index) => id !== current[index]));
           set({
             db: data.components.db === "connected",
             worker: data.components.worker === "active",
@@ -110,6 +126,7 @@ export const useServiceStatusStore = create<ServiceStatusState>((set, get) => {
             deploymentWarnings: data.deployment_warnings,
             // Absent for non-admins, who must never see the notice.
             telemetryNoticePending: data.telemetry_notice_pending === true,
+            ...(pendingChanged ? { pendingSendApprovalIds: pending } : {}),
           });
         }
       } catch {

@@ -192,3 +192,18 @@ def add_event(  # noqa: PLR0913 - one keyword per stored column
 def timed(day: date, hour: int, minutes: int = 60) -> dict[str, datetime]:
     start = datetime.combine(day, datetime.min.time()) + timedelta(hours=hour)
     return {"starts_at": start, "ends_at": start + timedelta(minutes=minutes)}
+
+
+async def approve_pending(result: dict[str, Any], user_id: int = ALICE) -> Any:
+    """Approve a held calendar send as the user would in the web app.
+
+    Returns the decision: ``row`` as it ended, and the write's ``result``.
+    """
+    from backend.core import db as core_db
+    from backend.services.calendar_service.send_approval_decisions import approve
+
+    assert result["outcome"] == "pending_approval", result
+    async with core_db.async_session_maker() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        return await approve(session, user, result["approval"]["id"])

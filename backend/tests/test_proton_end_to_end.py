@@ -36,9 +36,15 @@ from backend.mcp_server.tools_calendar import (
 from backend.models.calendar import CalendarEvent
 from backend.models.user import User
 from backend.services.calendar_service import proton_connect
-from backend.tests.calendar_tool_support import ALICE, bind_identity, sqlite_engine
+from backend.tests.calendar_tool_support import (
+    ALICE,
+    approve_pending,
+    bind_identity,
+    sqlite_engine,
+)
 from backend.tests.sqlite_schemas import (
     CALENDAR_ATTENDEE_INVITES_SCHEMA,
+    CALENDAR_SEND_APPROVALS_SCHEMA,
     MCP_WRITE_AUDIT_SCHEMA,
 )
 
@@ -85,7 +91,11 @@ def fake_proton(monkeypatch) -> Iterator[dict]:
 @pytest.fixture
 async def engine() -> AsyncIterator[AsyncEngine]:
     built = await sqlite_engine(
-        (CALENDAR_ATTENDEE_INVITES_SCHEMA, MCP_WRITE_AUDIT_SCHEMA)
+        (
+            CALENDAR_ATTENDEE_INVITES_SCHEMA,
+            MCP_WRITE_AUDIT_SCHEMA,
+            CALENDAR_SEND_APPROVALS_SCHEMA,
+        )
     )
     yield built
     await built.dispose()
@@ -160,9 +170,10 @@ async def test_connect_sync_write_answer_and_cancel(session_maker, fake_proton) 
     assert hold["event"]["title"] == "Hold: Design review"
     assert hold["notifications"]["emailed"] == []
 
-    confirmed = await update_calendar_event(
+    asked = await update_calendar_event(
         hold["event"]["id"], status="confirmed", notify_attendees=True
     )
+    confirmed = (await approve_pending(asked)).result
     assert confirmed["event"]["is_hold"] is False
     assert confirmed["event"]["title"] == "Design review"
     assert [m["kind"] for m in confirmed["notifications"]["emailed"]] == ["invitation"]
@@ -175,7 +186,8 @@ async def test_connect_sync_write_answer_and_cancel(session_maker, fake_proton) 
     assert answered["event"]["my_response"] == "accepted"
     assert [m["kind"] for m in answered["notifications"]["emailed"]] == ["reply"]
 
-    cancelled = await cancel_calendar_event(hold["event"]["id"], notify_attendees=True)
+    asked = await cancel_calendar_event(hold["event"]["id"], notify_attendees=True)
+    cancelled = (await approve_pending(asked)).result
     assert cancelled["outcome"] == "cancelled"
     assert [m["kind"] for m in cancelled["notifications"]["emailed"]] == [
         "cancellation"

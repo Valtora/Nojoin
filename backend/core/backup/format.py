@@ -193,6 +193,11 @@ UNARCHIVED_TABLES: Dict[str, str] = {
         "Provider webhook subscriptions bound to this installation's public URL; they "
         "would point at the wrong host after a restore."
     ),
+    "calendar_send_approvals": (
+        "Assistants' calendar sends waiting for the user's approval, which expire in "
+        "24 hours and name the connection that asked, which a restore does not carry. "
+        "An approved send's change is in mcp_write_audit."
+    ),
     "cli_oauth_credentials": "Machine-bound CLI OAuth credentials; re-authenticate on the target.",
     "cli_usage_daily": "Per-installation CLI usage counters.",
     "ai_analysis_runs": (

@@ -495,6 +495,16 @@ Without one, Ollama writes notes for parts of the meeting and combines them. Tha
 
 Nojoin has a built-in MCP connector, so AI assistants such as Claude can read your meeting library and make recoverable changes for you. Add `https://your-nojoin-domain/mcp` as a custom connector in the assistant and approve access on Nojoin's authorisation page. [MCP.md](MCP.md) covers setup, the tools and revoking access.
 
+### Approving Calendar Sends
+
+An assistant can change a calendar Nojoin writes to, such as a Proton one, but anything that would email people waits for you: an invitation, an update mailed to an event's attendees, or a cancellation. The assistant gets a pending request and tells you to approve it, and nothing is written to the calendar or sent until you do.
+
+1. When a request arrives, a notification says which app asked, whom it would email and about which event. It stays until you close it. Select **Review**.
+2. **Settings > Integrations > Pending approvals** shows each waiting request in full: what kind it is (**New invitation**, **Update** or **Cancellation**), the title, when the event is, the calendar and the address it sends from, every recipient, what an update changes, the description as plain text, and which app asked and when.
+3. Select **Approve** to make the change and send its mail, or **Decline** to drop it. Nothing is sent on a decline.
+
+A request you leave expires after 24 hours and is never sent. If the event, its attendees or the calendar changed after the assistant asked, or you disconnected the app, approving does not send it and the request says why; ask the assistant again. Decided and expired requests stay listed under **Earlier requests** for 30 days, and every change that went through is in **Changes made by assistants**. Only you can approve your requests, from the web app; an assistant cannot approve its own.
+
 ## Settings
 
 Each settings category is its own page. Every user has **Profile and security**, **Appearance**, **Integrations** (calendars and connected apps), **Recording**, **Transcription**, **Notes and live assistance**, **Your AI**, **Updates** and **Help**; [ADMIN.md](ADMIN.md#settings-structure) lists the administrator categories. **Search settings...** finds a setting by name, including one inside a collapsed **Advanced** block.
