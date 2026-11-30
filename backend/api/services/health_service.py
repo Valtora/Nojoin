@@ -235,7 +235,8 @@ def _get_storage_component() -> tuple[dict[str, Any], bool]:
             "Not writable",
             detail or "The recordings storage directory is not writable.",
             "Correct the ownership of the host directory bound to /app/data so it is "
-            "owned by uid 1000, then restart the API and worker services.",
+            "owned by uid 10001 (sudo chown -R 10001:10001 ./data), then restart the API "
+            "and worker services.",
             path=path,
         ),
         False,

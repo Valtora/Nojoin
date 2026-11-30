@@ -7,6 +7,7 @@ faked here; nothing reaches Docker.
 
 import argparse
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -240,7 +241,7 @@ def test_codex_check_script_runs_offline_without_privileges():
     assert command[:3] == ["docker", "run", "--rm"]
     assert value("--name") == "agent-example-codex"
     assert value("--network") == "none"
-    assert value("--user") == "1000:1000"
+    assert value("--user") == "10001:10001"
     assert value("--cap-drop") == "ALL"
     assert value("--security-opt") == "no-new-privileges"
     assert command[-3:] == [
@@ -254,11 +255,11 @@ def test_codex_check_script_runs_offline_without_privileges():
     ("returncode", "stdout", "stderr", "passes"),
     [
         (0, "ok\n", "", True),
-        (1, "", "the socket proxy listed the host's containers", False),
+        (1, "", "no log file from worker-gpu", False),
         (0, "", "", False),
     ],
 )
-def test_smoke_reads_a_log_through_the_socket_proxy_as_appuser(
+def test_smoke_checks_every_service_wrote_its_log_file(
     monkeypatch, returncode, stdout, stderr, passes
 ):
     commands = []
@@ -270,17 +271,63 @@ def test_smoke_reads_a_log_through_the_socket_proxy_as_appuser(
     monkeypatch.setattr(release_script, "subprocess", SimpleNamespace(run=run))
 
     if passes:
-        release_script.check_log_access()
+        release_script.check_log_files()
     else:
-        with pytest.raises(release_script.ReleaseError, match="socket proxy"):
-            release_script.check_log_access()
+        with pytest.raises(release_script.ReleaseError, match="log files"):
+            release_script.check_log_files()
 
     [command] = commands
-    assert command[:5] == [
-        "docker",
-        "exec",
-        "--user",
-        "appuser",
-        "nojoin-release-smoke-api",
+    assert command[:3] == ["docker", "exec", "nojoin-release-smoke-api"]
+
+
+def test_process_uids_reads_every_row_of_docker_top():
+    top = "UID  PID  COMMAND\n10001 4012 python\n10001 4100 celery\n0 4200 sh\n"
+
+    assert release_script.process_uids(top) == ["10001", "10001", "0"]
+
+
+def test_socket_mounts_finds_the_docker_socket_by_either_end():
+    mounts = [
+        {"Source": "/srv/nojoin/data", "Destination": "/app/data"},
+        {"Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock"},
+        {"Source": "/run/user/1000/docker.sock", "Destination": "/proxy.sock"},
+        {"Source": "/srv/elsewhere", "Destination": "/run/docker.sock"},
     ]
-    assert command[-1] == "nojoin-release-smoke-api"
+
+    assert release_script.socket_mounts(mounts) == [
+        "/var/run/docker.sock -> /var/run/docker.sock",
+        "/run/user/1000/docker.sock -> /proxy.sock",
+        "/srv/elsewhere -> /run/docker.sock",
+    ]
+
+
+def test_the_privilege_check_names_a_root_process_and_a_socket(monkeypatch):
+    tops = {
+        "c-api": "UID PID COMMAND\n10001 1 uvicorn\n",
+        "c-redis": "UID PID COMMAND\n0 1 redis-server\n",
+        "c-proxy": "UID PID COMMAND\n10001 1 nginx\n",
+    }
+    mounts = {
+        "c-api": [],
+        "c-redis": [],
+        "c-proxy": [{"Source": "/var/run/docker.sock", "Destination": "/s"}],
+    }
+
+    def run(command, **kwargs):
+        if command[-2:] == ["ps", "--quiet"]:
+            return "c-api\nc-redis\nc-proxy\n"
+        if command[:2] == ["docker", "top"]:
+            return tops[command[2]]
+        if command[-2] == "{{.Name}}":
+            return f"/nojoin-release-smoke-{command[-1][2:]}\n"
+        return json.dumps(mounts[command[-1]])
+
+    monkeypatch.setattr(release_script, "run", run)
+
+    with pytest.raises(release_script.ReleaseError) as raised:
+        release_script.assert_unprivileged(["docker", "compose"])
+
+    message = str(raised.value)
+    assert "redis runs a process as uid 0" in message
+    assert "proxy mounts /var/run/docker.sock -> /s" in message
+    assert "only 3 of the 9 services ran" in message

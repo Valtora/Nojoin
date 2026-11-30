@@ -8,26 +8,12 @@ from backend.api.deps import (
     get_current_active_superuser,
     get_current_active_superuser_ws,
 )
-from backend.api.v1.endpoints import system
+from backend.api.services import log_download
 from backend.main import create_app
 
 
-# Mock Docker Client. The endpoints ask the low-level client for each log by
-# container name.
-class MockApi:
-    def logs(self, name, *args, **kwargs):
-        if kwargs.get("stream"):
-            return [b"line 1\n", b"line 2\n"]
-        return b"mock logs content"
-
-
-class MockDockerClient:
-    def __init__(self):
-        self.api = MockApi()
-
-
 @pytest.fixture
-def test_app(monkeypatch):
+def test_app(monkeypatch, tmp_path):
     app = create_app(app_lifespan=None)
 
     async def mock_superuser():
@@ -36,9 +22,9 @@ def test_app(monkeypatch):
     app.dependency_overrides[get_current_active_superuser] = mock_superuser
     app.dependency_overrides[get_current_active_superuser_ws] = mock_superuser
 
-    # Serve the mock through the endpoint's Docker client getter
-    mock_docker = MockDockerClient()
-    monkeypatch.setattr(system, "get_docker_client", lambda: mock_docker)
+    # The api's log file, where backend.log_tee writes it.
+    (tmp_path / "api.log").write_text("line 1\nline 2\n")
+    monkeypatch.setattr(log_download, "logs_directory", lambda: tmp_path)
 
     return app
 
@@ -66,12 +52,10 @@ def test_download_logs_forbidden(test_app):
 
 def test_websocket_logs_allowed(test_app):
     client = TestClient(test_app)
-    # The client can connect to allowed container
+    # The client can connect to an allowed service and gets its log file's lines.
     with client.websocket_connect(
         "/api/v1/system/logs/live?container=nojoin-api"
     ) as websocket:
-        # Check that it gets lines from container
-        # Since stream returns [b"line 1\n", b"line 2\n"], it should be processed.
         msg1 = websocket.receive_text()
         assert "[nojoin-api]" in msg1
         assert "line 1" in msg1
@@ -79,7 +63,7 @@ def test_websocket_logs_allowed(test_app):
 
 def test_websocket_logs_forbidden(test_app):
     client = TestClient(test_app)
-    # The client should be closed with code 1008 immediately if the container is not allowed
+    # Closed with code 1008 at once for anything but a Nojoin service
     with pytest.raises(WebSocketDisconnect) as excinfo:
         with client.websocket_connect(
             "/api/v1/system/logs/live?container=unrelated-container"

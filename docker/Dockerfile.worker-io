@@ -117,7 +117,6 @@ RUN pip install --no-cache-dir claude-agent-sdk \
     && HOME="$check_home" TMPDIR="$check_home" codex --version \
     && rm -rf "$check_home"
 
-# Default to root, matching the base worker image: the inherited worker entrypoint
-# enters as root to repair ./data ownership, then drops to appuser via gosu at
-# runtime. (Was `USER appuser`, before the base image moved to a gosu drop.)
-USER root
+# Back to appuser, uid 10001, as the base worker image runs: nothing in the
+# container runs as root.
+USER 10001:10001

@@ -68,10 +68,10 @@ x-worker-base: &worker-base
     - ./data:/app/data
     - model_cache:/home/appuser/.cache
     - /sys/class/drm:/sys/class/drm:ro
-  # As on the api: the entrypoint's ./data repair and its gosu drop to appuser
-  # need these four capabilities, and appuser holds none once it has dropped.
+  # The image runs as uid 10001 from its first process. Its /tmp holds pipeline
+  # scratch audio, so the root file system stays writable rather than move that
+  # into memory; everything in it but /tmp and the home directory is root's.
   cap_drop: [ALL]
-  cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
   security_opt: [no-new-privileges:true]
   depends_on:
     db:
@@ -105,9 +105,18 @@ x-worker-environment: &worker-environment
   NUMEXPR_NUM_THREADS: 2
 
 services:
+  # Every service runs as a user other than root from its first process, with
+  # no capabilities, and no service mounts the Docker socket (DEPLOYMENT.md,
+  # "Container Privileges").
   db:
     container_name: nojoin-db
     image: pgvector/pgvector:pg18-trixie
+    # The image's postgres user, uid 999, which already owns the data volume.
+    user: postgres
+    read_only: true
+    tmpfs: [/tmp, "/var/run/postgresql:uid=999,gid=999"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     volumes:
       - postgres_data:/var/lib/postgresql
     environment:
@@ -131,6 +140,13 @@ services:
   redis:
     container_name: nojoin-redis
     image: redis:alpine
+    # The image's redis user, uid 999, which owns /data. The command below
+    # replaces the step that would otherwise switch to it.
+    user: redis
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     command: /bin/sh -ec 'printf "requirepass %s\n" "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf'
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-change_to_secure_string}
@@ -147,29 +163,6 @@ services:
       - nojoin_net
     logging: *default-logging
 
-  # The admin log viewer's only way to the Docker API. It answers the api alone,
-  # on a network of their own, and only the requests the viewer makes: the API
-  # version, and the details and log of a container named nojoin-*. Everything
-  # else, every other container and every method but GET, is refused. Root
-  # opens the socket without the docker group, whose id differs between hosts.
-  socket-proxy:
-    container_name: nojoin-socket-proxy
-    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
-    user: "0:0"
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    command:
-      - -listenip=0.0.0.0
-      - -allowfrom=api
-      - -allowGET=^(/v1\.[0-9]+)?/(version|containers/nojoin-[a-z0-9-]+/(json|logs))$$
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    restart: unless-stopped
-    networks:
-      - docker_api
-    logging: *default-logging
-
   api:
     container_name: nojoin-api
     image: ghcr.io/valtora/nojoin-api:latest
@@ -181,15 +174,13 @@ services:
       # appuser-owned parent, which is issue #153.
       - ./data:/app/data
       - model_cache:/shared_model_cache:ro
-    # The entrypoint starts as root only to repair ./data ownership, then drops
-    # to appuser through gosu (backend/entrypoint_common.sh). These are the
-    # capabilities that needs; appuser holds none once it has dropped.
+    # The image runs as uid 10001 from its first process. Its /tmp spools
+    # uploads of up to 500 MB, so the root file system stays writable; nothing
+    # in it but /tmp and the home directory belongs to that user.
     cap_drop: [ALL]
-    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
     security_opt: [no-new-privileges:true]
     environment:
       <<: *shared-app-environment
-      DOCKER_HOST: tcp://socket-proxy:2375
       MCP_ENABLED: ${MCP_ENABLED:-true}
       MCP_ANONYMOUS_DISCOVERY: ${MCP_ANONYMOUS_DISCOVERY:-false}
       FIRST_RUN_PASSWORD: ${FIRST_RUN_PASSWORD:?Set FIRST_RUN_PASSWORD in .env}
@@ -221,8 +212,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      socket-proxy:
-        condition: service_started
     healthcheck:
       test:
         [
@@ -238,7 +227,6 @@ services:
     restart: unless-stopped
     networks:
       - nojoin_net
-      - docker_api
     logging: *default-logging
 
   # Worker lanes: work is split by resource profile so a long GPU job never
@@ -355,6 +343,12 @@ services:
   frontend:
     container_name: nojoin-frontend
     image: ghcr.io/valtora/nojoin-frontend:latest
+    # The image's nextjs user, uid 1001. Next.js caches optimised images in
+    # .next/cache, a tmpfs here.
+    read_only: true
+    tmpfs: [/tmp, "/app/.next/cache:uid=1001,gid=1001,mode=0700"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     depends_on:
       api:
         condition: service_healthy
@@ -369,16 +363,25 @@ services:
       - nojoin_net
     logging: *default-logging
 
+  # Runs as uid 10001, like the api, so it can read the TLS key the api writes
+  # into data/tls on its first start. It listens on 8080 and 8443 inside the
+  # container, which need no privilege to bind (nginx/nginx.conf).
   nginx:
     container_name: nojoin-nginx
-    image: nginx:alpine
+    image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    user: "10001:10001"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     ports:
-      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14141:80"
-      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14443:443"
+      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14141:8080"
+      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14443:8443"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./nginx:/etc/nginx/certs
-      - ./docker/init-ssl.sh:/docker-entrypoint.d/99-init-ssl.sh
+      - ./nginx:/etc/nginx/certs:ro
+      - ./data/tls:/etc/nginx/tls:ro
+      - ./docker/init-ssl.sh:/docker-entrypoint.d/99-init-ssl.sh:ro
     depends_on:
       frontend:
         condition: service_healthy
@@ -388,7 +391,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "curl -k -f -s -o /dev/null https://127.0.0.1/api/health && curl -k -f -s -o /dev/null https://127.0.0.1/",
+          "curl -k -f -s -o /dev/null https://127.0.0.1:8443/api/health && curl -k -f -s -o /dev/null https://127.0.0.1:8443/",
         ]
       interval: 10s
       timeout: 5s
@@ -407,6 +410,3 @@ volumes:
 networks:
   nojoin_net:
     driver: bridge
-  # The api and the socket proxy only. Internal: nothing on it reaches outside.
-  docker_api:
-    internal: true

@@ -87,6 +87,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Settings and administration
 
+- **Settings > System and logs** lists the api and the four worker lanes, read from the log files they write. PostgreSQL, Redis, nginx and the frontend are no longer in it: read their output with `docker compose logs` (#1113).
 - The users table under **Settings > Users and access** has a **Terms accepted** column with the day each account accepted, or **Not yet accepted** (#1007).
 - **Check speakers heard only briefly** in **Settings > Recording > Advanced > Speech and speaker tuning** stays where it is when you tick or untick it, and its description keeps a readable width beside the limits. On a wide screen the checkbox moved between the line below **Speakers heard only briefly** and the end of that line, and in a narrower window the limits could squeeze the description to a few characters (#975).
 - In a narrower window, settings with a wide box beside them, such as **Colour palette**, **Timezone**, the AI model choices and the calendar sign-in fields, keep room to read their name and description, and the box narrows instead. The box had taken nearly the whole row, leaving a few characters a line (#1043).
@@ -120,8 +121,98 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The worker and worker-io images carry dnspython 2.9.2 in place of 2.9.0, which fixes CVE-2026-128089 (#1072).
 - `alembic.ini` moves from the repository root to `backend/alembic.ini`, and the bundled Pyannote models from `bundled_models/` to `backend/bundled_models/`. `docker compose exec api alembic ...` works as before, and in a source checkout Alembic now runs as `alembic -c backend/alembic.ini ...` (#1089).
 - The api and worker-io images carry `nojoin-proton`, a small Go program that speaks Proton's API; nothing changes in Compose. With a Proton account connected, both reach `mail.proton.me` over HTTPS (#1094).
-- In `docker-compose.example.yml` the Docker socket proxy is `wollomatic/socket-proxy`, pinned by version and digest, on an internal network shared only with the `api`. It passes only the log viewer's requests, for containers named `nojoin-*`, and refuses every other path, container and method. The `api` and worker services drop all Linux capabilities but the four their start-up needs and set `no-new-privileges`. An existing `docker-compose.yml` needs the change under Upgrade (#1113).
-- In the api and worker images the application files, entrypoint scripts included, belong to root and are read-only to `appuser`, which can write only to `/app/data`, the model caches and its home directory (#1113).
+- No process in the stack runs as root, and no service mounts the Docker socket. The api and worker images run as uid 10001 from their first process, where they started as root and switched to uid 1000 with `gosu`, and their application files are read-only to it. In `docker-compose.example.yml` nginx moves to `nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae`, running as uid 10001 and listening on 8080 and 8443 inside the container (the host ports stay 14141 and 14443); PostgreSQL and Redis run as their images' own users; every service drops all capabilities and sets `no-new-privileges`, and nginx, PostgreSQL, Redis and the frontend have a read-only root file system. The socket proxy is removed: the log viewer reads log files the api and workers write under `data/logs`. The bundled nginx's TLS certificate moves to `data/tls`, which the api fills on its first start when it is empty. A container that cannot write its data directory or model cache stops and prints the command that fixes it. An existing install needs these steps once, with the stack stopped, from the directory that holds `docker-compose.yml` (#1113):
+  1. `git pull`, which brings the new `nginx/nginx.conf` and `docker/init-ssl.sh`.
+  2. To keep your certificate and the browser exceptions made for it, `mkdir -p data/tls && sudo mv nginx/cert.crt nginx/cert.key data/tls/`. Otherwise the api makes a new one.
+  3. `sudo chown -R 10001:10001 data`.
+  4. Apply the change below to `docker-compose.yml`, then run `docker compose pull`.
+  5. Give the `model_cache` volume to uid 10001. This runs once, as root, for this one command only: `docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown worker-cpu -R 10001:10001 /home/appuser/.cache`.
+  6. `docker compose up -d`. The PostgreSQL and Redis volumes need nothing. A reverse proxy that reaches `nojoin-nginx` on Docker's network moves to its ports 8080 and 8443.
+
+  ```diff
+   x-worker-base: &worker-base
+     image: ghcr.io/valtora/nojoin-worker:latest
+     volumes:
+       - ./data:/app/data
+       - model_cache:/home/appuser/.cache
+       - /sys/class/drm:/sys/class/drm:ro
+  +  cap_drop: [ALL]
+  +  security_opt: [no-new-privileges:true]
+  @@ services:
+     db:
+       container_name: nojoin-db
+       image: pgvector/pgvector:pg18-trixie
+  +    user: postgres
+  +    read_only: true
+  +    tmpfs: [/tmp, "/var/run/postgresql:uid=999,gid=999"]
+  +    cap_drop: [ALL]
+  +    security_opt: [no-new-privileges:true]
+  @@
+     redis:
+       container_name: nojoin-redis
+       image: redis:alpine
+  +    user: redis
+  +    read_only: true
+  +    tmpfs: [/tmp]
+  +    cap_drop: [ALL]
+  +    security_opt: [no-new-privileges:true]
+  @@ remove the whole socket-proxy service:
+  -  socket-proxy:
+  -    container_name: nojoin-socket-proxy
+  -    image: tecnativa/docker-socket-proxy
+  -    volumes:
+  -      - /var/run/docker.sock:/var/run/docker.sock:ro
+  -    environment:
+  -      CONTAINERS: "1"
+  -      POST: "0"
+  -    restart: unless-stopped
+  -    networks:
+  -      - nojoin_net
+  -    logging: *default-logging
+  @@ api:
+       volumes:
+         - ./data:/app/data
+         - model_cache:/shared_model_cache:ro
+  +    cap_drop: [ALL]
+  +    security_opt: [no-new-privileges:true]
+       environment:
+         <<: *shared-app-environment
+  -      DOCKER_HOST: tcp://socket-proxy:2375
+  @@ api, under depends_on:
+  -      socket-proxy:
+  -        condition: service_started
+  @@ frontend:
+       container_name: nojoin-frontend
+       image: ghcr.io/valtora/nojoin-frontend:latest
+  +    read_only: true
+  +    tmpfs: [/tmp, "/app/.next/cache:uid=1001,gid=1001,mode=0700"]
+  +    cap_drop: [ALL]
+  +    security_opt: [no-new-privileges:true]
+  @@ nginx:
+       container_name: nojoin-nginx
+  -    image: nginx:alpine
+  +    image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+  +    user: "10001:10001"
+  +    read_only: true
+  +    tmpfs: [/tmp]
+  +    cap_drop: [ALL]
+  +    security_opt: [no-new-privileges:true]
+       ports:
+  -      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14141:80"
+  -      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14443:443"
+  +      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14141:8080"
+  +      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14443:8443"
+       volumes:
+         - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+  -      - ./nginx:/etc/nginx/certs
+  -      - ./docker/init-ssl.sh:/docker-entrypoint.d/99-init-ssl.sh
+  +      - ./nginx:/etc/nginx/certs:ro
+  +      - ./data/tls:/etc/nginx/tls:ro
+  +      - ./docker/init-ssl.sh:/docker-entrypoint.d/99-init-ssl.sh:ro
+  @@ nginx, healthcheck:
+  -          "curl -k -f -s -o /dev/null https://127.0.0.1/api/health && curl -k -f -s -o /dev/null https://127.0.0.1/",
+  +          "curl -k -f -s -o /dev/null https://127.0.0.1:8443/api/health && curl -k -f -s -o /dev/null https://127.0.0.1:8443/",
+  ```
 - Release images are signed only by a release workflow run for a pushed `vX.Y.Z` tag, and the workflow can no longer be started by hand. To verify a signature, require the tag's identity and the `push` trigger as [DEPLOYMENT.md](../DEPLOYMENT.md#verifying-an-image-before-deploying) now shows. Every earlier release was signed from its tag push too, so the stricter check accepts them as well (#1113).
 
 ## Upgrade
@@ -133,62 +224,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - To use single sign-on, copy the `NOJOIN_OIDC_*` and `NOJOIN_PASSWORD_LOGIN` lines from `docker-compose.example.yml` into the `api` service of your `docker-compose.yml`, and set them in `.env` ([ADMIN.md](../ADMIN.md#single-sign-on)). Without them nothing changes (#1088).
 - An `.env` copied from an earlier `.env.example` sets `MCP_ANONYMOUS_DISCOVERY=true`, and an api service copied from an earlier `docker-compose.example.yml` passes `${MCP_ANONYMOUS_DISCOVERY:-true}`, so the anonymous MCP handshake stays on after the upgrade. To take the new default, set `MCP_ANONYMOUS_DISCOVERY=false` in `.env`, or remove it there and change the compose line to `:-false`. Keep `true` only if people still connect Codex Desktop without marking the server for OAuth. A Claude connector added with **No sign-in** never signs anyone in: remove it and add it again with **Sign in now** (#1092).
 - The first calendar sync after the upgrade fetches every selected calendar in full, to fill the new event fields. It takes a little longer than usual and needs nothing from you (#1094).
-- An existing `docker-compose.yml` keeps the old Docker socket proxy, on the shared network with access to every container on the host, and the containers' default capabilities, until you apply this change to it. The log viewer works either way (#1113):
-
-  ```diff
-   x-worker-base: &worker-base
-     image: ghcr.io/valtora/nojoin-worker:latest
-     volumes:
-       - ./data:/app/data
-       - model_cache:/home/appuser/.cache
-       - /sys/class/drm:/sys/class/drm:ro
-  +  cap_drop: [ALL]
-  +  cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
-  +  security_opt: [no-new-privileges:true]
-  @@ services:
-     socket-proxy:
-       container_name: nojoin-socket-proxy
-  -    image: tecnativa/docker-socket-proxy
-  +    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
-  +    user: "0:0"
-  +    read_only: true
-  +    cap_drop: [ALL]
-  +    security_opt: [no-new-privileges:true]
-  +    command:
-  +      - -listenip=0.0.0.0
-  +      - -allowfrom=api
-  +      - -allowGET=^(/v1\.[0-9]+)?/(version|containers/nojoin-[a-z0-9-]+/(json|logs))$$
-       volumes:
-         - /var/run/docker.sock:/var/run/docker.sock:ro
-  -    environment:
-  -      CONTAINERS: "1"
-  -      POST: "0"
-       restart: unless-stopped
-       networks:
-  -      - nojoin_net
-  +      - docker_api
-  @@ api:
-       volumes:
-         - ./data:/app/data
-         - model_cache:/shared_model_cache:ro
-  +    cap_drop: [ALL]
-  +    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
-  +    security_opt: [no-new-privileges:true]
-       environment:
-  @@ api, below extra_hosts:
-       restart: unless-stopped
-       networks:
-         - nojoin_net
-  +      - docker_api
-  @@ networks, at the end of the file:
-   networks:
-     nojoin_net:
-       driver: bridge
-  +  docker_api:
-  +    internal: true
-  ```
-
-  Then run `docker compose up -d`, which recreates the `socket-proxy`, `api` and worker containers.
+- Before starting 3.2.0, give `data/` and the `model_cache` volume to uid 10001 and apply the Compose change, as the steps under Deployment and dependencies give. Until then the api and workers stop with the command each needs (#1113).
 
 ## Migration
 
@@ -209,6 +245,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Roll the schema back before the images, because the 3.1.0 API refuses to start against a revision it does not know. With no browser recording in progress and 3.2.0 still running, run `docker compose exec api alembic downgrade bb518dd1f469`, then stop the stack and start the 3.1.0 image tags.
 - The downgrade drops `users.legal_accepted_at` and every recorded acceptance, so upgrading again asks every account except the setup account once more.
 - 3.1.0 restores an archive made on 3.2.0, without the acceptance times.
+- 3.1.0's images start as root and take `data/` back for uid 1000 by themselves, but not the `model_cache` volume: give it back with the one-off command from the upgrade steps, with `1000:1000` in place of `10001:10001`. With the 3.1.0 `docker-compose.yml` and `nginx/` restored, its nginx makes a new certificate in `nginx/` unless you move `data/tls/cert.crt` and `cert.key` back (#1113).
 - The downgrade also drops `recording_restore_requests`, `recording_shares` and `user_identities`: every share goes, the asks to bring a meeting back become ordinary tasks, and accounts created through single sign-on are left without a way to sign in until an administrator gives them a password (#1088).
 - Downgrading past `9be1af9ef3f5` drops the calendar sends waiting for approval, which are then never sent. Downgrading past `ac4dec3c4483` deletes Proton connections, with their calendars and events, and drops the change log and the invite records (#1094).
 - Downgrading past `9287d5e583ea` drops `user_task_recordings.recording_name`, so tasks show each linked meeting's current name again (#1093).

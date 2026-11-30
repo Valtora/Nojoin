@@ -22,28 +22,23 @@ from starlette.testclient import WebSocketDenialResponse
 from starlette.websockets import WebSocketDisconnect
 
 from backend.api import deps
-from backend.api.v1.endpoints import system
+from backend.api.services import log_download
 from backend.main import create_app
 
 LIVE_LOGS = "/api/v1/system/logs/live?container=nojoin-api"
 FOREIGN_ORIGIN = "https://elsewhere.example.org"
 
 
-class _Api:
-    def logs(self, *args, **kwargs):
-        return [b"2026-11-30T09:00:00.000000000Z ready\n"]
-
-
 @pytest.fixture
-def client(monkeypatch) -> Iterator[TestClient]:
+def client(monkeypatch, tmp_path) -> Iterator[TestClient]:
     async def superuser(*args, **kwargs):
         return SimpleNamespace(
             is_superuser=True, role="owner", force_password_change=False
         )
 
-    docker_client = SimpleNamespace(api=_Api())
+    (tmp_path / "api.log").write_text("2026-11-30T09:00:00.000000000Z ready\n")
     monkeypatch.setattr(deps, "get_authenticated_user_from_token", superuser)
-    monkeypatch.setattr(system, "get_docker_client", lambda: docker_client)
+    monkeypatch.setattr(log_download, "logs_directory", lambda: tmp_path)
     yield TestClient(create_app(app_lifespan=None))
 
 

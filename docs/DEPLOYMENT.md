@@ -22,7 +22,8 @@ This is the operator reference for running Nojoin. For a first install, follow [
 1. Set `FIRST_RUN_PASSWORD`, `DATA_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD` in `.env` ([Always Set](#always-set)).
 2. Set `WEB_APP_URL` if anyone will reach Nojoin from another machine ([Remote Access](#remote-access-and-trusted-public-origin)).
 3. Keep private or machine-specific changes in `docker-compose.yml`. The repository ships no other compose override.
-4. Run `docker compose up -d` and open `https://localhost:14443/setup`.
+4. Create `data/` owned by uid 10001, the user Nojoin runs as: `mkdir -p data && sudo chown 10001:10001 data` ([Data Directory Ownership](#data-directory-ownership)).
+5. Run `docker compose up -d` and open `https://localhost:14443/setup`.
 
 Compose stops with `Set FIRST_RUN_PASSWORD in .env` while that variable is unset or empty. After changing it, run `docker compose up -d` again so the `api` container receives it. [SECURITY.md](SECURITY.md#first-run-bootstrap-protection) describes how setup reports a denial.
 
@@ -112,23 +113,70 @@ Whisper's word timestamps fall back the same way. When its Triton kernels cannot
 
 ## Data Directory Ownership
 
-The `api` and `worker-*` containers run as UID 1000 (`appuser`). Their entrypoints start as root only to fix ownership of the `./data` bind mount, because Docker creates a missing bind-mount source as `root:root`, then drop to `appuser` through `gosu`. Each directory Nojoin writes to under `data/` is created and checked on its own. A mis-owned data root, as on the first boot of a fresh `data/`, gets one recursive pass.
+The `api` and `worker-*` containers run as uid 10001 (`appuser`, a system account with no login shell) from their first process, and so does the bundled `nginx`. Nothing runs as root, so no container can take ownership of a directory it is given: the host directory bound to `/app/data` must belong to uid 10001 before the first start.
 
-The application under `/app`, the entrypoint scripts included, belongs to root and is read-only to `appuser`, so nothing running as `appuser` can change what the entrypoint runs as root at the next start. `appuser` can write only to `/app/data`, the model caches and its home directory. In `docker-compose.example.yml` the `api` and worker services drop every Linux capability except the four the ownership repair and the drop to `appuser` need (`CHOWN`, `DAC_OVERRIDE`, `SETGID` and `SETUID`), and set `no-new-privileges`. `appuser` holds none of the four once it runs. A `docker compose exec` without `--user appuser` runs as root with only those four.
+```bash
+mkdir -p data && sudo chown 10001:10001 data
+```
 
-Some bind-mount backends, such as a Windows drive under Docker Desktop, reject or ignore `chown`. The containers still start and report the problem:
+On every start the api and worker entrypoints check that the data directory and each directory Nojoin writes under it (created when missing) are writable, and the workers check the model cache too. If one is not, the container stops with a message naming the path and the command that fixes it, and Compose restarts it until the fix is made:
 
-- The API logs an error naming the unwritable path.
-- **Settings > System and logs** shows the **Storage** check as **Not writable**.
-- Uploads and imports fail with a 503.
+- **`./data`:** `sudo chown -R 10001:10001 ./data`, from the directory that holds `docker-compose.yml`.
+- **The `model_cache` volume:** a one-off command that runs as root, for that one command only:
 
-Make the host directory bound to `/app/data` owned by UID 1000, then restart the api and worker services.
+  ```bash
+  docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE \
+    --entrypoint chown worker-cpu -R 10001:10001 /home/appuser/.cache
+  ```
 
-## Container Logs and the Docker Socket
+A fresh `model_cache`, `postgres_data` or `redis_data` volume takes the ownership its image gives the mount point, so only an install from before 3.2.0 needs these ([Upgrading From Before 3.2.0](#upgrading-from-before-320)). Some bind-mount backends, such as a Windows drive under Docker Desktop, ignore ownership and let any user write; the check passes there.
 
-**Settings > System and logs** reads the services' logs through the Docker API ([ADMIN.md](ADMIN.md#system-and-logs)). Only the `socket-proxy` service mounts the Docker socket, read-only, and it answers only the `api`, on the internal `docker_api` network the two share. It passes only the requests the log viewer makes: the Docker API version, and the details and log of a container whose name starts with `nojoin-`. Any other path, container or method is refused with `403` or `405`, so the `api` cannot list, inspect, copy from or control any other container on the host.
+The application under `/app`, the entrypoint scripts included, belongs to root and is read-only to `appuser`, which can write only to `/app/data`, the model cache, `/tmp` and its home directory. `docker compose exec` runs as `appuser` too, unless given `--user`.
 
-The proxy is `wollomatic/socket-proxy`, pinned by version and digest in the example. It runs as root, with no capabilities, `no-new-privileges` and a read-only file system: the socket belongs to root and the `docker` group, whose id differs from host to host. To run without Docker API access, remove the `socket-proxy` service and, from the `api`, its `socket-proxy` dependency, the `DOCKER_HOST` variable and the `docker_api` network. The log viewer then reports that Docker is unavailable, and nothing else changes.
+## Container Privileges
+
+No process in the stack runs as root, and no service mounts the Docker socket. Each service runs as its own unprivileged user from its first process, with `cap_drop: [ALL]`, no added capability and `no-new-privileges`:
+
+| Service | User | Root file system |
+| --- | --- | --- |
+| `api`, `worker-*` | `appuser`, uid 10001 | Writable: `/tmp` holds upload spools and pipeline scratch audio, which a tmpfs would keep in memory. Everything else in it belongs to root. |
+| `nginx` | uid 10001, to read the TLS key the api writes | Read-only, `tmpfs` at `/tmp` |
+| `frontend` | `nextjs`, uid 1001 | Read-only, `tmpfs` at `/tmp` and `.next/cache` |
+| `db` | `postgres`, uid 999 | Read-only, `tmpfs` at `/tmp` and `/var/run/postgresql` |
+| `redis` | `redis`, uid 999 | Read-only, `tmpfs` at `/tmp` |
+
+`worker-gpu` reaches the GPU as uid 10001 through the device nodes the NVIDIA Container Toolkit mounts. The driver creates `/dev/nvidia*` world-readable and writable (`crw-rw-rw-`), so no group or capability is needed.
+
+The limit: Docker's default setup maps uid 10001 in a container to uid 10001 on the host. A process that escaped a container would be that user on the host, with no capability, not root. To map container users to unprivileged host ranges as well, run Docker with user namespace remapping (`userns-remap` in `daemon.json`) or in rootless mode; both are host-wide choices outside Compose, and Docker's documentation covers them.
+
+## Service Logs
+
+**Settings > System and logs** shows the logs of the `api` and the four worker lanes ([ADMIN.md](ADMIN.md#system-and-logs)). Each of those containers runs its service under `backend/log_tee.py`, which passes every line on to `docker compose logs` unchanged and also appends it, with the time it arrived, to `data/logs/<service>.log` (`api.log`, `worker-gpu.log` and so on). A file is kept under 10 MB, with two older copies, `.1` and `.2`, the budget Compose gives Docker's own log. Each service writes only its own file, and only the services that write one mount `./data`.
+
+The viewer reads those files, so no container needs the Docker API. PostgreSQL, Redis, nginx and the frontend write no such file and are not in the viewer: read theirs with `docker compose logs <service>`. A log file that cannot be written is reported once in the service's own output, and the service runs on.
+
+## Host Firewall for the Stack
+
+Compose gives the stack a bridge network with a route to the internet, which the AI providers, calendar sync, model downloads and the update check need. That network can also reach your LAN and other private ranges. To keep the stack off them while it still reaches the internet, add rules to Docker's `DOCKER-USER` chain on the host. This example is for iptables, run as root; it lets replies through, keeps traffic inside the stack's own network, allows one Ollama server you name, and rejects the private and link-local ranges:
+
+```bash
+SUBNET=$(docker network inspect nojoin_nojoin_net --format '{{(index .IPAM.Config 0).Subnet}}')
+OLLAMA=192.168.1.20   # your Ollama server, or leave the rule out
+
+iptables -I DOCKER-USER 1 -s "$SUBNET" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+iptables -I DOCKER-USER 2 -s "$SUBNET" -d "$SUBNET" -j RETURN
+iptables -I DOCKER-USER 3 -s "$SUBNET" -d "$OLLAMA" -p tcp --dport 11434 -j RETURN
+iptables -I DOCKER-USER 4 -s "$SUBNET" -d 10.0.0.0/8 -j REJECT
+iptables -I DOCKER-USER 5 -s "$SUBNET" -d 172.16.0.0/12 -j REJECT
+iptables -I DOCKER-USER 6 -s "$SUBNET" -d 192.168.0.0/16 -j REJECT
+iptables -I DOCKER-USER 7 -s "$SUBNET" -d 100.64.0.0/10 -j REJECT
+iptables -I DOCKER-USER 8 -s "$SUBNET" -d 169.254.0.0/16 -j REJECT
+```
+
+- The network's name is your Compose project's name plus `_nojoin_net`; `docker network ls` lists it. Its subnet can change when the network is recreated, so run the rules again after `docker compose down`, or pin the subnet under `networks:` in `docker-compose.yml`.
+- `DOCKER-USER` filters traffic Docker forwards. A connection to the host itself, such as an Ollama server on the same machine through `host.docker.internal`, goes through the host's `INPUT` chain instead, which these rules leave alone.
+- An identity provider, calendar server or proxy on your LAN needs a `RETURN` rule of its own, as the Ollama one has.
+- The rules last until the host reboots unless you save them with your distribution's tool, such as `iptables-persistent` or `netfilter-persistent`. On an nftables host, write the same rules for its `DOCKER-USER` equivalent, and add matching `ip6tables` rules if the network has IPv6.
 
 ## Temporary Files and the Data Directory
 
@@ -147,7 +195,7 @@ docker compose exec --user appuser worker-io python -m backend.storage_hygiene  
 docker compose exec --user appuser worker-io python -m backend.storage_hygiene --delete  # remove them
 ```
 
-`exec` skips the entrypoint's drop to `appuser`, so `--user appuser` runs the command with the application's own permissions. Stored paths are relative to `/app`, where `exec` starts.
+`exec` runs the command as `appuser`, the image's own user, and `--user appuser` keeps it so under an older image that started as root. Stored paths are relative to `/app`, where `exec` starts.
 
 The CLI lists each flagged file with its size above the table, so you can check them before `--delete`: up to 100, or all of them with `--show 0`. A run that removes files, daily or from the CLI, logs each one it removes.
 
@@ -394,7 +442,7 @@ Set any of them in `.env`. Only `NOJOIN_STALL_WATCHDOG_ENABLED` is listed in `.e
 
 ## Configuration Model
 
-User settings live in the database. Install-wide settings an administrator changes in the UI, such as AI models, the transcription engine and model, the install glossary, the default notes structure and export branding, are written to `data/config.json`, so `data/` must be writable by UID 1000. If it is not, saving them fails with an error. Workers re-read `config.json` before every task, so a hand edit reaches the next task. Restart the api to be sure it sees the edit too.
+User settings live in the database. Install-wide settings an administrator changes in the UI, such as AI models, the transcription engine and model, the install glossary, the default notes structure and export branding, are written to `data/config.json`, so `data/` must be writable by uid 10001. If it is not, saving them fails with an error. Workers re-read `config.json` before every task, so a hand edit reaches the next task. Restart the api to be sure it sees the edit too.
 
 First-run setup can pre-fill values from environment variables, and that prefill is also locked behind `FIRST_RUN_PASSWORD`. Setup writes the wizard's Whisper model size to `config.json`, except that the wizard default (`turbo`) does not replace a different size already in a pre-seeded file.
 
@@ -631,7 +679,7 @@ Leaving this unset is not a security problem. Per-IP limits then count every rem
 Nojoin publishes `ghcr.io/valtora/nojoin-api`, `nojoin-worker`, `nojoin-worker-io` and `nojoin-frontend`. Each release is tagged with its version (`2.10.0`) and commit (`sha-<7 characters>`), and the rolling `major.minor` (`2.10`) and `latest` tags then move to it.
 
 - **Pinned inputs:** Base images, including the BuildKit image that builds the release, are pinned by `@sha256:` digest, and the release workflow's actions by commit SHA. Dependabot proposes updates weekly. Each passes CI before merging, and reaches published images only in a new release.
-- **Checks before publishing:** Every image passes a Trivy vulnerability scan, the api and frontend images boot and pass their healthchecks, every image's long-running process is checked to run as a non-root user, and the worker-io image's Codex CLI is checked to offer no tools, before anything is pushed.
+- **Checks before publishing:** Every image passes a Trivy vulnerability scan; the whole stack boots from `docker-compose.example.yml`, every service healthy or ready, with no process in any container running as root and no container mounting the Docker socket; and the worker-io image's Codex CLI is checked to offer no tools, before anything is pushed.
 - **Signed images:** Every image is signed with keyless [cosign](https://github.com/sigstore/cosign), bound to the release workflow's GitHub identity for the release tag. The workflow runs only for a pushed `vX.Y.Z` tag, and signs an image only after checking that its revision label names the tag's commit.
 - **Provenance and SBOM:** Every image carries BuildKit provenance and SBOM attestations. Images are built on the maintainer's release host, so the provenance records the source commit, build arguments and pinned bases, with no GitHub runner identity.
 
@@ -689,7 +737,7 @@ If your `docker-compose.yml` has its own `build:` directives, run `docker compos
 
 ### File Permissions
 
-- **TLS key:** `nginx/cert.key` is created with mode `600`. A key generated by an older release may be `644`. Restrict it with `chmod 600 nginx/cert.key`.
+- **TLS key:** the api creates `data/tls/cert.key` with mode `600`, owned by uid 10001, which the bundled nginx also runs as. A certificate of your own goes in `data/tls` as `cert.crt` and `cert.key`, owned by that uid.
 - **Data files:** Recordings, keys, logs, documents and configuration default to owner-only permissions, and a startup pass secures existing files under the data directory, skipping symbolic links. To match on the host, run `chmod -R 700 ./data`. If a host integration needs group or world read access, set `NOJOIN_UMASK`, for example `0022` or `0002`.
 
 ### Version Notes
@@ -698,7 +746,15 @@ These run on the first start after the upgrade and need no action unless a note 
 
 #### Upgrading From Before 3.2.0
 
-- **Docker socket proxy and container capabilities (#1113).** The example's `socket-proxy` is now `wollomatic/socket-proxy`, on an internal `docker_api` network it shares only with the `api`, and it passes only the log viewer's requests ([Container Logs and the Docker Socket](#container-logs-and-the-docker-socket)). The `api` and worker services drop all but four capabilities and set `no-new-privileges` ([Data Directory Ownership](#data-directory-ownership)). The new images keep the application read-only to `appuser` with no change in Compose. An existing `docker-compose.yml` keeps the old proxy, on the shared network with its wider access, and the default capabilities, until you copy the `socket-proxy` service, the `docker_api` network, and the `cap_drop`, `cap_add`, `security_opt` and `networks` lines of the `api` and `x-worker-base` from `docker-compose.example.yml`. The release notes give the change as a diff.
+- **No root and no Docker socket (#1113).** The api and worker images run as uid 10001 from their first process, where they started as root and switched to uid 1000; nginx, PostgreSQL and Redis run as unprivileged users too, and the socket proxy is gone, because the log viewer now reads log files ([Container Privileges](#container-privileges), [Service Logs](#service-logs)). nginx listens on 8080 and 8443 inside its container; the host ports stay 14141 and 14443, but a proxy that reaches `nojoin-nginx` on Docker's network must move to the new ports. The bundled nginx's certificate moves from `nginx/` to `data/tls/`, which the api fills on its first start if it is empty. An existing install needs, once, with the stack stopped and in the directory that holds `docker-compose.yml`:
+  1. `git pull`, for the new `nginx/nginx.conf` and `docker/init-ssl.sh`.
+  2. To keep your certificate, and the browser exceptions made for it: `mkdir -p data/tls && sudo mv nginx/cert.crt nginx/cert.key data/tls/`.
+  3. `sudo chown -R 10001:10001 data`.
+  4. The changes to `docker-compose.yml` that the release notes give as a diff, then `docker compose pull`.
+  5. `docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown worker-cpu -R 10001:10001 /home/appuser/.cache`, which runs once as root to give the `model_cache` volume to uid 10001.
+  6. `docker compose up -d`. The PostgreSQL and Redis volumes need nothing: their images' own users already own them.
+
+  Until then a container that cannot write its directory stops and names the command it needs ([Data Directory Ownership](#data-directory-ownership)).
 - **Idle restart and autoscaling lanes (#1054).** `worker-gpu` now restarts itself in place 15 minutes after its last task, never while a capture is recording or paused, to hand back the memory its process keeps ([Idle Worker Restart](#idle-worker-restart)). An existing `docker-compose.yml` gets this without a change; to set `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES`, or `0` to turn it off, add the variable to `worker-gpu` as that section shows. The example's `worker-cpu`, `worker-io` and `worker-parse` now autoscale from one child and replace a child that has used more than 400,000 KiB, while an existing `docker-compose.yml` keeps its fixed pools until you copy those commands ([Worker Child Recycling](#worker-child-recycling)).
 - **Each user accepts the terms of use (#1004).** Alembic revision `ed5d42732014` adds the nullable `users.legal_accepted_at`, a naive UTC timestamp like the schema's others, with no backfill. From the upgrade, every account except the setup account is shown the terms of use once, at its next page load, and the API refuses it a new capture or import until it accepts ([SECURITY.md](SECURITY.md#terms-of-use-acceptance)). A capture or import already under way finishes normally. The setup account is not asked again and keeps an empty date, since none was recorded when it accepted during setup. A downgrade drops the column and every recorded acceptance. A newer worker fails on the missing column until the API has migrated, so upgrade the API and the workers together.
 

@@ -1,27 +1,19 @@
 #!/bin/sh
+# Run by the nginx image's entrypoint before nginx starts (Compose mounts it
+# read-only into /docker-entrypoint.d). nginx runs as uid 10001 and cannot
+# create its certificate, so this only checks it is there: the api writes a
+# self-signed one into data/tls on its first start
+# (backend/utils/self_signed_tls.py), and Compose mounts that directory here
+# read-only. To use your own certificate, put cert.crt and cert.key there.
 
-CERT_DIR="/etc/nginx/certs"
-KEY_FILE="$CERT_DIR/cert.key"
-CRT_FILE="$CERT_DIR/cert.crt"
+CERT_DIR="/etc/nginx/tls"
 
-if [ ! -f "$KEY_FILE" ] || [ ! -f "$CRT_FILE" ]; then
-    echo "Generating self-signed SSL certificates..."
-
-    # Install openssl if not present (assuming alpine)
-    if ! command -v openssl >/dev/null 2>&1; then
-        apk add --no-cache openssl
+for file in cert.crt cert.key; do
+    if [ ! -r "$CERT_DIR/$file" ]; then
+        echo "nojoin: nginx cannot read $CERT_DIR/$file, the bundled proxy's TLS certificate." >&2
+        echo "nojoin: The api writes a self-signed one into data/tls when it starts; start it first (nginx waits for it), or put your own cert.crt and cert.key there." >&2
+        echo "nojoin: Both must be readable by uid $(id -u):  sudo chown -R 10001:10001 ./data/tls" >&2
+        exit 1
     fi
-
-    openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-        -keyout "$KEY_FILE" \
-        -out "$CRT_FILE" \
-        -subj "/C=US/ST=State/L=City/O=Organization/CN=localhost"
-
-    echo "Certificates generated successfully."
-
-    # Set permissions: public certificate is world-readable, private key is owner-only
-    chmod 644 "$CRT_FILE"
-    chmod 600 "$KEY_FILE"
-else
-    echo "SSL certificates already exist. Skipping generation."
-fi
+done
+echo "nojoin: serving the TLS certificate in $CERT_DIR."

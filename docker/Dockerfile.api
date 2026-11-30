@@ -78,9 +78,6 @@ ENV PATH="/opt/venv/bin:$PATH"
 
 # ffmpeg is needed for audio duration checks and basic processing
 # libsndfile1 is needed for audio processing
-# gosu drops the entrypoint from root to appuser after the ./data bind-mount
-# ownership repair. Sourced from the distro (Trivy OS-scanner coverage + distro
-# security auto-patch) rather than a hand-copied binary.
 #
 # `apt-get upgrade` patches the packages the base image ships, which
 # `apt-get install` alone never touches. The base is pinned by digest and
@@ -93,7 +90,6 @@ ENV PATH="/opt/venv/bin:$PATH"
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     ffmpeg \
     libsndfile1 \
-    gosu \
     && rm -rf /var/lib/apt/lists/*
 
 # Remove the base image's own pip, as the builder removed the venv's copy.
@@ -105,16 +101,14 @@ RUN /usr/local/bin/python3 -m pip uninstall -y --root-user-action=ignore pip && 
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=proton-helper /out/nojoin-proton /usr/local/bin/nojoin-proton
 
-# Create the non-root appuser and the mounted-volume directories it must own.
-# The image intentionally does NOT `USER appuser`: the entrypoint enters as root
-# only to repair ./data bind-mount ownership, then drops to appuser via gosu, so
-# the long-running process runs as uid 1000 (asserted by the release smoke test).
-#
-# appuser owns only the data and model-cache mount points. /app, the source and
-# the entrypoint scripts stay root's and read-only to appuser: the entrypoint
-# runs them as root on every start, and the container's own layer outlives a
-# restart, so a file appuser could rewrite would run as root next time.
-RUN useradd -m -u 1000 appuser && \
+# The image runs as appuser, uid 10001, a system account with no login shell,
+# from its first process: nothing in the container runs as root (USER below).
+# appuser owns only the data and model-cache mount points; a fresh named volume
+# takes that ownership. /app, the source and the entrypoint scripts stay root's
+# and read-only to appuser.
+RUN groupadd --system --gid 10001 appuser && \
+    useradd --system --uid 10001 --gid 10001 --create-home \
+        --shell /usr/sbin/nologin appuser && \
     mkdir -p /app/data /shared_model_cache && \
     chown appuser:appuser /app/data /shared_model_cache
 
@@ -141,6 +135,8 @@ RUN set -eu; \
     printf '%s\n' "$version" > /app/.build-version
 
 RUN chmod +x /app/backend/entrypoint.sh
+
+USER 10001:10001
 
 EXPOSE 8000
 

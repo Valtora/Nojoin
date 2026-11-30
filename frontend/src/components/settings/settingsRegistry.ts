@@ -889,11 +889,11 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
   {
     id: "system-logs",
     label: "Logs",
-    description: "Live output from the Nojoin services.",
+    description: "Live output from the api and the workers.",
     category: "system",
     // The log download and stream require the superuser; health does not.
     access: "superuser",
-    keywords: ["live logs", "logs", "system", "operations", "docker", "worker", "redis", "infrastructure", "debug", "errors"],
+    keywords: ["live logs", "logs", "system", "operations", "api", "worker", "infrastructure", "debug", "errors"],
   },
 
   // ---------------------------------------------------------------- updates

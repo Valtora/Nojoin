@@ -14,7 +14,8 @@ Nojoin runs as one Docker Compose stack ([docker-compose.example.yml](../docker-
 | `worker-gpu`, `worker-cpu`, `worker-io`, `worker-parse` | Celery workers, one per lane (below). |
 | `db` | PostgreSQL with pgvector. |
 | `redis` | Celery broker and result backend, plus short-lived guards and markers. |
-| `socket-proxy` | The only holder of the Docker socket, on a network shared with the API alone. It passes only the requests the admin log viewer makes: the Docker API version, and the details and log of a `nojoin-*` container ([DEPLOYMENT.md](DEPLOYMENT.md#container-logs-and-the-docker-socket)). |
+
+No process in the stack runs as root and no service mounts the Docker socket: each runs as an unprivileged user from its first process, with no Linux capabilities ([DEPLOYMENT.md](DEPLOYMENT.md#container-privileges)), and the admin log viewer reads the log files the api and workers write under `data/logs` ([Service Logs](DEPLOYMENT.md#service-logs)). Without user namespace remapping or rootless Docker, those users are the same uids on the host, so an escaped process would be an unprivileged host user rather than root.
 
 | Path | Contents |
 | --- | --- |

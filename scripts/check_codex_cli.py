@@ -6,7 +6,7 @@
 
 The image installs the newest Codex CLI when it is built, so a Codex release
 can change what the driver's switches do. This runs
-backend/tests/codex_cli_check.py inside the image, as appuser with no network
+backend/tests/codex_cli_check.py inside the image, as appuser (uid 10001) with no network
 and no capabilities: the real driver drives the image's real CLI against a fake
 endpoint on the container's loopback, with a made-up sign-in, and fails if a
 request offers any tool. It needs no OpenAI account.
@@ -27,7 +27,7 @@ def command(image: str, name: str) -> list[str]:
     return [
         "docker", "run", "--rm", "--name", name,
         "--network", "none",
-        "--user", "1000:1000",
+        "--user", "10001:10001",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
         "--memory", "2g", "--memory-swap", "2g",

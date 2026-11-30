@@ -30,7 +30,7 @@ STATE_FILE="${STATE_FILE:-$FIXTURES_DIR.release}"
 LOCK_FILE="${LOCK_FILE:-$FIXTURES_DIR.lock}"
 # The seed services a capture needs. Workers stay stopped, so a refresh never
 # touches the GPU.
-SEED_SERVICES="${SEED_SERVICES:-db redis socket-proxy api frontend nginx}"
+SEED_SERVICES="${SEED_SERVICES:-db redis api frontend nginx}"
 IMAGE_REGISTRY="${IMAGE_REGISTRY:-ghcr.io/valtora}"
 MIN_ENTRIES="${MIN_ENTRIES:-40}"
 PLAYWRIGHT_VERSION="${PLAYWRIGHT_VERSION:-1.62.1}"

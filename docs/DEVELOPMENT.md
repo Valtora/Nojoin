@@ -172,18 +172,19 @@ Require `CI gate` and nothing else. The individual CI jobs are skipped when thei
 
 ## Containerised Source Stack
 
-The repository ships no development compose override. To run the whole stack from source, put the [Localhost Dev Compose Template](#localhost-dev-compose-template) at the end of this document in your ignored `docker-compose.yml`. It builds the application images locally, names every container `nojoin-dev-*`, keeps PostgreSQL, Redis, Nginx and the socket proxy on their upstream images, and serves `https://localhost:14443` from the `frontend` container through the `nginx-dev` proxy.
+The repository ships no development compose override. To run the whole stack from source, put the [Localhost Dev Compose Template](#localhost-dev-compose-template) at the end of this document in your ignored `docker-compose.yml`. It builds the application images locally, names every container `nojoin-dev-*`, keeps PostgreSQL, Redis and Nginx on their upstream images, and serves `https://localhost:14443` from the `frontend` container through the `nginx-dev` proxy.
 
 1. Run `cp .env.example .env` and set `FIRST_RUN_PASSWORD` in `.env`. To use the template's `nojoin_dev` database name, also set `POSTGRES_DB=nojoin_dev` there. Leave `.env.example` unchanged.
 2. Copy the template into `docker-compose.yml`. Its `nginx-dev` service also joins an external `proxy_net` network for an edge proxy, so either create that network once with `docker network create proxy_net`, or remove `proxy_net` from `nginx-dev` and from the top-level `networks`.
 3. Without an NVIDIA GPU, remove the `deploy` block from `worker-gpu` ([CPU-Only Deployment](DEPLOYMENT.md#cpu-only-deployment)).
-4. Start the stack:
+4. Give `data/` to uid 10001, the user the images run as: `mkdir -p data && sudo chown 10001:10001 data` ([Data Directory Ownership](DEPLOYMENT.md#data-directory-ownership)).
+5. Start the stack:
 
    ```bash
    docker compose up -d --build
    ```
 
-5. Open `https://localhost:14443`.
+6. Open `https://localhost:14443`.
 
 ### Incremental Rebuild Loop
 
@@ -671,7 +672,7 @@ Nothing reaches the registry until every gate has passed on the host. In release
 [scripts/release.py](../scripts/release.py) runs these on the images it has just built, before it pushes anything.
 
 - **Vulnerability and secret scan.** Trivy scans each image's OCI layout with `--severity CRITICAL,HIGH --ignore-unfixed --exit-code 1`, the exceptions in [.github/trivyignore](../.github/trivyignore), and the secret-scanner allow rules in [.github/trivy-secret.yaml](../.github/trivy-secret.yaml).
-- **Health and non-root smoke.** The same images, loaded into Docker, boot from [docker-compose.example.yml](../docker-compose.example.yml) with Postgres, Redis and the socket proxy under their own Compose project, `nojoin-release-smoke`. `api` and `frontend` must reach `healthy`, and each long-running process must run as a non-root uid: the api's PID 1, the frontend, and `id -u` through the worker and worker-io entrypoints, which drop from root to `appuser` with `gosu`. The worker needs a GPU to boot, so it gets only the uid check. As `appuser` in the api, the smoke then reads the api's own log through the socket proxy the way the log viewer does, and checks the proxy refuses a container listing.
+- **Health and privilege smoke.** The same images, loaded into Docker, boot every service of [docker-compose.example.yml](../docker-compose.example.yml) under their own Compose project, `nojoin-release-smoke`, with the data directory on a named volume, nginx publishing no port and `worker-gpu` without the GPU. `api`, `frontend` and `nginx` must reach `healthy` and each worker must log that it is ready. Then no process in any of the nine containers may run as uid 0, read from `docker top` on the host, and no container may mount a Docker socket. Last, every api and worker service must have written the log file the admin log viewer reads ([DEPLOYMENT.md](DEPLOYMENT.md#service-logs)).
 - **Codex CLI tools.** The Codex CLI in worker-io is unpinned, so a new release of it could stop honouring a switch the driver turns its tools off with. [scripts/check_codex_cli.py](../scripts/check_codex_cli.py) runs [backend/tests/codex_cli_check.py](../backend/tests/codex_cli_check.py) inside the image, with no network, as `appuser` and with no capabilities: the real driver drives the real CLI against a fake endpoint on the container's loopback, signed in as a made-up account, and the gate fails if any request offers a tool, for the default model or any model the CLI lists. It needs no OpenAI account. Run it on its own after rebuilding worker-io outside a release, for instance `python3 scripts/check_codex_cli.py nojoin-worker-io:local`.
 - **Subscription CLI advisories.** Trivy cannot see inside the Codex CLI, a stripped native binary. [docker/Dockerfile.worker-io](../docker/Dockerfile.worker-io) verifies both subscription CLIs with `npm audit signatures` and records their versions in `/usr/local/share/nojoin/cli-versions.json`, and the script looks each version up in the GitHub advisory database. The CLIs are unpinned, so a hit means rebuilding once the fixed release is on npm.
 
@@ -784,7 +785,6 @@ x-worker-runtime: &worker-runtime
     - model_cache:/home/appuser/.cache
     - /sys/class/drm:/sys/class/drm:ro
   cap_drop: [ALL]
-  cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
   security_opt: [no-new-privileges:true]
   depends_on:
     db:
@@ -825,6 +825,11 @@ services:
   db:
     container_name: nojoin-dev-db
     image: pgvector/pgvector:pg18-trixie
+    user: postgres
+    read_only: true
+    tmpfs: [/tmp, "/var/run/postgresql:uid=999,gid=999"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     volumes:
       - postgres_data:/var/lib/postgresql
     environment:
@@ -848,6 +853,11 @@ services:
   redis:
     container_name: nojoin-dev-redis
     image: redis:alpine
+    user: redis
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     command: /bin/sh -ec 'printf "requirepass %s\n" "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf'
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-change_to_secure_string}
@@ -864,24 +874,6 @@ services:
       - nojoin_net
     logging: *default-logging
 
-  socket-proxy:
-    container_name: nojoin-dev-socket-proxy
-    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
-    user: "0:0"
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    command:
-      - -listenip=0.0.0.0
-      - -allowfrom=api
-      - -allowGET=^(/v1\.[0-9]+)?/(version|containers/nojoin-[a-z0-9-]+/(json|logs))$$
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    restart: unless-stopped
-    networks:
-      - docker_api
-    logging: *default-logging
-
   api:
     container_name: nojoin-dev-api
     build:
@@ -893,11 +885,9 @@ services:
       - ./data:/app/data
       - model_cache:/shared_model_cache:ro
     cap_drop: [ALL]
-    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
     security_opt: [no-new-privileges:true]
     environment:
       <<: *shared-app-environment
-      DOCKER_HOST: tcp://socket-proxy:2375
       MCP_ENABLED: ${MCP_ENABLED:-true}
       MCP_ANONYMOUS_DISCOVERY: ${MCP_ANONYMOUS_DISCOVERY:-false}
       NOJOIN_AUTO_REPAIR_MISSING_ALEMBIC_REVISIONS: ${NOJOIN_AUTO_REPAIR_MISSING_ALEMBIC_REVISIONS:-true}
@@ -929,8 +919,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      socket-proxy:
-        condition: service_started
     healthcheck:
       test:
         [
@@ -946,7 +934,6 @@ services:
     restart: unless-stopped
     networks:
       - nojoin_net
-      - docker_api
     logging: *default-logging
 
   # Four worker lanes, matching production. Each drains one Celery queue (see
@@ -1056,6 +1043,10 @@ services:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api}
     image: nojoin-dev-frontend:local
     pull_policy: never
+    read_only: true
+    tmpfs: [/tmp, "/app/.next/cache:uid=1001,gid=1001,mode=0700"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     depends_on:
       api:
         condition: service_healthy
@@ -1072,14 +1063,20 @@ services:
 
   nginx-dev:
     container_name: nojoin-dev-nginx
-    image: nginx:alpine
+    image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    user: "10001:10001"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     ports:
-      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14141:80"
-      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14443:443"
+      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14141:8080"
+      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14443:8443"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./nginx:/etc/nginx/certs
-      - ./docker/init-ssl.sh:/docker-entrypoint.d/99-init-ssl.sh
+      - ./nginx:/etc/nginx/certs:ro
+      - ./data/tls:/etc/nginx/tls:ro
+      - ./docker/init-ssl.sh:/docker-entrypoint.d/99-init-ssl.sh:ro
     depends_on:
       frontend:
         condition: service_healthy
@@ -1089,7 +1086,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "curl -k -f -s -o /dev/null https://127.0.0.1/api/health && curl -k -f -s -o /dev/null https://127.0.0.1/",
+          "curl -k -f -s -o /dev/null https://127.0.0.1:8443/api/health && curl -k -f -s -o /dev/null https://127.0.0.1:8443/",
         ]
       interval: 10s
       timeout: 5s
@@ -1111,8 +1108,6 @@ volumes:
 networks:
   nojoin_net:
     driver: bridge
-  docker_api:
-    internal: true
   proxy_net:
     external: true
 ```
