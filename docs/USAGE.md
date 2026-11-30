@@ -32,7 +32,7 @@ The dashboard holds:
 - The agenda opens on today. Select a day in the month grid to show only that day, and **Whole month** to return to the month.
 - It lists synced calendar events from Google, Outlook and Proton calendars with your unlinked Nojoin recordings, which are orange. Each calendar keeps its own colour. A hold an assistant made on a Proton calendar shows with a `Hold: ` title until it is confirmed.
 - In the current month the agenda starts at the next item, and **Show _n_ past events** adds the earlier ones. Past months show everything.
-- Click a timed event for its time, calendar, location, join link and linked recordings. A live event with a trusted meeting link shows **Join**.
+- Click a timed event for its time, calendar, location, join link and linked recordings. A live event with a trusted meeting link shows **Join**. Only a web address (`http` or `https`) is offered as a join link.
 - Times use the timezone set in **Settings > Appearance**.
 
 [CALENDAR.md](CALENDAR.md) covers connecting a calendar.
@@ -362,6 +362,7 @@ A voiceprint that cannot be rebuilt, because its meeting's audio was removed or 
 - **Meeting Chat** answers questions from the transcript, with your edits and speaker names, the notes and the meeting's documents. It is available while recording, paused, uploading, queued and processing, on desktop and mobile. Each question uses the transcript so far, including current speaker names and your timeline notes; wording and speakers may still change. If the transcript exceeds the model's context, Chat uses the most recent part and marks that answer as trimmed. Each answer reflects the meeting as it was when you asked, and earlier answers stay as written when the transcript updates; chat cannot watch a meeting or act later, so ask again for a newer answer. **Context** in the chat header adds meetings with the tags you choose.
 - **Documents** holds files attached to the meeting, which the notes and Meeting Chat draw on. A note's file is with its note, and the AI reads it only while it is switched on ([Captures](#captures)).
 - **Analytics** reports how the conversation went, measured from the transcript and audio, with an optional AI reading of what was discussed.
+- A link in **Meeting notes** or a **Meeting Chat** answer opens in a new tab, which gets no access to the Nojoin page. Only web and email addresses (`http`, `https` and `mailto`) become links; any other address stays as text.
 - **Search** in the recordings list and **Search** and **Find & Replace** in the transcript are covered under [Recordings List](#recordings-list) and [Transcript And Playback](#transcript-and-playback).
 
 ### Analytics
