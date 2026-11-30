@@ -820,6 +820,7 @@ async def test_consent_after_a_forced_password_change_completes(  # noqa: PLR091
             token_type=security.API_TOKEN_TYPE,
             scopes=[security.API_ACCESS_SCOPE],
             token_version=alice.token_version,
+            user_id=alice.id,
         )
         return {"Authorization": f"Bearer {token}"}
 
@@ -939,6 +940,7 @@ async def test_mcp_auth_accepts_valid_token(
         token_type=security.MCP_TOKEN_TYPE,
         scopes=[security.MCP_READ_SCOPE],
         token_version=test_user.token_version,
+        user_id=test_user.id,
         extra_claims={"client_id": "abc", "res": f"{TEST_ORIGIN}/mcp"},
     )
 
@@ -965,12 +967,14 @@ async def test_mcp_auth_rejects_session_tokens_and_wrong_resource(
         token_type=security.SESSION_TOKEN_TYPE,
         scopes=[security.WEB_SESSION_SCOPE],
         token_version=test_user.token_version,
+        user_id=test_user.id,
     )
     wrong_resource_token = security.create_access_token(
         test_user.username,
         token_type=security.MCP_TOKEN_TYPE,
         scopes=[security.MCP_READ_SCOPE],
         token_version=test_user.token_version,
+        user_id=test_user.id,
         extra_claims={"client_id": "abc", "res": "https://other.example.com/mcp"},
     )
 
@@ -996,6 +1000,7 @@ async def test_mcp_token_dies_on_token_version_bump(
         token_type=security.MCP_TOKEN_TYPE,
         scopes=[security.MCP_READ_SCOPE],
         token_version=test_user.token_version,
+        user_id=test_user.id,
         extra_claims={"client_id": "abc", "res": f"{TEST_ORIGIN}/mcp"},
     )
 
@@ -1055,6 +1060,7 @@ async def test_authenticated_requests_stamp_grant_last_used(
             token_type=security.MCP_TOKEN_TYPE,
             scopes=[security.MCP_READ_SCOPE],
             token_version=test_user.token_version,
+            user_id=test_user.id,
             extra_claims={"client_id": "abc", "res": f"{TEST_ORIGIN}/mcp"}
             | extra_claims,
         )
@@ -1381,6 +1387,7 @@ async def test_mcp_protocol_tools_list_end_to_end(  # noqa: PLR0913 - one fixtur
         token_type=security.MCP_TOKEN_TYPE,
         scopes=[security.MCP_READ_SCOPE],
         token_version=test_user.token_version,
+        user_id=test_user.id,
         extra_claims={"client_id": "abc", "res": f"{TEST_ORIGIN}/mcp"},
     )
     headers = {

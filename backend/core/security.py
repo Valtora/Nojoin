@@ -4,6 +4,7 @@ import os
 import secrets
 import uuid
 from datetime import timedelta
+from functools import cache
 from pathlib import Path
 from threading import Lock
 from typing import Any, Optional, Union
@@ -342,6 +343,12 @@ TOKEN_EXPIRY_MINUTES = {
 
 _REVOCABLE_TOKEN_TYPES = frozenset({SESSION_TOKEN_TYPE, API_TOKEN_TYPE, MCP_TOKEN_TYPE})
 
+# The account a user token acts for, by its id, which is never reassigned. The
+# username stays in ``sub`` for readers of the claims, but a username can
+# change and pass to another account, so verification finds the account by
+# this claim (backend.api.deps.resolve_token_user).
+USER_ID_CLAIM = "uid"
+
 
 def _new_jti() -> str:
     return uuid.uuid4().hex
@@ -355,6 +362,7 @@ def create_access_token(
     expires_delta: Optional[timedelta] = None,
     extra_claims: Optional[dict[str, Any]] = None,
     token_version: Optional[int] = None,
+    user_id: Optional[int] = None,
 ) -> str:
     if expires_delta:
         expire = utc_now() + expires_delta
@@ -379,6 +387,9 @@ def create_access_token(
                 f"token_version is required when minting {token_type} tokens."
             )
         to_encode["tv"] = int(token_version)
+        if user_id is None:
+            raise ValueError(f"user_id is required when minting {token_type} tokens.")
+        to_encode[USER_ID_CLAIM] = int(user_id)
     if extra_claims:
         to_encode.update(extra_claims)
 
@@ -434,6 +445,29 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return password_hasher.verify(hashed_password, plain_password)
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         return False
+
+
+@cache
+def _sign_in_dummy_hash() -> str:
+    # A hash of a secret nobody holds, made with the current parameters on
+    # first use rather than at import, which would slow every process start.
+    return get_password_hash(secrets.token_urlsafe(32))
+
+
+def verify_sign_in_password(
+    plain_password: str, hashed_password: Optional[str]
+) -> bool:
+    """Check a sign-in password, at the same cost whether the account exists.
+
+    ``hashed_password`` is None when no account has the username given. The
+    password is then checked against a hash nobody holds, so the answer takes
+    as long as a wrong password for a real account and its timing does not
+    tell which usernames exist.
+    """
+    if hashed_password is None:
+        verify_password(plain_password, _sign_in_dummy_hash())
+        return False
+    return verify_password(plain_password, hashed_password)
 
 
 def get_password_hash(password: str) -> str:

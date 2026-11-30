@@ -4,7 +4,8 @@ import pytest
 from fastapi import HTTPException
 
 from backend.api import deps
-from backend.api.v1.endpoints import users
+from backend.api.v1.endpoints import login, users
+from backend.core import security
 from backend.models.user import UserRole
 
 
@@ -89,3 +90,48 @@ def test_enforce_password_change_policy_allows_profile_and_password_routes():
         path="/api/v1/users/me/password",
         method="PUT",
     )
+
+
+class _OneRowSession:
+    """A session whose every query finds ``row``, or nothing."""
+
+    def __init__(self, row):
+        self.row = row
+
+    async def execute(self, statement):
+        return SimpleNamespace(scalar_one_or_none=lambda: self.row)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("account_exists", [True, False])
+async def test_sign_in_checks_a_password_whether_or_not_the_account_exists(
+    monkeypatch, account_exists
+):
+    # Answering an unknown username before hashing would make that answer
+    # faster than a wrong password, and the timing would list the accounts.
+    monkeypatch.delenv("NOJOIN_PASSWORD_LOGIN", raising=False)
+    checked = []
+
+    def recording_verify(plain_password, hashed_password):
+        checked.append(hashed_password)
+        return False
+
+    monkeypatch.setattr(security, "verify_password", recording_verify)
+    account = SimpleNamespace(
+        hashed_password=security.get_password_hash("correct horse battery"),
+        is_active=True,
+        role=UserRole.USER,
+    )
+    form = SimpleNamespace(username="alice", password="wrong password!!")
+
+    with pytest.raises(HTTPException) as refused:
+        await login._authenticate_user_credentials(
+            _OneRowSession(account if account_exists else None), form
+        )
+
+    assert refused.value.status_code == 400
+    assert refused.value.detail == "Incorrect username or password"
+    assert len(checked) == 1
+    assert checked[0].startswith("$argon2")
+    if account_exists:
+        assert checked[0] == account.hashed_password
