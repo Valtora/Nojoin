@@ -475,10 +475,9 @@ class GeminiLLMBackend(LLMBackend):
                         if fc.name == "update_meeting_notes":
                             new_notes = fc.args.get("content")
                             if new_notes and recording_id:
-                                self._update_notes_in_db(recording_id, new_notes)
-                                yield {"type": "notes_update"}
-                                # Send a confirmation message back to the user since we are not doing a full round-trip
-                                yield "I have updated the meeting notes."
+                                yield from self._save_chat_notes(
+                                    recording_id, new_notes, meeting_notes
+                                )
 
                 # Safely extract text to avoid warnings about non-text parts
                 try:

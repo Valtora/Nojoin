@@ -25,6 +25,7 @@ from backend.models.speaker import RecordingSpeaker
 from backend.models.tag import RecordingTag
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.processing.llm_backends.base import notes_editor_backend
 from backend.processing.text_embedding_version import TEXT_EMBEDDING_VERSION
 from backend.services.live_chat import chat_transcript_in_progress
 from backend.services.recording_access import (
@@ -414,6 +415,10 @@ async def chat_with_meeting(
             detail=f"No API key configured for {llm_config.provider}. Please configure it in settings.",
         )
 
+    # Chat's notes tool is only for someone who may save the notes directly,
+    # at the level PUT /notes needs (a share of a meeting put away is view).
+    notes_editor = grant.access >= Access.EDIT
+
     # CLI OAuth chat runs in worker-io (the API image has no Agent SDK): dispatch
     # to a Celery task on the io lane and relay its token stream back over the
     # same SSE contract, so the browser client is unchanged. The worker persists
@@ -424,7 +429,13 @@ async def chat_with_meeting(
 
         task = await dispatch_task(
             "backend.worker.tasks.meeting_chat_task",
-            args=[recording.id, augmented_message, formatted_history, current_user.id],
+            args=[
+                recording.id,
+                augmented_message,
+                formatted_history,
+                current_user.id,
+                notes_editor,
+            ],
         )
         await register_task_ownership(db, task.id, current_user.id)
         return StreamingResponse(
@@ -448,6 +459,8 @@ async def chat_with_meeting(
     except Exception as e:  # noqa: BLE001 -- boundary: backend construction raises provider-specific errors; all of them are a 500
         logger.error(f"Failed to initialize LLM backend: {e}")
         raise HTTPException(status_code=500, detail="Failed to initialize AI service")
+    if notes_editor:
+        llm_backend = notes_editor_backend(llm_backend)
 
     def ask(diarized_transcript: ChatTranscript):
         # None: the backend reads the whole transcript itself via recording_id.

@@ -150,9 +150,14 @@ def _now():
     return utc_now()
 
 
-async def build_harness() -> AsyncIterator[Harness]:
+async def build_harness(
+    url: str = "sqlite+aiosqlite://",
+) -> AsyncIterator[Harness]:
+    """The harness on an in-memory database, or on the SQLite file ``url``
+    names when a test also needs it from a sync session, as the workers'
+    ``get_sync_session`` would open one."""
     engine = create_async_engine(
-        "sqlite+aiosqlite://",
+        url,
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
