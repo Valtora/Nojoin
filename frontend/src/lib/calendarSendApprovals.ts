@@ -1,3 +1,4 @@
+import { connectedAppInline } from "@/lib/connectedAppIdentity";
 import { formatTimeZoneDay, formatTimeZoneDayTime, formatTimeZoneLocale } from "@/lib/timezone";
 import type {
   CalendarSendApproval,
@@ -47,9 +48,12 @@ export function approvalTitle(approval: CalendarSendApproval): string {
   return approval.event?.title || approval.title || "Untitled event";
 }
 
-/** One sentence for the notification: who asked, whom it emails, about what. */
+/**
+ * One sentence for the notification: who asked, whom it emails, about what.
+ * Only a verified app is named; any other is described, with the name it chose.
+ */
 export function describeSendApproval(approval: CalendarSendApproval): string {
-  const asker = approval.client_name || "An assistant";
+  const asker = connectedAppInline(approval);
   return (
     `${asker} wants to email ${whom(approval.recipients)} ` +
     `${KIND_PHRASES[approval.action]} “${approvalTitle(approval)}”. ` +

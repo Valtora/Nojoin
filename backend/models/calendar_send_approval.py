@@ -15,7 +15,7 @@ connection that asked.
 """
 
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 
 import sqlalchemy as sa
 from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, String
@@ -175,7 +175,14 @@ class CalendarSendApprovalRead(SQLModel):
     decided_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     status: str
+    # The name the app registered with, which any app can choose. The web app
+    # names the app from redirect_kind and verified_app, worked out from its
+    # registered redirect URIs as the consent page does
+    # (services/oauth_client_identity.py).
     client_name: Optional[str] = None
+    redirect_kind: Literal["verified", "local", "unverified"] = "unverified"
+    verified_app: Optional[str] = None
+    redirect_host: Optional[str] = None
     tool: str
     action: str
     scope: Optional[str] = None

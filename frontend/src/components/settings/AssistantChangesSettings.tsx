@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 
 import Button from "@/components/ui/Button";
 import { getAssistantChanges, getCalendarOverview } from "@/lib/api";
+import { connectedAppInline } from "@/lib/connectedAppIdentity";
 import { getErrorMessage } from "@/lib/errors";
 import {
   formatTimeZoneDayTime,
@@ -142,7 +143,7 @@ export default function AssistantChangesSettings() {
                   <p className="text-xs contrast-helper">
                     {[
                       when(item.created_at, timeZone),
-                      item.client_name || "An assistant",
+                      connectedAppInline(item),
                       item.calendar_name,
                       item.event_start ? `event on ${when(item.event_start, timeZone)}` : null,
                     ]

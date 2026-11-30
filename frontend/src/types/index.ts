@@ -1146,17 +1146,42 @@ export interface ProtonCredentials {
   password: string;
 }
 
+/**
+ * How the server classed a connected app's redirect host: an app it can name
+ * from that host alone, an app on the user's own computer (a loopback
+ * redirect), or neither.
+ */
+export type OAuthRedirectKind = "verified" | "local" | "unverified";
+
+/** Products the server can name from their redirect host. */
+export type OAuthVerifiedApp = "claude";
+
+/**
+ * Who a connected app is, as the consent page would name it: from the redirect
+ * URIs its client registered, never from the name it chose
+ * (backend/services/oauth_client_identity.py). `lib/connectedAppIdentity.ts`
+ * turns it into words.
+ */
+export interface ConnectedAppIdentity {
+  /** The name the app registered with, which any app can choose. */
+  client_name?: string | null;
+  redirect_kind: OAuthRedirectKind;
+  /** Set only when `redirect_kind` is "verified". */
+  verified_app?: OAuthVerifiedApp | null;
+  /** The host the label came from; null when unknown. */
+  redirect_host?: string | null;
+}
+
 export interface AssistantChangeEmail {
   email: string;
   kind: "invitation" | "update" | "cancellation" | "reply";
 }
 
 /** One row of the change log of what assistants did to the user's calendars. */
-export interface AssistantChange {
+export interface AssistantChange extends ConnectedAppIdentity {
   id: number;
   created_at: string;
   completed_at?: string | null;
-  client_name?: string | null;
   tool: string;
   action: "create" | "update" | "cancel" | "respond";
   scope?: "single" | "occurrence" | "series" | null;
@@ -1222,14 +1247,13 @@ export interface CalendarSendApprovalChange {
 }
 
 /** A calendar send an assistant asked for, waiting for or past the user's decision. */
-export interface CalendarSendApproval {
+export interface CalendarSendApproval extends ConnectedAppIdentity {
   id: number;
   created_at: string;
   expires_at: string;
   decided_at?: string | null;
   completed_at?: string | null;
   status: CalendarSendApprovalStatus;
-  client_name?: string | null;
   tool: string;
   action: "create" | "update" | "cancel";
   scope?: "single" | "occurrence" | "series" | null;

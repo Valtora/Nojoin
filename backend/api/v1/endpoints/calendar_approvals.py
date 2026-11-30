@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.api.deps import get_current_session_id, get_current_user, get_db
 from backend.api.params import PageOffset, RowId
 from backend.models.calendar_send_approval import (
+    CalendarSendApproval,
     CalendarSendApprovalPage,
     CalendarSendApprovalRead,
 )
@@ -27,6 +28,10 @@ from backend.services.calendar_service.send_approval_decisions import (
 from backend.services.calendar_service.send_approvals import (
     list_approvals,
     read_model,
+)
+from backend.services.oauth_client_identity import (
+    identities_for_grants,
+    identity_for,
 )
 
 router = APIRouter()
@@ -51,6 +56,13 @@ def _refusal(error: ApprovalRefused) -> HTTPException:
     )
 
 
+async def _read(
+    db: AsyncSession, row: CalendarSendApproval
+) -> CalendarSendApprovalRead:
+    clients = await identities_for_grants(db, [row.grant_id])
+    return read_model(row, identity_for(clients, row.grant_id))
+
+
 @router.get("", response_model=CalendarSendApprovalPage)
 async def read_send_approvals(
     skip: PageOffset = 0,
@@ -63,8 +75,9 @@ async def read_send_approvals(
     rows, total, pending = await list_approvals(
         db, current_user.id, skip=skip, limit=limit
     )
+    clients = await identities_for_grants(db, (row.grant_id for row in rows))
     return CalendarSendApprovalPage(
-        items=[read_model(row) for row in rows],
+        items=[read_model(row, identity_for(clients, row.grant_id)) for row in rows],
         total=total,
         pending=pending,
         skip=skip,
@@ -89,7 +102,7 @@ async def approve_send(
         approval = await approve(db, current_user, approval_id)
     except ApprovalRefused as error:
         raise _refusal(error) from error
-    return read_model(approval.row)
+    return await _read(db, approval.row)
 
 
 @router.post("/{approval_id}/decline", response_model=CalendarSendApprovalRead)
@@ -105,4 +118,4 @@ async def decline_send(
         row = await decline(db, current_user, approval_id)
     except ApprovalRefused as error:
         raise _refusal(error) from error
-    return read_model(row)
+    return await _read(db, row)

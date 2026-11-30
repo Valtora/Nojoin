@@ -12,7 +12,7 @@ readable after its event or calendar is gone.
 """
 
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 
 import sqlalchemy as sa
 from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, String
@@ -123,7 +123,13 @@ class McpWriteAuditRead(SQLModel):
     id: int
     created_at: datetime
     completed_at: Optional[datetime] = None
+    # The name the app registered with, which any app can choose; the web app
+    # names the app from the three fields after it, as for a send approval
+    # (CalendarSendApprovalRead).
     client_name: Optional[str] = None
+    redirect_kind: Literal["verified", "local", "unverified"] = "unverified"
+    verified_app: Optional[str] = None
+    redirect_host: Optional[str] = None
     tool: str
     action: str
     scope: Optional[str] = None

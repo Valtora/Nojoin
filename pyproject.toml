@@ -65,6 +65,7 @@ files = [
     "backend/services/exports",
     "backend/services/calendar_service/provider_errors.py",
     "backend/services/recording_tag_reads.py",
+    "backend/services/oauth_client_identity.py",
     # API-facing schema and ORM models (public/cross-module surface).
     "backend/models/base.py",
     "backend/models/int_bounds.py",

@@ -27,6 +27,9 @@ function request(id: number, overrides: Partial<CalendarSendApproval> = {}): Cal
     expires_at: "2026-12-01T09:00:00Z",
     status: "pending_approval",
     client_name: "Claude",
+    redirect_kind: "verified",
+    verified_app: "claude",
+    redirect_host: "claude.ai",
     tool: "create_calendar_event",
     action: "create",
     calendar_name: "Work",
@@ -86,7 +89,17 @@ describe("CalendarSendApprovalNotice", () => {
 
   it("says who asked, whom it emails and about what", async () => {
     getCalendarSendApprovals.mockResolvedValue(
-      page(request(5), request(6, { action: "cancel", client_name: null, recipients: [{ email: "bob@example.org", kind: "cancellation" }] })),
+      page(
+        request(5),
+        request(6, {
+          action: "cancel",
+          client_name: null,
+          redirect_kind: "local",
+          verified_app: null,
+          redirect_host: "127.0.0.1",
+          recipients: [{ email: "bob@example.org", kind: "cancellation" }],
+        }),
+      ),
     );
     renderWithProviders(<CalendarSendApprovalNotice />);
 
@@ -95,9 +108,23 @@ describe("CalendarSendApprovalNotice", () => {
     await waitFor(() => expect(active()).toHaveLength(2));
     expect(active().map((notification) => notification.message)).toEqual([
       "Claude wants to email 2 people an invitation to “Design review”. Nothing is sent until you approve it.",
-      "An assistant wants to email bob@example.org a cancellation of “Design review”. Nothing is sent until you approve it.",
+      "An app on this computer wants to email bob@example.org a cancellation of “Design review”. Nothing is sent until you approve it.",
     ]);
     expect(active().every((notification) => notification.persistent)).toBe(true);
+  });
+
+  it("names only a verified app, and gives any other's name as its own", async () => {
+    getCalendarSendApprovals.mockResolvedValue(
+      page(request(5, { redirect_kind: "unverified", verified_app: null, redirect_host: "connector.example.net" })),
+    );
+    renderWithProviders(<CalendarSendApprovalNotice />);
+
+    waiting(5);
+
+    await waitFor(() => expect(active()).toHaveLength(1));
+    expect(active()[0].message).toBe(
+      "An unverified app calling itself “Claude” wants to email 2 people an invitation to “Design review”. Nothing is sent until you approve it.",
+    );
   });
 
   it("raises each request once and takes it away once it stops waiting", async () => {

@@ -443,3 +443,228 @@ async def test_one_ask_per_meeting_and_kind_completed_when_it_comes_back(
     async with harness.client(editor) as client:
         again = await client.post(ask_url)
     assert again.json()["already_asked"] is False
+
+
+# --- the owner's voiceprints and contact details stay theirs ------------------
+
+ALICE_VOICE = [1.0, 0.0, 0.0, 0.0]
+# Close enough to Alice's voice for the drift guard to fold it in.
+SPEAKER_VOICE = [0.9, 0.1, 0.0, 0.0]
+
+
+async def _give_voices(harness, recording, ids, *, alice: list[float] | None) -> None:
+    """SPEAKER_01 gets a voiceprint with enough speech to found one; Alice
+    gets ``alice`` (None: no voiceprint yet)."""
+    async with harness.session_maker() as session:
+        speaker = (
+            await session.execute(
+                select(RecordingSpeaker).where(
+                    RecordingSpeaker.recording_id == recording.id,
+                    RecordingSpeaker.diarization_label == "SPEAKER_01",
+                )
+            )
+        ).scalar_one()
+        speaker.embedding = list(SPEAKER_VOICE)
+        speaker.embedding_version = 2
+        speaker.embedding_speech_seconds = 30.0
+        person = await session.get(GlobalSpeaker, ids["alice"])
+        person.embedding = list(alice) if alice else None
+        person.embedding_version = 2 if alice else None
+        person.title = "Head of Design"
+        person.company = "Example Ltd"
+        await session.commit()
+
+
+async def _alice_voice(harness, ids) -> list[float] | None:
+    async with harness.session_maker() as session:
+        person = await session.get(GlobalSpeaker, ids["alice"])
+        return list(person.embedding) if person.embedding else None
+
+
+async def _link_to_alice(harness, user, recording):
+    async with harness.client(user) as client:
+        response = await client.put(
+            f"/api/v1/speakers/recordings/{recording.public_id}",
+            json={"diarization_label": "SPEAKER_01", "global_speaker_name": "Alice"},
+        )
+    assert response.status_code == 200, response.text
+    (linked,) = [s for s in response.json() if s["diarization_label"] == "SPEAKER_01"]
+    return linked
+
+
+@pytest.fixture(params=["canonical", "legacy"])
+def rename_path(request, monkeypatch) -> str:
+    """Both write paths of a rename: canonical lines, and the legacy segments."""
+    if request.param == "legacy":
+        from backend.api.v1.endpoints.speakers import routes_recording
+
+        monkeypatch.setattr(
+            routes_recording, "_canonical_transcript_writes_enabled", lambda: False
+        )
+    return request.param
+
+
+@pytest.mark.anyio
+async def test_an_editors_link_gives_the_owners_person_no_voiceprint(
+    harness, meeting, rename_path
+) -> None:
+    owner, editor, _, recording, ids = meeting
+    await _give_voices(harness, recording, ids, alice=None)
+
+    linked = await _link_to_alice(harness, editor, recording)
+
+    assert linked["global_speaker_id"] == ids["alice"]
+    assert linked["library_voiceprint"] is None
+    assert await _alice_voice(harness, ids) is None
+
+    # The owner's own link still saves it, as before.
+    linked = await _link_to_alice(harness, owner, recording)
+    assert linked["library_voiceprint"]["status"] == "saved"
+    assert await _alice_voice(harness, ids) == SPEAKER_VOICE
+
+
+@pytest.mark.anyio
+async def test_an_editors_link_leaves_the_owners_voiceprint_unblended(
+    harness, meeting, rename_path
+) -> None:
+    owner, editor, _, recording, ids = meeting
+    await _give_voices(harness, recording, ids, alice=ALICE_VOICE)
+
+    await _link_to_alice(harness, editor, recording)
+    assert await _alice_voice(harness, ids) == ALICE_VOICE
+
+    linked = await _link_to_alice(harness, owner, recording)
+    assert linked["library_voiceprint"]["status"] == "folded"
+    assert await _alice_voice(harness, ids) != ALICE_VOICE
+
+
+@pytest.mark.anyio
+async def test_an_editors_link_is_still_judged_against_the_voiceprint(
+    harness, meeting, rename_path
+) -> None:
+    from backend.models.speaker import RecordingSpeakerDriftRefusal
+
+    _, editor, _, recording, ids = meeting
+    await _give_voices(harness, recording, ids, alice=[0.0, 0.0, 1.0, 0.0])
+
+    await _link_to_alice(harness, editor, recording)
+
+    async with harness.session_maker() as session:
+        refused = (
+            (
+                await session.execute(
+                    select(RecordingSpeakerDriftRefusal.global_speaker_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    # A voice unlike Alice's stays out of any later rebuild of hers.
+    assert refused == [ids["alice"]]
+    assert await _alice_voice(harness, ids) == [0.0, 0.0, 1.0, 0.0]
+
+
+@pytest.fixture
+def as_connector(monkeypatch, harness):
+    """Call MCP tools as ``user`` against the harness database."""
+    import backend.core.db as core_db
+    from backend.core.security import MCP_READ_SCOPE, MCP_WRITE_SCOPE
+    from backend.mcp_server.auth import current_mcp_scopes, current_mcp_user
+
+    monkeypatch.setattr(core_db, "async_session_maker", harness.session_maker)
+
+    def bind(user) -> None:
+        current_mcp_user.set(user)
+        current_mcp_scopes.set(frozenset({MCP_READ_SCOPE, MCP_WRITE_SCOPE}))
+
+    return bind
+
+
+@pytest.mark.anyio
+async def test_the_connectors_naming_leaves_the_owners_voiceprint_to_them(
+    harness, meeting, as_connector
+) -> None:
+    from backend.mcp_server.tools_people import set_speaker_name
+
+    owner, editor, _, recording, ids = meeting
+    await _give_voices(harness, recording, ids, alice=None)
+
+    as_connector(editor)
+    named = await set_speaker_name(recording.public_id, "SPEAKER_01", "Alice")
+    assert named["linked_person"] == "Alice"
+    assert named["library_voiceprint"] is None
+    assert await _alice_voice(harness, ids) is None
+
+    as_connector(owner)
+    named = await set_speaker_name(recording.public_id, "SPEAKER_01", "Alice")
+    assert named["library_voiceprint"]["status"] == "saved"
+    assert await _alice_voice(harness, ids) == SPEAKER_VOICE
+
+
+@pytest.mark.anyio
+async def test_the_connectors_speakers_leave_out_the_owners_contact_details(
+    harness, meeting, as_connector
+) -> None:
+    from backend.mcp_server.tools_people import get_speakers
+
+    owner, editor, _, recording, ids = meeting
+    await _give_voices(harness, recording, ids, alice=None)
+
+    def alice(result):
+        (speaker,) = [s for s in result["speakers"] if s["person"]]
+        return speaker["person"]
+
+    as_connector(owner)
+    assert alice(await get_speakers(recording.public_id)) == {
+        "id": ids["alice"],
+        "name": "Alice",
+        "title": "Head of Design",
+        "company": "Example Ltd",
+    }
+    as_connector(editor)
+    assert alice(await get_speakers(recording.public_id)) == {
+        "id": ids["alice"],
+        "name": "Alice",
+    }
+
+
+@pytest.mark.anyio
+async def test_a_line_an_editor_moves_does_not_teach_the_owners_person(
+    harness, meeting, monkeypatch, stub_celery_dispatch
+) -> None:
+    from backend.api.v1.endpoints.transcripts import routes_segments
+    from backend.models.transcript import Transcript
+
+    owner, editor, _, recording, _ = meeting
+    monkeypatch.setattr(
+        routes_segments, "_canonical_transcript_writes_enabled", lambda: False
+    )
+    segment = {"start": 0.0, "end": 4.0, "speaker": "SPEAKER_00", "text": "Hello"}
+
+    async def move_line_to_dave(user) -> list:
+        async with harness.session_maker() as session:
+            transcript = (
+                await session.execute(
+                    select(Transcript).where(Transcript.recording_id == recording.id)
+                )
+            ).scalar_one()
+            transcript.segments = [dict(segment)]
+            await session.commit()
+        stub_celery_dispatch.clear()
+        async with harness.client(user) as client:
+            response = await client.put(
+                f"/api/v1/transcripts/{recording.public_id}/segments/0",
+                json={"new_speaker_name": "Dave", "diarization_label": "SPEAKER_01"},
+            )
+        assert response.status_code == 200, response.text
+        return [
+            (args, kwargs)
+            for name, args, kwargs in stub_celery_dispatch
+            if name == "backend.worker.tasks.update_speaker_embedding_task"
+        ]
+
+    (editor_dispatch,) = await move_line_to_dave(editor)
+    assert editor_dispatch[1] == {"teach_person": False}
+    (owner_dispatch,) = await move_line_to_dave(owner)
+    # The owner's call is unchanged, so an older worker still takes it.
+    assert owner_dispatch[1] is None

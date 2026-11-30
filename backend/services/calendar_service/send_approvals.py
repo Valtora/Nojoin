@@ -23,7 +23,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +49,9 @@ from .text_utils import _utc_now
 from .tool_errors import CalendarToolError
 from .write_audit import Actor, advisory_lock, idempotency_lock_key
 from .write_backend import PlannedMail
+
+if TYPE_CHECKING:
+    from backend.services.oauth_client_identity import ClientIdentity
 
 APPROVAL_TTL = timedelta(hours=24)
 HISTORY = timedelta(days=30)
@@ -321,8 +324,15 @@ def tool_view(row: CalendarSendApproval) -> dict[str, Any]:
     }
 
 
-def read_model(row: CalendarSendApproval) -> CalendarSendApprovalRead:
-    """The request as the web app's list shows it."""
+def read_model(
+    row: CalendarSendApproval, client: ClientIdentity | None = None
+) -> CalendarSendApprovalRead:
+    """The request as the web app's list shows it.
+
+    ``client`` is how the app that asked may be named
+    (``services/oauth_client_identity.py``); without it the app reads as
+    unverified, whatever name it gave.
+    """
     assert row.id is not None
     preview = row.preview or {}
     event = preview.get("event")
@@ -334,6 +344,9 @@ def read_model(row: CalendarSendApproval) -> CalendarSendApprovalRead:
         completed_at=utc_naive_to_aware(row.completed_at),
         status=effective_status(row),
         client_name=row.client_name,
+        redirect_kind=client.kind if client else "unverified",
+        verified_app=client.verified_app if client else None,
+        redirect_host=client.host if client else None,
         tool=row.tool,
         action=row.action,
         scope=row.scope,
