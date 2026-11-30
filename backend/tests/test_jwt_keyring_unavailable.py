@@ -53,6 +53,7 @@ async def client(monkeypatch):
 
     async def alice(*args, **kwargs):
         return SimpleNamespace(
+            id=1,
             username="alice",
             token_version=0,
             force_password_change=False,
@@ -172,6 +173,7 @@ async def test_tokens_are_401_while_the_signing_key_is_empty(keyring_file, clien
         scopes=[security.WEB_SESSION_SCOPE],
         expires_delta=timedelta(minutes=5),
         token_version=0,
+        user_id=1,
     )
     # A write cut short leaves the keyring blank.
     keyring_file.write_text("", encoding="utf-8")

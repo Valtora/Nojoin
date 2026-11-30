@@ -189,6 +189,7 @@ def _token(token_type: str, scope: str) -> str:
         scopes=[scope],
         expires_delta=timedelta(minutes=10),
         token_version=0,
+        user_id=1,
     )
 
 

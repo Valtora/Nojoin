@@ -10,6 +10,7 @@ from sqlmodel import select
 from backend.api.deps import (
     enforce_trusted_browser_origin,
     get_db,
+    resolve_token_user,
 )
 from backend.core import security
 from backend.core.oidc_config import PasswordLoginPolicy, get_password_login_policy
@@ -68,9 +69,12 @@ async def _authenticate_user_credentials(
     result = await db.execute(query)
     user = result.scalar_one_or_none()
 
-    if not user or not security.verify_password(
-        form_data.password, user.hashed_password
-    ):
+    # An unknown username costs a password check too, so the answer's timing
+    # does not tell which accounts exist.
+    password_matches = security.verify_sign_in_password(
+        form_data.password, user.hashed_password if user else None
+    )
+    if user is None or not password_matches:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Incorrect username or password",
@@ -97,6 +101,7 @@ def issue_browser_session(response: Response, user: User) -> dict[str, Any]:
         scopes=[security.WEB_SESSION_SCOPE],
         expires_delta=session_expires,
         token_version=user.token_version,
+        user_id=user.id,
     )
 
     response.set_cookie(
@@ -137,6 +142,7 @@ async def login_access_token(
         scopes=[security.API_ACCESS_SCOPE],
         expires_delta=access_token_expires,
         token_version=user.token_version,
+        user_id=user.id,
     )
 
     return {
@@ -192,19 +198,14 @@ async def logout_user(
         except jwt.PyJWTError:
             payload = None
         if payload and payload.get("token_type") == security.SESSION_TOKEN_TYPE:
-            username = payload.get("sub")
-            if isinstance(username, str) and username:
-                user_result = await db.execute(
-                    select(User).where(User.username == username)
+            user = await resolve_token_user(db, payload)
+            if user is not None:
+                await revoke_jwt_by_payload(
+                    db,
+                    payload,
+                    user,
+                    reason="logout",
                 )
-                user = user_result.scalar_one_or_none()
-                if user is not None:
-                    await revoke_jwt_by_payload(
-                        db,
-                        payload,
-                        user,
-                        reason="logout",
-                    )
 
     response.delete_cookie(
         key="access_token",

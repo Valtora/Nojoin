@@ -571,6 +571,30 @@ async def read_user_me(
     )
 
 
+async def _apply_username(
+    db: AsyncSession, user: User, username: Optional[str]
+) -> bool:
+    """Give ``user`` the username asked for, if any; True when it changed.
+
+    The caller bumps the account's ``token_version`` on a change. Tokens find
+    their account by id and would outlive a rename, so the bump makes a new
+    username a clean break: no session or connected app opened under the old
+    name carries on under the new one.
+    """
+    if not username:
+        return False
+    result = await db.execute(select(User).where(User.username == username))
+    existing_user = result.scalar_one_or_none()
+    if existing_user and existing_user.id != user.id:
+        raise HTTPException(
+            status_code=400,
+            detail="The user with this username already exists in the system.",
+        )
+    changed = username != user.username
+    user.username = username
+    return changed
+
+
 @router.put("/me", response_model=UserRead)
 async def update_user_me(
     *,
@@ -580,19 +604,14 @@ async def update_user_me(
 ) -> Any:
     """
     Update own user.
+
+    A new username signs the account out everywhere, as a password change does.
     """
-    if user_in.username:
-        query = select(User).where(User.username == user_in.username)
-        result = await db.execute(query)
-        existing_user = result.scalar_one_or_none()
-        if existing_user and existing_user.id != current_user.id:
-            raise HTTPException(
-                status_code=400,
-                detail="The user with this username already exists in the system.",
-            )
-        current_user.username = user_in.username
+    renamed = await _apply_username(db, current_user, user_in.username)
 
     db.add(current_user)
+    if renamed:
+        await bump_user_token_version(db, current_user, commit=False)
     await db.commit()
     await db.refresh(current_user)
     return current_user
@@ -692,18 +711,8 @@ async def update_user(
         authorize_role_change(current_user, user, user_in.role)
     refuse_update_removing_access(accounts, current_user, user, user_in)
 
-    if user_in.username:
-        query = select(User).where(User.username == user_in.username)
-        result = await db.execute(query)
-        existing_user = result.scalar_one_or_none()
-        if existing_user and existing_user.id != user_id:
-            raise HTTPException(
-                status_code=400,
-                detail="The user with this username already exists in the system.",
-            )
-        user.username = user_in.username
+    bump_required = await _apply_username(db, user, user_in.username)
 
-    bump_required = False
     if user_in.password and await has_no_password(db, user_id):
         raise HTTPException(status_code=400, detail=SSO_ACCOUNT_PASSWORD_DETAIL)
     if user_in.password:

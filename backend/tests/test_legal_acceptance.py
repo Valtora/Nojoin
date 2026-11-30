@@ -156,6 +156,7 @@ def _session(client: AsyncClient, username: str) -> None:
             token_type=security.SESSION_TOKEN_TYPE,
             scopes=[security.WEB_SESSION_SCOPE],
             token_version=0,
+            user_id=ACCOUNTS[username]["id"],
         ),
         domain="nojoin.example.com",
         path="/",
@@ -168,6 +169,7 @@ def _api_token(username: str) -> dict[str, str]:
         token_type=security.API_TOKEN_TYPE,
         scopes=[security.API_ACCESS_SCOPE],
         token_version=0,
+        user_id=ACCOUNTS[username]["id"],
     )
     return {"Authorization": f"Bearer {token}"}
 
