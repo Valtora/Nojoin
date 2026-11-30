@@ -40,6 +40,8 @@ from backend.utils.time import utc_now
 from backend.utils.timezones import get_user_timezone_name
 from backend.utils.upload_limit import (
     UPLOAD_LIMIT_LEGACY_RECORDING,
+    ensure_disk_headroom,
+    request_content_length,
     stream_and_validate_upload,
 )
 
@@ -140,6 +142,7 @@ class ImportOptions:
 
 @router.post("/import", response_model=RecordingPublicRead)
 async def import_audio(
+    request: Request,
     file: UploadFile = File(...),
     options: ImportOptions = Depends(),
     db: AsyncSession = Depends(get_db),
@@ -159,25 +162,36 @@ async def import_audio(
             detail=f"Unsupported audio format '{file_ext}'. Supported formats: {', '.join(sorted(SUPPORTED_AUDIO_FORMATS))}",
         )
 
+    recordings_dir = recordings_module.recordings_root_dir()
     unique_filename = f"{uuid4()}{file_ext}"
-    file_path = str(recordings_module.recordings_root_dir() / unique_filename)
+    file_path = str(recordings_dir / unique_filename)
 
-    try:
-        async with aiofiles.open(file_path, "wb") as out_file:
-            while chunk := await file.read(1024 * 1024):
-                await out_file.write(chunk)
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001 -- boundary: the partial file is removed and the failure becomes one sanitised 500
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        raise sanitized_http_exception(
-            logger=logger,
-            status_code=500,
-            client_message="Failed to save the uploaded recording.",
-            log_message=f"Failed to persist imported audio '{file.filename}'.",
-            exc=e,
-        )
+    # The limits /upload has: a refusal before writing when the volume would be
+    # left nearly full, at most two single-request uploads at once per user
+    # (one count across both routes), and a size cap. Larger files go through
+    # the chunked import, as the web app's do.
+    ensure_disk_headroom(
+        str(recordings_dir), request_content_length(request), what="recording"
+    )
+    async with enforce_upload_concurrency(
+        request, "upload_recording", str(current_user.id), 2
+    ):
+        try:
+            await stream_and_validate_upload(
+                file=file,
+                dest_path=file_path,
+                max_size=UPLOAD_LIMIT_LEGACY_RECORDING,
+            )
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001 -- boundary: the partial file is removed by the stream helper and the failure becomes one sanitised 500
+            raise sanitized_http_exception(
+                logger=logger,
+                status_code=500,
+                client_message="Failed to save the uploaded recording.",
+                log_message=f"Failed to persist imported audio '{file.filename}'.",
+                exc=e,
+            )
 
     file_stats = os.stat(file_path)
 
@@ -531,9 +545,13 @@ async def upload_recording(
             detail=f"Unsupported audio format '{file_ext}'. Supported formats: {', '.join(sorted(SUPPORTED_AUDIO_FORMATS))}",
         )
 
+    recordings_dir = recordings_module.recordings_root_dir()
     unique_filename = f"{uuid4()}{file_ext}"
-    file_path = str(recordings_module.recordings_root_dir() / unique_filename)
+    file_path = str(recordings_dir / unique_filename)
 
+    ensure_disk_headroom(
+        str(recordings_dir), request_content_length(request), what="recording"
+    )
     async with enforce_upload_concurrency(
         request, "upload_recording", str(current_user.id), 2
     ):

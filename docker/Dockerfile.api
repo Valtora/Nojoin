@@ -110,12 +110,13 @@ COPY --from=proton-helper /out/nojoin-proton /usr/local/bin/nojoin-proton
 # only to repair ./data bind-mount ownership, then drops to appuser via gosu, so
 # the long-running process runs as uid 1000 (asserted by the release smoke test).
 #
-# The user exists before the source is copied so that COPY --chown can own the
-# files as they land. A `chown -R /app` after the copy stored every file in /app
-# a second time, in a layer of its own (#1053).
+# appuser owns only the data and model-cache mount points. /app, the source and
+# the entrypoint scripts stay root's and read-only to appuser: the entrypoint
+# runs them as root on every start, and the container's own layer outlives a
+# restart, so a file appuser could rewrite would run as root next time.
 RUN useradd -m -u 1000 appuser && \
-    mkdir -p /app /shared_model_cache && \
-    chown appuser:appuser /app /shared_model_cache
+    mkdir -p /app/data /shared_model_cache && \
+    chown appuser:appuser /app/data /shared_model_cache
 
 WORKDIR /app
 
@@ -126,7 +127,7 @@ ENV NOJOIN_SERVER_VERSION=${NOJOIN_SERVER_VERSION}
 # (the rollback step in the release notes) finds it without `-c`.
 ENV ALEMBIC_CONFIG=/app/backend/alembic.ini
 
-COPY --chown=appuser:appuser . .
+COPY . .
 
 RUN set -eu; \
     version="${NOJOIN_SERVER_VERSION:-}"; \
@@ -137,8 +138,7 @@ RUN set -eu; \
     if [ -z "$version" ]; then \
         version="0.0.0"; \
     fi; \
-    printf '%s\n' "$version" > /app/.build-version; \
-    chown appuser:appuser /app/.build-version
+    printf '%s\n' "$version" > /app/.build-version
 
 RUN chmod +x /app/backend/entrypoint.sh
 

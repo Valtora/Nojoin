@@ -36,32 +36,29 @@ class _Stream:
         self.closed = True
 
 
-class _Container:
-    def __init__(self, stream: _Stream, calls: list[dict]):
-        self._stream = stream
-        self._calls = calls
+class _Api:
+    """The low-level client, which the endpoint asks for each log by name."""
 
-    def logs(self, **kwargs):
-        self._calls.append(kwargs)
-        return self._stream
-
-
-class _Containers:
     def __init__(self, streams: dict[str, _Stream], broken: set[str]):
         self.streams = streams
         self.broken = broken
         self.calls: dict[str, list[dict]] = {}
 
-    def get(self, name: str):
+    def logs(self, name: str, **kwargs):
         if name in self.broken:
             raise APIError("socket proxy refused the request")
         if name not in self.streams:
             raise NotFound(f"No such container: {name}")
-        return _Container(self.streams[name], self.calls.setdefault(name, []))
+        self.calls.setdefault(name, []).append(kwargs)
+        return self.streams[name]
 
 
 def _docker(streams: dict[str, _Stream], broken: set[str] | None = None):
-    return MagicMock(containers=_Containers(streams, broken or set()))
+    # spec_set: a read through docker_client.containers, which asks Docker by
+    # container id, fails here instead of returning a mock.
+    docker_client = MagicMock(spec_set=["api"])
+    docker_client.api = _Api(streams, broken or set())
+    return docker_client
 
 
 @pytest.fixture
@@ -112,7 +109,7 @@ def test_all_services_download_as_one_file_merged_by_time(client_for) -> None:
     ]
     # Bounded: only the newest lines of each service, read without following.
     for name in ("nojoin-api", "nojoin-db"):
-        assert docker_client.containers.calls[name] == [
+        assert docker_client.api.calls[name] == [
             {
                 "stream": True,
                 "follow": False,
@@ -178,7 +175,7 @@ def test_one_service_downloads_its_whole_log_as_streamed(client_for) -> None:
     assert response.text == (
         "2026-10-23T09:00:01.000000000Z one\n2026-10-23T09:00:02.000000000Z two\n"
     )
-    assert docker_client.containers.calls["nojoin-api"] == [
+    assert docker_client.api.calls["nojoin-api"] == [
         {"stream": True, "follow": False, "timestamps": True, "tail": "all"}
     ]
     assert api.closed

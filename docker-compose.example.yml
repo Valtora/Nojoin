@@ -68,6 +68,11 @@ x-worker-base: &worker-base
     - ./data:/app/data
     - model_cache:/home/appuser/.cache
     - /sys/class/drm:/sys/class/drm:ro
+  # As on the api: the entrypoint's ./data repair and its gosu drop to appuser
+  # need these four capabilities, and appuser holds none once it has dropped.
+  cap_drop: [ALL]
+  cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+  security_opt: [no-new-privileges:true]
   depends_on:
     db:
       condition: service_healthy
@@ -142,17 +147,27 @@ services:
       - nojoin_net
     logging: *default-logging
 
+  # The admin log viewer's only way to the Docker API. It answers the api alone,
+  # on a network of their own, and only the requests the viewer makes: the API
+  # version, and the details and log of a container named nojoin-*. Everything
+  # else, every other container and every method but GET, is refused. Root
+  # opens the socket without the docker group, whose id differs between hosts.
   socket-proxy:
     container_name: nojoin-socket-proxy
-    image: tecnativa/docker-socket-proxy
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=api
+      - -allowGET=^(/v1\.[0-9]+)?/(version|containers/nojoin-[a-z0-9-]+/(json|logs))$$
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-    environment:
-      CONTAINERS: "1"
-      POST: "0"
     restart: unless-stopped
     networks:
-      - nojoin_net
+      - docker_api
     logging: *default-logging
 
   api:
@@ -166,6 +181,12 @@ services:
       # appuser-owned parent, which is issue #153.
       - ./data:/app/data
       - model_cache:/shared_model_cache:ro
+    # The entrypoint starts as root only to repair ./data ownership, then drops
+    # to appuser through gosu (backend/entrypoint_common.sh). These are the
+    # capabilities that needs; appuser holds none once it has dropped.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
     environment:
       <<: *shared-app-environment
       DOCKER_HOST: tcp://socket-proxy:2375
@@ -217,6 +238,7 @@ services:
     restart: unless-stopped
     networks:
       - nojoin_net
+      - docker_api
     logging: *default-logging
 
   # Worker lanes: work is split by resource profile so a long GPU job never
@@ -385,3 +407,6 @@ volumes:
 networks:
   nojoin_net:
     driver: bridge
+  # The api and the socket proxy only. Internal: nothing on it reaches outside.
+  docker_api:
+    internal: true

@@ -51,7 +51,7 @@ Change these only by the site owner's decision.
   - a six-card tool showcase giving a count per group, never a list of tools;
   - a wider bridge card for the CRM claim.
 
-  The prose names Claude and ChatGPT. The tool counts ("thirty-two tools, nineteen of which
+  The prose names Claude and ChatGPT. The tool counts ("forty tools, twenty-three of which
   write", and the six group counts) are copied by hand from [MCP.md](MCP.md#available-tools)
   into `index.astro` and into the `agents` rows of `comparison.ts`. Re-count both whenever a
   tool is added or removed.

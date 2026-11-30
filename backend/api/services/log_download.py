@@ -20,10 +20,24 @@ logger = logging.getLogger(__name__)
 ALL_SERVICES_TAIL_LINES = 10_000
 
 
+def read_container_log(docker_client: Any, name: str, **options: Any) -> Any:
+    """Start reading a container's log, asking Docker for it by name.
+
+    The low-level call keeps the container's name in every request it makes
+    (``/containers/<name>/json`` for the TTY check, then ``.../logs``), where
+    ``containers.get(name).logs()`` would switch to the container's id. The
+    socket proxy in docker-compose.example.yml allows those two requests for
+    Nojoin's own container names only, so a request by id would be refused.
+    Raises NotFound or a Docker error.
+    """
+    return docker_client.api.logs(name, **options)
+
+
 def open_log_stream(docker_client: Any, name: str, tail: int | str = "all") -> Any:
     """Start reading a container's log. Raises NotFound or a Docker error."""
-    container = docker_client.containers.get(name)
-    return container.logs(stream=True, follow=False, timestamps=True, tail=tail)
+    return read_container_log(
+        docker_client, name, stream=True, follow=False, timestamps=True, tail=tail
+    )
 
 
 def _close(stream: Any) -> None:

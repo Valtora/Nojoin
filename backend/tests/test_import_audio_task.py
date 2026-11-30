@@ -1533,3 +1533,84 @@ async def test_cpu_children_forked_after_the_sweep_get_connections_of_their_own(
     assert len(reports) == 2, result.stdout
     assert [report.split("|")[1] for report in reports] == ["0", "0"], reports
     assert len({report.split("|")[0] for report in reports}) == 2, reports
+
+
+# --- the limits on the single-request routes ---
+
+
+def _recording_count(env: _Env) -> int:
+    with env.engine.connect() as connection:
+        return connection.execute(text("SELECT count(*) FROM recordings")).scalar_one()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", ["import", "upload"])
+async def test_a_single_request_upload_over_the_size_cap_stores_nothing(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    from backend.api.v1.endpoints.recordings import routes_import_upload
+
+    monkeypatch.setattr(routes_import_upload, "UPLOAD_LIMIT_LEGACY_RECORDING", 8)
+    source = env.tmp / "meeting.wav"
+    source.write_bytes(b"RIFF" + b"\0" * 60)
+
+    response = await _post(env, route, source)
+
+    assert response.status_code == 413, response.text
+    assert _recording_count(env) == 0
+    assert list(env.recordings.iterdir()) == []
+    assert env.dispatched == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", ["import", "upload"])
+async def test_a_single_request_upload_is_refused_when_the_disk_is_nearly_full(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    real_usage = shutil.disk_usage
+
+    def nearly_full(path):
+        usage = real_usage(path)
+        return usage._replace(free=64 * 1024 * 1024)
+
+    monkeypatch.setattr(shutil, "disk_usage", nearly_full)
+    source = env.tmp / "meeting.wav"
+    source.write_bytes(b"RIFF....fakewavdata")
+
+    response = await _post(env, route, source)
+
+    assert response.status_code == 507, response.text
+    assert "store this recording" in response.json()["detail"]
+    assert _recording_count(env) == 0
+    assert list(env.recordings.iterdir()) == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", ["import", "upload"])
+async def test_single_request_uploads_share_one_concurrency_limit(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """Two uploads already in flight through either route leave no room for a
+    third through the other, so the limit counts per user, not per route."""
+    from backend.api.v1.endpoints.recordings import routes_import_upload
+    from backend.utils import rate_limit
+
+    monkeypatch.setattr(
+        routes_import_upload,
+        "enforce_upload_concurrency",
+        rate_limit.enforce_upload_concurrency,
+    )
+    key = f"{rate_limit.RATE_LIMIT_KEY_PREFIX}:concurrency:upload_recording:1"
+    assert await rate_limit.acquire_concurrency_limit(key, 2)
+    assert await rate_limit.acquire_concurrency_limit(key, 2)
+    source = env.tmp / "meeting.wav"
+    source.write_bytes(b"RIFF....fakewavdata")
+    try:
+        refused = await _post(env, route, source)
+    finally:
+        await rate_limit.release_concurrency_limit(key)
+        await rate_limit.release_concurrency_limit(key)
+
+    assert refused.status_code == 429, refused.text
+    assert _recording_count(env) == 0
+    assert list(env.recordings.iterdir()) == []

@@ -206,20 +206,20 @@ RUN python -c "import whisper.triton_ops"
 # whatever occupies 1000 first so appuser keeps UID 1000 for mounted-volume
 # ownership. Create directories for volumes to ensure they are owned by appuser.
 #
-# The user exists before the source is copied so that COPY --chown can own the
-# files as they land. A `chown -R /app` after the copy stored every file in /app
-# a second time, in a layer of its own (#1053).
+# appuser owns only its home (the model cache volume) and the data mount point.
+# /app, the source and the entrypoint scripts stay root's and read-only to
+# appuser, as in Dockerfile.api: the entrypoint runs them as root on every start.
 RUN if getent passwd 1000 >/dev/null 2>&1; then \
         userdel -r "$(getent passwd 1000 | cut -d: -f1)" 2>/dev/null || true; \
     fi && \
     useradd -m -u 1000 appuser && \
     mkdir -p /home/appuser/.cache/huggingface /app/data && \
     chown -R appuser:appuser /home/appuser && \
-    chown appuser:appuser /app /app/data
+    chown appuser:appuser /app/data
 
 WORKDIR /app
 
-COPY --chown=appuser:appuser . .
+COPY . .
 
 RUN chmod +x backend/worker_entrypoint.sh
 

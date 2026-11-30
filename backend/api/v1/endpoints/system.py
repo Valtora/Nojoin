@@ -36,6 +36,7 @@ from backend.api.services.log_download import (
     all_services_log,
     one_service_log,
     open_log_stream,
+    read_container_log,
 )
 from backend.api.v1.endpoints.setup import (
     FIRST_RUN_SETUP_ACCESS_DENIED_DETAIL,
@@ -309,9 +310,16 @@ async def websocket_logs(
         Thread target: reads logs from a container and puts them into the queue.
         """
         try:
-            c = docker_client.containers.get(container_name)
-            # logs(stream=True) blocks until new log arrives
-            for line in c.logs(stream=True, tail=2000, follow=True, timestamps=True):
+            # The stream blocks until a new line arrives.
+            stream = read_container_log(
+                docker_client,
+                container_name,
+                stream=True,
+                tail=2000,
+                follow=True,
+                timestamps=True,
+            )
+            for line in stream:
                 if not active:
                     break
                 text = line.decode("utf-8")
@@ -344,7 +352,7 @@ async def websocket_logs(
     finally:
         active = False
         # Daemon threads exit when the process stops. The 'active' flag
-        # breaks the read loop on the next log line, since c.logs() blocks.
+        # breaks the read loop on the next log line, since the stream blocks.
         try:
             await websocket.close()
         except:

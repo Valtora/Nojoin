@@ -71,9 +71,7 @@ def test_building_the_app_opens_no_docker_client() -> None:
 
 def test_a_failed_connection_is_retried_on_the_next_request(api, monkeypatch) -> None:
     docker_client = MagicMock()
-    docker_client.containers.get.return_value.logs.return_value = [
-        b"2026-10-29T09:00:00.000000000Z ready\n"
-    ]
+    docker_client.api.logs.return_value = [b"2026-10-29T09:00:00.000000000Z ready\n"]
     attempts: list[int] = []
 
     def from_env():

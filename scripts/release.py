@@ -10,9 +10,11 @@ the registry until every gate has passed:
    cache, into OCI layouts under ~/.cache/nojoin-release.
 3. Gates: Trivy on each layout with the release severity policy, the health and
    non-root smoke on the same images loaded into Docker (with a version call to
-   the Proton helper in api and worker-io), and an advisory lookup for the two
-   subscription CLIs in worker-io, since Trivy cannot see into the Codex CLI's
-   native binary.
+   the Proton helper in api and worker-io, and a log read through the socket
+   proxy), the Codex CLI in worker-io run against a fake endpoint to check it
+   offers no tools (scripts/check_codex_cli.py), and an advisory lookup for the
+   two subscription CLIs in worker-io, since Trivy cannot see into the Codex
+   CLI's native binary.
 4. Push: the same build again, from cache, with provenance and SBOM
    attestations. Each pushed image config must match the one that was scanned.
 5. Tag: push vX.Y.Z. release.yml then checks the images came from the tag's
@@ -579,6 +581,51 @@ def check_proton_helper(release: Release) -> None:
     print("   proton helper: answers version in api and worker-io")
 
 
+# Run as appuser in the smoke's api container: read the api's own log through
+# the socket proxy the way the admin log viewer does, then check the proxy
+# refuses a request the viewer never makes.
+LOG_ACCESS_CHECK = """\
+import sys
+
+import docker
+from docker.errors import APIError
+
+from backend.api.services.log_download import one_service_log, open_log_stream
+
+name = sys.argv[1]
+client = docker.from_env()
+log = b"".join(one_service_log(name, open_log_stream(client, name, 5)))
+if not log.strip():
+    sys.exit(f"no log lines came back for {name}")
+try:
+    client.api.containers()
+except APIError as error:
+    if error.status_code != 403:
+        raise
+else:
+    sys.exit("the socket proxy listed the host's containers")
+print("ok")
+"""
+
+
+def check_log_access() -> None:
+    """Read a log through the socket proxy, as the admin log viewer does.
+
+    The proxy allows a short list of requests, so a docker-py upgrade that
+    reads logs another way would fail here rather than in the log viewer.
+    """
+    api = f"{SMOKE_PROJECT}-api"
+    result = subprocess.run(
+        ["docker", "exec", "--user", "appuser", api, "python", "-c", LOG_ACCESS_CHECK, api],
+        capture_output=True,
+        text=True,
+    )  # fmt: skip
+    if result.returncode != 0 or result.stdout.strip() != "ok":
+        detail = (result.stderr or result.stdout).strip()
+        raise ReleaseError(f"Reading a log through the socket proxy failed: {detail}")
+    print("   logs: read through the socket proxy, other requests refused")
+
+
 def smoke(release: Release) -> None:
     """Boot api and frontend with their real dependencies, as an operator would."""
     folder = release.work / "smoke"
@@ -612,6 +659,7 @@ def smoke(release: Release) -> None:
         wait_healthy(f"{SMOKE_PROJECT}-frontend", 180)
         assert_non_root(release)
         check_proton_helper(release)
+        check_log_access()
     finally:
         subprocess.run(
             [*compose, "down", "--volumes", "--remove-orphans"], capture_output=True
@@ -670,6 +718,26 @@ def check_cli_advisories(release: Release) -> None:
     print(f"   advisories: none for {', '.join(versions)}")
 
 
+def check_codex_tools(release: Release) -> None:
+    """Run the worker-io image's Codex CLI against a fake endpoint.
+
+    The CLI is unpinned, so a new release of it could stop honouring a switch
+    the driver turns its tools off with. scripts/check_codex_cli.py runs
+    backend/tests/codex_cli_check.py in the image, with no network and no
+    OpenAI account, and fails if a request offers any tool.
+    """
+    log = release.logs / "codex-tools.log"
+    run(
+        [
+            sys.executable, str(REPO_ROOT / "scripts" / "check_codex_cli.py"),
+            release.image("worker-io"), "--name", f"{SMOKE_PROJECT}-codex",
+        ],
+        log=log,
+    )  # fmt: skip
+    passed = sum(line.startswith("PASS ") for line in log.read_text().splitlines())
+    print(f"   codex: {passed} checks passed, no tool offered to any model")
+
+
 def run_gates(release: Release) -> None:
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [
@@ -679,6 +747,7 @@ def run_gates(release: Release) -> None:
         errors = [error for future in futures if (error := future.exception())]
     if errors:
         raise ReleaseError("\n\n".join(str(error) for error in errors))
+    check_codex_tools(release)
     check_cli_advisories(release)
 
 
@@ -826,7 +895,7 @@ def release_flow(args: argparse.Namespace, timings: list[tuple[str, float]]) -> 
             prepare_worktree(release)
             ensure_builder(release)
             build_layouts(release)
-        with step("Gates: Trivy, smoke, CLI advisories", timings):
+        with step("Gates: Trivy, smoke, Codex tools, CLI advisories", timings):
             run_gates(release)
         if args.dry_run:
             return release

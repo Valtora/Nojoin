@@ -105,6 +105,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Each of a task's `linked_recordings` carries `can_open`. It is `false` for a meeting no longer shared with the task's user, whose `name` is then the name it had when their access ended and whose `is_archived` and `is_deleted` read false, and MCP's `list_tasks` gives the same name. Updating a task's `recording_ids` keeps a meeting it already links that is no longer shared (#1093).
 - The MCP consent page shows where it will send you, under its heading and above **Allow**, and marks apps Nojoin can't confirm: only Claude, returning to `claude.ai`, shows Claude's logo, and Claude Code and Codex show as an app on this computer. `GET /api/v1/oauth/authorize/info` carries the page's `redirect_host`, `redirect_kind` and `verified_app` (#1108). `GET /api/v1/oauth/grants`, `GET /api/v1/calendar/send-approvals` and `GET /api/v1/calendar/assistant-changes` carry the same three fields for the app behind each entry (#1111).
 
+- `POST /api/v1/recordings/import` takes the limits of `/upload`: it refuses a file over 250 MB with 413, a third upload at once from the same user, counted across both routes, with 429, and, like `/upload` now, an upload that would leave less than 2 GB free on the recordings volume with 507. Send larger files through the chunked import, as the web app does (#1113).
+
 ### Deployment and dependencies
 
 - The worker moves to Transformers 5.22.1. A capture running across the upgrade continues its live speaker labels with clustering instead of Nemotron (#947).
@@ -116,6 +118,9 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The worker and worker-io images carry dnspython 2.9.2 in place of 2.9.0, which fixes CVE-2026-128089 (#1072).
 - `alembic.ini` moves from the repository root to `backend/alembic.ini`, and the bundled Pyannote models from `bundled_models/` to `backend/bundled_models/`. `docker compose exec api alembic ...` works as before, and in a source checkout Alembic now runs as `alembic -c backend/alembic.ini ...` (#1089).
 - The api and worker-io images carry `nojoin-proton`, a small Go program that speaks Proton's API; nothing changes in Compose. With a Proton account connected, both reach `mail.proton.me` over HTTPS (#1094).
+- In `docker-compose.example.yml` the Docker socket proxy is `wollomatic/socket-proxy`, pinned by version and digest, on an internal network shared only with the `api`. It passes only the log viewer's requests, for containers named `nojoin-*`, and refuses every other path, container and method. The `api` and worker services drop all Linux capabilities but the four their start-up needs and set `no-new-privileges`. An existing `docker-compose.yml` needs the change under Upgrade (#1113).
+- In the api and worker images the application files, entrypoint scripts included, belong to root and are read-only to `appuser`, which can write only to `/app/data`, the model caches and its home directory (#1113).
+- Release images are signed only by a release workflow run for a pushed `vX.Y.Z` tag, and the workflow can no longer be started by hand. To verify a signature, require the tag's identity and the `push` trigger as [DEPLOYMENT.md](../DEPLOYMENT.md#verifying-an-image-before-deploying) now shows. Every earlier release was signed from its tag push too, so the stricter check accepts them as well (#1113).
 
 ## Upgrade
 
@@ -126,6 +131,62 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - To use single sign-on, copy the `NOJOIN_OIDC_*` and `NOJOIN_PASSWORD_LOGIN` lines from `docker-compose.example.yml` into the `api` service of your `docker-compose.yml`, and set them in `.env` ([ADMIN.md](../ADMIN.md#single-sign-on)). Without them nothing changes (#1088).
 - An `.env` copied from an earlier `.env.example` sets `MCP_ANONYMOUS_DISCOVERY=true`, and an api service copied from an earlier `docker-compose.example.yml` passes `${MCP_ANONYMOUS_DISCOVERY:-true}`, so the anonymous MCP handshake stays on after the upgrade. To take the new default, set `MCP_ANONYMOUS_DISCOVERY=false` in `.env`, or remove it there and change the compose line to `:-false`. Keep `true` only if people still connect Codex Desktop without marking the server for OAuth. A Claude connector added with **No sign-in** never signs anyone in: remove it and add it again with **Sign in now** (#1092).
 - The first calendar sync after the upgrade fetches every selected calendar in full, to fill the new event fields. It takes a little longer than usual and needs nothing from you (#1094).
+- An existing `docker-compose.yml` keeps the old Docker socket proxy, on the shared network with access to every container on the host, and the containers' default capabilities, until you apply this change to it. The log viewer works either way (#1113):
+
+  ```diff
+   x-worker-base: &worker-base
+     image: ghcr.io/valtora/nojoin-worker:latest
+     volumes:
+       - ./data:/app/data
+       - model_cache:/home/appuser/.cache
+       - /sys/class/drm:/sys/class/drm:ro
+  +  cap_drop: [ALL]
+  +  cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+  +  security_opt: [no-new-privileges:true]
+  @@ services:
+     socket-proxy:
+       container_name: nojoin-socket-proxy
+  -    image: tecnativa/docker-socket-proxy
+  +    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+  +    user: "0:0"
+  +    read_only: true
+  +    cap_drop: [ALL]
+  +    security_opt: [no-new-privileges:true]
+  +    command:
+  +      - -listenip=0.0.0.0
+  +      - -allowfrom=api
+  +      - -allowGET=^(/v1\.[0-9]+)?/(version|containers/nojoin-[a-z0-9-]+/(json|logs))$$
+       volumes:
+         - /var/run/docker.sock:/var/run/docker.sock:ro
+  -    environment:
+  -      CONTAINERS: "1"
+  -      POST: "0"
+       restart: unless-stopped
+       networks:
+  -      - nojoin_net
+  +      - docker_api
+  @@ api:
+       volumes:
+         - ./data:/app/data
+         - model_cache:/shared_model_cache:ro
+  +    cap_drop: [ALL]
+  +    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+  +    security_opt: [no-new-privileges:true]
+       environment:
+  @@ api, below extra_hosts:
+       restart: unless-stopped
+       networks:
+         - nojoin_net
+  +      - docker_api
+  @@ networks, at the end of the file:
+   networks:
+     nojoin_net:
+       driver: bridge
+  +  docker_api:
+  +    internal: true
+  ```
+
+  Then run `docker compose up -d`, which recreates the `socket-proxy`, `api` and worker containers.
 
 ## Migration
 

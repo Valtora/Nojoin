@@ -29,7 +29,7 @@ LIVE_LOGS = "/api/v1/system/logs/live?container=nojoin-api"
 FOREIGN_ORIGIN = "https://elsewhere.example.org"
 
 
-class _Container:
+class _Api:
     def logs(self, *args, **kwargs):
         return [b"2026-11-30T09:00:00.000000000Z ready\n"]
 
@@ -41,9 +41,7 @@ def client(monkeypatch) -> Iterator[TestClient]:
             is_superuser=True, role="owner", force_password_change=False
         )
 
-    docker_client = SimpleNamespace(
-        containers=SimpleNamespace(get=lambda name: _Container())
-    )
+    docker_client = SimpleNamespace(api=_Api())
     monkeypatch.setattr(deps, "get_authenticated_user_from_token", superuser)
     monkeypatch.setattr(system, "get_docker_client", lambda: docker_client)
     yield TestClient(create_app(app_lifespan=None))

@@ -154,7 +154,7 @@ JSON
 
 None of these settings can lock out a sole maintainer. GitHub never lets an author approve their own pull request, so `required_approving_review_count` stays `0` and `require_code_owner_reviews` stays `false` while there is one maintainer; [CODEOWNERS](../.github/CODEOWNERS) still requests a review on every pull request. `enforce_admins` holds the owner to `CI gate` too, and the owner can still change protection under **Settings > Branches**. When a second maintainer joins, set `require_code_owner_reviews` to `true` and `required_approving_review_count` to `1`.
 
-Require `CI gate` and nothing else. The individual CI jobs are skipped when their paths are untouched, and the jobs in [release.yml](../.github/workflows/release.yml) run only on a tag push or `workflow_dispatch`, so requiring any of them would leave every pull request waiting on a check that never reports. Branch protection does not govern tags in any case: the release gates itself, as [Gated Tag Publication](#gated-tag-publication) describes.
+Require `CI gate` and nothing else. The individual CI jobs are skipped when their paths are untouched, and the jobs in [release.yml](../.github/workflows/release.yml) run only on a tag push, so requiring any of them would leave every pull request waiting on a check that never reports. Branch protection does not govern tags in any case: the release gates itself, as [Gated Tag Publication](#gated-tag-publication) describes.
 
 ## Verification By Change Scope
 
@@ -552,7 +552,7 @@ One tag, `vX.Y.Z`, releases the API, worker, worker-io and frontend images toget
 4. Points the rolling `major.minor` and `latest` tags at the signed digests.
 5. Publishes the GitHub Release ([Release Notes](#release-notes)).
 
-A tag pushed by hand, without the script, fails at step 2 because its images are not on the registry. A manual `workflow_dispatch` run re-verifies and re-signs an existing tag's images and republishes its notes, for instance after a transient failure: set `release_ref` to the tag, and `publish_latest=true` if `latest` should move.
+A tag pushed by hand, without the script, fails at step 2 because its images are not on the registry. The workflow has no manual trigger, and every job checks it is running for a pushed `v*` tag: a run uses the workflow file of the ref it runs on, and the signatures name that ref, so a run from a branch could sign with a workflow nobody released. After a transient failure, re-run the failed jobs of the tag's own run (`gh run rerun <run id> --failed`), which keeps the tag's identity.
 
 **Rehearsing a release.** `--dry-run` runs the checks, the build and every gate, and pushes nothing. It reports the version, tag and CI checks instead of stopping on them, and `--ref` builds any commit, so a branch can be rehearsed before it merges:
 
@@ -657,7 +657,7 @@ If a held advisory ever rises above the risk the project accepts, drop the block
 
 ### Image Provenance, SBOM, and Signing
 
-`release.py` pushes every image with BuildKit provenance and SBOM attestations (`--provenance=mode=max --sbom=true`), stored in the image index rather than as cosign attestations. The `sign-images` job in [release.yml](../.github/workflows/release.yml) signs each image with cosign 3 keyless (OIDC) signing, which needs `id-token: write` and binds the signature to the workflow's identity; cosign 2 cannot find these signatures. Operator verification is in [DEPLOYMENT.md](DEPLOYMENT.md#verifying-an-image-before-deploying).
+`release.py` pushes every image with BuildKit provenance and SBOM attestations (`--provenance=mode=max --sbom=true`), stored in the image index rather than as cosign attestations. The `sign-images` job in [release.yml](../.github/workflows/release.yml) signs each image with cosign 3 keyless (OIDC) signing, which needs `id-token: write` and binds the signature to the workflow's identity: `release.yml` at `refs/tags/vX.Y.Z`, started by a `push`. Operators are told to require both, so keep the release tag-push only. cosign 2 cannot find these signatures. Operator verification is in [DEPLOYMENT.md](DEPLOYMENT.md#verifying-an-image-before-deploying).
 
 The provenance carries no GitHub builder ID, so the workflow checks each image's `org.opencontainers.image.revision` label against the tag's commit before signing. The script builds from a clean `git worktree`, so nothing untracked reaches an image, and sets `SOURCE_DATE_EPOCH` to the commit time, so every bake of the commit yields the same image config and each pushed config digest must equal the one scanned and smoke tested.
 
@@ -670,7 +670,8 @@ Nothing reaches the registry until every gate has passed on the host. In release
 [scripts/release.py](../scripts/release.py) runs these on the images it has just built, before it pushes anything.
 
 - **Vulnerability and secret scan.** Trivy scans each image's OCI layout with `--severity CRITICAL,HIGH --ignore-unfixed --exit-code 1`, the exceptions in [.github/trivyignore](../.github/trivyignore), and the secret-scanner allow rules in [.github/trivy-secret.yaml](../.github/trivy-secret.yaml).
-- **Health and non-root smoke.** The same images, loaded into Docker, boot from [docker-compose.example.yml](../docker-compose.example.yml) with Postgres, Redis and the socket proxy under their own Compose project, `nojoin-release-smoke`. `api` and `frontend` must reach `healthy`, and each long-running process must run as a non-root uid: the api's PID 1, the frontend, and `id -u` through the worker and worker-io entrypoints, which drop from root to `appuser` with `gosu`. The worker needs a GPU to boot, so it gets only the uid check.
+- **Health and non-root smoke.** The same images, loaded into Docker, boot from [docker-compose.example.yml](../docker-compose.example.yml) with Postgres, Redis and the socket proxy under their own Compose project, `nojoin-release-smoke`. `api` and `frontend` must reach `healthy`, and each long-running process must run as a non-root uid: the api's PID 1, the frontend, and `id -u` through the worker and worker-io entrypoints, which drop from root to `appuser` with `gosu`. The worker needs a GPU to boot, so it gets only the uid check. As `appuser` in the api, the smoke then reads the api's own log through the socket proxy the way the log viewer does, and checks the proxy refuses a container listing.
+- **Codex CLI tools.** The Codex CLI in worker-io is unpinned, so a new release of it could stop honouring a switch the driver turns its tools off with. [scripts/check_codex_cli.py](../scripts/check_codex_cli.py) runs [backend/tests/codex_cli_check.py](../backend/tests/codex_cli_check.py) inside the image, with no network, as `appuser` and with no capabilities: the real driver drives the real CLI against a fake endpoint on the container's loopback, signed in as a made-up account, and the gate fails if any request offers a tool, for the default model or any model the CLI lists. It needs no OpenAI account. Run it on its own after rebuilding worker-io outside a release, for instance `python3 scripts/check_codex_cli.py nojoin-worker-io:local`.
 - **Subscription CLI advisories.** Trivy cannot see inside the Codex CLI, a stripped native binary. [docker/Dockerfile.worker-io](../docker/Dockerfile.worker-io) verifies both subscription CLIs with `npm audit signatures` and records their versions in `/usr/local/share/nojoin/cli-versions.json`, and the script looks each version up in the GitHub advisory database. The CLIs are unpinned, so a hit means rebuilding once the fixed release is on npm.
 
 Some findings need an image-level fix rather than a requirements bump:
@@ -701,7 +702,7 @@ Each release has notes in two places:
 - the template's hand-written part runs past 350 words, or **What's new** past five bullets or 40 words in a bullet. A word is a run of characters with a letter or digit in it, and HTML comments, the placeholders, code blocks and the collapsed blocks are not counted. A release with unusually many breaking changes raises the limits at the top of the script, deliberately, in its own pull request.
 - `docs/releases/<docs/VERSION>.md` is missing or not in the index, or `next.md` has lost, added or reordered a heading. The skeleton and its headings are defined once, in [scripts/cut_release_notes.py](../scripts/cut_release_notes.py).
 
-**When the release publishes.** After the rolling tags move, `publish-release-notes` finds the previous tag with `git describe`, renders that range with `scripts/render_release_notes.py`, looks up the published digests and fills the template, all from the tag's own checkout. A `workflow_dispatch` republish of an older tag therefore uses that tag's template. The commit list is grouped by Conventional Commit type, with the minor commits folded into a block of their own. `make_latest` follows `publish_latest`.
+**When the release publishes.** After the rolling tags move, `publish-release-notes` finds the previous tag with `git describe`, renders that range with `scripts/render_release_notes.py`, looks up the published digests and fills the template, all from the tag's own checkout. A re-run therefore uses the tag's own template. The commit list is grouped by Conventional Commit type, with the minor commits folded into a block of their own. `make_latest` follows `publish_latest`.
 
 **In the app.** **Settings > Updates** shows a body from 3.2.0 on with its summary open and the digests and commits closed under **Container images** and **Commits**. It shows older bodies as before. An installation on 3.1.0 or earlier shows a 3.2.0 body with the digests and commits open at its end.
 
@@ -781,6 +782,9 @@ x-worker-runtime: &worker-runtime
     - ./data:/app/data
     - model_cache:/home/appuser/.cache
     - /sys/class/drm:/sys/class/drm:ro
+  cap_drop: [ALL]
+  cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+  security_opt: [no-new-privileges:true]
   depends_on:
     db:
       condition: service_healthy
@@ -861,15 +865,20 @@ services:
 
   socket-proxy:
     container_name: nojoin-dev-socket-proxy
-    image: tecnativa/docker-socket-proxy
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=api
+      - -allowGET=^(/v1\.[0-9]+)?/(version|containers/nojoin-[a-z0-9-]+/(json|logs))$$
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-    environment:
-      CONTAINERS: "1"
-      POST: "0"
     restart: unless-stopped
     networks:
-      - nojoin_net
+      - docker_api
     logging: *default-logging
 
   api:
@@ -882,6 +891,9 @@ services:
     volumes:
       - ./data:/app/data
       - model_cache:/shared_model_cache:ro
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
     environment:
       <<: *shared-app-environment
       DOCKER_HOST: tcp://socket-proxy:2375
@@ -933,6 +945,7 @@ services:
     restart: unless-stopped
     networks:
       - nojoin_net
+      - docker_api
     logging: *default-logging
 
   # Four worker lanes, matching production. Each drains one Celery queue (see
@@ -1097,6 +1110,8 @@ volumes:
 networks:
   nojoin_net:
     driver: bridge
+  docker_api:
+    internal: true
   proxy_net:
     external: true
 ```

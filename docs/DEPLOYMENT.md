@@ -114,6 +114,8 @@ Whisper's word timestamps fall back the same way. When its Triton kernels cannot
 
 The `api` and `worker-*` containers run as UID 1000 (`appuser`). Their entrypoints start as root only to fix ownership of the `./data` bind mount, because Docker creates a missing bind-mount source as `root:root`, then drop to `appuser` through `gosu`. Each directory Nojoin writes to under `data/` is created and checked on its own. A mis-owned data root, as on the first boot of a fresh `data/`, gets one recursive pass.
 
+The application under `/app`, the entrypoint scripts included, belongs to root and is read-only to `appuser`, so nothing running as `appuser` can change what the entrypoint runs as root at the next start. `appuser` can write only to `/app/data`, the model caches and its home directory. In `docker-compose.example.yml` the `api` and worker services drop every Linux capability except the four the ownership repair and the drop to `appuser` need (`CHOWN`, `DAC_OVERRIDE`, `SETGID` and `SETUID`), and set `no-new-privileges`. `appuser` holds none of the four once it runs. A `docker compose exec` without `--user appuser` runs as root with only those four.
+
 Some bind-mount backends, such as a Windows drive under Docker Desktop, reject or ignore `chown`. The containers still start and report the problem:
 
 - The API logs an error naming the unwritable path.
@@ -121,6 +123,12 @@ Some bind-mount backends, such as a Windows drive under Docker Desktop, reject o
 - Uploads and imports fail with a 503.
 
 Make the host directory bound to `/app/data` owned by UID 1000, then restart the api and worker services.
+
+## Container Logs and the Docker Socket
+
+**Settings > System and logs** reads the services' logs through the Docker API ([ADMIN.md](ADMIN.md#system-and-logs)). Only the `socket-proxy` service mounts the Docker socket, read-only, and it answers only the `api`, on the internal `docker_api` network the two share. It passes only the requests the log viewer makes: the Docker API version, and the details and log of a container whose name starts with `nojoin-`. Any other path, container or method is refused with `403` or `405`, so the `api` cannot list, inspect, copy from or control any other container on the host.
+
+The proxy is `wollomatic/socket-proxy`, pinned by version and digest in the example. It runs as root, with no capabilities, `no-new-privileges` and a read-only file system: the socket belongs to root and the `docker` group, whose id differs from host to host. To run without Docker API access, remove the `socket-proxy` service and, from the `api`, its `socket-proxy` dependency, the `DOCKER_HOST` variable and the `docker_api` network. The log viewer then reports that Docker is unavailable, and nothing else changes.
 
 ## Temporary Files and the Data Directory
 
@@ -623,20 +631,30 @@ Leaving this unset is not a security problem. Per-IP limits then count every rem
 Nojoin publishes `ghcr.io/valtora/nojoin-api`, `nojoin-worker`, `nojoin-worker-io` and `nojoin-frontend`. Each release is tagged with its version (`2.10.0`) and commit (`sha-<7 characters>`), and the rolling `major.minor` (`2.10`) and `latest` tags then move to it.
 
 - **Pinned inputs:** Base images, including the BuildKit image that builds the release, are pinned by `@sha256:` digest, and the release workflow's actions by commit SHA. Dependabot proposes updates weekly. Each passes CI before merging, and reaches published images only in a new release.
-- **Checks before publishing:** Every image passes a Trivy vulnerability scan, the api and frontend images boot and pass their healthchecks, and every image's long-running process is checked to run as a non-root user, before anything is pushed.
-- **Signed images:** Every image is signed with keyless [cosign](https://github.com/sigstore/cosign), bound to the release workflow's GitHub identity. The workflow signs an image only after checking that its revision label names the release tag's commit.
+- **Checks before publishing:** Every image passes a Trivy vulnerability scan, the api and frontend images boot and pass their healthchecks, every image's long-running process is checked to run as a non-root user, and the worker-io image's Codex CLI is checked to offer no tools, before anything is pushed.
+- **Signed images:** Every image is signed with keyless [cosign](https://github.com/sigstore/cosign), bound to the release workflow's GitHub identity for the release tag. The workflow runs only for a pushed `vX.Y.Z` tag, and signs an image only after checking that its revision label names the tag's commit.
 - **Provenance and SBOM:** Every image carries BuildKit provenance and SBOM attestations. Images are built on the maintainer's release host, so the provenance records the source commit, build arguments and pinned bases, with no GitHub runner identity.
 
 [ARCHITECTURE.md](ARCHITECTURE.md#release-model) describes the release pipeline.
 
 ### Verifying an Image Before Deploying
 
-Verify the cosign signature, replacing the tag as needed. Use cosign 3.0 or later: cosign 2 reports `no signatures found` for these images.
+Verify the cosign signature, replacing the version as needed. Use cosign 3.0 or later: cosign 2 reports `no signatures found` for these images. A release image is signed by the release workflow running for that release's tag, so require that tag and the `push` that started the run:
+
+```bash
+cosign verify ghcr.io/valtora/nojoin-api:3.2.0 \
+  --certificate-identity "https://github.com/Valtora/Nojoin/.github/workflows/release.yml@refs/tags/v3.2.0" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-trigger push
+```
+
+For a rolling tag such as `latest`, accept any release tag:
 
 ```bash
 cosign verify ghcr.io/valtora/nojoin-api:latest \
-  --certificate-identity-regexp "^https://github.com/Valtora/Nojoin/.github/workflows/release.yml@.*$" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  --certificate-identity-regexp '^https://github\.com/Valtora/Nojoin/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-trigger push
 ```
 
 The provenance and SBOM are BuildKit attestations in the image index, not cosign attestations, so read them with `docker buildx imagetools` rather than `cosign verify-attestation`:
@@ -680,6 +698,7 @@ These run on the first start after the upgrade and need no action unless a note 
 
 #### Upgrading From Before 3.2.0
 
+- **Docker socket proxy and container capabilities (#1113).** The example's `socket-proxy` is now `wollomatic/socket-proxy`, on an internal `docker_api` network it shares only with the `api`, and it passes only the log viewer's requests ([Container Logs and the Docker Socket](#container-logs-and-the-docker-socket)). The `api` and worker services drop all but four capabilities and set `no-new-privileges` ([Data Directory Ownership](#data-directory-ownership)). The new images keep the application read-only to `appuser` with no change in Compose. An existing `docker-compose.yml` keeps the old proxy, on the shared network with its wider access, and the default capabilities, until you copy the `socket-proxy` service, the `docker_api` network, and the `cap_drop`, `cap_add`, `security_opt` and `networks` lines of the `api` and `x-worker-base` from `docker-compose.example.yml`. The release notes give the change as a diff.
 - **Idle restart and autoscaling lanes (#1054).** `worker-gpu` now restarts itself in place 15 minutes after its last task, never while a capture is recording or paused, to hand back the memory its process keeps ([Idle Worker Restart](#idle-worker-restart)). An existing `docker-compose.yml` gets this without a change; to set `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES`, or `0` to turn it off, add the variable to `worker-gpu` as that section shows. The example's `worker-cpu`, `worker-io` and `worker-parse` now autoscale from one child and replace a child that has used more than 400,000 KiB, while an existing `docker-compose.yml` keeps its fixed pools until you copy those commands ([Worker Child Recycling](#worker-child-recycling)).
 - **Each user accepts the terms of use (#1004).** Alembic revision `ed5d42732014` adds the nullable `users.legal_accepted_at`, a naive UTC timestamp like the schema's others, with no backfill. From the upgrade, every account except the setup account is shown the terms of use once, at its next page load, and the API refuses it a new capture or import until it accepts ([SECURITY.md](SECURITY.md#terms-of-use-acceptance)). A capture or import already under way finishes normally. The setup account is not asked again and keeps an empty date, since none was recorded when it accepted during setup. A downgrade drops the column and every recorded acceptance. A newer worker fails on the missing column until the API has migrated, so upgrade the API and the workers together.
 

@@ -12,25 +12,18 @@ from backend.api.v1.endpoints import system
 from backend.main import create_app
 
 
-# Mock Docker Client
-class MockContainer:
-    def __init__(self, name):
-        self.name = name
-
-    def logs(self, *args, **kwargs):
+# Mock Docker Client. The endpoints ask the low-level client for each log by
+# container name.
+class MockApi:
+    def logs(self, name, *args, **kwargs):
         if kwargs.get("stream"):
             return [b"line 1\n", b"line 2\n"]
         return b"mock logs content"
 
 
-class MockContainers:
-    def get(self, name):
-        return MockContainer(name)
-
-
 class MockDockerClient:
     def __init__(self):
-        self.containers = MockContainers()
+        self.api = MockApi()
 
 
 @pytest.fixture
