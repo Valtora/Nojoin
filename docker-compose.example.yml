@@ -140,14 +140,31 @@ services:
   redis:
     container_name: nojoin-redis
     image: redis:alpine
-    # The image's redis user, uid 999, which owns /data. The command below
-    # replaces the step that would otherwise switch to it.
+    # The image's redis user, uid 999, which owns a new redis_data volume.
+    # Before 3.2.0 this command, which skips the image's own switch to that
+    # user, ran Redis as root, and Redis writes dump.rdb readable by its owner
+    # alone. The loop stops the start with the command that gives an older
+    # volume back, rather than let Redis exit on a file it cannot read.
     user: redis
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    command: /bin/sh -ec 'printf "requirepass %s\n" "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf'
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        for path in /data /data/* /data/appendonlydir/*; do
+          [ -e "$$path" ] || continue
+          [ -r "$$path" ] && [ -w "$$path" ] && { [ ! -d "$$path" ] || [ -x "$$path" ]; } && continue
+          echo "nojoin: $$path is not readable and writable by uid $$(id -u), the user Redis runs as." >&2
+          echo "nojoin: From the directory that holds docker-compose.yml, run this once. It runs as root, for this one command only:" >&2
+          echo "nojoin:   docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown redis -R redis:redis /data" >&2
+          echo "nojoin: then start Nojoin again; see \"Data Directory Ownership\" in docs/DEPLOYMENT.md." >&2
+          exit 1
+        done
+        printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-change_to_secure_string}
       REDISCLI_AUTH: ${REDIS_PASSWORD:-change_to_secure_string}

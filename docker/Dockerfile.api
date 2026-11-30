@@ -121,7 +121,12 @@ ENV NOJOIN_SERVER_VERSION=${NOJOIN_SERVER_VERSION}
 # (the rollback step in the release notes) finds it without `-c`.
 ENV ALEMBIC_CONFIG=/app/backend/alembic.ini
 
-COPY . .
+# Every file lands 644 and every directory 755 (755 for a file the checkout
+# marks executable), whatever modes the checkout has. The source is root's,
+# so a file a strict umask left 600 would otherwise be unreadable to appuser.
+# Set in the COPY itself, so /app is stored once (#1053). Symbolic modes need
+# BuildKit 0.20 (Docker Engine 28) or later.
+COPY --chmod=u=rwX,go=rX . .
 
 RUN set -eu; \
     version="${NOJOIN_SERVER_VERSION:-}"; \

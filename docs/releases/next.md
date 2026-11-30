@@ -121,13 +121,14 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The worker and worker-io images carry dnspython 2.9.2 in place of 2.9.0, which fixes CVE-2026-128089 (#1072).
 - `alembic.ini` moves from the repository root to `backend/alembic.ini`, and the bundled Pyannote models from `bundled_models/` to `backend/bundled_models/`. `docker compose exec api alembic ...` works as before, and in a source checkout Alembic now runs as `alembic -c backend/alembic.ini ...` (#1089).
 - The api and worker-io images carry `nojoin-proton`, a small Go program that speaks Proton's API; nothing changes in Compose. With a Proton account connected, both reach `mail.proton.me` over HTTPS (#1094).
-- No process in the stack runs as root, and no service mounts the Docker socket. The api and worker images run as uid 10001 from their first process, where they started as root and switched to uid 1000 with `gosu`, and their application files are read-only to it. In `docker-compose.example.yml` nginx moves to `nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae`, running as uid 10001 and listening on 8080 and 8443 inside the container (the host ports stay 14141 and 14443); PostgreSQL and Redis run as their images' own users; every service drops all capabilities and sets `no-new-privileges`, and nginx, PostgreSQL, Redis and the frontend have a read-only root file system. The socket proxy is removed: the log viewer reads log files the api and workers write under `data/logs`. The bundled nginx's TLS certificate moves to `data/tls`, which the api fills on its first start when it is empty. A container that cannot write its data directory or model cache stops and prints the command that fixes it. An existing install needs these steps once, with the stack stopped, from the directory that holds `docker-compose.yml` (#1113):
-  1. `git pull`, which brings the new `nginx/nginx.conf` and `docker/init-ssl.sh`.
+- No process in the stack runs as root, and no service mounts the Docker socket. The api and worker images run as uid 10001 from their first process, where they started as root and switched to uid 1000 with `gosu`, and their application files are read-only to it. In `docker-compose.example.yml` nginx moves to `nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae`, running as uid 10001 and listening on 8080 and 8443 inside the container (the host ports stay 14141 and 14443); PostgreSQL and Redis run as their images' own users; every service drops all capabilities and sets `no-new-privileges`, and nginx, PostgreSQL, Redis and the frontend have a read-only root file system. The socket proxy is removed: the log viewer reads log files the api and workers write under `data/logs`. The bundled nginx's TLS certificate moves to `data/tls`, which the api fills on its first start when it is empty. A container that cannot write its data directory or model cache stops and prints the command that fixes it, and so does Redis when it cannot read and write a file in its volume. An existing install needs these steps once, with the stack stopped, from the directory that holds `docker-compose.yml` (#1113):
+  1. `git pull`, which brings the new `nginx/nginx.conf` and `docker/init-ssl.sh`. If you pull under a strict umask such as `077`, also run `chmod a+rx nginx docker/init-ssl.sh && chmod a+r nginx/*.conf`, so nginx's uid can read them.
   2. To keep your certificate and the browser exceptions made for it, `mkdir -p data/tls && sudo mv nginx/cert.crt nginx/cert.key data/tls/`. Otherwise the api makes a new one.
   3. `sudo chown -R 10001:10001 data`.
   4. Apply the change below to `docker-compose.yml`, then run `docker compose pull`.
   5. Give the `model_cache` volume to uid 10001. This runs once, as root, for this one command only: `docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown worker-cpu -R 10001:10001 /home/appuser/.cache`.
-  6. `docker compose up -d`. The PostgreSQL and Redis volumes need nothing. A reverse proxy that reaches `nojoin-nginx` on Docker's network moves to its ports 8080 and 8443.
+  6. Give the `redis_data` volume to Redis' own user. Redis ran as root until now and wrote `dump.rdb` readable by root alone, so it stops on that file without this. It also runs once, as root: `docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown redis -R redis:redis /data`.
+  7. `docker compose up -d`. The PostgreSQL volume needs nothing, as PostgreSQL already ran as its image's own user. A reverse proxy that reaches `nojoin-nginx` on Docker's network moves to its ports 8080 and 8443.
 
   ```diff
    x-worker-base: &worker-base
@@ -156,6 +157,22 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
   +    tmpfs: [/tmp]
   +    cap_drop: [ALL]
   +    security_opt: [no-new-privileges:true]
+  -    command: /bin/sh -ec 'printf "requirepass %s\n" "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf'
+  +    command:
+  +      - /bin/sh
+  +      - -ec
+  +      - |
+  +        for path in /data /data/* /data/appendonlydir/*; do
+  +          [ -e "$$path" ] || continue
+  +          [ -r "$$path" ] && [ -w "$$path" ] && { [ ! -d "$$path" ] || [ -x "$$path" ]; } && continue
+  +          echo "nojoin: $$path is not readable and writable by uid $$(id -u), the user Redis runs as." >&2
+  +          echo "nojoin: From the directory that holds docker-compose.yml, run this once. It runs as root, for this one command only:" >&2
+  +          echo "nojoin:   docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown redis -R redis:redis /data" >&2
+  +          echo "nojoin: then start Nojoin again; see \"Data Directory Ownership\" in docs/DEPLOYMENT.md." >&2
+  +          exit 1
+  +        done
+  +        printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
+  +        exec redis-server /tmp/redis.conf
   @@ remove the whole socket-proxy service:
   -  socket-proxy:
   -    container_name: nojoin-socket-proxy
@@ -214,6 +231,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
   +          "curl -k -f -s -o /dev/null https://127.0.0.1:8443/api/health && curl -k -f -s -o /dev/null https://127.0.0.1:8443/",
   ```
 - Release images are signed only by a release workflow run for a pushed `vX.Y.Z` tag, and the workflow can no longer be started by hand. To verify a signature, require the tag's identity and the `push` trigger as [DEPLOYMENT.md](../DEPLOYMENT.md#verifying-an-image-before-deploying) now shows. Every earlier release was signed from its tag push too, so the stricter check accepts them as well (#1113).
+- Building the api and worker images from source needs Docker Engine 28 or later (BuildKit 0.20). The images give every application file mode 644 and every directory 755, whatever modes the checkout has, so a checkout made under a strict umask builds images that start, and a source build no longer copies your `docker-compose.yml` into them (#1114).
 
 ## Upgrade
 
@@ -224,7 +242,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - To use single sign-on, copy the `NOJOIN_OIDC_*` and `NOJOIN_PASSWORD_LOGIN` lines from `docker-compose.example.yml` into the `api` service of your `docker-compose.yml`, and set them in `.env` ([ADMIN.md](../ADMIN.md#single-sign-on)). Without them nothing changes (#1088).
 - An `.env` copied from an earlier `.env.example` sets `MCP_ANONYMOUS_DISCOVERY=true`, and an api service copied from an earlier `docker-compose.example.yml` passes `${MCP_ANONYMOUS_DISCOVERY:-true}`, so the anonymous MCP handshake stays on after the upgrade. To take the new default, set `MCP_ANONYMOUS_DISCOVERY=false` in `.env`, or remove it there and change the compose line to `:-false`. Keep `true` only if people still connect Codex Desktop without marking the server for OAuth. A Claude connector added with **No sign-in** never signs anyone in: remove it and add it again with **Sign in now** (#1092).
 - The first calendar sync after the upgrade fetches every selected calendar in full, to fill the new event fields. It takes a little longer than usual and needs nothing from you (#1094).
-- Before starting 3.2.0, give `data/` and the `model_cache` volume to uid 10001 and apply the Compose change, as the steps under Deployment and dependencies give. Until then the api and workers stop with the command each needs (#1113).
+- Before starting 3.2.0, give `data/` and the `model_cache` volume to uid 10001 and the `redis_data` volume to Redis' own user, and apply the Compose change, as the steps under Deployment and dependencies give. Until then the api, the workers and Redis stop with the command each needs (#1113).
 
 ## Migration
 

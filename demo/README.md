@@ -9,6 +9,7 @@ No Nojoin backend runs behind it. The normal frontend, built in demo mode, talks
 - **Frontend in demo mode.** `NEXT_PUBLIC_DEMO_MODE=true` at build time (see `frontend/src/lib/demo.ts`) adds a read-only banner, replaces the sign-in form with an "Enter the demo" button, disables Start Meeting and Import Audio, switches off account changes, and never shows the terms of use notice, whose acceptance the fixture API would refuse. The flag is inlined at build time, so a normal build compiles the demo branches away and no server response can turn a real install into a demo.
 - **Fixture API** (`server/app.py`). Serves captured GET responses, matched on path and query, then on the path alone. Every write gets a 403 with a read-only message, except sign-in and sign-out, which set and clear a cookie so the frontend's session handling works unchanged. A search the capture never ran is narrowed to the list items that mention the term. Dates in responses move forward by the whole weeks since the capture, so tasks, meetings and calendar events stay near the visitor's today and keep their weekdays. The process holds no database, credential or model.
 - **nginx** (`nginx.conf`) sends `/api/` to the fixture API and everything else to the frontend, with a per-visitor rate limit. It is the only container on the tunnel's network.
+- **No root.** Each container runs as an unprivileged user from its first process: nginx as uid 101, the fixture API as 10001 and the frontend as 1001. Each drops every capability, sets `no-new-privileges` and has a read-only root file system, with a tmpfs where it writes. nginx still listens on port 80, where the tunnel sends visitors, because Docker lets an unprivileged process bind any port inside a container.
 
 ## The Seeded Library
 
@@ -45,10 +46,11 @@ The fixtures are a snapshot of the API at capture time. A release that changes a
 
 1. pulls that release's API and frontend images and points the seed instance at them;
 2. checks out the release tag in the demo's clone;
-3. starts the seed instance without its workers, so a refresh never touches the GPU, captures into a fresh directory, and stops the seed instance;
-4. swaps the new fixtures in only if the capture is complete, then rebuilds and recreates the demo from the tag;
-5. checks the public demo answers, and if it does not, puts the previous fixtures back;
-6. records the release, and sends a notification whether the refresh worked or not.
+3. gives the seed's `data/` to uid 10001, the user the api image runs as from 3.2.0, when it belongs to anyone else. The script has no sudo, so a one-off container runs `chown` as root, with no network and only the capabilities `chown` needs; the seed's own services never run as root for it;
+4. starts the seed instance without its workers, so a refresh never touches the GPU, captures into a fresh directory, and stops the seed instance;
+5. swaps the new fixtures in only if the capture is complete, then rebuilds and recreates the demo from the tag;
+6. checks the public demo answers, and if it does not, puts the previous fixtures back;
+7. records the release, and sends a notification whether the refresh worked or not.
 
 ```bash
 41 * * * * DEMO_REFRESH_ENV=$HOME/nojoin-demo/refresh.env $HOME/nojoin-demo/repo/demo/refresh.sh >> $HOME/nojoin-demo/refresh.log 2>&1
