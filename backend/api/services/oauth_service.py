@@ -18,12 +18,13 @@ Plaintext codes and refresh tokens are never stored; only SHA-256 hashes.
 import hashlib
 import json
 import logging
+import re
 import secrets
 import uuid
 from base64 import urlsafe_b64encode
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from urllib.parse import urlparse
 
 from sqlalchemy import or_, update
@@ -55,6 +56,26 @@ SUPPORTED_SCOPES = {security.MCP_READ_SCOPE, security.MCP_WRITE_SCOPE}
 DEFAULT_SCOPE = " ".join(sorted(SUPPORTED_SCOPES))
 
 _LOOPBACK_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
+
+# The consent page names an app by the host its redirect URI sends the browser
+# to, never by the client_name it registered with, since registration is open
+# to anyone. Only an HTTPS redirect to one of these hosts gets the product's
+# name and logo. claude.ai, Claude Desktop, mobile and Cowork all return to
+# https://claude.ai/api/mcp/auth_callback. Claude Code and Codex use loopback
+# redirects, which any program on the user's computer can register, so the page
+# describes those as an app on this computer and names none. Add a host only
+# when the product's own documentation gives it as its redirect.
+VERIFIED_REDIRECT_HOSTS: dict[str, str] = {"claude.ai": "claude"}
+
+# A host and optional port in plain ASCII, which a browser and urlparse read
+# the same way. Userinfo, a backslash, percent-encoding or a non-ASCII
+# lookalike could send the browser to a host other than the one the consent
+# page shows, so a redirect URI without this form is refused at /authorize.
+_PLAIN_AUTHORITY = re.compile(
+    r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?"
+    r"|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?",
+    re.IGNORECASE,
+)
 
 
 class OAuthError(Exception):
@@ -243,12 +264,54 @@ class AuthorizationRequest:
     resource: Optional[str] = None
 
 
+RedirectKind = Literal["verified", "local", "unverified"]
+
+
+@dataclass(frozen=True)
+class RedirectDestination:
+    """Where Allow and Deny send the browser, as the consent page shows it."""
+
+    host: str
+    kind: RedirectKind
+    # The product key from VERIFIED_REDIRECT_HOSTS, set only when kind is
+    # "verified".
+    verified_app: Optional[str] = None
+
+
+def describe_redirect_uri(uri: str) -> RedirectDestination:
+    """Classify a redirect URI's host for the consent page.
+
+    Raises ``OAuthError`` when the host cannot be shown unambiguously.
+    """
+    unclear = OAuthError(
+        "invalid_request",
+        "redirect_uri must name its host plainly so the consent page can show it.",
+    )
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in uri):
+        raise unclear
+    try:
+        parsed = urlparse(uri)
+        port = parsed.port
+    except ValueError:
+        raise unclear from None
+    if not _PLAIN_AUTHORITY.fullmatch(parsed.netloc) or not parsed.hostname:
+        raise unclear
+    host = parsed.hostname.lower()
+    if host in _LOOPBACK_HOSTNAMES:
+        return RedirectDestination(host=host, kind="local")
+    app = VERIFIED_REDIRECT_HOSTS.get(host)
+    if app is not None and parsed.scheme == "https" and port in (None, 443):
+        return RedirectDestination(host=host, kind="verified", verified_app=app)
+    return RedirectDestination(host=host, kind="unverified")
+
+
 def validate_authorization_request(request: AuthorizationRequest) -> str:
     """Validate an /authorize request. Returns the normalised scope."""
     if request.redirect_uri not in client_redirect_uris(request.client):
         raise OAuthError(
             "invalid_request", "redirect_uri is not registered for this client."
         )
+    describe_redirect_uri(request.redirect_uri)
     if request.response_type != "code":
         raise OAuthError(
             "unsupported_response_type", "Only response_type=code is supported."

@@ -102,6 +102,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - `list_calendars` and the `calendar` block of every calendar event, write results included, carry `sends_from`: the address that calendar's invitations, updates, cancellations and replies go out from, which on Proton can differ from the address you sign in with. To send from a particular address, an assistant uses the calendar whose `sends_from` matches (#1100).
 - A calendar dry run shows the event the write would store: a hold's title carries its `Hold: ` prefix, and the organiser is the calendar's sending address, where it was the sign-in address. A Proton event of yours without attendees reports that address as organiser, where it had none, so a dry run, the result and later reads agree (#1100).
 - Each of a task's `linked_recordings` carries `can_open`. It is `false` for a meeting no longer shared with the task's user, whose `name` is then the name it had when their access ended and whose `is_archived` and `is_deleted` read false, and MCP's `list_tasks` gives the same name. Updating a task's `recording_ids` keeps a meeting it already links that is no longer shared (#1093).
+- The MCP consent page shows where it will send you, under its heading and above **Allow**, and marks apps Nojoin can't confirm: only Claude, returning to `claude.ai`, shows Claude's logo, and Claude Code and Codex show as an app on this computer. `GET /api/v1/oauth/authorize/info` carries the page's `redirect_host`, `redirect_kind` and `verified_app` (#1108).
 
 ### Deployment and dependencies
 

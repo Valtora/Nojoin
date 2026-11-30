@@ -95,6 +95,12 @@ class AuthorizeInfoRead(BaseModel):
     scope: str
     scope_items: list[str]
     redirect_uri: str
+    # Where Allow and Deny send the browser. The consent page shows this host
+    # and names the app only when redirect_kind is "verified", so the
+    # client_name a client chose for itself never earns a product's logo.
+    redirect_host: str
+    redirect_kind: oauth_service.RedirectKind
+    verified_app: Optional[str] = None
 
 
 class AuthorizeInfoQuery(BaseModel):
@@ -129,11 +135,15 @@ async def authorize_info(
     except OAuthError as exc:
         return _oauth_error_response(exc)
 
+    destination = oauth_service.describe_redirect_uri(params.redirect_uri)
     return AuthorizeInfoRead(
         client_name=client.client_name or "Unnamed client",
         scope=normalised_scope,
         scope_items=normalised_scope.split(),
         redirect_uri=params.redirect_uri,
+        redirect_host=destination.host,
+        redirect_kind=destination.kind,
+        verified_app=destination.verified_app,
     )
 
 
