@@ -26,7 +26,7 @@ Codex Desktop cannot start OAuth from that `401` on its own, so mark the server 
 1. In Claude, open **Settings → Connectors → Add custom connector**.
 2. Enter a name such as `Nojoin` and the URL `https://your-nojoin-domain/mcp`, then select **Continue** if the dialog shows it.
 3. Under **Authentication**, keep **Sign in now**, and under **OAuth client**, keep **Register automatically**. Claude marks both **Detected**. Leave any client ID and secret fields empty, since Claude registers itself with Nojoin. Nojoin does not support **Use Claude's published identity**.
-4. Select **Add**, then **Connect**. On Nojoin's consent page, sign in if asked, review the access (it includes the write tools), and select **Allow**. If your account must change its password first, Nojoin takes you to do that and then back to the consent page. The change signs out every session, so sign in there with the new password. If you have not yet accepted Nojoin's terms of use, the consent page shows them first and carries on once you accept.
+4. Select **Add**, then **Connect**. On Nojoin's consent page, sign in if asked, check that it reads **Connect Claude to Nojoin** with Claude's logo and sends you to `claude.ai`, review the access (it includes the write tools), and select **Allow**. If your account must change its password first, Nojoin takes you to do that and then back to the consent page. The change signs out every session, so sign in there with the new password. If you have not yet accepted Nojoin's terms of use, the consent page shows them first and carries on once you accept.
 
 A connector added to a claude.ai account also works in Claude Desktop and Cowork on the same account.
 
@@ -36,7 +36,7 @@ A connector added to a claude.ai account also works in Claude Desktop and Cowork
 claude mcp add nojoin --transport http https://your-nojoin-domain/mcp
 ```
 
-Claude Code finds the OAuth flow itself and opens a browser for the same sign-in and consent.
+Claude Code finds the OAuth flow itself and opens a browser for the same sign-in and consent. It takes the answer on a port on your own computer, so the consent page shows it as an app on this computer, with the name it registered with and no Claude logo ([How Authorisation Works](#how-authorisation-works)).
 
 ## Connect ChatGPT or Codex (desktop app)
 
@@ -52,11 +52,11 @@ OpenAI renamed the Codex desktop app to ChatGPT, but its settings, CLI and file 
    auth = "oauth"
    ```
 
-4. Select **Restart**, then **Authenticate** in the server list, and complete the same sign-in and consent as for Claude. `codex mcp login` opens that sign-in itself.
+4. Select **Restart**, then **Authenticate** in the server list, and complete the same sign-in and consent as for Claude Code. `codex mcp login` opens that sign-in itself.
 
 If neither works for your Codex build, an administrator can turn on [anonymous discovery](#anonymous-discovery). Codex then probes the server at startup and offers **Authenticate**, and until you authenticate its tool calls return an authentication challenge.
 
-The consent page heading, "Connect … to Nojoin", shows the `client_name` the app registered with, exactly as the app sent it. The app still registers as `Codex`, so its consent page and its entry in **Settings → Integrations → Connected apps** say Codex. Any client can register under any name, so check the "You will be returned to" host on the consent page before approving.
+The app still registers as `Codex`, so its entry in **Settings → Integrations → Connected apps** says Codex. Like Claude Code it takes the answer on your own computer, so its consent page reads **Connect an app on this computer to Nojoin** and gives `Codex` as the name the app chose for itself.
 
 ### If Authenticate never appears: stale stored credentials
 
@@ -175,7 +175,7 @@ Treat the cursor as opaque and the response as additive, since new fields may ap
 
 - **Discovery**: `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` (RFC 9728, RFC 8414).
 - **Registration**: `POST /api/v1/oauth/register` (RFC 7591 Dynamic Client Registration). Only public PKCE clients are accepted, redirect URIs must be HTTPS or loopback HTTP, and registration is rate limited.
-- **Consent**: the page at `/oauth/authorize` uses your normal Nojoin session and origin checks.
+- **Consent**: the page at `/oauth/authorize` uses your normal Nojoin session and origin checks. It names an app from the host its redirect URI sends you to, never from the `client_name` the app registered with, since any client can register under any name. `claude.ai` is the one host it knows, so only Claude returning there shows Claude's name and logo. A loopback redirect (`127.0.0.1`, `localhost` or `::1`), as Claude Code and Codex use, shows as an app on this computer. Any other host shows as an unverified app, with a note that Nojoin can't confirm who it is. Every case shows the host **Allow** and **Deny** send you to, under the heading and again above the buttons. A redirect URI whose host the page cannot show plainly, such as one with a user name before the host, is refused.
 - **Tokens**: one-hour access tokens accepted only by `/mcp`, with the scopes `mcp:read` and `mcp:write`. Refresh tokens rotate on every use and expire after 180 days unused. [SECURITY.md](SECURITY.md#mcp-connector-access) covers codes, scopes and revocation in full.
 - **Proxy**: `/mcp` and `/.well-known/oauth-*` must reach the API service. The bundled Nginx does this; see [DEPLOYMENT.md](DEPLOYMENT.md#reverse-proxy-requirements) if you run your own edge proxy.
 
