@@ -186,9 +186,10 @@ def test_cli_provider_dispatches_and_relays_byte_identical(monkeypatch):
             frames = [chunk async for chunk in response.body_iterator]
 
         assert frames == ['data: {"token": "Hi"}\n\n', "data: [DONE]\n\n"]
-        # Dispatched exactly the chat task with (recording_id, augmented_message, history).
+        # Dispatched exactly the chat task with (recording_id, augmented_message,
+        # history, asker, whether the asker may edit the notes).
         assert dispatched == [
-            ("backend.worker.tasks.meeting_chat_task", [1, "Hello?", [], 1])
+            ("backend.worker.tasks.meeting_chat_task", [1, "Hello?", [], 1, True])
         ]
         await engine.dispose()
 

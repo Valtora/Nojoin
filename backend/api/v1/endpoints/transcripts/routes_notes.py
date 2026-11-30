@@ -22,13 +22,17 @@ from backend.utils.canonical_pipeline import build_transcript_segments_for_read
 from backend.utils.config_manager import is_meeting_edge_enabled
 from backend.utils.generation_claim import claim_generation, generation_active
 from backend.utils.llm_config import resolve_llm_config_async
-from backend.utils.notes_revision import NOTES_CONFLICT_CODE, notes_revision
+from backend.utils.notes_revision import (
+    NOTES_CONFLICT_CODE,
+    NotesConflict,
+    notes_revision,
+    save_notes,
+)
 from backend.utils.notes_templates import resolve_notes_template_async
 from backend.utils.reprocess_publication import (
     REPROCESS_RUNNING_MESSAGE,
     reprocess_replacement_running,
 )
-from backend.utils.transcript_change import change_sequence_bump
 from backend.utils.transcript_settling import (
     load_capture_publication,
     publication_is_current,
@@ -144,21 +148,11 @@ async def update_notes(
     )
     recording = grant.recording
 
-    # Lock the row so two saves from the same base cannot both pass the
-    # revision check: the second waits, then sees the first one's notes.
-    stmt = (
-        select(Transcript)
-        .where(Transcript.recording_id == recording.id)
-        .with_for_update()
-    )
-    result = await db.execute(stmt)
-    transcript = result.scalar_one_or_none()
-
-    if not transcript:
-        raise HTTPException(status_code=404, detail="Transcript not found")
-
-    current_revision = notes_revision(transcript.notes)
-    if update.base_revision is not None and update.base_revision != current_revision:
+    try:
+        transcript = await db.run_sync(
+            save_notes, recording.id, update.notes, update.base_revision
+        )
+    except NotesConflict as conflict:
         # Someone else saved since this edit started. Hand back what is there
         # now, so the client can show it and let its user choose.
         raise HTTPException(
@@ -166,14 +160,14 @@ async def update_notes(
             detail={
                 "code": NOTES_CONFLICT_CODE,
                 "message": "The notes changed since you started editing.",
-                "notes": transcript.notes,
-                "notes_revision": current_revision,
+                "notes": conflict.notes,
+                "notes_revision": conflict.revision,
             },
         )
 
-    transcript.notes = update.notes
-    db.add(transcript)
-    await db.execute(change_sequence_bump(recording.id))
+    if not transcript:
+        raise HTTPException(status_code=404, detail="Transcript not found")
+
     await db.commit()
     await db.refresh(transcript)
 

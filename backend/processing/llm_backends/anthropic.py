@@ -621,9 +621,9 @@ class AnthropicLLMBackend(LLMBackend):
                                 args = json.loads(current_json_accum)
                                 new_notes = args.get("content")
                                 if new_notes and recording_id:
-                                    self._update_notes_in_db(recording_id, new_notes)
-                                    yield {"type": "notes_update"}
-                                    yield "I have updated the meeting notes."
+                                    yield from self._save_chat_notes(
+                                        recording_id, new_notes, meeting_notes
+                                    )
                             except json.JSONDecodeError:
                                 logger.error(
                                     "Failed to parse tool arguments for update_meeting_notes"

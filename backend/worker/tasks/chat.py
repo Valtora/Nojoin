@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from backend.models.chat import ChatMessage
+from backend.processing.llm_backends.base import notes_editor_backend
 from backend.services.chat_relay import ChatStreamPublisher, friendly_chat_error
 from backend.services.live_chat import chat_transcript_in_progress, stream_live_chat
 from backend.utils.chat_prompt import ChatTranscript
@@ -23,12 +24,13 @@ from .constants import *  # noqa: F401,F403 - shared task imports (celery_app, m
     base=DatabaseTask,
     bind=True,  # noqa: F405
 )
-def meeting_chat_task(
+def meeting_chat_task(  # noqa: PLR0913 - one argument per value the API dispatches
     self,
     recording_id: int,
     augmented_message: str,
     conversation_history: list | None = None,
     user_id: int | None = None,
+    notes_editor: bool = False,
 ) -> None:
     """Answer one chat turn on the asker's own LLM configuration.
 
@@ -36,6 +38,9 @@ def meeting_chat_task(
     question runs on the asker's provider and subscription, never the owner's,
     and the answer is stored as theirs. Older callers passed no ``user_id``;
     then the recording's owner is the asker, as it always was before sharing.
+
+    ``notes_editor`` is whether the asker may edit the notes, as the API
+    decided. Only then may a fallback provider offer chat's notes tool.
     """
     session = self.session
     publisher = ChatStreamPublisher(self.request.id)
@@ -61,6 +66,7 @@ def meeting_chat_task(
             session, user_settings, user_id=asker_id
         )
         backend = _llm_backend_from_config(llm_config)  # noqa: F405
+        backend = notes_editor_backend(backend) if notes_editor else backend
 
         full_response = ""
 

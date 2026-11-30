@@ -5,6 +5,7 @@ Each case drives a real backend chat path against a fake SDK or HTTP client
 carried and the prompt text. The capability statement must match the tools:
 a path that sends ``update_meeting_notes`` says it can change the notes, and
 every other path says it cannot. Neither may offer to act after the reply.
+Only a backend set up for someone who may edit the notes sends the tool.
 
 The subscription (CLI) backend is covered for its prompt only: the tools it
 gives the Claude Agent SDK are set inside its manager, and the SDK is not
@@ -53,7 +54,9 @@ def _assert_offers_nothing_after_the_reply(prompt: str, can_edit_notes: bool) ->
     assert ("cannot change the meeting notes" in prompt) is not can_edit_notes
 
 
-def _chat(backend, stream: bool, transcript: ChatTranscript) -> None:
+def _chat(backend, stream: bool, transcript: ChatTranscript, editor: bool) -> None:
+    if editor:
+        backend = backend.for_notes_editor()
     kwargs = {
         "user_question": QUESTION,
         "meeting_notes": NOTES,
@@ -65,7 +68,9 @@ def _chat(backend, stream: bool, transcript: ChatTranscript) -> None:
         backend.ask_question_about_meeting(**kwargs)
 
 
-def _anthropic(stream: bool, transcript: ChatTranscript = TRANSCRIPT) -> Sent:
+def _anthropic(
+    stream: bool, transcript: ChatTranscript = TRANSCRIPT, editor: bool = True
+) -> Sent:
     sent: dict = {}
     reply = SimpleNamespace(
         content=[SimpleNamespace(type="text", text="An answer.")],
@@ -99,13 +104,15 @@ def _anthropic(stream: bool, transcript: ChatTranscript = TRANSCRIPT) -> Sent:
     backend = object.__new__(AnthropicLLMBackend)
     backend.model = "claude-opus-5"
     backend.client = SimpleNamespace(messages=FakeMessages())
-    _chat(backend, stream, transcript)
+    _chat(backend, stream, transcript, editor)
 
     tools = {tool["name"] for tool in sent.get("tools") or []}
     return tools, "".join(block["text"] for block in sent["system"])
 
 
-def _openai(stream: bool, transcript: ChatTranscript = TRANSCRIPT) -> Sent:
+def _openai(
+    stream: bool, transcript: ChatTranscript = TRANSCRIPT, editor: bool = True
+) -> Sent:
     sent: dict = {}
 
     class FakeCompletions:
@@ -122,13 +129,15 @@ def _openai(stream: bool, transcript: ChatTranscript = TRANSCRIPT) -> Sent:
     backend.client = SimpleNamespace(
         chat=SimpleNamespace(completions=FakeCompletions())
     )
-    _chat(backend, stream, transcript)
+    _chat(backend, stream, transcript, editor)
 
     tools = {tool["function"]["name"] for tool in sent.get("tools") or []}
     return tools, sent["messages"][0]["content"]
 
 
-def _gemini(stream: bool, transcript: ChatTranscript = TRANSCRIPT) -> Sent:
+def _gemini(
+    stream: bool, transcript: ChatTranscript = TRANSCRIPT, editor: bool = True
+) -> Sent:
     from google import genai
 
     sent: dict = {}
@@ -146,14 +155,16 @@ def _gemini(stream: bool, transcript: ChatTranscript = TRANSCRIPT) -> Sent:
     backend.model = "gemini-2.5-pro"
     backend.genai = genai
     backend.client = SimpleNamespace(models=FakeModels())
-    _chat(backend, stream, transcript)
+    _chat(backend, stream, transcript, editor)
 
     config = sent.get("config")
     tools = {tool.__name__ for tool in (config.tools if config else None) or []}
     return tools, sent["contents"][-1]["parts"][0]["text"]
 
 
-def _ollama(stream: bool, transcript: ChatTranscript = TRANSCRIPT) -> Sent:
+def _ollama(
+    stream: bool, transcript: ChatTranscript = TRANSCRIPT, editor: bool = True
+) -> Sent:
     sent: dict = {}
 
     class FakeResponse:
@@ -176,7 +187,7 @@ def _ollama(stream: bool, transcript: ChatTranscript = TRANSCRIPT) -> Sent:
     backend.api_url = "http://ollama.local"
     backend.context_window = 131072
     backend.requests = FakeRequests()
-    _chat(backend, stream, transcript)
+    _chat(backend, stream, transcript, editor)
 
     return set(sent.get("tools") or []), sent["messages"][-1]["content"]
 
@@ -196,7 +207,7 @@ def _cli_prompt(stream: bool) -> str:
 
     backend = CliLLMBackend(model="claude-sonnet-5", user_id=7)
     backend._manager = FakeManager()
-    _chat(backend, stream, TRANSCRIPT)
+    _chat(backend, stream, TRANSCRIPT, editor=True)
 
     return prompts[0]
 
@@ -251,6 +262,22 @@ def test_cli_chat_prompt_offers_no_actions(stream: bool) -> None:
     prompt = _cli_prompt(stream)
 
     assert NOTES in prompt and TRANSCRIPT in prompt
+    assert CAPABILITIES_WITHOUT_TOOLS in prompt
+    assert CAPABILITIES_WITH_NOTES_TOOL not in prompt
+    _assert_offers_nothing_after_the_reply(prompt, can_edit_notes=False)
+
+
+@pytest.mark.parametrize("path", list(PATHS))
+def test_chat_for_someone_who_may_not_edit_never_offers_the_notes_tool(
+    path: str,
+) -> None:
+    # A viewer, or an editor of a meeting its owner put away: below the level
+    # PUT /notes needs, so chat must not change the notes either.
+    driver, stream, _ = PATHS[path]
+
+    tools, prompt = driver(stream, TRANSCRIPT, editor=False)
+
+    assert NOTES_TOOL not in tools
     assert CAPABILITIES_WITHOUT_TOOLS in prompt
     assert CAPABILITIES_WITH_NOTES_TOOL not in prompt
     _assert_offers_nothing_after_the_reply(prompt, can_edit_notes=False)
