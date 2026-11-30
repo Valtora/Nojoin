@@ -284,3 +284,169 @@ describe("RichTextEditor accessible name (issue #856)", () => {
     );
   });
 });
+
+describe("links in notes and chat answers", () => {
+  // Notes can come from an editor of a shared meeting, and chat answers from a
+  // model repeating a transcript or a document, so raw HTML in them is untrusted.
+  const HOSTILE = [
+    'Alice Example shared <a href="https://example.com/plan" rel="opener" target="_self"',
+    ' class="fixed inset-0 z-50 opacity-0" style="position: fixed; inset: 0" id="plan"',
+    ' data-note="1" referrerpolicy="unsafe-url" ping="https://example.com/ping"',
+    ' title="The plan">the plan</a>.',
+  ].join("");
+  const LINK_CLASS = "text-status-info-fg underline hover:text-status-info-fg cursor-pointer";
+
+  const surfaces: [string, (content: string) => React.ReactElement][] = [
+    ["notes", (content) => <RichTextEditor content={content} editable={false} onChange={vi.fn()} />],
+    ["notes being edited", (content) => <RichTextEditor content={content} onChange={vi.fn()} />],
+    ["a chat answer", (content) => <MarkdownBubble content={content} />],
+  ];
+
+  it.each(surfaces)("%s render a link with only its href, title and Nojoin's own attributes", async (_, ui) => {
+    render(ui(HOSTILE));
+
+    const link = await screen.findByRole("link", { name: "the plan" });
+    expect(link.getAttribute("href")).toBe("https://example.com/plan");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("title")).toBe("The plan");
+    expect([...link.attributes].map((attribute) => attribute.name).sort()).toEqual(
+      ["class", "href", "rel", "target", "title"],
+    );
+    expect(link.className).not.toMatch(/fixed|inset-0|z-50|opacity-0/);
+  });
+
+  it("gives a chat answer's link the class its surface chose", async () => {
+    render(<MarkdownBubble content={HOSTILE} linkClassName="release-link" />);
+
+    const link = await screen.findByRole("link", { name: "the plan" });
+    expect(link.className).toBe("release-link");
+  });
+
+  it("gives a notes link the notes link class and nothing the author added", async () => {
+    render(<RichTextEditor content={HOSTILE} editable={false} onChange={vi.fn()} />);
+
+    const link = await screen.findByRole("link", { name: "the plan" });
+    expect(link.className).toBe(LINK_CLASS);
+  });
+
+  it.each(surfaces)("%s keep no author class or style on any element", async (_, ui) => {
+    const { container } = render(
+      ui(
+        [
+          HOSTILE,
+          '<p class="fixed inset-0" style="position: fixed">A paragraph</p>',
+          '<h2 class="fixed" style="position: fixed">A heading</h2>',
+          '<ol type="i" start="3" class="fixed" style="position: fixed"><li class="fixed" style="position: fixed">An item</li></ol>',
+          '<table class="fixed" style="position: fixed"><tr><th class="fixed" style="position: fixed">Owner</th></tr>',
+          '<tr><td class="fixed" style="position: fixed; text-align: right">Alice Example</td></tr></table>',
+          '<pre class="fixed" style="position: fixed"><code class="language-ts fixed">const a = 1;</code></pre>',
+          '<p><u class="fixed" style="position: fixed">underlined</u> <span class="fixed" style="position: fixed">spanned</span></p>',
+          '<div class="fixed inset-0" style="position: fixed">A division</div>',
+        ].join("\n\n"),
+      ),
+    );
+
+    await screen.findByRole("link", { name: "the plan" });
+    const root = container.querySelector(".ProseMirror")!;
+    for (const element of root.querySelectorAll("*")) {
+      expect(element.getAttribute("class") ?? "").not.toMatch(/\b(fixed|inset-0)\b/);
+      expect(element.getAttribute("style") ?? "").not.toMatch(/position/);
+    }
+    expect(root.textContent).toContain("A division");
+  });
+
+  it.each(surfaces)("%s turn only http, https and mailto addresses into links", async (_, ui) => {
+    render(
+      ui(
+        [
+          '<a href="mailto:alice@example.com" rel="opener">Mail Alice</a>',
+          '<a href="http://example.com/a">Plain web</a>',
+          '<a href="tel:+441632960000">Call</a>',
+          '<a href="javascript:void(0)">Script</a>',
+          '<a href="/settings/profile">Profile</a>',
+          '<a href="ftp://files.example.com/agenda">Files</a>',
+          "[Markdown link](https://example.com/notes)",
+        ].join(" "),
+      ),
+    );
+
+    await screen.findByRole("link", { name: "Markdown link" });
+    const links = screen.getAllByRole("link");
+    expect(links.map((link) => link.textContent)).toEqual(["Mail Alice", "Plain web", "Markdown link"]);
+    for (const link of links) {
+      expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    }
+    expect(screen.getByText(/Call/)).toBeInTheDocument();
+    expect(screen.getByText(/Profile/)).toBeInTheDocument();
+  });
+
+  it("keeps a raw HTML link in the notes as a Markdown link, title included", async () => {
+    let ready: Editor | null = null;
+    render(
+      <RichTextEditor
+        content={HOSTILE}
+        onChange={vi.fn()}
+        onEditorReady={(editor) => {
+          ready = editor as unknown as Editor;
+        }}
+      />,
+    );
+
+    await waitFor(() => expect(ready).not.toBeNull());
+    expect(getMarkdown(ready!)).toBe('Alice Example shared [the plan](https://example.com/plan "The plan").');
+  });
+
+  it("still turns a typed web address into a link", async () => {
+    let ready: Editor | null = null;
+    render(
+      <RichTextEditor
+        content="Book the room."
+        onChange={vi.fn()}
+        onEditorReady={(editor) => {
+          ready = editor as unknown as Editor;
+        }}
+      />,
+    );
+    await waitFor(() => expect(ready).not.toBeNull());
+
+    const editor = ready!;
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    // One transaction per key, as typing makes.
+    for (const character of " See www.example.com/plan ") {
+      editor.view.dispatch(editor.state.tr.insertText(character));
+    }
+
+    const link = await screen.findByRole("link", { name: "www.example.com/plan" });
+    expect(link.getAttribute("href")).toBe("http://www.example.com/plan");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it("opens a link clicked in notes being edited in a new tab without access to the page", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    let ready: Editor | null = null;
+    render(
+      <RichTextEditor
+        content={HOSTILE}
+        onChange={vi.fn()}
+        onEditorReady={(editor) => {
+          ready = editor as unknown as Editor;
+        }}
+      />,
+    );
+    const link = await screen.findByRole("link", { name: "the plan" });
+    await waitFor(() => expect(ready).not.toBeNull());
+
+    // ProseMirror's click handling needs layout jsdom lacks, so the click is
+    // handed to the editor's click handlers as ProseMirror would.
+    const view = ready!.view;
+    const click = new MouseEvent("click", { button: 0 });
+    Object.defineProperty(click, "target", { value: link });
+    const handled = view.someProp("handleClick", (handle) => handle(view, 1, click));
+
+    expect(handled).toBe(true);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith("https://example.com/plan", "_blank", "noopener,noreferrer");
+    open.mockRestore();
+  });
+});

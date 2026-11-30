@@ -67,6 +67,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Text you type into a notes table row you have just added stays in that row. When the notes saved just after you added the row, the caret jumped to the end of the table's last cell and your text went there, and in notes that end with a table, text typed while a save was under way could be lost (#1074).
 - The **Analytics** note comparing a person with their usual delivery reads only the meetings their **Person Details** counts. It also read meetings in the bin and meetings where all their lines had moved to other speakers or their speaker was merged into another, so the meeting count behind it could run high (#985).
 - When two speakers in one meeting are the same person, the **Analytics** note comparing them with their usual delivery counts that meeting once, from all their speech in it. It counted the meeting once for each speaker, so the note could say "across 3 meetings" after two, and in the meeting you are viewing only one of the two speakers got the note (#1030).
+- A link in **Meeting notes** or a **Meeting Chat** answer always opens in a new tab with no access to the Nojoin page, whatever the notes' HTML asked for, and only web and email addresses become links; any other address stays as text (#1112).
 
 ### People, tasks and calendar
 
@@ -82,6 +83,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - **Settings > Integrations > Calendars** shows what you have connected. A provider's row shows **Connected**, or how many accounts, and its button reads **Connect another**. Each account shows **Connected** or **Reconnect required**, when it last synced and, without live sync, that it syncs every 15 minutes. A Google or Outlook account that needs reconnecting gets its own **Reconnect** button (#1094).
 - Calendar events keep the time zone they were written in, the organiser, each attendee's answer and your own, whether they show as busy or free, and their series. An Outlook event you organise that shows as tentative is now a hold (#1094).
 - A task linked to a meeting that is no longer shared with you keeps the name the meeting had when your access ended, marked **No longer shared with you**, and no longer opens it. Editing the task keeps the link (#1093).
+- The dashboard's **Join** and **Join meeting** appear only for a web (`http` or `https`) meeting link, and a Proton event's link is cleaned on sync as Google and Outlook ones are (#1112).
 
 ### Settings and administration
 

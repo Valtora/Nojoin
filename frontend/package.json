@@ -17,6 +17,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@headlessui/react": "^2.2.10",
     "@tiptap/core": "^3.35.0",
+    "@tiptap/extension-link": "^3.35.0",
     "@tiptap/extension-table": "^3.35.0",
     "@tiptap/pm": "^3.35.0",
     "@tiptap/react": "^3.35.0",

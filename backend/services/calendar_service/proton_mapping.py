@@ -15,7 +15,7 @@ from typing import Any
 
 from .models_dto import ProviderEventRecord
 from .proton_helper import HelperError
-from .text_utils import _parse_iso_datetime
+from .text_utils import _clean_url, _parse_iso_datetime
 from .tool_errors import ERROR_CODES, CalendarToolError
 from .write_backend import AttendeeDraft, EventDraft, EventRef, EventTime
 
@@ -73,7 +73,9 @@ def record_from_helper(item: dict[str, Any]) -> ProviderEventRecord:
         start_date=_date(item.get("start_date")),
         end_date=_date(item.get("end_date")),
         location_text=item.get("location"),
-        meeting_url=item.get("meeting_url") or item.get("url"),
+        # Cleaned as Google and Microsoft links are: the dashboard's Join opens
+        # it, so anything but an http or https address is dropped.
+        meeting_url=_clean_url(item.get("meeting_url")) or _clean_url(item.get("url")),
         description=item.get("description"),
         attendees=attendees,
         external_updated_at=_parse_iso_datetime(item.get("updated_at")),

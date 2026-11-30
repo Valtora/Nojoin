@@ -7,6 +7,7 @@ import { TableKit } from '@tiptap/extension-table';
 import { Markdown } from 'tiptap-markdown';
 import { useEffect, useRef } from 'react';
 
+import { SafeLink } from '@/lib/SafeLink';
 import { SearchExtension } from '@/lib/SearchExtension';
 import { SpellCheckExtension } from '@/lib/SpellCheckExtension';
 import { TableKeymap } from '@/lib/TableKeymap';
@@ -50,19 +51,15 @@ export default function RichTextEditor({
     injectCSS: false,
     immediatelyRender: false,
     extensions: [
-      // StarterKit already includes Link and Underline, so Link is configured
-      // through it: registering either again ran two copies of its plugins
-      // (#621).
-      StarterKit.configure({
-        link: {
-          openOnClick: true,
-          autolink: true,
-          linkOnPaste: true,
-          HTMLAttributes: {
-            class: 'text-status-info-fg underline hover:text-status-info-fg cursor-pointer',
-            target: '_blank',
-            rel: 'noopener noreferrer',
-          },
+      // StarterKit includes Link and Underline. Its Link is switched off for
+      // SafeLink, so a link mark is registered once: two copies ran their
+      // plugins twice (#621).
+      StarterKit.configure({ link: false }),
+      SafeLink.configure({
+        autolink: true,
+        linkOnPaste: true,
+        HTMLAttributes: {
+          class: 'text-status-info-fg underline hover:text-status-info-fg cursor-pointer',
         },
       }),
       // Registering the table nodes is what makes Markdown tables survive a
