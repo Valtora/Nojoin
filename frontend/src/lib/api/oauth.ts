@@ -15,11 +15,26 @@ export interface OAuthAuthorizeParams {
   resource?: string;
 }
 
+/**
+ * How the server classed the redirect host: an app it can name from that host
+ * alone, an app on the user's own computer (a loopback redirect), or neither.
+ */
+export type OAuthRedirectKind = "verified" | "local" | "unverified";
+
+/** Products the server can name from their redirect host. */
+export type OAuthVerifiedApp = "claude";
+
 export interface OAuthAuthorizeInfo {
+  /** The name the client registered with, which anyone can choose. */
   client_name: string;
   scope: string;
   scope_items: string[];
   redirect_uri: string;
+  /** The host Allow and Deny send the browser to. */
+  redirect_host: string;
+  redirect_kind: OAuthRedirectKind;
+  /** Set only when `redirect_kind` is "verified". */
+  verified_app: OAuthVerifiedApp | null;
 }
 
 export interface OAuthDecisionResult {
