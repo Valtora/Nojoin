@@ -30,6 +30,13 @@ from .notifications import (
     unchanged_plan,
 )
 from .reads import user_event
+from .send_approvals import (
+    ApprovedSend,
+    Hold,
+    check_approved,
+    hold_for_approval,
+    needs_approval,
+)
 from .tool_errors import CalendarToolError
 from .write_audit import (
     Actor,
@@ -50,6 +57,7 @@ from .write_inputs import (
     UpdateRequest,
     build_patch,
     first_day,
+    naive_utc,
     patched_record,
     stored_zone,
 )
@@ -199,8 +207,16 @@ async def _update_people(
 
 
 async def update_event(
-    db: AsyncSession, actor: Actor, request: UpdateRequest
+    db: AsyncSession,
+    actor: Actor,
+    request: UpdateRequest,
+    *,
+    approved: ApprovedSend | None = None,
 ) -> dict[str, Any]:
+    """Change the event, or hold the change for approval if it would email.
+
+    ``approved`` is the user's approval of a held update, which then runs.
+    """
     event, state = await user_event(db, actor.user, request.event_id)
     if _nothing_asked(request):
         raise CalendarToolError("invalid_argument", "Nothing to update.")
@@ -228,41 +244,86 @@ async def update_event(
         raise
     snapshot["scope"] = scope
     who = await _update_people(db, event, state, patch_plan, request.notify_attendees)
-    if request.dry_run or who.nothing:
-        record = patched_record(event, patch_plan, zone)
-        if not who.nothing:
-            # What the provider adds on the way, such as a hold's title prefix.
-            record = backend.preview_record(record, update=True)
-        preview = _preview(
-            record,
-            state,
-            actor.user_zone,
-            event_id=event.id,
+    if approved is not None:
+        check_approved(approved, who.plan, event)
+    waits = (
+        approved is None
+        and not who.nothing
+        and needs_approval(
+            notify=request.notify_attendees, dry_run=request.dry_run, plan=who.plan
         )
-        result = _result(
-            "no_change" if who.nothing else "would_update",
-            dry_run=request.dry_run,
-            verified=False,
-            scope=scope,
-            event=event_view(preview, state, user_zone=actor.user_zone, full=True),
-            notifications=notifications_object(
-                who.plan,
-                notify_requested=request.notify_attendees,
-                dry_run=request.dry_run,
-            ),
-            changes=patch_plan.changes,
-            warnings=patch_plan.warnings,
-            occurrences=await _series_count(db, event) if scope == "series" else None,
-        )
-        if who.nothing and not request.dry_run:
-            row = await save_audit(
-                db, new_audit_row(actor, outcome="succeeded", **snapshot)
-            )
-            result["audit_id"] = row.id
-        return result
-    return await _write_update(
-        db, actor, request, event, state, backend, patch_plan, who, scope, snapshot
     )
+    if not (request.dry_run or who.nothing or waits):
+        return await _write_update(
+            db, actor, request, event, state, backend, patch_plan, who, scope, snapshot
+        )
+    view = _UpdateView(
+        event, state, backend, patch_plan, who, scope, zone, request.notify_attendees
+    )
+    result = await view.result(db, actor, previewing=request.dry_run or waits)
+    if waits:
+        return await hold_for_approval(db, actor, view.hold(request, result))
+    if who.nothing and not request.dry_run:
+        row = await save_audit(
+            db, new_audit_row(actor, outcome="succeeded", **snapshot)
+        )
+        result["audit_id"] = row.id
+    return result
+
+
+@dataclass
+class _UpdateView:
+    """An update that is not written now: a dry run, no change, or a hold."""
+
+    event: CalendarEvent
+    state: CalendarState
+    backend: CalendarWriteBackend
+    patch_plan: PatchPlan
+    who: _UpdatePeople
+    scope: str
+    zone: str
+    notify: bool
+
+    async def result(
+        self, db: AsyncSession, actor: Actor, *, previewing: bool
+    ) -> dict[str, Any]:
+        record = patched_record(self.event, self.patch_plan, self.zone)
+        if not self.who.nothing:
+            # What the provider adds on the way, such as a hold's title prefix.
+            record = self.backend.preview_record(record, update=True)
+        preview = _preview(record, self.state, actor.user_zone, event_id=self.event.id)
+        occurrences = (
+            await _series_count(db, self.event) if self.scope == "series" else None
+        )
+        return _result(
+            "no_change" if self.who.nothing else "would_update",
+            dry_run=previewing,
+            verified=False,
+            scope=self.scope,
+            event=event_view(preview, self.state, user_zone=actor.user_zone, full=True),
+            notifications=notifications_object(
+                self.who.plan,
+                notify_requested=self.notify,
+                dry_run=previewing,
+            ),
+            changes=self.patch_plan.changes,
+            warnings=self.patch_plan.warnings,
+            occurrences=occurrences,
+        )
+
+    def hold(self, request: UpdateRequest, preview: dict[str, Any]) -> Hold:
+        start = self.patch_plan.start.at
+        return Hold(
+            action="update",
+            scope=self.scope,
+            state=self.state,
+            request=request,
+            preview=preview,
+            plan=self.who.plan,
+            title=(preview.get("event") or {}).get("title") or self.event.title,
+            start=naive_utc(start) if start else self.event.range_start,
+            event=self.event,
+        )
 
 
 async def _write_update(  # noqa: PLR0913 - the update's checked parts
@@ -353,8 +414,16 @@ async def _write_update(  # noqa: PLR0913 - the update's checked parts
 
 
 async def cancel_event(
-    db: AsyncSession, actor: Actor, request: CancelRequest
+    db: AsyncSession,
+    actor: Actor,
+    request: CancelRequest,
+    *,
+    approved: ApprovedSend | None = None,
 ) -> dict[str, Any]:
+    """Cancel the event, or hold the cancel for approval if it would email.
+
+    ``approved`` is the user's approval of a held cancel, which then runs.
+    """
     event, state = await user_event(db, actor.user, request.event_id)
     backend = write_backend_for(state.connection.provider)
     snapshot = {
@@ -385,8 +454,13 @@ async def cancel_event(
     last_state = event_view(event, state, user_zone=actor.user_zone, full=True)
     last_state["status"] = "cancelled"
     occurrences = await _series_count(db, event) if scope == "series" else None
-    if request.dry_run:
-        return _result(
+    if approved is not None:
+        check_approved(approved, plan, event)
+    waits = approved is None and needs_approval(
+        notify=request.notify_attendees, dry_run=request.dry_run, plan=plan
+    )
+    if request.dry_run or waits:
+        preview = _result(
             "would_cancel",
             dry_run=True,
             verified=False,
@@ -397,6 +471,23 @@ async def cancel_event(
             ),
             warnings=plan.warnings,
             occurrences=occurrences,
+        )
+        if not waits:
+            return preview
+        return await hold_for_approval(
+            db,
+            actor,
+            Hold(
+                action="cancel",
+                scope=scope,
+                state=state,
+                request=request,
+                preview=preview,
+                plan=plan,
+                title=event.title,
+                start=event.range_start,
+                event=event,
+            ),
         )
     row = await save_audit(db, new_audit_row(actor, **snapshot))
     ctx = provider_context(db, state, actor.user_zone)

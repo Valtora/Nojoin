@@ -1536,6 +1536,7 @@ async def test_mcp_protocol_tools_list_end_to_end(  # noqa: PLR0913 - one fixtur
         "list_calendar_events",
         "get_calendar_event",
         "get_free_busy",
+        "get_calendar_send_approval",
         "create_calendar_event",
         "update_calendar_event",
         "cancel_calendar_event",

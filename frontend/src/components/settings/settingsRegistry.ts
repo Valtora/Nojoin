@@ -256,6 +256,14 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     keywords: ["calendar connections", "calendar", "calendars", "gmail", "google", "outlook", "microsoft", "agenda", "events", "sync"],
   },
   {
+    id: "integrations-send-approvals",
+    label: "Pending approvals",
+    description: "Calendar mail an assistant asked to send, waiting for you to approve or decline it.",
+    category: "integrations",
+    access: "all",
+    keywords: ["pending approvals", "approve", "approval", "decline", "assistant", "invitation", "calendar", "send", "email", "mcp"],
+  },
+  {
     id: "integrations-connected-apps",
     label: "Connected apps",
     description: "AI assistants connected to Nojoin through MCP, and their access scopes.",

@@ -6,6 +6,7 @@ from backend.api.v1.endpoints import (
     api_docs,
     backup,
     calendar,
+    calendar_approvals,
     cli_oauth,
     documents,
     invitations,
@@ -190,6 +191,11 @@ api_router.include_router(
 api_router.include_router(
     calendar.router,
     prefix="/calendar",
+    tags=["calendar"],
+)
+api_router.include_router(
+    calendar_approvals.router,
+    prefix="/calendar/send-approvals",
     tags=["calendar"],
 )
 api_router.include_router(

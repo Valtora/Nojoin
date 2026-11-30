@@ -137,7 +137,7 @@ Your default Proton calendar is selected and synced. Subscribed and holiday cale
 
 Proton calendars sync on the same 15-minute cycle as the others: a full fetch over the 25-month range, then only what changed. Requests go one at a time to keep the load small. Recurring events are expanded in their own time zone, so a weekly 10:00 meeting stays at 10:00 when the clocks change. Proton's conference link becomes the event's meeting link.
 
-Assistants can create, change and cancel events on writable Proton calendars, make holds and answer invitations ([MCP.md](MCP.md#calendars)). A hold is marked with a hidden property Proton's apps keep, and shown in Proton with a `Hold: ` title prefix that Nojoin adds and removes.
+Assistants can create, change and cancel events on writable Proton calendars, make holds and answer invitations ([MCP.md](MCP.md#calendars)). A change that would email anyone, such as an invitation, waits for your approval in Nojoin before anything is written or sent ([Assistants and Your Calendars](#assistants-and-your-calendars)). A hold is marked with a hidden property Proton's apps keep, and shown in Proton with a `Hold: ` title prefix that Nojoin adds and removes.
 
 Limits: descriptions of at most 3,000 characters, at most 100 attendees, and recurrence rules Proton's apps accept (daily, weekly, monthly or yearly, at most 49 occurrences by count, ending no later than 2037). An invitation from outside Proton that you have not opened in Proton Mail is not in your calendar yet, so Nojoin cannot see it.
 
@@ -158,6 +158,8 @@ An account shows **Reconnect required** when Proton refuses the stored session: 
 ## Assistants and Your Calendars
 
 Assistants connected through the MCP connector read your selected calendars: event times in each event's own time zone, the organiser, attendees and their answers, holds and recurrence ([MCP.md](MCP.md#calendars)). Only selected calendars are searched. **Settings > Integrations > Changes made by assistants** lists every change an assistant made to your calendars, which app made it, who was emailed and the outcome, for 12 months.
+
+Sends that email attendees wait for your approval. When an assistant asks to invite people, or to send an update or a cancellation, Nojoin writes nothing and emails nobody until you approve it under **Settings > Integrations > Pending approvals**, where a notification with **Review** takes you when the request arrives. You see the calendar, the address it sends from, every recipient, the title, the time, the description and which app asked; **Approve** makes the change and sends the mail, and **Decline** drops it. A request you leave expires after 24 hours. Changes that email nobody, and replies to invitations, which go only to the organiser, happen at once. [USAGE.md](USAGE.md#approving-calendar-sends) has the steps.
 
 ## Troubleshooting
 

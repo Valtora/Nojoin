@@ -82,7 +82,7 @@ const SCOPE_CAPABILITIES: Record<
     {
       icon: CalendarDays,
       label:
-        "Create, change and cancel events in calendars Nojoin can write to, answer invitations, and email the people on them when asked",
+        "Create, change and cancel events in calendars Nojoin can write to, answer invitations, and email the people on them once you approve it in Nojoin",
     },
   ],
 };
@@ -294,9 +294,10 @@ function AuthorizeContent() {
                       In your library, archived and binned items can be
                       restored and transcript edits are tracked. Calendar
                       changes happen at your calendar provider: a cancelled
-                      event is removed there, and invitations or replies
-                      reach other people when {info.client_name} asks to
-                      send them.
+                      event is removed there. Invitations, updates and
+                      cancellations wait for your approval in Nojoin before
+                      anyone is emailed, and a reply to an invitation
+                      reaches its organiser when {info.client_name} sends it.
                     </>
                   )}
                 </p>

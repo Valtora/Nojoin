@@ -8,6 +8,7 @@ import TopBar from "@/components/TopBar";
 import ServiceStatusAlerts from "@/components/ServiceStatusAlerts";
 import TelemetryNotice from "@/components/TelemetryNotice";
 import UpdateNotice from "@/components/UpdateNotice";
+import CalendarSendApprovalNotice from "@/components/CalendarSendApprovalNotice";
 import TourGuide from "@/components/TourGuide";
 import CaptureShell from "@/components/CaptureShell";
 import DemoBanner, { DEMO_BANNER_STYLE } from "@/components/DemoBanner";
@@ -70,6 +71,7 @@ export default function DashboardLayout({
               {children}
               <TelemetryNotice />
               <UpdateNotice />
+              <CalendarSendApprovalNotice />
               <ServiceStatusAlerts />
             </main>
           </div>

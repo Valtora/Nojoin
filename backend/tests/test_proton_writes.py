@@ -30,10 +30,17 @@ from backend.models.calendar import CalendarConnection, CalendarEvent, CalendarS
 from backend.models.user import User
 from backend.services.calendar_service import event_view as event_view_module
 from backend.services.calendar_service.proton_session import seal_secrets
-from backend.tests.calendar_tool_support import ALICE, NOW, bind_identity, sqlite_engine
+from backend.tests.calendar_tool_support import (
+    ALICE,
+    NOW,
+    approve_pending,
+    bind_identity,
+    sqlite_engine,
+)
 from backend.tests.proton_fake_helper import helper_event, install_fake_helper
 from backend.tests.sqlite_schemas import (
     CALENDAR_ATTENDEE_INVITES_SCHEMA,
+    CALENDAR_SEND_APPROVALS_SCHEMA,
     MCP_WRITE_AUDIT_SCHEMA,
 )
 
@@ -55,7 +62,11 @@ def anyio_backend() -> str:
 @pytest.fixture
 async def engine() -> AsyncIterator[AsyncEngine]:
     built = await sqlite_engine(
-        (CALENDAR_ATTENDEE_INVITES_SCHEMA, MCP_WRITE_AUDIT_SCHEMA)
+        (
+            CALENDAR_ATTENDEE_INVITES_SCHEMA,
+            MCP_WRITE_AUDIT_SCHEMA,
+            CALENDAR_SEND_APPROVALS_SCHEMA,
+        )
     )
     yield built
     await built.dispose()
@@ -226,9 +237,11 @@ async def test_confirming_a_hold_with_notify_invites_its_attendees(
         },
     )
 
-    result = await update_calendar_event(
+    held = await update_calendar_event(
         event_id, status="confirmed", notify_attendees=True
     )
+    assert helper.ops() == []
+    result = (await approve_pending(held)).result
 
     (update,) = _requests(helper, "update_event")
     assert update["patch"] == {"hold": False, "title": "Design review"}
@@ -289,9 +302,11 @@ async def test_cancelling_an_occurrence_mails_a_cancel_for_it(
     )
     helper.ok("send_itip", {"sent": [{"email": "bob@example.org"}], "failed": []})
 
-    result = await cancel_calendar_event(
+    held = await cancel_calendar_event(
         event_id, scope="occurrence", notify_attendees=True
     )
+    assert helper.ops() == []
+    result = (await approve_pending(held)).result
 
     (cancel,) = _requests(helper, "cancel_event")
     assert cancel["target"] == {
@@ -361,7 +376,7 @@ async def test_a_mail_failure_does_not_undo_the_write(session_maker, helper) -> 
     )
     helper.fail("send_itip", "provider_rejected", provider_code=2026)
 
-    result = await create_calendar_event(
+    held = await create_calendar_event(
         calendar_id=1,
         title="Design review",
         start="2026-12-01T14:00:00Z",
@@ -369,12 +384,18 @@ async def test_a_mail_failure_does_not_undo_the_write(session_maker, helper) -> 
         attendees=[BOB],
         notify_attendees=True,
     )
+    decision = await approve_pending(held)
+    result = decision.result
 
     assert result["outcome"] == "created"
     assert result["notifications"]["emailed"] == []
     assert result["notifications"]["failed"] == [
         {"email": "bob@example.org", "error": "provider_rejected"}
     ]
+    # Saved without its mail: the request says so rather than "sent".
+    assert decision.row.status == "failed"
+    assert decision.row.error_code == "mail_failed"
+    assert decision.row.calendar_event_id == result["event"]["id"]
 
 
 @pytest.mark.anyio

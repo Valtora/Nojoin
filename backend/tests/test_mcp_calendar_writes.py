@@ -67,6 +67,7 @@ from backend.tests.calendar_tool_support import (
     add_account,
     add_calendar,
     add_event,
+    approve_pending,
     bind_identity,
     postgres_engine,
     sqlite_engine,
@@ -74,6 +75,7 @@ from backend.tests.calendar_tool_support import (
 )
 from backend.tests.sqlite_schemas import (
     CALENDAR_ATTENDEE_INVITES_SCHEMA,
+    CALENDAR_SEND_APPROVALS_SCHEMA,
     MCP_WRITE_AUDIT_SCHEMA,
 )
 
@@ -203,7 +205,11 @@ async def engine(request: pytest.FixtureRequest) -> AsyncIterator[AsyncEngine]:
         )
     else:
         built = await sqlite_engine(
-            (CALENDAR_ATTENDEE_INVITES_SCHEMA, MCP_WRITE_AUDIT_SCHEMA)
+            (
+                CALENDAR_ATTENDEE_INVITES_SCHEMA,
+                MCP_WRITE_AUDIT_SCHEMA,
+                CALENDAR_SEND_APPROVALS_SCHEMA,
+            )
         )
     try:
         yield built
@@ -345,7 +351,7 @@ async def test_create_with_attendees_tells_nobody_by_default(
 async def test_notify_on_invites_and_records_it(session_maker, backend) -> None:
     await _alice(session_maker)
 
-    result = await create_calendar_event(
+    held = await create_calendar_event(
         calendar_id=PROTON_CALENDAR,
         title="Design review",
         start="2026-12-01T14:00:00+00:00",
@@ -353,6 +359,8 @@ async def test_notify_on_invites_and_records_it(session_maker, backend) -> None:
         attendees=[BOB],
         notify_attendees=True,
     )
+    assert backend.calls == []
+    result = (await approve_pending(held)).result
 
     assert backend.called("create_event")[0]["share"] is True
     assert backend.called("send_notifications") == [{"kinds": ["invitation"]}]
@@ -485,9 +493,11 @@ async def test_a_hold_cannot_be_sent_until_confirmed(session_maker, backend) -> 
         {"email": "bob@example.org", "reason": "hold_not_confirmed"}
     ]
 
-    confirmed = await update_calendar_event(
+    asked = await update_calendar_event(
         hold["event"]["id"], status="confirmed", notify_attendees=True
     )
+    assert backend.called("update_event") == []
+    confirmed = (await approve_pending(asked)).result
     assert confirmed["outcome"] == "updated"
     assert confirmed["notifications"]["emailed"] == [
         {"email": "bob@example.org", "kind": "invitation"}

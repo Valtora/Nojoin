@@ -784,3 +784,67 @@ CREATE TABLE mcp_write_audit (
     response_snapshot JSON
 )
 """
+
+CALENDAR_SEND_APPROVALS_SCHEMA = """
+CREATE TABLE calendar_send_approvals (
+    id INTEGER PRIMARY KEY,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    grant_id VARCHAR(64),
+    client_name VARCHAR(256),
+    tool VARCHAR(64) NOT NULL,
+    action VARCHAR(16) NOT NULL,
+    scope VARCHAR(16),
+    connection_id INTEGER REFERENCES calendar_connections(id) ON DELETE SET NULL,
+    calendar_source_id INTEGER REFERENCES calendar_sources(id) ON DELETE SET NULL,
+    calendar_event_id INTEGER REFERENCES calendar_events(id) ON DELETE SET NULL,
+    audit_id INTEGER REFERENCES mcp_write_audit(id) ON DELETE SET NULL,
+    provider VARCHAR(32),
+    calendar_name VARCHAR(255),
+    sends_from VARCHAR(320),
+    event_title VARCHAR(512),
+    event_start DATETIME,
+    event_revision VARCHAR(255),
+    user_zone VARCHAR(64) NOT NULL,
+    arguments JSON NOT NULL,
+    preview JSON NOT NULL,
+    recipients JSON NOT NULL,
+    status VARCHAR(24) NOT NULL,
+    expires_at DATETIME NOT NULL,
+    decided_at DATETIME,
+    completed_at DATETIME,
+    error_code VARCHAR(32),
+    error_message VARCHAR(1000),
+    result_summary VARCHAR(1000),
+    idempotency_key VARCHAR(128),
+    request_fingerprint VARCHAR(64)
+)
+"""
+
+# The OAuth grant tables, for tests that check a grant's write access.
+OAUTH_CLIENTS_SCHEMA = """
+CREATE TABLE oauth_clients (
+    client_id VARCHAR(64) PRIMARY KEY,
+    client_name VARCHAR(256),
+    redirect_uris TEXT NOT NULL,
+    token_endpoint_auth_method VARCHAR(32) NOT NULL DEFAULT 'none',
+    created_at DATETIME NOT NULL,
+    last_used_at DATETIME
+)
+"""
+
+OAUTH_REFRESH_TOKENS_SCHEMA = """
+CREATE TABLE oauth_refresh_tokens (
+    token_hash VARCHAR(64) PRIMARY KEY,
+    grant_id VARCHAR(64) NOT NULL,
+    client_id VARCHAR(64) NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    scope VARCHAR(256) NOT NULL,
+    resource TEXT,
+    expires_at DATETIME NOT NULL,
+    created_at DATETIME NOT NULL,
+    last_used_at DATETIME,
+    revoked_at DATETIME
+)
+"""

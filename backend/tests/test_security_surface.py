@@ -15,6 +15,7 @@ from backend.api.v1.api import legacy_companion_router
 from backend.api.v1.endpoints import invitations, setup, system
 from backend.main import create_app
 from backend.services import model_status
+from backend.services.calendar_service import send_approvals
 from backend.utils.config_manager import ConfigManager
 
 BOOTSTRAP_PASSWORD = "bootstrap-secret"
@@ -762,6 +763,12 @@ async def test_detailed_system_health_returns_component_status_for_authenticated
 
     monkeypatch.setattr(system, "get_system_health_status", fake_health_status)
 
+    async def fake_pending_ids(db, user_id):
+        assert user_id == 1
+        return [7]
+
+    monkeypatch.setattr(send_approvals, "pending_ids", fake_pending_ids)
+
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url=SECURE_TEST_BASE_URL
     ) as client:
@@ -769,6 +776,7 @@ async def test_detailed_system_health_returns_component_status_for_authenticated
 
     assert response.status_code == 200
     assert response.json() == {
+        "calendar_send_approvals_pending": [7],
         "status": "warning",
         "version": "2.0.0",
         "deployment_warnings": [
