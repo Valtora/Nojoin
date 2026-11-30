@@ -178,23 +178,47 @@ def test_scrub_leaves_absent_vars_absent(monkeypatch):
         assert var not in os.environ
 
 
-def test_codex_child_env_excludes_openai_keys_and_sets_home(monkeypatch):
-    """The Codex scrub: OPENAI_API_KEY / CODEX_API_KEY must never reach the
-    subprocess (they would bill the API instead of the subscription), CODEX_HOME
-    is injected, and unrelated vars pass through."""
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-install-openai")
-    monkeypatch.setenv("CODEX_API_KEY", "sk-codex")
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://proxy.internal")
-    monkeypatch.setenv("HARMLESS_SENTINEL", "keep-me")
+def test_codex_child_env_passes_only_the_allowlist(monkeypatch):
+    """The Codex child gets the allowlisted variables and nothing else: no
+    OpenAI key-auth variables (they would bill the API instead of the
+    subscription), and none of the worker's own settings."""
+    worker_env = {
+        "OPENAI_API_KEY": "sk-made-up-openai",
+        "CODEX_API_KEY": "sk-made-up-codex",
+        "OPENAI_BASE_URL": "https://proxy.example.internal",
+        "DATABASE_URL": "postgresql://made:up@db:5432/nojoin",
+        "REDIS_URL": "redis://:made-up@redis:6379/0",
+        "DATA_ENCRYPTION_KEY": "made-up-key",
+        "GEMINI_API_KEY": "made-up-gemini",
+        "LD_PRELOAD": "/usr/lib/libmadeup.so",
+        "HARMLESS_SENTINEL": "not-on-the-list",
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "TZ": "Europe/London",
+        "SSL_CERT_FILE": "/etc/ssl/certs/made-up.pem",
+        "HTTPS_PROXY": "http://proxy.example.internal:3128",
+        "no_proxy": "localhost",
+    }
+    monkeypatch.setattr(os, "environ", dict(worker_env))
 
     env = codex_child_env("/data/cli-oauth/1/codex")
 
     for var in CODEX_SCRUBBED_ENV_VARS:
         assert var not in env, f"{var} leaked into the Codex subprocess env"
-    assert env["CODEX_HOME"] == "/data/cli-oauth/1/codex"
-    assert env["HARMLESS_SENTINEL"] == "keep-me"
+    assert env == {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "TZ": "Europe/London",
+        "SSL_CERT_FILE": "/etc/ssl/certs/made-up.pem",
+        "HTTPS_PROXY": "http://proxy.example.internal:3128",
+        "no_proxy": "localhost",
+        "CODEX_HOME": "/data/cli-oauth/1/codex",
+        "HOME": "/data/cli-oauth/1/codex",
+    }
     # os.environ itself is untouched (nothing removed in place).
-    assert os.environ["OPENAI_API_KEY"] == "sk-install-openai"
+    assert os.environ["OPENAI_API_KEY"] == "sk-made-up-openai"
 
 
 # --- token refresh lifecycle ---
@@ -648,6 +672,9 @@ def test_a_codex_turn_that_times_out_kills_its_cli_process(monkeypatch, tmp_path
     fake_codex.chmod(0o755)
     monkeypatch.setattr(codex_driver, "CODEX_PATH", str(fake_codex))
     monkeypatch.setattr(codex_driver, "user_cli_dir", lambda user_id: tmp_path / "cli")
+    monkeypatch.setattr(codex_driver, "tools_off_catalog", lambda: '{"models": []}')
+    # The pid file sits outside the directories the Landlock ruleset opens.
+    monkeypatch.setattr(codex_driver.landlock_exec, "abi_version", lambda: 0)
     manager = CliConversationManager(provider="codex")
     monkeypatch.setattr(manager, "_resolve_access_token", lambda user_id: "{}")
     monkeypatch.setattr(manager, "_finalize_codex_auth", lambda user_id, blob: None)
