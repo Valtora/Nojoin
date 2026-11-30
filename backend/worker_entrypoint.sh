@@ -1,16 +1,16 @@
 #!/bin/bash
 set -e
 
-# Enter as root only to repair ./data bind-mount ownership, then drop to the
-# non-root appuser via gosu (replaces the former init-perms container). See
-# backend/entrypoint.sh for the full rationale.
-if [ "$(id -u)" = "0" ]; then
-    . /app/backend/entrypoint_common.sh
-    # Never fatal: both entrypoints run under `set -e`, and a container that
-    # refuses to boot would hide the diagnostic it is trying to surface.
-    nojoin_repair_data_ownership || true
-    exec gosu appuser "$0" "$@"
+# The image runs as uid 10001 (appuser) from the start; nothing here is root.
+# Stops with the command that fixes it when the data directory or the model
+# cache is not writable, then runs under backend.log_tee so the worker's output
+# also reaches data/logs/worker-<queue>.log. See backend/entrypoint.sh.
+. /app/backend/entrypoint_common.sh
+if [ -z "${NOJOIN_LOG_TEE:-}" ]; then
+    nojoin_require_writable_data
+    nojoin_require_writable_cache
 fi
+nojoin_run_with_log_file "$(nojoin_worker_log_name "$@")" "$0" "$@"
 
 # Hide any GPU this image's CUDA build cannot drive (driver older than 580, or a
 # card older than Turing), so torch and ONNX Runtime run on the CPU instead of

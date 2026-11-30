@@ -14,7 +14,8 @@ Nojoin runs as one Docker Compose stack ([docker-compose.example.yml](../docker-
 | `worker-gpu`, `worker-cpu`, `worker-io`, `worker-parse` | Celery workers, one per lane (below). |
 | `db` | PostgreSQL with pgvector. |
 | `redis` | Celery broker and result backend, plus short-lived guards and markers. |
-| `socket-proxy` | Read-only Docker API, through which the API reads container logs for the admin log viewer. |
+
+No process in the stack runs as root and no service mounts the Docker socket: each runs as an unprivileged user from its first process, with no Linux capabilities ([DEPLOYMENT.md](DEPLOYMENT.md#container-privileges)), and the admin log viewer reads the log files the api and workers write under `data/logs` ([Service Logs](DEPLOYMENT.md#service-logs)). Without user namespace remapping or rootless Docker, those users are the same uids on the host, so an escaped process would be an unprivileged host user rather than root.
 
 | Path | Contents |
 | --- | --- |
@@ -699,7 +700,7 @@ Tables are SQLModel classes in [backend/models/](../backend/models/). The canoni
 
 ## Release Model
 
-A `vX.Y.Z` tag releases the API, worker, worker-io and frontend images to GHCR together, and the app reads release metadata from GitHub Releases. [scripts/release.py](../scripts/release.py) builds, scans and smoke-tests the images on the maintainer's release host and pushes them before the git tag. The `api` and `worker-io` images carry the `nojoin-proton` helper, built once in a shared Go stage, and the release smoke runs its `version` operation in both. [release.yml](../.github/workflows/release.yml) then verifies and signs each image and only after that moves the rolling `major.minor` and `latest` tags, so a failed release never reaches `latest`. Anyone editing CI, the release workflow, the script or the Dockerfiles must keep that ordering, the SHA and digest pinning, and the signing identity. The full process is in [DEVELOPMENT.md](DEVELOPMENT.md#release-workflow-and-version-detection), and image verification for operators in [DEPLOYMENT.md](DEPLOYMENT.md#verifying-an-image-before-deploying).
+A `vX.Y.Z` tag releases the API, worker, worker-io and frontend images to GHCR together, and the app reads release metadata from GitHub Releases. [scripts/release.py](../scripts/release.py) builds, scans and smoke-tests the images on the maintainer's release host and pushes them before the git tag. The `api` and `worker-io` images carry the `nojoin-proton` helper, built once in a shared Go stage, and the release smoke runs its `version` operation in both. [release.yml](../.github/workflows/release.yml), which runs only for a pushed tag, then verifies and signs each image and only after that moves the rolling `major.minor` and `latest` tags, so a failed release never reaches `latest`. Anyone editing CI, the release workflow, the script or the Dockerfiles must keep that ordering, the SHA and digest pinning, and the signing identity. The full process is in [DEVELOPMENT.md](DEVELOPMENT.md#release-workflow-and-version-detection), and image verification for operators in [DEPLOYMENT.md](DEPLOYMENT.md#verifying-an-image-before-deploying).
 
 ## Related Docs
 

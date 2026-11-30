@@ -566,6 +566,6 @@ When a newer release is out, owners and administrators get a persistent notifica
 
 - For capture problems, such as missing remote participants, a missing microphone or an unsupported browser, see [CAPTURE.md](CAPTURE.md#troubleshooting).
 - A paused or interrupted recording blocks new capture until you resume it, stop and process it, or discard it.
-- A recording that failed shows its reason on its transcript tab. Fix the cause and use **Retry processing** there, or **Retry Processing** in the recordings list; the account that set up Nojoin can check the logs in **Settings > System and logs**.
+- A recording that failed shows its reason on its transcript tab. Fix the cause and use **Retry processing** there, or **Retry Processing** in the recordings list; the account that set up Nojoin can check the api and worker logs in **Settings > System and logs**.
 - If Nojoin restarts while notes, **Analyse meeting** or **Measure delivery** are running, that output shows **Generation did not finish. Try again.** within 15 minutes; run it again. A meeting left processing by **Retry Speaker Inference** returns as soon as Nojoin's workers are back, or within 20 minutes.
 - For calendar sync problems, see [CALENDAR.md](CALENDAR.md#troubleshooting).

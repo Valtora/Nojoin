@@ -3,7 +3,6 @@ fastapi==0.165.0
 uvicorn[standard]==0.54.0
 mcp==2.3.0
 # Backend specific dependencies
-docker==7.2.0
 celery[redis]==5.7.0
 numpy==2.4.6
 # Decodes the FLAC segments browser capture uploads and writes the FLAC master

@@ -52,6 +52,7 @@ from backend.utils.time import utc_now
 from backend.utils.upload_limit import (
     UPLOAD_LIMIT_DOCUMENT,
     ensure_disk_headroom,
+    request_content_length,
     stream_and_validate_upload,
 )
 
@@ -266,14 +267,6 @@ def _safe_download_name(title: str, file_path: str) -> str:
     return cleaned
 
 
-def _content_length(request: Request) -> int | None:
-    raw = request.headers.get("content-length")
-    try:
-        return int(raw) if raw else None
-    except ValueError:
-        return None
-
-
 async def store_upload(
     request: Request,
     file: UploadFile,
@@ -307,7 +300,7 @@ async def store_upload(
 
     # Refuse before writing anything if the volume cannot take it. The size cap
     # alone is not enough: many uploads under the cap can still fill a disk.
-    ensure_disk_headroom(DOCUMENTS_DIR, _content_length(request))
+    ensure_disk_headroom(DOCUMENTS_DIR, request_content_length(request))
 
     unique_filename = f"{uuid4()}{file_ext}"
     file_path = os.path.join(DOCUMENTS_DIR, unique_filename)

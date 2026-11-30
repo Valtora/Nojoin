@@ -97,7 +97,6 @@ RUN apt-get update && \
     ffmpeg \
     libsndfile1 \
     libjemalloc2 \
-    gosu \
     # Local OCR for document parsing: the middle tier between a vision model
     # and a format's own text layer, so a scanned page is readable with no AI
     # provider configured. The system binary rather than an ONNX OCR package on
@@ -201,31 +200,26 @@ RUN HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python -c \
 # whisper.triton_ops raises at import if Triton does, and needs no GPU to import.
 RUN python -c "import whisper.triton_ops"
 
-# Create the non-root appuser that the entrypoint drops to at runtime.
-# The Ubuntu 24.04-based PyTorch image ships a default user at UID 1000; remove
-# whatever occupies 1000 first so appuser keeps UID 1000 for mounted-volume
-# ownership. Create directories for volumes to ensure they are owned by appuser.
-#
-# The user exists before the source is copied so that COPY --chown can own the
-# files as they land. A `chown -R /app` after the copy stored every file in /app
-# a second time, in a layer of its own (#1053).
-RUN if getent passwd 1000 >/dev/null 2>&1; then \
-        userdel -r "$(getent passwd 1000 | cut -d: -f1)" 2>/dev/null || true; \
-    fi && \
-    useradd -m -u 1000 appuser && \
+# The image runs as appuser, uid 10001, a system account with no login shell,
+# from its first process, as Dockerfile.api does (USER below). appuser owns only
+# its home, where the model cache volume mounts, and the data mount point; a
+# fresh named volume takes that ownership. /app, the source and the entrypoint
+# scripts stay root's and read-only to appuser.
+RUN groupadd --system --gid 10001 appuser && \
+    useradd --system --uid 10001 --gid 10001 --create-home \
+        --shell /usr/sbin/nologin appuser && \
     mkdir -p /home/appuser/.cache/huggingface /app/data && \
     chown -R appuser:appuser /home/appuser && \
-    chown appuser:appuser /app /app/data
+    chown appuser:appuser /app/data
 
 WORKDIR /app
 
-COPY --chown=appuser:appuser . .
+COPY . .
 
 RUN chmod +x backend/worker_entrypoint.sh
 
-# The image intentionally does NOT `USER appuser`: the entrypoint enters as root
-# only to repair ./data bind-mount ownership, then drops to appuser via gosu, so
-# the worker process runs as uid 1000 (asserted at runtime by the release smoke).
+USER 10001:10001
+
 ENTRYPOINT ["backend/worker_entrypoint.sh"]
 
 # Default command: a single worker draining all resource lanes (gpu, cpu, io)

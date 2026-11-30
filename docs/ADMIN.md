@@ -176,7 +176,7 @@ With automatic selection, verified Nemotron assets improve live labels for small
 **Settings > System and logs** shows:
 
 - Service health, refreshed every 30 seconds: database, queue, worker, FFmpeg, storage, transcription model, speaker separation, processing device and AI. The AI check reads **Configured** when the default provider has a credential and a model, **No model selected** when it has a credential but no model, **Fallback only** when only the fallback can answer, **Fallback off** when the fallback Ollama's address is refused, and **Not configured** when there is no provider.
-- Live logs from one service or all of them, filtered by text, regular expression or level. Only the setup account sees these. **Download** saves the chosen service's whole log, or with **All services** the newest 10,000 lines of each service in one file, in time order and marked with the service's name as in the live view.
+- Live logs from the api or one of the four worker lanes, or all of them, filtered by text, regular expression or level. Only the setup account sees these. **Download** saves the chosen service's whole log, or with **All services** the newest 10,000 lines of each service in one file, in time order and marked with the service's name as in the live view. They come from the log files those services write under `data/logs` ([DEPLOYMENT.md](DEPLOYMENT.md#service-logs)). PostgreSQL, Redis, nginx and the frontend are not listed: read their output with `docker compose logs` on the server.
 
 ### Updates
 

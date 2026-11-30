@@ -189,9 +189,9 @@ The MCP connector ([MCP.md](MCP.md)) runs its own OAuth 2.1 authorization server
 Each user can route their AI inference through their own **Claude** (Pro/Max) or **ChatGPT** (Plus/Pro) subscription (the per-user **CLI OAuth** route, off until the user connects one). This is an accepted risk: it uses a consumer subscription contrary to the provider's terms (Anthropic's, or OpenAI's for ChatGPT and Codex).
 
 - The subscription token is encrypted at rest, one row per user and provider. It is never stored in user settings, logged or returned by the API.
-- Inference runs as a single-turn subprocess on the `worker-io` lane, as uid 1000, under a wall-clock timeout, with tools off, so the turn's result is text.
+- Inference runs as a single-turn subprocess on the `worker-io` lane, as uid 10001, under a wall-clock timeout, with tools off, so the turn's result is text.
   - Claude: the Claude Code CLI runs with no allowed tools. Whatever the prompt holds, the turn can therefore only produce text: it cannot write files, run a shell or make network calls. No OS sandbox is added, because the Agent SDK's sandbox governs tool use, which is already off, and its network lockdown would cut the CLI off from the provider.
-  - ChatGPT: `codex exec` runs with every tool switched off through Codex's own settings, passed on its command line: the shell and code mode, `apply_patch`, web search, image viewing, sub-agents, goals, image generation, connectors, plugins and MCP servers, browser and computer use, and the user-input tools. Its `--sandbox read-only` flag does not do this, since it only sets the policy for commands the model asks to run. Codex also gets `--strict-config`, so a release that no longer recognises one of those settings refuses to start rather than run with a tool on. A test runs the real CLI against a fake provider and fails unless the request it sends offers no tools; it runs where the CLI is installed, not in CI. Images for document parsing are attached to the prompt with `--image`, which needs no tool.
+  - ChatGPT: `codex exec` runs with every tool switched off through Codex's own settings, passed on its command line: the shell and code mode, `apply_patch`, web search, image viewing, sub-agents, goals, image generation, connectors, plugins and MCP servers, browser and computer use, and the user-input tools. Its `--sandbox read-only` flag does not do this, since it only sets the policy for commands the model asks to run. Codex also gets `--strict-config`, so a release that no longer recognises one of those settings refuses to start rather than run with a tool on. A test runs the real CLI against a fake provider and fails unless the request it sends offers no tools. CI has no CLI to run it on, so every release runs it inside the worker-io image it built, before pushing anything, and `scripts/check_codex_cli.py` runs it on any worker-io image ([DEVELOPMENT.md](DEVELOPMENT.md#release-gates)). Images for document parsing are attached to the prompt with `--image`, which needs no tool.
   - ChatGPT, where the kernel supports Landlock (Linux 5.13 or later) and the container runtime allows it, as Docker's default profile does: the Codex process, and anything it starts, runs under a Landlock ruleset. It can read the system directories, write only that user's two Codex directories under `data/cli-oauth/`, and read nothing else in the application directory, `data/` included, nor the worker process's environment or memory. On Linux 6.7 or later it can connect only to TCP ports 443 and 53 and the port of a configured proxy, and on 6.12 or later it cannot signal processes outside the ruleset. Without Landlock the worker logs a warning once, and Codex runs with its tools off but without these limits.
 - The subprocess environment is scrubbed so an install-wide key cannot take precedence over the user's subscription. For Claude, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_USE_*` are removed and only `CLAUDE_CODE_OAUTH_TOKEN` is set. For ChatGPT, the environment is built from an allowlist: `PATH`, the locale and time zone, and the CA bundle and proxy variables, with `HOME` and `CODEX_HOME` set to that user's Codex directory. `OPENAI_API_KEY`, `CODEX_API_KEY`, the database and Redis URLs and every other worker setting are left out. Unit tests lock both.
 - Any failure, an exhausted usage limit included, falls back to the server's primary and then secondary provider.
@@ -232,6 +232,12 @@ Proton offers no public calendar API, so a Proton connection uses Proton's priva
 
 Google and Microsoft call the push endpoints (`/api/v1/calendar/webhooks/google` and `/api/v1/calendar/webhooks/microsoft`) without a user session. Each notification is authenticated by a per-subscription secret encrypted at rest (the Google channel token or the Microsoft `clientState`). The payload only signals a change: the handler queues an incremental sync that runs with the account's stored tokens. Unknown or mismatched notifications are ignored, and the response never reveals whether a subscription exists.
 
+## Container Privileges
+
+No process in the Compose stack runs as root, and no service mounts the Docker socket. The api, the workers and the bundled nginx run as uid 10001 from their first process, the frontend as uid 1001, and PostgreSQL and Redis as their images' own users; every service drops all Linux capabilities and sets `no-new-privileges` ([DEPLOYMENT.md](DEPLOYMENT.md#container-privileges)). The admin log viewer reads log files the api and workers write, not the Docker API. `scripts/release.py` checks both before every release: no process in any container of the smoke stack has uid 0, and no container mounts a Docker socket.
+
+The limit is the container boundary itself. Without user namespace remapping or rootless Docker, uid 10001 in a container is uid 10001 on the host, so a process that escaped a container would run as that unprivileged host user. An operator who wants container users mapped to an unused host range can run Docker with `userns-remap` or in rootless mode.
+
 ## Outbound Connections and Anonymous Telemetry
 
 The server makes these outbound connections:
@@ -252,7 +258,7 @@ The server makes these outbound connections:
 - Trivy cannot inspect the Codex CLI in `worker-io`, a stripped native binary, so the release script looks the installed Codex and Claude Code versions up in the GitHub advisory database and fails on any advisory ([DEVELOPMENT.md](DEVELOPMENT.md#release-gates)).
 - CI also runs an informational Trivy scan of the npm lockfiles and the pinned Python requirements in `requirements/`. It reports CRITICAL and HIGH findings without blocking merges.
 
-[DEPLOYMENT.md](DEPLOYMENT.md#verifying-an-image-before-deploying) covers image signing, provenance and SBOM attestations, the non-root runtime check, and how to verify an image.
+[DEPLOYMENT.md](DEPLOYMENT.md#verifying-an-image-before-deploying) covers image signing, provenance and SBOM attestations, the release's privilege check, and how to verify an image.
 
 ## Emergency Security Release and Artifact Revocation
 
@@ -261,7 +267,7 @@ The server makes these outbound connections:
 An out-of-band security fix skips none of the release gates; only the schedule is compressed.
 
 1. **Draft privately.** Develop the fix on a private branch or in a GitHub Security Advisory draft, so nothing is disclosed before an image exists.
-2. **Bump and release.** Merge the `docs/VERSION` bump and run `scripts/release.py` as for a normal release: a green `CI gate` on every commit since the last release, the build, the vulnerability scan, the health and non-root smoke and the CLI advisory lookup on the release host, then verification and cosign signing in the release workflow.
+2. **Bump and release.** Merge the `docs/VERSION` bump and run `scripts/release.py` as for a normal release: a green `CI gate` on every commit since the last release, the build, the vulnerability scan, the smoke with its privilege check, the Codex CLI tools check and the CLI advisory lookup on the release host, then verification and cosign signing in the release workflow.
 3. **Publish notes.** Give the affected versions, the severity and the required operator action, for example "upgrade immediately", under **Before you upgrade** in the release body and in the version's page under [docs/releases](releases/README.md) ([Release Notes](DEVELOPMENT.md#release-notes)).
 4. **Advisory.** Publish or update the GitHub Security Advisory, request a CVE where appropriate, and credit the reporter.
 
