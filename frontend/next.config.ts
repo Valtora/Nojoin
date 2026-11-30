@@ -2,8 +2,9 @@ import type { NextConfig } from "next";
 import { PHASE_DEVELOPMENT_SERVER, PHASE_PRODUCTION_BUILD } from "next/constants";
 
 // Note: Content-Security-Policy is emitted per-request by proxy.ts so
-// it can include a fresh nonce on every response. All other security
-// headers are static and applied here.
+// it can include a fresh nonce on every response, and so is
+// Cross-Origin-Opener-Policy, which the OAuth consent page goes without.
+// All other security headers are static and applied here.
 const securityHeaders = [
   {
     key: "Referrer-Policy",

@@ -61,14 +61,27 @@ export function proxy(request: NextRequest) {
   });
 
   response.headers.set("Content-Security-Policy", csp);
+  if (opensInOwnGroup(request.nextUrl.pathname)) {
+    response.headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  }
   return response;
 }
 
+// Cross-Origin-Opener-Policy keeps app pages out of reach of any window that
+// opened them, and of any window they open on another site, a link from the
+// notes included. The OAuth consent page goes without it: an MCP client may
+// open it in a popup and wait, through window.opener or popup.closed, for the
+// redirect back to its own site, and the header would cut that popup off from
+// the client before the user had decided.
+function opensInOwnGroup(pathname: string): boolean {
+  return !pathname.startsWith("/oauth/");
+}
+
 export const config = {
-  // Skip static assets and image optimization output. Everything else
-  // (pages, API routes, RSC payloads) flows through the middleware so
-  // the CSP nonce is available during render.
+  // Skip Next's static output and the files in public/ only. A path that
+  // merely ends in a file extension, such as /recordings/12.png, still renders
+  // a page, so it gets the CSP like any other.
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|gif|webp|svg|ico|css|js|map|txt|woff|woff2|ttf|otf)$).*)",
+    "/((?!_next/static/|_next/image|favicon\\.ico$|assets/|audio-worklets/|dictionaries/|styles/).*)",
   ],
 };

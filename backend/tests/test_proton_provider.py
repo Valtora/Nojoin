@@ -25,6 +25,7 @@ from backend.services.calendar_service import proton_connect, proton_helper
 from backend.services.calendar_service.proton_backend import ProtonBackend
 from backend.services.calendar_service.proton_helper import HelperError, call_helper
 from backend.services.calendar_service.proton_mapping import (
+    record_from_helper,
     with_hold_prefix,
     without_hold_prefix,
 )
@@ -565,6 +566,39 @@ def test_the_hold_prefix() -> None:
     assert with_hold_prefix("Hold: Design review") == "Hold: Design review"
     assert without_hold_prefix("Hold: Design review") == "Design review"
     assert without_hold_prefix("Design review") == "Design review"
+
+
+@pytest.mark.parametrize(
+    ("meeting_url", "url", "expected"),
+    [
+        (
+            "https://meet.example.com/abc-defg",
+            None,
+            "https://meet.example.com/abc-defg",
+        ),
+        (
+            None,
+            " https://meet.example.com/abc-defg. ",
+            "https://meet.example.com/abc-defg",
+        ),
+        (
+            "tel:+441632960000",
+            "https://meet.example.com/abc",
+            "https://meet.example.com/abc",
+        ),
+        ("javascript:void(0)", None, None),
+        ("data:text/html,hello", "file:///etc/hosts", None),
+        ("/settings/profile", "meet.example.com/abc", None),
+    ],
+)
+def test_a_proton_meeting_url_is_cleaned_like_the_other_providers(
+    meeting_url: str | None, url: str | None, expected: str | None
+) -> None:
+    # The dashboard's Join opens the stored link, so Proton's conference URL
+    # and URL go through the cleaning Google and Microsoft links get.
+    record = record_from_helper(helper_event("uid-1", meeting_url=meeting_url, url=url))
+
+    assert record.meeting_url == expected
 
 
 def test_backups_leave_proton_sign_ins_out() -> None:

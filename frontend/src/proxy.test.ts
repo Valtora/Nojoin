@@ -1,6 +1,10 @@
+import { readdirSync } from "node:fs";
+import path from "node:path";
+
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { proxy } from "./proxy";
+import { proxy, config } from "./proxy";
 import { NextRequest } from "next/server";
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 
 function cspDirectives(): Map<string, string> {
   const request = new NextRequest(new URL("https://example.com/dashboard"));
@@ -71,5 +75,68 @@ describe("proxy", () => {
       "'self' https://api.example.com blob:",
     );
     expect(directives.get("img-src")).toBe("'self' data: https://api.example.com");
+  });
+});
+
+describe("Cross-Origin-Opener-Policy", () => {
+  function coop(route: string): string | null {
+    return proxy(new NextRequest(new URL(`https://example.com${route}`))).headers.get(
+      "Cross-Origin-Opener-Policy",
+    );
+  }
+
+  it("puts app pages in a browsing context group of their own", () => {
+    for (const route of ["/", "/recordings/12", "/settings/integrations", "/login", "/setup"]) {
+      expect(coop(route), route).toBe("same-origin");
+    }
+  });
+
+  it("leaves the OAuth consent page reachable from the client that opened it", () => {
+    // An MCP client can open the consent page in a popup and wait for the
+    // redirect back through window.opener or popup.closed.
+    expect(coop("/oauth/authorize")).toBeNull();
+  });
+});
+
+describe("proxy matcher", () => {
+  const runs = (route: string) =>
+    unstable_doesMiddlewareMatch({ config, url: `https://example.com${route}` });
+
+  it("skips Next's static output and the files in public/", () => {
+    for (const route of [
+      "/_next/static/chunks/main.js",
+      "/_next/static/css/app.css",
+      "/_next/image?url=%2Fassets%2FNojoinLogo.png&w=64&q=75",
+      "/favicon.ico",
+      "/assets/NojoinLogo.png",
+      "/audio-worklets/pcm-tap.js",
+      "/dictionaries/en-GB/index.dic.gz",
+      "/styles/optional.css",
+    ]) {
+      expect(runs(route), route).toBe(false);
+    }
+  });
+
+  it("knows every top-level entry of public/", () => {
+    const publicDir = path.resolve(__dirname, "../public");
+    for (const entry of readdirSync(publicDir, { withFileTypes: true })) {
+      const file = entry.isDirectory() ? `/${entry.name}/file.txt` : `/${entry.name}`;
+      expect(runs(file), file).toBe(false);
+    }
+  });
+
+  it("runs on every page, including a path that ends in a file extension", () => {
+    for (const route of [
+      "/",
+      "/recordings/12",
+      "/recordings/12.png",
+      "/recordings/12.js",
+      "/settings/profile.css",
+      "/oauth/authorize",
+      "/assets",
+      "/favicon.ico.html",
+    ]) {
+      expect(runs(route), route).toBe(true);
+    }
   });
 });
