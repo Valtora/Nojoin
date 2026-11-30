@@ -38,6 +38,11 @@ LICENSE
 data/
 .env
 .env.*
+# The operator's own compose file, ignored by git as well, which can carry
+# secrets in its environment blocks. A source build would otherwise copy it into
+# /app, where the images now let the service read every file.
+docker-compose.yml
+docker-compose.yaml
 # Never bake TLS private keys or certificates into images. None are tracked;
 # this stops locally generated material (e.g. nginx/cert.key from
 # docker/init-ssl.sh) from leaking into a local build context. The **/ prefix is

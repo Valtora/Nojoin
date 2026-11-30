@@ -214,7 +214,12 @@ RUN groupadd --system --gid 10001 appuser && \
 
 WORKDIR /app
 
-COPY . .
+# Every file lands 644 and every directory 755 (755 for a file the checkout
+# marks executable), whatever modes the checkout has. The source is root's,
+# so a file a strict umask left 600 would otherwise be unreadable to appuser.
+# Set in the COPY itself, so /app is stored once (#1053). Symbolic modes need
+# BuildKit 0.20 (Docker Engine 28) or later.
+COPY --chmod=u=rwX,go=rX . .
 
 RUN chmod +x backend/worker_entrypoint.sh
 

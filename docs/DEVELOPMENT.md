@@ -172,7 +172,7 @@ Require `CI gate` and nothing else. The individual CI jobs are skipped when thei
 
 ## Containerised Source Stack
 
-The repository ships no development compose override. To run the whole stack from source, put the [Localhost Dev Compose Template](#localhost-dev-compose-template) at the end of this document in your ignored `docker-compose.yml`. It builds the application images locally, names every container `nojoin-dev-*`, keeps PostgreSQL, Redis and Nginx on their upstream images, and serves `https://localhost:14443` from the `frontend` container through the `nginx-dev` proxy.
+The repository ships no development compose override. To run the whole stack from source, put the [Localhost Dev Compose Template](#localhost-dev-compose-template) at the end of this document in your ignored `docker-compose.yml`. Building the images needs Docker Engine 28 or later (BuildKit 0.20). It builds the application images locally, names every container `nojoin-dev-*`, keeps PostgreSQL, Redis and Nginx on their upstream images, and serves `https://localhost:14443` from the `frontend` container through the `nginx-dev` proxy.
 
 1. Run `cp .env.example .env` and set `FIRST_RUN_PASSWORD` in `.env`. To use the template's `nojoin_dev` database name, also set `POSTGRES_DB=nojoin_dev` there. Leave `.env.example` unchanged.
 2. Copy the template into `docker-compose.yml`. Its `nginx-dev` service also joins an external `proxy_net` network for an edge proxy, so either create that network once with `docker network create proxy_net`, or remove `proxy_net` from `nginx-dev` and from the top-level `networks`.
@@ -672,7 +672,7 @@ Nothing reaches the registry until every gate has passed on the host. In release
 [scripts/release.py](../scripts/release.py) runs these on the images it has just built, before it pushes anything.
 
 - **Vulnerability and secret scan.** Trivy scans each image's OCI layout with `--severity CRITICAL,HIGH --ignore-unfixed --exit-code 1`, the exceptions in [.github/trivyignore](../.github/trivyignore), and the secret-scanner allow rules in [.github/trivy-secret.yaml](../.github/trivy-secret.yaml).
-- **Health and privilege smoke.** The same images, loaded into Docker, boot every service of [docker-compose.example.yml](../docker-compose.example.yml) under their own Compose project, `nojoin-release-smoke`, with the data directory on a named volume, nginx publishing no port and `worker-gpu` without the GPU. `api`, `frontend` and `nginx` must reach `healthy` and each worker must log that it is ready. Then no process in any of the nine containers may run as uid 0, read from `docker top` on the host, and no container may mount a Docker socket. Last, every api and worker service must have written the log file the admin log viewer reads ([DEPLOYMENT.md](DEPLOYMENT.md#service-logs)).
+- **Health and privilege smoke.** The same images, loaded into Docker, boot every service of [docker-compose.example.yml](../docker-compose.example.yml) under their own Compose project, `nojoin-release-smoke`, with the data directory on a named volume, nginx publishing no port and `worker-gpu` without the GPU. First, uid 10001 must be able to read every file under `/app` in the api, worker and worker-io images. The volumes then start as an install from before 3.2.0 left them: PostgreSQL initialised by its root entrypoint, a `dump.rdb` written by Redis as root with mode 600, and a model cache owned by uid 1000. Redis and `worker-cpu` must each refuse them and name its command, the one-off commands in [Upgrading From Before 3.2.0](DEPLOYMENT.md#upgrading-from-before-320) run as written there, and once up Redis must still hold its seeded key. This adds about 15 seconds. `api`, `frontend` and `nginx` must reach `healthy` and each worker must log that it is ready. Then no process in any of the nine containers may run as uid 0, read from `docker top` on the host, and no container may mount a Docker socket. Last, every api and worker service must have written the log file the admin log viewer reads ([DEPLOYMENT.md](DEPLOYMENT.md#service-logs)).
 - **Codex CLI tools.** The Codex CLI in worker-io is unpinned, so a new release of it could stop honouring a switch the driver turns its tools off with. [scripts/check_codex_cli.py](../scripts/check_codex_cli.py) runs [backend/tests/codex_cli_check.py](../backend/tests/codex_cli_check.py) inside the image, with no network, as `appuser` and with no capabilities: the real driver drives the real CLI against a fake endpoint on the container's loopback, signed in as a made-up account, and the gate fails if any request offers a tool, for the default model or any model the CLI lists. It needs no OpenAI account. Run it on its own after rebuilding worker-io outside a release, for instance `python3 scripts/check_codex_cli.py nojoin-worker-io:local`.
 - **Subscription CLI advisories.** Trivy cannot see inside the Codex CLI, a stripped native binary. [docker/Dockerfile.worker-io](../docker/Dockerfile.worker-io) verifies both subscription CLIs with `npm audit signatures` and records their versions in `/usr/local/share/nojoin/cli-versions.json`, and the script looks each version up in the GitHub advisory database. The CLIs are unpinned, so a hit means rebuilding once the fixed release is on npm.
 
@@ -858,7 +858,23 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    command: /bin/sh -ec 'printf "requirepass %s\n" "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf'
+    # Stops with the command that gives a volume Redis wrote as root, before
+    # 3.2.0, back to its user (docker-compose.example.yml).
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        for path in /data /data/* /data/appendonlydir/*; do
+          [ -e "$$path" ] || continue
+          [ -r "$$path" ] && [ -w "$$path" ] && { [ ! -d "$$path" ] || [ -x "$$path" ]; } && continue
+          echo "nojoin: $$path is not readable and writable by uid $$(id -u), the user Redis runs as." >&2
+          echo "nojoin: From the directory that holds docker-compose.yml, run this once. It runs as root, for this one command only:" >&2
+          echo "nojoin:   docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown redis -R redis:redis /data" >&2
+          echo "nojoin: then start Nojoin again; see \"Data Directory Ownership\" in docs/DEPLOYMENT.md." >&2
+          exit 1
+        done
+        printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-change_to_secure_string}
       REDISCLI_AUTH: ${REDIS_PASSWORD:-change_to_secure_string}

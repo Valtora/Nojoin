@@ -119,7 +119,7 @@ The `api` and `worker-*` containers run as uid 10001 (`appuser`, a system accoun
 mkdir -p data && sudo chown 10001:10001 data
 ```
 
-On every start the api and worker entrypoints check that the data directory and each directory Nojoin writes under it (created when missing) are writable, and the workers check the model cache too. If one is not, the container stops with a message naming the path and the command that fixes it, and Compose restarts it until the fix is made:
+On every start the api and worker entrypoints check that the data directory and each directory Nojoin writes under it (created when missing) are writable, and the workers check the model cache too. Redis checks it can read and write every file in its volume. If one cannot, the container stops with a message naming the path and the command that fixes it, and Compose restarts it until the fix is made:
 
 - **`./data`:** `sudo chown -R 10001:10001 ./data`, from the directory that holds `docker-compose.yml`.
 - **The `model_cache` volume:** a one-off command that runs as root, for that one command only:
@@ -129,9 +129,18 @@ On every start the api and worker entrypoints check that the data directory and 
     --entrypoint chown worker-cpu -R 10001:10001 /home/appuser/.cache
   ```
 
-A fresh `model_cache`, `postgres_data` or `redis_data` volume takes the ownership its image gives the mount point, so only an install from before 3.2.0 needs these ([Upgrading From Before 3.2.0](#upgrading-from-before-320)). Some bind-mount backends, such as a Windows drive under Docker Desktop, ignore ownership and let any user write; the check passes there.
+- **The `redis_data` volume:** a one-off command of the same kind, which gives it to the `redis` user of the Redis image:
 
-The application under `/app`, the entrypoint scripts included, belongs to root and is read-only to `appuser`, which can write only to `/app/data`, the model cache, `/tmp` and its home directory. `docker compose exec` runs as `appuser` too, unless given `--user`.
+  ```bash
+  docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE \
+    --entrypoint chown redis -R redis:redis /data
+  ```
+
+A fresh `model_cache` or `redis_data` volume takes the ownership its image gives the mount point, so only an install from before 3.2.0 needs these ([Upgrading From Before 3.2.0](#upgrading-from-before-320)). Until 3.2.0 Redis ran as root, because the example's `command:` skips the image's own switch to its `redis` user, and Redis writes `dump.rdb` readable by its owner alone. `postgres_data` needs nothing: PostgreSQL's entrypoint has always switched to its `postgres` user, which owns the database files. Some bind-mount backends, such as a Windows drive under Docker Desktop, ignore ownership and let any user write; the check passes there.
+
+The application under `/app`, the entrypoint scripts included, belongs to root and is read-only to `appuser`, which can write only to `/app/data`, the model cache, `/tmp` and its home directory. The images give every file there mode 644 and every directory 755 as they copy it in, whatever modes the checkout has, so an image built from a checkout made under a strict umask such as `077` still starts. `docker compose exec` runs as `appuser` too, unless given `--user`.
+
+The bundled nginx reads `nginx/` and `docker/init-ssl.sh` from the checkout itself, as uid 10001. Under a strict umask, `git pull` writes them readable by your own user alone, and nginx stops with `open() "/etc/nginx/nginx.conf" failed (13: Permission denied)`. Make them readable again after each pull: `chmod a+rx nginx docker/init-ssl.sh && chmod a+r nginx/*.conf`.
 
 ## Container Privileges
 
@@ -729,7 +738,7 @@ docker compose up -d
 
 The api runs database migrations when it starts. Check the release notes for breaking changes and [Upgrading and Migration](#upgrading-and-migration) for notes on your version, and make a short test recording afterwards.
 
-If your `docker-compose.yml` has its own `build:` directives, run `docker compose build` in place of `pull`. `worker-io` is built `FROM` the shared worker image through a named build context, `worker_base`, so Compose builds the base first and rebuilds `worker-io` when it changes. The example file points that context at the published `nojoin-worker:latest`. A full source build points it at `service:worker-gpu` and gives the worker services `build:` stanzas.
+If your `docker-compose.yml` has its own `build:` directives, run `docker compose build` in place of `pull`. Building needs Docker Engine 28 or later (BuildKit 0.20), for the Dockerfile syntax the api and worker images use. `worker-io` is built `FROM` the shared worker image through a named build context, `worker_base`, so Compose builds the base first and rebuilds `worker-io` when it changes. The example file points that context at the published `nojoin-worker:latest`. A full source build points it at `service:worker-gpu` and gives the worker services `build:` stanzas.
 
 **Settings > Updates** shows the installed and latest published versions ([ADMIN.md](ADMIN.md#updates)). The installed version comes from build metadata in the API image, and a local source build falls back to `docs/VERSION`.
 
@@ -747,14 +756,15 @@ These run on the first start after the upgrade and need no action unless a note 
 #### Upgrading From Before 3.2.0
 
 - **No root and no Docker socket (#1113).** The api and worker images run as uid 10001 from their first process, where they started as root and switched to uid 1000; nginx, PostgreSQL and Redis run as unprivileged users too, and the socket proxy is gone, because the log viewer now reads log files ([Container Privileges](#container-privileges), [Service Logs](#service-logs)). nginx listens on 8080 and 8443 inside its container; the host ports stay 14141 and 14443, but a proxy that reaches `nojoin-nginx` on Docker's network must move to the new ports. The bundled nginx's certificate moves from `nginx/` to `data/tls/`, which the api fills on its first start if it is empty. An existing install needs, once, with the stack stopped and in the directory that holds `docker-compose.yml`:
-  1. `git pull`, for the new `nginx/nginx.conf` and `docker/init-ssl.sh`.
+  1. `git pull`, for the new `nginx/nginx.conf` and `docker/init-ssl.sh`. Under a strict umask, make them readable to nginx's uid as [Data Directory Ownership](#data-directory-ownership) shows.
   2. To keep your certificate, and the browser exceptions made for it: `mkdir -p data/tls && sudo mv nginx/cert.crt nginx/cert.key data/tls/`.
   3. `sudo chown -R 10001:10001 data`.
   4. The changes to `docker-compose.yml` that the release notes give as a diff, then `docker compose pull`.
   5. `docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown worker-cpu -R 10001:10001 /home/appuser/.cache`, which runs once as root to give the `model_cache` volume to uid 10001.
-  6. `docker compose up -d`. The PostgreSQL and Redis volumes need nothing: their images' own users already own them.
+  6. `docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown redis -R redis:redis /data`, which runs once as root to give the `redis_data` volume to Redis' own user. Redis ran as root until now and wrote `dump.rdb` readable by root alone, so without this it stops on the file.
+  7. `docker compose up -d`. The PostgreSQL volume needs nothing: PostgreSQL already ran as its image's own user.
 
-  Until then a container that cannot write its directory stops and names the command it needs ([Data Directory Ownership](#data-directory-ownership)).
+  Until then a container that cannot use its directory or volume stops and names the command it needs ([Data Directory Ownership](#data-directory-ownership)).
 - **Idle restart and autoscaling lanes (#1054).** `worker-gpu` now restarts itself in place 15 minutes after its last task, never while a capture is recording or paused, to hand back the memory its process keeps ([Idle Worker Restart](#idle-worker-restart)). An existing `docker-compose.yml` gets this without a change; to set `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES`, or `0` to turn it off, add the variable to `worker-gpu` as that section shows. The example's `worker-cpu`, `worker-io` and `worker-parse` now autoscale from one child and replace a child that has used more than 400,000 KiB, while an existing `docker-compose.yml` keeps its fixed pools until you copy those commands ([Worker Child Recycling](#worker-child-recycling)).
 - **Each user accepts the terms of use (#1004).** Alembic revision `ed5d42732014` adds the nullable `users.legal_accepted_at`, a naive UTC timestamp like the schema's others, with no backfill. From the upgrade, every account except the setup account is shown the terms of use once, at its next page load, and the API refuses it a new capture or import until it accepts ([SECURITY.md](SECURITY.md#terms-of-use-acceptance)). A capture or import already under way finishes normally. The setup account is not asked again and keeps an empty date, since none was recorded when it accepted during setup. A downgrade drops the column and every recorded acceptance. A newer worker fails on the missing column until the API has migrated, so upgrade the API and the workers together.
 
