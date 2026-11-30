@@ -133,6 +133,7 @@ class Harness:
             token_type=security.API_TOKEN_TYPE,
             scopes=[security.API_ACCESS_SCOPE],
             token_version=user.token_version,
+            user_id=user.id,
         )
 
     def client(self, user: Optional[User] = None) -> AsyncClient:

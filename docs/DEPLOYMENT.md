@@ -508,7 +508,7 @@ Do not add a second `Strict-Transport-Security` header at the edge, because a br
 Browser capture uploads its segments as ordinary HTTP requests. Three things need proxy support:
 
 - **Server-sent events.** Meeting chat answers stream as `text/event-stream`. A buffering proxy holds the whole answer until it ends, so replies arrive all at once or time out. Turn off response buffering and allow read timeouts of several minutes. The bundled proxy uses `proxy_buffering off` and 300 second timeouts.
-- **WebSocket upgrades.** Only `/api/v1/system/logs/live`, the live log viewer in **Settings > System and logs**, uses a WebSocket. Without upgrades, that panel fails to connect and nothing else is affected.
+- **WebSocket upgrades.** Only `/api/v1/system/logs/live`, the live log viewer in **Settings > System and logs**, uses a WebSocket. Without upgrades, that panel fails to connect and nothing else is affected. Pass the browser's `Origin` header through unchanged: the API refuses a handshake signed in with the session cookie unless it comes from `WEB_APP_URL`.
 - **Request body size.** The bundled proxy accepts bodies up to 500 MB. A smaller limit at the edge rejects uploads with `413`. Nginx defaults to 1 MB, below the 15 MB live capture segment limit and far below document and backup uploads.
 
 Caddy streams responses, forwards upgrades and has no body limit by default. Nginx needs all three configured.

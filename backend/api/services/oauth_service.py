@@ -366,6 +366,7 @@ def _build_access_token(
         token_type=security.MCP_TOKEN_TYPE,
         scopes=scope.split(),
         token_version=user.token_version,
+        user_id=user.id,
         extra_claims={
             "client_id": client_id,
             # Custom claim (not "aud": PyJWT rejects tokens carrying "aud"
@@ -431,10 +432,12 @@ async def exchange_authorization_code(
     if client is None:
         raise OAuthError("invalid_client", "Unknown client.", 401)
 
+    # Locked until this exchange commits or rolls back, so of two exchanges of
+    # one code sent together the second waits, then finds the code used.
     result = await db.execute(
-        select(OAuthAuthorizationCode).where(
-            OAuthAuthorizationCode.code_hash == _hash_secret(code)
-        )
+        select(OAuthAuthorizationCode)
+        .where(OAuthAuthorizationCode.code_hash == _hash_secret(code))
+        .with_for_update()
     )
     record = result.scalar_one_or_none()
     if record is None or record.client_id != client_id:

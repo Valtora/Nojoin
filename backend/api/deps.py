@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any, AsyncGenerator, Optional
 from urllib.parse import urlparse
 
@@ -7,6 +8,7 @@ from fastapi.security import OAuth2PasswordBearer
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from starlette.requests import HTTPConnection
 
 from backend.core.db import get_session
 from backend.core.security import (
@@ -14,6 +16,7 @@ from backend.core.security import (
     API_TOKEN_TYPE,
     MCP_TOKEN_TYPE,
     SESSION_TOKEN_TYPE,
+    USER_ID_CLAIM,
     WEB_SESSION_SCOPE,
     decode_access_token,
 )
@@ -107,19 +110,16 @@ def _get_browser_session_trusted_origins() -> set[str]:
     return trusted_origins
 
 
-def _get_request_source_origin(request: Request) -> Optional[str]:
-    origin = _normalise_request_origin(request.headers.get("origin"))
+def _get_request_source_origin(connection: HTTPConnection) -> Optional[str]:
+    origin = _normalise_request_origin(connection.headers.get("origin"))
     if origin:
         return origin
 
-    return _normalise_request_origin(request.headers.get("referer"))
+    return _normalise_request_origin(connection.headers.get("referer"))
 
 
-def enforce_trusted_browser_origin(request: Request) -> None:
-    if request.method.upper() in BROWSER_SESSION_SAFE_METHODS:
-        return
-
-    request_origin = _get_request_source_origin(request)
+def _refuse_untrusted_origin(connection: HTTPConnection) -> None:
+    request_origin = _get_request_source_origin(connection)
     if request_origin and request_origin in _get_browser_session_trusted_origins():
         return
 
@@ -127,6 +127,25 @@ def enforce_trusted_browser_origin(request: Request) -> None:
         status_code=status.HTTP_403_FORBIDDEN,
         detail=BROWSER_SESSION_TRUST_ERROR_DETAIL,
     )
+
+
+def enforce_trusted_browser_origin(request: Request) -> None:
+    if request.method.upper() in BROWSER_SESSION_SAFE_METHODS:
+        return
+
+    _refuse_untrusted_origin(request)
+
+
+def enforce_trusted_websocket_origin(websocket: WebSocket) -> None:
+    """Refuse a cookie-authenticated WebSocket handshake from another origin.
+
+    The handshake is a GET, so the unsafe-method rule above would let it
+    through, but CORS does not cover WebSockets: a page on any site can open
+    one, and the browser sends the session cookie with it. Every handshake
+    that authenticates with the cookie must therefore come from the trusted
+    web origin, which browsers name in the Origin header.
+    """
+    _refuse_untrusted_origin(websocket)
 
 
 def _resolve_request_token(
@@ -187,6 +206,51 @@ def enforce_legal_acceptance(user: User) -> None:
         raise legal_acceptance_refusal()
 
 
+def _account_predates_token(user: User, payload: dict[str, Any]) -> bool:
+    """Whether ``user`` existed when the token was issued.
+
+    No token can belong to an account created after it, so a token never
+    reaches an account that took over its id or, for a token from before the
+    user id claim, its username. ``iat`` has whole seconds, so the account's
+    creation time is compared to the second.
+    """
+    issued_at = payload.get("iat")
+    if not isinstance(issued_at, (int, float)) or isinstance(issued_at, bool):
+        return False
+    issued = datetime.fromtimestamp(int(issued_at), UTC).replace(tzinfo=None)
+    return user.created_at.replace(microsecond=0) <= issued
+
+
+async def resolve_token_user(
+    db: AsyncSession, payload: dict[str, Any]
+) -> Optional[User]:
+    """The account a verified user token was issued to, or None.
+
+    Tokens name the account by its id (``uid``). A token minted before that
+    claim existed (before 3.2.0) names it only by username (``sub``), which
+    can pass to another account. Such a token is still honoured until it
+    expires, 12 hours at most, so an upgrade signs nobody out, but only for
+    an account created before it was issued; the caller also checks its
+    ``token_version``. Once no such token can still be unexpired, the username
+    branch can go.
+    """
+    user_id = payload.get(USER_ID_CLAIM)
+    if user_id is not None:
+        if not isinstance(user_id, int) or isinstance(user_id, bool):
+            return None
+        query = select(User).where(User.id == user_id)
+    else:
+        username = payload.get("sub")
+        if not isinstance(username, str) or not username:
+            return None
+        query = select(User).where(User.username == username)
+
+    user = (await db.execute(query)).scalar_one_or_none()
+    if user is None or not _account_predates_token(user, payload):
+        return None
+    return user
+
+
 async def get_authenticated_token_details(
     db: AsyncSession,
     actual_token: str,
@@ -196,10 +260,9 @@ async def get_authenticated_token_details(
 ) -> tuple[User, dict[str, Any]]:
     try:
         payload = decode_access_token(actual_token)
-        token_data = payload.get("sub")
         token_type = payload.get("token_type")
 
-        if token_data is None or token_type not in allowed_token_types:
+        if token_type not in allowed_token_types:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Could not validate credentials",
@@ -220,9 +283,7 @@ async def get_authenticated_token_details(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    query = select(User).where(User.username == token_data)
-    result = await db.execute(query)
-    user = result.scalar_one_or_none()
+    user = await resolve_token_user(db, payload)
 
     if not user:
         raise HTTPException(
@@ -429,9 +490,8 @@ async def get_current_user_ws(
     Dedicated dependency for WebSocket authentication.
     Bypasses OAuth2PasswordBearer which fails in WS context.
     """
-    actual_token = _get_bearer_token(
-        websocket.headers.get("authorization")
-    ) or websocket.cookies.get("access_token")
+    bearer_token = _get_bearer_token(websocket.headers.get("authorization"))
+    actual_token = bearer_token or websocket.cookies.get("access_token")
     if not actual_token:
         # A WebSocket handshake cannot carry the WWW-Authenticate header an
         # HTTPException would normally set, so this raises a plain 401 and
@@ -439,6 +499,8 @@ async def get_current_user_ws(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated"
         )
+    if bearer_token is None:
+        enforce_trusted_websocket_origin(websocket)
 
     user = await get_authenticated_user_from_token(
         db,

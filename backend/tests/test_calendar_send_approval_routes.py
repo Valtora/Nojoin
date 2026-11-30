@@ -30,6 +30,7 @@ from backend.services.calendar_service.write_backend import (
 )
 from backend.tests.calendar_tool_support import (
     ALICE,
+    BOB,
     NOW,
     add_account,
     add_calendar,
@@ -109,9 +110,16 @@ async def client(monkeypatch, session_maker) -> AsyncIterator[AsyncClient]:
         yield http
 
 
+USER_IDS = {"alice": ALICE, "bob": BOB}
+
+
 def _token(username: str, token_type: str, scopes: list[str]) -> str:
     return security.create_access_token(
-        username, token_type=token_type, scopes=scopes, token_version=0
+        username,
+        token_type=token_type,
+        scopes=scopes,
+        token_version=0,
+        user_id=USER_IDS[username],
     )
 
 
