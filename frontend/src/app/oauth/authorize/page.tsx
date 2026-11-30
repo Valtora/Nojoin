@@ -368,8 +368,8 @@ function AuthorizeContent() {
                       changes happen at your calendar provider: a cancelled
                       event is removed there. Invitations, updates and
                       cancellations wait for your approval in Nojoin before
-                      anyone is emailed, and a reply to an invitation
-                      reaches its organiser when {info.client_name} sends it.
+                      anyone is emailed. {appLabel} can answer an invitation
+                      without it, and the reply goes to the organiser.
                     </>
                   )}
                 </p>
