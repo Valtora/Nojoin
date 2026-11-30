@@ -657,9 +657,6 @@ def check_proton_helper(release: Release) -> None:
     print("   proton helper: answers version in api and worker-io")
 
 
-# Run as appuser in the smoke's api container: read the api's own log through
-# the socket proxy the way the admin log viewer does, then check the proxy
-# refuses a request the viewer never makes.
 # Run in the smoke's api container: each Nojoin service has written the log
 # file the admin log viewer reads.
 LOG_FILES_CHECK = """\
