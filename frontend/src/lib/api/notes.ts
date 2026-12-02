@@ -228,7 +228,8 @@ export const notesConflictState = (error: unknown): NotesLifecycle | null => {
     !(detail.notes_run_id === null || typeof detail.notes_run_id === "string") ||
     !(detail.notes_progress === null || typeof detail.notes_progress === "string") ||
     !(detail.error_message === null || typeof detail.error_message === "string") ||
-    !(detail.notes === null || typeof detail.notes === "string")) return null;
+    !(detail.notes === null || typeof detail.notes === "string") ||
+    !(detail.notes_revision == null || typeof detail.notes_revision === "string")) return null;
   return detail as unknown as NotesLifecycle;
 };
 

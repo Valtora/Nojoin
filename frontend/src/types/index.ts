@@ -589,6 +589,8 @@ export interface NotesLifecycle {
   notes_progress: string | null;
   error_message: string | null;
   notes: string | null;
+  /** Revision of `notes`, the base the page's next notes save is checked against. */
+  notes_revision?: string | null;
 }
 
 export interface GenerateNotesRequest {

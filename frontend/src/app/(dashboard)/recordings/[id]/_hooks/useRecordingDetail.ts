@@ -903,7 +903,9 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       if (!current?.transcript || current.id !== id || notesMutation.current !== order) return current;
       const updated = { ...current, transcript: { ...current.transcript,
         notes_status: state.notes_status, notes_run_id: state.notes_run_id, notes_progress: state.notes_progress,
-        error_message: state.error_message ?? undefined, notes: state.notes ?? undefined } };
+        error_message: state.error_message ?? undefined, notes: state.notes ?? undefined,
+        // The notes come from this answer, so the next save builds on their revision.
+        notes_revision: state.notes_revision ?? current.transcript.notes_revision } };
       recordingRef.current = updated;
       return updated;
     });

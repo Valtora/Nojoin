@@ -48,6 +48,7 @@ from backend.tests.test_timeline_notes_migration_postgres import (
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.llm_config import resolve_llm_config
 from backend.utils.meeting_intelligence import AutomaticMeetingIntelligenceResult
+from backend.utils.notes_revision import notes_revision
 from backend.utils.status_manager import update_recording_status
 from backend.utils.time import utc_now
 from backend.worker import tasks
@@ -442,6 +443,35 @@ async def test_two_generate_requests_acquire_once_under_a_postgres_row_lock(
         response for response in responses if response.status_code == 200
     ).json()
     assert stub_celery_dispatch[0][1][3] == winner["notes_run_id"]
+
+
+async def test_lifecycle_answers_carry_the_revision_of_the_notes_they_give(
+    client: AsyncClient, engine: Engine
+) -> None:
+    """A page takes the notes from these answers, so it needs their revision
+    too, or its next save is checked against notes it no longer shows."""
+    started = await client.post(f"{BASE}/generate")
+    assert started.status_code == 200, started.text
+    assert started.json()["notes_revision"] == notes_revision("Existing notes")
+    token = started.json()["notes_run_id"]
+    # The run finishes before this tab's Cancel arrives.
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE transcripts SET notes='Finished notes', "
+                "notes_status='completed', notes_run_id=NULL"
+            )
+        )
+    late = await cancel(client, token)
+    assert late["notes"] == "Finished notes"
+    assert late["notes_revision"] == notes_revision("Finished notes")
+    replacement = await generate(client)
+    refused = await client.post(f"{BASE}/cancel", json={"notes_run_id": token})
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["notes_run_id"] == replacement
+    assert refused.json()["detail"]["notes_revision"] == notes_revision(
+        "Finished notes"
+    )
 
 
 async def test_cancel_respects_the_owned_recording_boundary(

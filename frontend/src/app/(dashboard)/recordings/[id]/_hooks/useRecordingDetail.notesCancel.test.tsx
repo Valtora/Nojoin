@@ -221,6 +221,29 @@ describe("notes lifecycle mutations through the recording page", () => {
     expect(result.current.isGeneratingNotes).toBe(false);
   });
 
+  it("saves the next edit from the revision of the notes a late Cancel brings", async () => {
+    server = { ...recording(), transcript: { ...recording().transcript!, notes_revision: "rev-earlier" } };
+    const saves: unknown[] = [];
+    api.defaults.adapter = async (config) => {
+      if (config.method === "put" && config.url?.endsWith("/notes")) {
+        saves.push(JSON.parse(String(config.data)));
+        return response(config, { notes: "Mine", notes_revision: "rev-mine", status: "success" });
+      }
+      return adapter(config);
+    };
+    // The run finished first: Cancel answers with the notes it wrote.
+    cancel = async (config) => response(config, {
+      ...lifecycle(null), notes: "Finished notes", notes_revision: "rev-finished",
+    });
+    const { result } = renderHook(() => useRecordingDetail({ params }), { wrapper: Providers });
+    await flush();
+    await act(async () => { await result.current.handleCancelNotes(RUN_A); });
+    expect(result.current.recording?.transcript?.notes).toBe("Finished notes");
+    expect(result.current.recording?.transcript?.notes_revision).toBe("rev-finished");
+    await act(async () => { await result.current.handleNotesChange("Mine"); });
+    expect(saves).toEqual([{ notes: "Mine", base_revision: "rev-finished" }]);
+  });
+
   it("applies the replacement run in a stale Cancel 409 without another GET", async () => {
     const { result } = renderHook(() => useRecordingDetail({ params }), { wrapper: Providers });
     await flush();

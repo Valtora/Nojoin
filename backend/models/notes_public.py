@@ -10,6 +10,7 @@ from backend.utils.generation_claim import (
     reported_generation_error,
     reported_generation_status,
 )
+from backend.utils.notes_revision import notes_revision
 
 
 class NotesRunPublicRead(BaseModel):
@@ -18,6 +19,9 @@ class NotesRunPublicRead(BaseModel):
     notes_run_id: UUID | None = None
     notes_progress: str | None = None
     notes: str | None = None
+    # The revision of ``notes`` (backend.utils.notes_revision), so a page that
+    # takes the notes from this response saves its next edit from them.
+    notes_revision: str | None = None
     error_message: str | None = None
 
 
@@ -37,6 +41,7 @@ def notes_run_state(transcript: Transcript) -> NotesRunPublicRead:
         notes_run_id=transcript.notes_run_id if status == GENERATING else None,
         notes_progress=transcript.notes_progress if status == GENERATING else None,
         notes=transcript.notes,
+        notes_revision=notes_revision(transcript.notes),
         error_message=(
             transcript.error_message
             if transcript.transcription_failed()
