@@ -4,6 +4,9 @@ A provider module raises one error for a failed call and writes no line of its
 own. The error's text is the provider's reason with no key, URL or server
 address in it, so the line its caller writes carries none either: the live
 calls' backoff during a capture, and the task the call was for afterwards.
+With a secondary provider, the primary's failure is logged by the fallback
+only when the secondary answers; when both fail, the fallback logs the
+secondary's and the caller the primary's.
 
 The provider cases go through each backend's real method and the installed
 SDK, with only the HTTP transport replaced. Nothing leaves the process.
@@ -19,6 +22,7 @@ import requests
 
 from backend.processing import live_ai_backoff
 from backend.processing.live_ai_backoff import LiveAIUnavailable, live_ai_chain
+from backend.processing.llm_backends.base import LLMBackend
 from backend.processing.llm_backends.factory import SecondaryLLMBackend
 from backend.processing.llm_backends.failures import classify_failure
 from backend.processing.llm_backends.ollama import OllamaLLMBackend
@@ -28,6 +32,7 @@ from backend.tests.test_llm_live_call_deadlines import (
     _backend,
     _http_lib_of,
     _meeting_edge,
+    _ollama,
 )
 from backend.tests.test_meeting_chat_task import _engine, _FakePublisher, _wire
 
@@ -228,21 +233,149 @@ def test_a_chat_after_processing_is_logged_once_by_its_task(monkeypatch, caplog)
     assert any(event[0] == "err" for event in _FakePublisher.instances[0].events)
 
 
-def test_a_fallback_logs_each_providers_failure_once(caplog):
-    primary = _unreachable_ollama(OLLAMA_HOST)
-    secondary = _unreachable_ollama("10.0.0.6")
-    chain = SecondaryLLMBackend(primary, secondary)
+# -- a primary with a secondary: one line for each provider that failed -------
+
+CALLER = logging.getLogger("backend.tests.caller")
+SECONDARY_REFUSAL = "provider said no"
+
+
+class Answering(LLMBackend):
+    """A secondary that answers, or breaks part-way through a streamed answer."""
+
+    provider_id = "openai"
+    model = "answering-model"
+
+    def __init__(self, breaks_after_first_chunk: bool = False) -> None:
+        self.breaks_after_first_chunk = breaks_after_first_chunk
+
+    def generate_text(self, prompt: str, timeout: Any = None, max_tokens: int = 0):
+        return "An answer."
+
+    def ask_question_streaming(self, *args: Any, **kwargs: Any):
+        yield "An "
+        if self.breaks_after_first_chunk:
+            raise RuntimeError("OpenAI API error (streaming chat): the stream broke")
+        yield "answer."
+
+
+def _refusing_ollama() -> Any:
+    """An Ollama secondary that answers 500, with a reason of its own."""
+    backend, _ = _ollama("500")
+    return backend
+
+
+def _generate_text_as_a_caller_does(chain: SecondaryLLMBackend) -> str | None:
+    """What every caller does with a failed call: one line, with the error.
+
+    As the notes structure task does (``generate_notes_structure_task``).
+    """
+    try:
+        return chain.generate_text("Draft a notes structure.")
+    except Exception as exc:  # noqa: BLE001 -- boundary: the stand-in caller logs every failure, as the tasks do
+        CALLER.error("Notes structure generation failed for job job-1: %s", exc)
+        return None
+
+
+def _chat(monkeypatch: pytest.MonkeyPatch, chain: SecondaryLLMBackend) -> list:
+    """Run the real chat task on ``chain``; what it published."""
+    import backend.worker.tasks as tasks_module
+
+    monkeypatch.setattr(
+        OllamaLLMBackend,
+        "get_mapped_transcript_for_llm",
+        lambda self, recording_id: "[00:01] Alice Example: Hello.",
+    )
+    _wire(monkeypatch, _engine(), chain)
+    tasks_module.meeting_chat_task.run(1, "What happened?", None)
+    return _FakePublisher.instances[0].events
+
+
+def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in _failure_lines(caplog)]
+
+
+def test_a_primary_the_secondary_covers_for_is_logged_once(caplog):
+    chain = SecondaryLLMBackend(_unreachable_ollama(), Answering())
 
     with caplog.at_level(logging.DEBUG):
-        with pytest.raises(RuntimeError) as raised:
-            chain.generate_text("Summarise the meeting.")
+        answer = _generate_text_as_a_caller_does(chain)
 
-    fell_back, also_failed = _failure_lines(caplog)
-    assert "Falling back to secondary" in fell_back.getMessage()
-    assert "Secondary LLM also failed on generate_text" in also_failed.getMessage()
-    for line in (fell_back, also_failed):
-        assert "Ollama API error (text generation)" in line.getMessage()
-        assert OLLAMA_HOST not in line.getMessage()
-        assert "10.0.0.6" not in line.getMessage()
+    assert answer == "An answer."
+    (line,) = _messages(caplog)
+    assert line.startswith(
+        "Primary LLM (llama-test) failed on generate_text: Ollama API error "
+        "(text generation): HTTPConnectionPool([address]): "
+    )
+    assert line.endswith("The secondary (answering-model) was asked instead.")
+
+
+def test_when_both_fail_each_failure_is_logged_once(caplog):
+    chain = SecondaryLLMBackend(_unreachable_ollama(), _refusing_ollama())
+
+    with caplog.at_level(logging.DEBUG):
+        answer = _generate_text_as_a_caller_does(chain)
+
+    assert answer is None
+    secondary, primary = _messages(caplog)
+    assert secondary.startswith(
+        "Secondary LLM (llama-test) also failed on generate_text: Ollama API error "
+        "(text generation): 500 Server Error"
+    )
+    assert SECONDARY_REFUSAL in secondary
     # The caller is given the primary's failure, and logs it.
-    assert str(raised.value).startswith("Ollama API error (text generation)")
+    assert primary.startswith(
+        "Notes structure generation failed for job job-1: Ollama API error "
+        "(text generation): HTTPConnectionPool([address]): "
+    )
+    assert OLLAMA_HOST not in secondary + primary
+
+
+def test_a_streamed_chat_the_secondary_covers_for_is_logged_once(monkeypatch, caplog):
+    chain = SecondaryLLMBackend(_unreachable_ollama(), Answering())
+
+    with caplog.at_level(logging.DEBUG):
+        events = _chat(monkeypatch, chain)
+
+    assert [text for kind, text in events if kind == "tok"] == ["An ", "answer."]
+    (line,) = _messages(caplog)
+    assert line.startswith(
+        "Primary LLM (llama-test) failed on streaming ask_question_streaming: "
+        "Ollama API error (streaming chat): HTTPConnectionPool([address]): "
+    )
+
+
+def test_when_both_fail_a_streamed_chat_logs_each_failure_once(monkeypatch, caplog):
+    chain = SecondaryLLMBackend(_unreachable_ollama(), _refusing_ollama())
+
+    with caplog.at_level(logging.DEBUG):
+        events = _chat(monkeypatch, chain)
+
+    assert any(kind == "err" for kind, _ in events)
+    secondary, primary = _messages(caplog)
+    assert secondary.startswith(
+        "Secondary LLM (llama-test) also failed on streaming ask_question_streaming: "
+        "Ollama API error (streaming chat): 500 Server Error"
+    )
+    assert primary.startswith(
+        "meeting_chat_task failed for recording 1: Ollama API error "
+        "(streaming chat): HTTPConnectionPool([address]): "
+    )
+
+
+def test_a_secondary_that_breaks_mid_answer_is_logged_by_the_caller(
+    monkeypatch, caplog
+):
+    chain = SecondaryLLMBackend(
+        _unreachable_ollama(), Answering(breaks_after_first_chunk=True)
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        events = _chat(monkeypatch, chain)
+
+    assert ("tok", "An ") in events and any(kind == "err" for kind, _ in events)
+    primary, secondary = _messages(caplog)
+    assert primary.startswith("Primary LLM (llama-test) failed on streaming")
+    assert secondary == (
+        "meeting_chat_task failed for recording 1: OpenAI API error "
+        "(streaming chat): the stream broke"
+    )
