@@ -25,7 +25,8 @@ import {
   ownsRecording,
 } from "@/lib/sharing/access";
 import { Recording, RecordingStatus } from "@/types";
-import { recordingGistLabel, recordingTitleHint } from "@/lib/recordingPresentation";
+
+import RecordingGistLine from "./RecordingGistLine";
 
 interface RecordingHeaderProps {
   recording: Recording;
@@ -248,11 +249,7 @@ export default function RecordingHeader({
                 <h1
                   className="mt-1 flex cursor-pointer items-start gap-2 font-bold leading-[1.2] text-foreground hover:text-action-text group"
                   onClick={startRename}
-                  title={
-                    canEdit
-                      ? recordingTitleHint(recording, "Click to rename")
-                      : recordingGistLabel(recording)
-                  }
+                  title={canEdit ? "Click to rename" : undefined}
                 >
                   <FitText maxRem={1.125} minRem={1} className="flex-1">
                     {recording?.name ?? ""}
@@ -260,6 +257,7 @@ export default function RecordingHeader({
                   {canEdit ? <Edit2 className="mt-1 h-4 w-4 shrink-0 opacity-0 transition-opacity group-hover:opacity-50" /> : null}
                 </h1>
               )}
+              <RecordingGistLine recording={recording} className="mt-1" />
             </div>
           </div>
 
@@ -292,11 +290,7 @@ export default function RecordingHeader({
               <h1
                 className="group mb-2 flex cursor-pointer items-start gap-2 font-bold leading-[1.15] text-foreground hover:text-action-text"
                 onClick={startRename}
-                title={
-                  canEdit
-                    ? recordingTitleHint(recording, "Click to rename")
-                    : recordingGistLabel(recording)
-                }
+                title={canEdit ? "Click to rename" : undefined}
               >
                 <FitText maxRem={1.5} minRem={1.0625} className="flex-1">
                   {recording?.name ?? ""}
@@ -304,6 +298,7 @@ export default function RecordingHeader({
                 {canEdit ? <Edit2 className="mt-1 h-4 w-4 shrink-0 opacity-0 transition-opacity group-hover:opacity-50" /> : null}
               </h1>
             )}
+            <RecordingGistLine recording={recording} className="mb-2 max-w-3xl" />
 
           {/* Tags and the calendar link share one wrapping row to keep the
               header's fixed vertical cost to a single pill line. */}
