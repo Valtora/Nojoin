@@ -24,7 +24,7 @@ export default function GlossarySuggestionsSettings({ settings, onPersist }: Pro
     </SettingsRow>
     <SettingsRow id="notes-glossary-suggestions-limit" label="Maximum glossary suggestions"
       controlId="glossary-suggestions-limit" descriptionId="glossary-suggestions-limit-help"
-      description="How many terms to suggest each time. Extract more in the Glossary tab to find more terms.">
+      description="How many terms to suggest each time. Choose Find more terms in the Glossary tab to add more suggestions.">
       <SelectBase id="glossary-suggestions-limit" aria-describedby="glossary-suggestions-limit-help"
         data-ui-fill="control" data-ui-disabled-fill="control-disabled" data-ui-border="full"
         className={SETTINGS_SELECT_CLASS} value={settings.glossary_suggestions_limit ?? 15}

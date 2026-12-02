@@ -35,9 +35,9 @@ describe("glossary suggestions checklist", () => {
     expect(props.onCancel).toHaveBeenCalledWith("glossary-run");
   });
 
-  it("does not report an empty extraction after cancelling Extract more", () => {
+  it("does not report an empty extraction after cancelling Find more terms", () => {
     const { rerender } = render(<GlossaryOutputView {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "Extract more" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find more terms" }));
     rerender(<GlossaryOutputView {...props} isGenerating runId="glossary-run" />);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     rerender(<GlossaryOutputView {...props} />);
@@ -102,19 +102,19 @@ describe("glossary suggestions checklist", () => {
     expect(checkbox).toBeChecked();
   });
 
-  it("says when a first run or an Extract more run found nothing new", async () => {
+  it("says when a first run or an Find more terms run found nothing new", async () => {
     const { rerender } = render(<GlossaryOutputView {...props} notes="" />);
     expect(screen.getByText("No new terms found.")).toBeInTheDocument();
     rerender(<GlossaryOutputView {...props} />);
     expect(screen.queryByText("No new terms found.")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Extract more" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find more terms" }));
     rerender(<GlossaryOutputView {...props} isGenerating />);
     expect(screen.queryByText("No new terms found.")).toBeNull();
     rerender(<GlossaryOutputView {...props} failed />);
     expect(screen.queryByText("No new terms found.")).toBeNull();
     rerender(<GlossaryOutputView {...props} />);
     expect(screen.getByText("No new terms found.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Extract more" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find more terms" }));
     rerender(<GlossaryOutputView {...props} isGenerating />);
     rerender(<GlossaryOutputView {...props} notes={`${props.notes}\nSLA: service-level agreement`} />);
     expect(screen.queryByText("No new terms found.")).toBeNull();
@@ -143,7 +143,7 @@ describe("glossary suggestions checklist", () => {
     fireEvent.click(kafka);
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledOnce());
     expect(kafka).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Extract more" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Find more terms" })).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox", { name: "ARR: annual recurring revenue" }));
     expect(api.updateSettings).toHaveBeenCalledOnce();
     await act(async () => finish({ glossary_terms: "Kafka: event streaming" }));

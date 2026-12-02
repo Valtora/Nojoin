@@ -98,9 +98,9 @@ export default function GlossaryOutputView({
   return <div className="flex h-full min-h-0 flex-col">
     {canWrite && <div className="flex flex-wrap items-center gap-2 border-b border-control-border p-3">
       <Button size="sm" disabled={isGenerating || saving || busy}
-        onClick={() => { setExtract({ count: entries.length, started: false }); onExtractMore(); }}>Extract more</Button>
+        onClick={() => { setExtract({ count: entries.length, started: false }); onExtractMore(); }}>Find more terms</Button>
       <Button size="sm" disabled={isGenerating || saving || busy}
-        onClick={() => { setExtract(null); onRegenerate(); }}>Regenerate suggestions</Button>
+        onClick={() => { setExtract(null); onRegenerate(); }}>Replace suggestions</Button>
       {isGenerating && runId && <Button size="sm" variant="ghost" disabled={busy}
         onClick={() => { setExtract(null); void onCancel(runId); }}>Cancel</Button>}
     </div>}

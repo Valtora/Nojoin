@@ -130,20 +130,20 @@ describe("notes sets through the API", () => {
     };
     await finish("ARR: annual recurring revenue");
     expect(screen.getByRole("checkbox", { name: "ARR: annual recurring revenue" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Extract more" }));
+    fireEvent.click(screen.getByRole("button", { name: "Find more terms" }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(requests.filter((request) => request.url.endsWith("/generate")).at(-1)?.data)
       .toEqual({ notes_template_id: null, output_id: 11, extract_more: true });
     await finish("ARR: annual recurring revenue\nKafka: event streaming");
     expect(screen.getAllByRole("checkbox")).toHaveLength(2);
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate suggestions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Replace suggestions" }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(requests.filter((request) => request.url.endsWith("/generate")).at(-1)?.data)
       .toEqual({ notes_template_id: null, output_id: 11 });
     await finish("SLA: replacement suggestion");
     expect(screen.getByRole("checkbox", { name: "SLA: replacement suggestion" })).toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: "ARR: annual recurring revenue" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate suggestions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Replace suggestions" }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -167,8 +167,8 @@ describe("notes sets through the API", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Glossary" }));
     expect(await screen.findByText("ARR: annual recurring revenue")).toBeInTheDocument();
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Extract more" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Regenerate suggestions" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Find more terms" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Replace suggestions" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add notes set" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete set" })).not.toBeInTheDocument();
   });

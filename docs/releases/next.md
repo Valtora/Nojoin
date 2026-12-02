@@ -57,7 +57,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Notes and AI providers
 
 - **Add notes set** in **Notes** creates another set from a different template, with its own edits, export and generation controls; owners and editors can manage sets, and people with view access can read them (#794).
-- **Glossary suggestions** under **Notes > Add notes set** finds terms from a meeting to add to your personal glossary, with **Extract more** for new terms and an optional automatic extraction after processing (#795).
+- **Glossary suggestions** under **Notes > Add notes set** finds terms from a meeting to add to your personal glossary, with **Find more terms** for new terms and an optional automatic extraction after processing (#795).
 - **Test connection** under **Settings > AI providers** with no model selected says the provider is reachable and asks you to choose a model, in grey, where it read as a passed test (#1009).
 - With AI on a Claude or ChatGPT subscription, the live speaker naming ask stops after 90 s and **Generate structure** after 180 s, where both ran for up to 300 s (#1013).
 - A slow AI provider no longer lets a second Meeting Edge refresh or live speaker naming ask start for a meeting while the first is still waiting on the provider and its fallback (#1010, #1011).

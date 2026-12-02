@@ -36,16 +36,31 @@ class OutputDispatch:
 
     def publish(self) -> AsyncResult:
         """Publish off the API event loop, or directly from a worker."""
-        return celery_app.send_task(
-            "backend.worker.tasks.generate_notes_output_task",
-            args=[
-                self.recording_id,
-                self.output_id,
-                self.requested_by_user_id,
-                self.run_id,
-            ],
-            kwargs={"extract_more": True} if self.extract_more else None,
-        )
+        options = {
+            **celery_app.conf.broker_transport_options,
+            "socket_connect_timeout": 2,
+            "socket_timeout": 2,
+            "retry_on_timeout": False,
+            "max_retries": 0,
+        }
+        with celery_app.connection_for_write(
+            connect_timeout=2, transport_options=options
+        ) as connection:
+            return celery_app.send_task(
+                "backend.worker.tasks.generate_notes_output_task",
+                args=[
+                    self.recording_id,
+                    self.output_id,
+                    self.requested_by_user_id,
+                    self.run_id,
+                ],
+                kwargs={"extract_more": True} if self.extract_more else None,
+                connection=connection,
+                retry=False,
+                # Status is read from the set row, so publishing need not
+                # contact the separate (potentially unresponsive) result backend.
+                ignore_result=True,
+            )
 
     def fail(self, session: Session) -> None:
         """A failed publish retires only its own claim, even across Cancel/retry."""
@@ -90,7 +105,7 @@ def prepare_output_run(
         if existing is not None:
             raise OutputRunUnavailable(
                 "This meeting already has glossary suggestions; "
-                "use Extract more or regenerate them instead."
+                "use Find more terms or Replace suggestions instead."
             )
     if generation_active(output.notes_status, output.updated_at):
         raise OutputRunUnavailable("Meeting notes are already generating.")
