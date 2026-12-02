@@ -37,7 +37,7 @@ The dashboard holds:
 
 [CALENDAR.md](CALENDAR.md) covers connecting a calendar.
 
-Meeting cards and pills, the recording title and **Recent Meetings** show a short AI-generated summary when you hover over them. The agenda also shows it beside the meeting details. A summary generated during the meeting is labelled **Summary of transcript so far** until final processing replaces it.
+A meeting's page shows its short AI-generated summary under the title, with **Show more** when it runs past two lines. The agenda shows it beside the meeting details, and pointing at a meeting in the recordings list, **Recent Meetings**, **Processing** or the calendar shows it too. A summary generated during the meeting is labelled **Summary of transcript so far** until final processing replaces it.
 
 ### Task List
 
@@ -449,9 +449,9 @@ Meeting notes are generated once, at the end of processing, from every document 
 
 ### Meeting Titles and Summaries
 
-Final processing gives each meeting a title and a one- or two-sentence summary. Under **Settings > Notes and live assistance**, **Live title and summary** can also generate both during a live meeting: after the chosen number of minutes, the meeting gets a title and a short summary so far. Both are regenerated when the meeting ends. It is on by default, after 5 minutes; choose **Off** to wait for final processing. It needs live transcription and a configured AI provider. Paused time does not count towards the minutes.
+Final processing gives each meeting a title and a one- or two-sentence summary. **Live title and summary**, in the **After the meeting** card under **Settings > Notes and live assistance**, also generates both during a live meeting you record: once the chosen number of minutes is recorded, the meeting gets a title and a summary of the transcript so far. Both are regenerated when the meeting ends. It is on by default, after 5 minutes. Choose **Off** to wait for final processing, or another number of minutes up to 120. It needs live transcription and an AI provider, uses your own AI settings, and sends the transcript so far to that provider once, or twice if the first answer has no summary. Paused time does not count towards the minutes.
 
-Renaming a meeting keeps your title from later generation, while its summary still updates. A meeting you have not renamed gets a new title when it is reprocessed.
+A name you chose, with **Rename**, by editing the title on the meeting's page or by typing one at **Import Audio**, is kept by the live and final titles alike, while the summary still updates.
 
 ### Choosing How Notes Are Structured
 
