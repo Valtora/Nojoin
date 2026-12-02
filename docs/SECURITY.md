@@ -44,7 +44,7 @@ First-run setup needs the operator's `FIRST_RUN_PASSWORD`, which the web client 
 - Entering the example `FIRST_RUN_PASSWORD` gets a `403` of its own, which the wizard turns into a request to set your own value. It depends only on the password entered, never on the system's state or the configured value, so it says nothing about the system.
 - Setup requests are rate limited per client address before any state-dependent check, so throttling is the same in every state.
 - The password is never returned by the API or stored in Nojoin's configuration.
-- Application logs redact `Authorization`, cookies, bootstrap credentials, passwords, tokens and API-key fields.
+- Application logs redact `Authorization`, cookies, bootstrap credentials, passwords, tokens and API-key fields. A failed AI provider call is logged with the provider's reason on one line, with no key, URL or server address in it ([ARCHITECTURE.md](ARCHITECTURE.md#ai-calls), #1047).
 
 The api and worker startup logs, and the web app once you are signed in, warn when `FIRST_RUN_PASSWORD`, `DATA_ENCRYPTION_KEY`, `REDIS_PASSWORD` or `POSTGRES_PASSWORD` still holds the template placeholder. The warnings do not block startup. Setup refuses the placeholder `FIRST_RUN_PASSWORD`, as above, and an install that is already set up no longer uses that variable.
 

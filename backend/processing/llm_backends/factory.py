@@ -152,8 +152,13 @@ class SecondaryLLMBackend(LLMBackend):
                 return result
             except NotesRunCancelled:
                 raise
-            except Exception:  # noqa: BLE001 -- boundary: surface the original primary failure if secondary also fails
-                logger.error("Secondary LLM also failed on %s.", method_name)
+            except Exception as secondary_exc:  # noqa: BLE001 -- boundary: surface the original primary failure if secondary also fails
+                # The one line for the secondary's failure: a provider module
+                # logs none of its own (#1047), and the caller logs the
+                # primary's, which is what it is given.
+                logger.error(
+                    "Secondary LLM also failed on %s: %s", method_name, secondary_exc
+                )
                 raise primary_exc
 
     def _stream_with_secondary(self, method_name: str, *args, **kwargs):
@@ -188,7 +193,12 @@ class SecondaryLLMBackend(LLMBackend):
                 yield from getattr(self._secondary, method_name)(*args, **kwargs)
             except NotesRunCancelled:
                 raise
-            except Exception:  # noqa: BLE001 -- boundary: surface the original primary failure if secondary also fails
+            except Exception as secondary_exc:  # noqa: BLE001 -- boundary: surface the original primary failure if secondary also fails
+                logger.error(
+                    "Secondary LLM also failed on streaming %s: %s",
+                    method_name,
+                    secondary_exc,
+                )
                 raise primary_exc
 
     def infer_speaker_suggestions(

@@ -1,0 +1,248 @@
+"""A failed provider call is logged once, by its caller (#1047).
+
+A provider module raises one error for a failed call and writes no line of its
+own. The error's text is the provider's reason with no key, URL or server
+address in it, so the line its caller writes carries none either: the live
+calls' backoff during a capture, and the task the call was for afterwards.
+
+The provider cases go through each backend's real method and the installed
+SDK, with only the HTTP transport replaced. Nothing leaves the process.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import pytest
+import requests
+
+from backend.processing import live_ai_backoff
+from backend.processing.live_ai_backoff import LiveAIUnavailable, live_ai_chain
+from backend.processing.llm_backends.factory import SecondaryLLMBackend
+from backend.processing.llm_backends.failures import classify_failure
+from backend.processing.llm_backends.ollama import OllamaLLMBackend
+from backend.processing.llm_backends.provider_errors import provider_call_error
+from backend.tests.test_llm_live_call_deadlines import (
+    CALLS,
+    _backend,
+    _http_lib_of,
+    _meeting_edge,
+)
+from backend.tests.test_meeting_chat_task import _engine, _FakePublisher, _wire
+
+LABELS = {
+    "anthropic": "Anthropic",
+    "openai": "OpenAI",
+    "gemini": "Gemini",
+    "ollama": "Ollama",
+}
+OLLAMA_HOST = "10.0.0.5"
+# Built from pieces at runtime, so no credential-shaped literal sits in the repo.
+STORED_KEY = "-".join(["the", "stored", "key", "42"])
+
+
+def _provider_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """What the provider modules logged at warning or above.
+
+    OpenAI's note that it is sending the request again without JSON mode is
+    left out: it records a second request, not the call's failure.
+    """
+    return [
+        record
+        for record in caplog.records
+        if record.name.startswith("backend.processing.llm_backends.")
+        and record.name != "backend.processing.llm_backends.factory"
+        and record.levelno >= logging.WARNING
+        and not record.getMessage().startswith("OpenAI JSON mode failed")
+    ]
+
+
+def _failure_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+
+class UnreachableOllama:
+    """Stands in for ``requests``: the server at OLLAMA_HOST refuses connections.
+
+    The text is what requests 2.34 and urllib3 2.8 raise for a refused
+    connection, address included.
+    """
+
+    def __init__(self, host: str = OLLAMA_HOST) -> None:
+        self.host = host
+
+    def post(self, url: str, json: Any = None, **kwargs: Any) -> requests.Response:
+        if url.endswith("/api/show"):
+            # The model's facts, read before the chat; not the call under test.
+            response = requests.Response()
+            response.status_code = 200
+            response._content = b'{"model_info": {}, "capabilities": ["completion"]}'
+            return response
+        raise requests.ConnectionError(
+            f"HTTPConnectionPool(host='{self.host}', port=11434): Max retries "
+            "exceeded with url: /api/chat (Caused by NewConnectionError("
+            f"\"HTTPConnection(host='{self.host}', port=11434): Failed to "
+            'establish a new connection: [Errno 111] Connection refused"))'
+        )
+
+
+def _unreachable_ollama(host: str = OLLAMA_HOST) -> OllamaLLMBackend:
+    backend = OllamaLLMBackend(
+        api_url=f"http://{host}:11434",
+        model="llama-test",
+        context_window=8192,
+        allow_private_api_url=True,
+        think=False,
+    )
+    backend.requests = UnreachableOllama(host)
+    return backend
+
+
+@pytest.mark.parametrize("call", ["meeting_edge", "speaker_suggestions"])
+@pytest.mark.parametrize("provider", list(LABELS))
+def test_a_failed_call_is_raised_and_not_logged_by_its_provider(
+    provider, call, monkeypatch, caplog
+):
+    outcome = "500" if provider == "ollama" else "quick-500"
+    backend, _ = _backend(provider, outcome, monkeypatch)
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(RuntimeError) as raised:
+            CALLS[call](backend)
+
+    assert _provider_lines(caplog) == []
+    assert str(raised.value).startswith(f"{LABELS[provider]} API error (")
+    # The provider's own error is the cause, where the classifier reads it.
+    assert raised.value.__cause__ is not None
+    assert classify_failure(raised.value).kind == "unavailable"
+
+
+def test_an_unreachable_ollama_is_raised_without_its_address(caplog):
+    backend = _unreachable_ollama()
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(RuntimeError) as raised:
+            backend.infer_speaker_suggestions(
+                "[00:01] SPEAKER_00: I'm Alex.", eligible_labels=["SPEAKER_00"]
+            )
+
+    message = str(raised.value)
+    assert message.startswith(
+        "Ollama API error (speaker suggestions): HTTPConnectionPool([address]): "
+    )
+    assert OLLAMA_HOST not in message and "11434" not in message
+    assert _provider_lines(caplog) == []
+    assert classify_failure(raised.value).kind == "unreachable"
+
+
+def test_a_provider_that_repeats_the_key_does_not_pass_it_on(caplog):
+    import anthropic
+
+    from backend.processing.llm_backends.anthropic import AnthropicLLMBackend
+
+    http_lib = _http_lib_of(anthropic.Anthropic(api_key="not-used")._client)
+
+    def refuse(request: Any) -> Any:
+        return http_lib.Response(
+            401,
+            json={
+                "type": "error",
+                "error": {
+                    "type": "authentication_error",
+                    "message": f"invalid x-api-key {STORED_KEY}",
+                },
+            },
+        )
+
+    backend = object.__new__(AnthropicLLMBackend)
+    backend.api_key = STORED_KEY
+    backend.model = "claude-test"
+    backend.client = anthropic.Anthropic(
+        api_key=STORED_KEY,
+        base_url="https://anthropic.example.test",
+        http_client=http_lib.Client(transport=http_lib.MockTransport(refuse)),
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(RuntimeError) as raised:
+            _meeting_edge(backend)
+
+    assert STORED_KEY not in str(raised.value)
+    assert "invalid x-api-key [redacted]" in str(raised.value)
+    assert _provider_lines(caplog) == []
+    assert classify_failure(raised.value).kind == "auth"
+
+
+def test_the_raised_reason_carries_no_key_url_or_address():
+    inner = RuntimeError(
+        "401 for https://user:hunter2@example.test/v1?key=abc with "
+        f"{STORED_KEY} from HTTPConnectionPool(host='{OLLAMA_HOST}', port=11434)"
+    )
+
+    error = provider_call_error("Gemini", "meeting notes", inner, [STORED_KEY])
+
+    assert str(error) == (
+        "Gemini API error (meeting notes): 401 for [url] with [redacted] from "
+        "HTTPConnectionPool([address])"
+    )
+
+
+def test_an_error_with_no_text_gives_its_kind():
+    error = provider_call_error("Gemini", "meeting notes", TimeoutError())
+
+    assert str(error) == "Gemini API error (meeting notes): TimeoutError"
+
+
+def test_a_live_failure_is_logged_once_by_the_backoff(caplog):
+    backend = _unreachable_ollama()
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(LiveAIUnavailable):
+            _meeting_edge(live_ai_chain(backend, 1))
+
+    (line,) = _failure_lines(caplog)
+    assert line.name == live_ai_backoff.__name__
+    assert "(unreachable)" in line.getMessage()
+    assert OLLAMA_HOST not in line.getMessage()
+
+
+def test_a_chat_after_processing_is_logged_once_by_its_task(monkeypatch, caplog):
+    import backend.worker.tasks as tasks_module
+
+    backend = _unreachable_ollama()
+    monkeypatch.setattr(
+        OllamaLLMBackend,
+        "get_mapped_transcript_for_llm",
+        lambda self, recording_id: "[00:01] Alice Example: Hello.",
+    )
+    _wire(monkeypatch, _engine(), backend)
+
+    with caplog.at_level(logging.DEBUG):
+        tasks_module.meeting_chat_task.run(1, "What happened?", None)
+
+    (line,) = _failure_lines(caplog)
+    assert "meeting_chat_task failed for recording 1" in line.getMessage()
+    assert "Ollama API error (streaming chat)" in line.getMessage()
+    assert OLLAMA_HOST not in line.getMessage()
+    assert any(event[0] == "err" for event in _FakePublisher.instances[0].events)
+
+
+def test_a_fallback_logs_each_providers_failure_once(caplog):
+    primary = _unreachable_ollama(OLLAMA_HOST)
+    secondary = _unreachable_ollama("10.0.0.6")
+    chain = SecondaryLLMBackend(primary, secondary)
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(RuntimeError) as raised:
+            chain.generate_text("Summarise the meeting.")
+
+    fell_back, also_failed = _failure_lines(caplog)
+    assert "Falling back to secondary" in fell_back.getMessage()
+    assert "Secondary LLM also failed on generate_text" in also_failed.getMessage()
+    for line in (fell_back, also_failed):
+        assert "Ollama API error (text generation)" in line.getMessage()
+        assert OLLAMA_HOST not in line.getMessage()
+        assert "10.0.0.6" not in line.getMessage()
+    # The caller is given the primary's failure, and logs it.
+    assert str(raised.value).startswith("Ollama API error (text generation)")
