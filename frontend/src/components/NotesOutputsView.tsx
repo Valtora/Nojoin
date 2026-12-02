@@ -14,6 +14,7 @@ import type { NotesConflictChoice, NotesSaveOutcome } from "@/lib/notesSave";
 import type { NotesOutput } from "@/types";
 import { useStableCallback } from "./transcript/_hooks/useStableCallback";
 import GenerationCoverage from "./GenerationCoverage";
+import { subscribeSpeakerNamesChanged } from "@/lib/speakerEvents";
 
 interface NotesOutputsViewProps extends NotesViewProps {
   onPrimarySelected?: (primary: boolean) => void;
@@ -91,6 +92,7 @@ function NotesOutputsView(props: NotesOutputsViewProps) {
   }, [recordingId]);
 
   useEffect(() => { void load(); }, [load, primaryNotes]);
+  useEffect(() => subscribeSpeakerNamesChanged(recordingId, () => { void load(); }), [recordingId, load]);
   // Poll running sets; focus refresh picks up changes made in another tab.
   const hasOutputs = outputs.length > 0;
   const hasGeneratingOutput = outputs.some((output) => output.notes_status === "generating");
@@ -252,6 +254,7 @@ function NotesOutputsView(props: NotesOutputsViewProps) {
       {selected && <GenerationCoverage coverage={selected.notes_coverage} />}
       <div className="flex min-h-0 flex-1 flex-col">
       {selected ? <NotesView {...props} key={selected.id} notes={selected.notes} notesRevision={selected.notes_revision}
+        disableExport={!selected.notes?.trim()}
         onFlushReady={registerFlush}
         localHistory fixedTemplate activeTemplateId={selected.notes_template_id}
         isGenerating={selected.notes_status === "generating"} generatingStep={selected.notes_progress}
