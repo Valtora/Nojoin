@@ -24,8 +24,8 @@ from backend.utils.generation_claim import (
     claim_generation,
     generation_active,
 )
+from backend.utils.generation_run import lock_row, retire_row, row_run_predicate
 from backend.utils.llm_config import resolve_llm_config_async
-from backend.utils.notes_output_run import lock_output, retire_output
 from backend.utils.notes_revision import NOTES_CONFLICT_CODE, notes_revision
 from backend.utils.notes_templates import (
     ResolvedNotesTemplate,
@@ -56,7 +56,9 @@ class NotesOutputPath(BaseModel):
 async def _locked_output(
     db: AsyncSession, recording_id: int, output_id: int
 ) -> NotesOutput:
-    output = await db.run_sync(lock_output, recording_id, output_id)
+    output = await db.run_sync(
+        lambda session: lock_row(session, NotesOutput, recording_id, output_id)
+    )
     if output is None:
         raise HTTPException(status_code=404, detail="Notes set not found")
     return output
@@ -195,7 +197,7 @@ async def update_notes_output(
     output = await _locked_output(db, grant.recording.id, path.output_id)
     _refuse_active_output(output)
     if output.notes_status == "generating":
-        retire_output(output)
+        retire_row(output, NOTES_RUN)
     if update.base_revision is not None and update.base_revision != notes_revision(
         output.notes
     ):
@@ -245,11 +247,24 @@ async def cancel_notes_output(
     grant = await resolve_grant(
         grant, db, path.recording_id, current_user, owned=_get_owned_recording
     )
+    predicate = row_run_predicate(
+        NotesOutput,
+        grant.recording.id,
+        request.notes_run_id,
+        NOTES_RUN,
+        row_id=path.output_id,
+    )
     output = await db.run_sync(
-        lock_output, grant.recording.id, path.output_id, request.notes_run_id
+        lambda session: lock_row(
+            session,
+            NotesOutput,
+            grant.recording.id,
+            path.output_id,
+            predicate=predicate,
+        )
     )
     if output is not None:
-        retire_output(output)
+        retire_row(output, NOTES_RUN)
         db.add(output)
     else:
         output = await _locked_output(db, grant.recording.id, path.output_id)

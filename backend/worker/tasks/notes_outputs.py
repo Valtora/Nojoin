@@ -15,6 +15,8 @@ from backend.models.user import User
 from backend.services.timeline_note_service import load_recording_timeline_notes
 from backend.utils.canonical_pipeline.core import build_transcript_segments_for_read
 from backend.utils.context_window import ContextWindowExceededError
+from backend.utils.generation_claim import NOTES_RUN
+from backend.utils.generation_run import lock_row, row_run_check, row_run_predicate
 from backend.utils.languages import (
     apply_recording_language,
     resolve_language_preferences,
@@ -31,12 +33,7 @@ from backend.utils.notes_cancellation import (
     check_notes_run,
     checking_notes_run,
 )
-from backend.utils.notes_output_run import (
-    lock_output,
-    output_claim_heartbeat,
-    output_progress_writer,
-    output_run_check,
-)
+from backend.utils.notes_output_run import output_progress_writer
 from backend.utils.notes_progress import reporting_notes_progress
 from backend.utils.notes_templates import (
     ResolvedNotesTemplate,
@@ -52,6 +49,7 @@ from .constants import (
     _llm_backend_from_config,
     _resolve_meeting_event_context,
 )
+from .side_runs import claim_heartbeat
 
 logger = logging.getLogger(__name__)
 __all__ = ["generate_notes_output_task"]
@@ -135,7 +133,15 @@ def _finish_output(
     run_id: str | UUID,
     result: str | Exception,
 ) -> None:
-    output = lock_output(session, recording_id, output_id, run_id)
+    output = lock_row(
+        session,
+        NotesOutput,
+        recording_id,
+        output_id,
+        predicate=row_run_predicate(
+            NotesOutput, recording_id, run_id, NOTES_RUN, row_id=output_id
+        ),
+    )
     if output is None:
         session.rollback()
         return
@@ -166,7 +172,16 @@ def generate_notes_output_task(
     """Adopt this set's dispatched claim; obsolete tasks cannot write."""
     session: Session = self.session
     try:
-        output = lock_output(session, recording_id, output_id, output_run_id)
+        predicate = row_run_predicate(
+            NotesOutput, recording_id, output_run_id, NOTES_RUN, row_id=output_id
+        )
+        output = lock_row(
+            session,
+            NotesOutput,
+            recording_id,
+            output_id,
+            predicate=predicate,
+        )
         if output is None:
             session.rollback()
             return
@@ -187,11 +202,9 @@ def generate_notes_output_task(
             session, recording_id, output_id, output_run_id
         )
         with (
-            output_claim_heartbeat(progress),
+            claim_heartbeat(recording_id, NOTES_RUN, renew=lambda: progress(None)),
             reporting_notes_progress(progress),
-            checking_notes_run(
-                output_run_check(session, recording_id, output_id, output_run_id)
-            ),
+            checking_notes_run(row_run_check(session, NotesOutput, predicate)),
         ):
             notes = _generate_output_text(
                 session, recording, transcript, output, requested_by_user_id
