@@ -12,12 +12,13 @@ interface NotesGenerationControlProps {
   step: string | null;
   notesRunId?: string | null;
   activeTemplateId?: number | null;
+  fixedTemplate?: boolean;
   onGenerate: (templateId?: number | null) => Promise<void>;
   onCancel?: (notesRunId: string) => Promise<void>;
 }
 
 /** Pending cancellation belongs to this control, rather than the recording page. */
-function NotesGenerationControl({ label, isGenerating, step, notesRunId, activeTemplateId,
+function NotesGenerationControl({ label, isGenerating, step, notesRunId, activeTemplateId, fixedTemplate = false,
   onGenerate, onCancel }: NotesGenerationControlProps) {
   const [pendingRun, setPendingRun] = useState<string | null>(null);
   const pending = useRef<string | null>(null);
@@ -51,12 +52,13 @@ function NotesGenerationControl({ label, isGenerating, step, notesRunId, activeT
 
   const cancelling = pendingRun !== null && pendingRun === notesRunId;
   return <div ref={control} className="flex min-w-0 max-w-full items-stretch">
-    <GenerateNotesButton label={label} isGenerating={isGenerating} step={step} onGenerate={onGenerate} />
+    <GenerateNotesButton label={label} isGenerating={isGenerating} step={step} onGenerate={onGenerate}
+      standalone={fixedTemplate && !(isGenerating && notesRunId && onCancel)} />
     {isGenerating && notesRunId && onCancel ? <ButtonBase
       type="button" data-ui-fill="action" data-ui-hover="action-hover" chrome="action"
       {...loadingButtonProps(cancelling, undefined, () => void handleCancel())}
       className="flex items-center px-3 bg-action text-action-on text-sm rounded-r-md border-l border-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed transition-colors"
-    >{cancelling ? "Cancelling..." : "Cancel"}</ButtonBase> : <NotesTemplatePicker
+    >{cancelling ? "Cancelling..." : "Cancel"}</ButtonBase> : !fixedTemplate && <NotesTemplatePicker
       disabled={isGenerating} activeTemplateId={activeTemplateId} onSelect={onGenerate} />}
   </div>;
 }

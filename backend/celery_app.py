@@ -226,6 +226,7 @@ TASK_ROUTES = {
     # intelligence rather than on a lane a live meeting is waiting for.
     "backend.worker.tasks.compute_meeting_analysis_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.generate_notes_task": {"queue": IO_QUEUE},
+    "backend.worker.tasks.generate_notes_output_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.generate_meeting_intelligence_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.infer_speakers_task": {"queue": IO_QUEUE},
     # One query, and a write only for a hold whose speaker inference was lost.

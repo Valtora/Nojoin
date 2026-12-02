@@ -48,7 +48,7 @@ function toDisplayNotes(notes: string | null): string | null {
   return notes ? notes.replace(/^#+\s*Meeting Notes\s*/i, "").trim() : null;
 }
 
-interface NotesViewProps {
+export interface NotesViewProps {
   recordingId: RecordingId;
   notes: string | null;
   /** Revision of ``notes``, the base a save of the edited text is checked against. */
@@ -88,6 +88,10 @@ interface NotesViewProps {
   canGenerate?: boolean;
   /** Notes are shown but not edited: a meeting shared with the caller to view. */
   readOnly?: boolean;
+  fixedTemplate?: boolean;
+  localHistory?: boolean;
+  /** Lets a notes-set tab keep its editor mounted until pending edits are saved. */
+  onFlushReady?: (flush: (() => boolean | Promise<boolean>) | null) => void;
 }
 
 export default function NotesView({
@@ -109,7 +113,11 @@ export default function NotesView({
   disableExport = false,
   canGenerate = true,
   readOnly = false,
+  fixedTemplate = false,
+  localHistory = false,
+  onFlushReady,
 }: NotesViewProps) {
+  const editingDisabled = readOnly || fixedTemplate && isGenerating;
   const displayNotes = toDisplayNotes(notes);
   const generateNotesLabel = displayNotes
     ? "Regenerate Notes"
@@ -121,6 +129,14 @@ export default function NotesView({
   const [editor, setEditor] = useState<Editor | null>(null);
   const lastSavedNotes = useRef(displayNotes || "");
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const pendingSaveRef = useRef<(() => Promise<NotesSaveOutcome | void>) | null>(null);
+  const latestSaveRef = useRef<Promise<NotesSaveOutcome | void> | null>(null);
+
+  // Switching output tabs must save a pending edit to the tab it came from.
+  useEffect(() => () => {
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    pendingSaveRef.current?.();
+  }, []);
 
   // Find & Replace State
   const [showSearch, setShowSearch] = useState(false);
@@ -229,23 +245,41 @@ export default function NotesView({
     // The editor can report the notes exactly as they were saved: on load, or
     // after an edit is undone. Saving that would rewrite them for nothing.
     if (newContent === lastSavedNotes.current) {
+      pendingSaveRef.current = null;
       releaseIfSettled();
       return;
     }
 
     holdRef.current = true;
-    saveTimeoutRef.current = setTimeout(() => {
+    pendingSaveRef.current = () => {
+      pendingSaveRef.current = null;
       saveTimeoutRef.current = null;
       lastSavedNotes.current = newContent;
       savesInFlightRef.current += 1;
-      void Promise.resolve(onNotesChange(newContent, () => baseRevisionRef.current))
+      const request = Promise.resolve(onNotesChange(newContent, () => baseRevisionRef.current))
         .finally(() => {
           savesInFlightRef.current -= 1;
-        })
-        .then(followOutcome, () => releaseIfSettled());
-    }, 1000); // 1 second debounce
+        });
+      latestSaveRef.current = request;
+      void request.then(followOutcome, () => releaseIfSettled());
+      return request;
+    };
+    saveTimeoutRef.current = setTimeout(() => pendingSaveRef.current?.(), 1000);
   };
   const onEditorChange = useStableCallback(handleEditorChange);
+  const flushSave = useStableCallback((): boolean | Promise<boolean> => {
+    if (!holdRef.current && !pendingSaveRef.current && savesInFlightRef.current === 0) return true;
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    return Promise.resolve(pendingSaveRef.current?.() ?? latestSaveRef.current)
+      .then((outcome) => !outcome || outcome.status === "saved", () => false);
+  });
+  useEffect(() => {
+    onFlushReady?.(flushSave);
+    return () => onFlushReady?.(null);
+  }, [onFlushReady, flushSave]);
 
   // Initialise spell check service from user settings
   useEffect(() => {
@@ -261,7 +295,7 @@ export default function NotesView({
 
   // Handle right-click on misspelt words
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editingDisabled) return;
 
     const handleContextMenu = (event: MouseEvent) => {
       const view = editor.view;
@@ -289,7 +323,7 @@ export default function NotesView({
     editorDom.addEventListener("contextmenu", handleContextMenu);
     return () =>
       editorDom.removeEventListener("contextmenu", handleContextMenu);
-  }, [editor]);
+  }, [editor, editingDisabled]);
 
   // Calculate matches when findText or editor content changes
   useEffect(() => {
@@ -511,7 +545,7 @@ export default function NotesView({
         <div className="px-3 md:px-6 py-3 flex flex-wrap items-center justify-between gap-2">
           {/* Formatting Toolbar */}
           <div className="flex flex-wrap items-center gap-1">
-            {editor && (
+            {editor && !editingDisabled && (
               <>
                 <ButtonBase
                   onClick={() => editor.chain().focus().toggleBold().run()}
@@ -588,25 +622,26 @@ export default function NotesView({
                 onCancel={onCancelNotes}
                 notesRunId={notesRunId}
                 activeTemplateId={activeTemplateId}
+                fixedTemplate={fixedTemplate}
               />
             ) : null}
             <div className="w-px h-4 bg-surface-card mx-1" />
-            <ButtonBase
-              onClick={onUndo}
-              disabled={!canUndo}
+            {!editingDisabled && <><ButtonBase
+              onClick={localHistory ? () => editor?.chain().focus().undo().run() : onUndo}
+              disabled={localHistory ? !editor?.can().undo() : !canUndo}
               className="p-2 text-contrast-helper hover:text-contrast-muted rounded-md hover:bg-surface-inset transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
               title="Undo"
             >
               <Undo2 className="w-4 h-4" />
             </ButtonBase>
             <ButtonBase
-              onClick={onRedo}
-              disabled={!canRedo}
+              onClick={localHistory ? () => editor?.chain().focus().redo().run() : onRedo}
+              disabled={localHistory ? !editor?.can().redo() : !canRedo}
               className="p-2 text-contrast-helper hover:text-contrast-muted rounded-md hover:bg-surface-inset transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
               title="Redo"
             >
               <Redo2 className="w-4 h-4" />
-            </ButtonBase>
+            </ButtonBase></>}
             <div className="w-px h-4 bg-surface-card mx-1" />
             <ButtonBase
               onClick={() => {
@@ -629,7 +664,7 @@ export default function NotesView({
             >
               <Search className="w-4 h-4" />
             </ButtonBase>
-            <ButtonBase
+            {!editingDisabled && <ButtonBase
               onClick={() => {
                 if (showReplace) {
                   setShowReplace(false);
@@ -643,7 +678,7 @@ export default function NotesView({
               title="Find & Replace"
             >
               <ArrowRightLeft className="w-4 h-4" />
-            </ButtonBase>
+            </ButtonBase>}
           </div>
         </div>
 
@@ -812,7 +847,7 @@ export default function NotesView({
               onEditorReady={setEditor}
               // The public demo cannot save, so its notes are read-only, as
               // they are for someone the meeting is shared with to view.
-              editable={!DEMO_MODE && !readOnly}
+              editable={!DEMO_MODE && !editingDisabled}
             />
           </div>
         ) : (
@@ -847,7 +882,7 @@ export default function NotesView({
       </div>
 
       <LinkModal
-        isOpen={isLinkModalOpen}
+        isOpen={isLinkModalOpen && !editingDisabled}
         onClose={() => setIsLinkModalOpen(false)}
         initialUrl={linkModalUrl}
         onSubmit={(url) => {
@@ -866,7 +901,7 @@ export default function NotesView({
       />
 
       {/* Spell Check Context Menu */}
-      {spellCheckMenu && (
+      {!editingDisabled && spellCheckMenu && (
         <SpellCheckContextMenu
           x={spellCheckMenu.x}
           y={spellCheckMenu.y}

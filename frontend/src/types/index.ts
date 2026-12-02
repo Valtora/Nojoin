@@ -595,6 +595,8 @@ export interface NotesLifecycle {
 
 export interface GenerateNotesRequest {
   notes_template_id?: number | null;
+  create_output?: boolean;
+  output_id?: number;
 }
 
 export interface CancelNotesRequest {
@@ -607,6 +609,21 @@ export interface NotesRunPublicRead extends NotesLifecycle {
 
 export interface GenerateNotesResponse extends NotesRunPublicRead {
   message: string;
+  output?: NotesOutput | null;
+}
+
+export interface NotesOutput extends BaseDBModel {
+  recording_id: number;
+  kind: string;
+  name: string;
+  notes: string | null;
+  notes_revision: string;
+  notes_template_id: number | null;
+  notes_template_sections: string | null;
+  notes_status: string;
+  notes_run_id: string | null;
+  notes_progress: string | null;
+  error_message: string | null;
 }
 
 export interface Transcript extends BaseDBModel {
