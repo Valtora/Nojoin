@@ -32,6 +32,7 @@ from backend.models.user import (
 from backend.models.user_identity import UserIdentity
 from backend.seed_demo import seed_demo_data
 from backend.services.jwt_revocation_service import bump_user_token_version
+from backend.services.restore_requests import withdraw_every_ask_of
 from backend.services.user_identities import (
     display_names,
     groups_of,
@@ -475,6 +476,9 @@ async def delete_user(
 
     try:
         logger.info(f"User {current_user.id} deleting user {user_id}")
+        # Their shares go by cascade, so an ask they made to bring back a
+        # meeting is withdrawn as when they lose access any other way (#1093).
+        await withdraw_every_ask_of(db, user)
         await db.delete(user)
         await db.commit()
         logger.info(f"Successfully deleted user {user_id}")
