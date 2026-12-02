@@ -11,7 +11,8 @@ restoring the meeting completes it.
 Two other ends complete the task with a note in its body (issue #1093): the
 owner deleting the meeting for good (:func:`close_asks_for_deleted`), and the
 person who asked losing access to it (:func:`withdraw_asks_of`, called from
-services/share_endings.py).
+services/share_endings.py, or :func:`withdraw_every_ask_of` when their account
+is deleted).
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select
+from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -206,12 +207,25 @@ async def withdraw_asks_of(db: AsyncSession, recording_id: int, asker: User) -> 
     The owner's task is completed with a note and the row removed, so anyone
     the meeting is still shared with can ask again. The caller commits.
     """
+    await _withdraw(db, asker, RecordingRestoreRequest.recording_id == recording_id)
+
+
+async def withdraw_every_ask_of(db: AsyncSession, asker: User) -> None:
+    """Withdraw every ask ``asker`` made: their account is about to be deleted.
+
+    Call it before the delete, while their name can still be read. The rows
+    would otherwise outlive them with no asker (``requested_by_id`` is set
+    null) and the owners' tasks would stay open. The caller commits.
+    """
+    await _withdraw(db, asker)
+
+
+async def _withdraw(db: AsyncSession, asker: User, *where: ColumnElement[bool]) -> None:
     rows = (
         (
             await db.execute(
                 select(RecordingRestoreRequest).where(
-                    RecordingRestoreRequest.recording_id == recording_id,
-                    RecordingRestoreRequest.requested_by_id == asker.id,
+                    RecordingRestoreRequest.requested_by_id == asker.id, *where
                 )
             )
         )
