@@ -30,6 +30,7 @@ from backend.utils.notes_cancellation import (
     check_notes_run,
 )
 from backend.utils.speaker_name_suggestions import (
+    SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS,
     SpeakerInferenceResult,
 )
 from backend.utils.vision import VisionImage, VisionUnsupportedError
@@ -47,6 +48,10 @@ from backend.processing.llm_backends.base import (
     is_output_ceiling_error,
     is_vision_unsupported_error,
     raise_if_output_truncated,
+)
+from backend.processing.llm_backends.provider_errors import (
+    provider_call_error,
+    provider_reason,
 )
 
 # Output ceilings for the three calls whose answers are short. Current Claude
@@ -117,6 +122,15 @@ class AnthropicLLMBackend(LLMBackend):
         live._live_calls = True
         return live
 
+    def _call_error(self, task: str, error: Exception) -> RuntimeError:
+        """The error a failed call raises; its caller logs it (#1047)."""
+        return provider_call_error(
+            "Anthropic", task, error, [getattr(self, "api_key", None)]
+        )
+
+    def _reason(self, error: Exception) -> str:
+        return provider_reason(error, [getattr(self, "api_key", None)])
+
     def list_models(self) -> List[str]:
         """
         List available Anthropic models.
@@ -131,7 +145,10 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable provider lists nothing
-            logger.error(f"Anthropic API error (list models): {e}")
+            logger.warning(
+                "Anthropic API error (list models): %s",
+                self._reason(e),
+            )
             return []
 
     def _create_with_ceiling(self, ladder: tuple[int, ...], **kwargs):
@@ -254,15 +271,22 @@ class AnthropicLLMBackend(LLMBackend):
             raise ValueError(
                 "No Anthropic model configured. Please select a model in Settings."
             )
+        # A live ask is held to its own timeout. The suggestions made after
+        # processing get at least five minutes, where they had the SDK's 600 s
+        # for each of its three attempts (#1026). They keep the SDK's retries:
+        # an overloaded API answers 529 often enough that one is worth it.
+        seconds = (
+            timeout
+            if self._live_calls
+            else max(timeout, SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS)
+        )
         try:
             check_notes_run()
             response = self.client.messages.create(
                 model=self.model,
                 max_tokens=SPEAKER_SUGGESTIONS_MAX_TOKENS,
                 messages=[{"role": "user", "content": prompt}],
-                # Only a live ask is held to its timeout; the suggestions made
-                # after processing keep the SDK's own.
-                **({"timeout": timeout} if self._live_calls else {}),
+                timeout=seconds,
                 **self._brief_reply_kwargs(),
             )
             text = _response_text_or_raise(response, "the speaker suggestions")
@@ -270,8 +294,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Anthropic API error (speaker suggestions): {e}")
-            raise RuntimeError(f"Anthropic API error (speaker suggestions): {e}")
+            raise self._call_error("speaker suggestions", e) from e
 
     def infer_speakers(
         self,
@@ -332,8 +355,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Anthropic API error (meeting notes): {e}")
-            raise RuntimeError(f"Anthropic API error (meeting notes): {e}")
+            raise self._call_error("meeting notes", e) from e
 
     def generate_meeting_intelligence(
         self,
@@ -358,8 +380,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Anthropic API error (meeting intelligence): {e}")
-            raise RuntimeError(f"Anthropic API error (meeting intelligence): {e}")
+            raise self._call_error("meeting intelligence", e) from e
 
     def generate_text(
         self,
@@ -383,8 +404,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Anthropic API error (text generation): {e}")
-            raise RuntimeError(f"Anthropic API error (text generation): {e}")
+            raise self._call_error("text generation", e) from e
 
     def generate_text_from_images(
         self,
@@ -427,8 +447,7 @@ class AnthropicLLMBackend(LLMBackend):
                 raise VisionUnsupportedError(
                     f"The selected Anthropic model ({self.model}) does not accept images."
                 ) from e
-            logger.error(f"Anthropic API error (image generation): {e}")
-            raise RuntimeError(f"Anthropic API error (image generation): {e}")
+            raise self._call_error("image generation", e) from e
 
     def generate_meeting_edge(
         self,
@@ -475,8 +494,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Anthropic API error (Meeting Edge): {e}")
-            raise RuntimeError(f"Anthropic API error (Meeting Edge): {e}")
+            raise self._call_error("Meeting Edge", e) from e
 
     # Fixed rather than laddered. The analysis schema is bounded (a capped
     # number of topics, sentiment entries, questions and decisions), so this is
@@ -533,8 +551,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Anthropic API error (meeting analysis): {e}")
-            raise RuntimeError(f"Anthropic API error (meeting analysis): {e}")
+            raise self._call_error("meeting analysis", e) from e
 
     # infer_speakers_and_generate_notes is inherited and calls the above two methods
 
@@ -571,8 +588,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Anthropic API error (chat): {e}")
-            raise RuntimeError(f"Anthropic API error (chat): {e}")
+            raise self._call_error("chat", e) from e
 
     def ask_question_streaming(
         self,
@@ -667,8 +683,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Anthropic API error (streaming chat): {e}")
-            raise RuntimeError(f"Anthropic API error (streaming chat): {e}")
+            raise self._call_error("streaming chat", e) from e
 
     def infer_meeting_title(
         self,
@@ -699,8 +714,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Anthropic API error (meeting title): {e}")
-            raise RuntimeError(f"Anthropic API error (meeting title): {e}")
+            raise self._call_error("meeting title", e) from e
 
     def probe_model(self, prompt: str, *, timeout: int, max_output_tokens: int) -> str:
         # The Meeting Edge request, with low effort for a model that thinks.
@@ -743,5 +757,5 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the key did not validate
-            logger.error(f"Anthropic API validation failed: {e}")
-            raise ValueError(f"Anthropic API validation failed: {e}")
+            reason = self._reason(e)
+            raise ValueError(f"Anthropic API validation failed: {reason}") from e
