@@ -70,23 +70,26 @@ export default function NotesOutputsView(props: NotesViewProps & { onPrimarySele
       const fresh = await listNotesOutputs(recordingId);
       // A read begun before a save, generation or cancellation cannot replace its answer.
       if (mutation.current !== version || request !== loadRequest.current) return;
-      setOutputs((previous) => fresh.map((item) => {
-        const old = previous.find((output) => output.id === item.id);
-        return old && JSON.stringify(old) === JSON.stringify(item) ? old : item;
-      }));
+      setOutputs((previous) => {
+        const next = fresh.map((item) => {
+          const old = previous.find((output) => output.id === item.id);
+          return old && JSON.stringify(old) === JSON.stringify(item) ? old : item;
+        });
+        return next.length === previous.length && next.every((item, index) => item === previous[index]) ? previous : next;
+      });
     } catch (cause) { console.error("Failed to load notes sets", cause); }
   }, [recordingId]);
 
   useEffect(() => { void load(); }, [load, primaryNotes]);
-  // Idle sets can change in another tab too. Poll only this small, mounted list;
-  // unchanged objects keep their identity and the editor holds unsaved text.
+  // Poll running sets; focus refresh picks up changes made in another tab.
   const hasOutputs = outputs.length > 0;
+  const hasGeneratingOutput = outputs.some((output) => output.notes_status === "generating");
   useEffect(() => {
     const refresh = () => { void load(); };
     window.addEventListener("focus", refresh);
-    const timer = hasOutputs ? setInterval(refresh, 3000) : undefined;
+    const timer = hasGeneratingOutput ? setInterval(refresh, 3000) : undefined;
     return () => { window.removeEventListener("focus", refresh); clearInterval(timer); };
-  }, [hasOutputs, load]);
+  }, [hasGeneratingOutput, load]);
 
   useEffect(() => {
     if (DEMO_MODE || !hasPrimaryNotes || props.isGenerating) return;

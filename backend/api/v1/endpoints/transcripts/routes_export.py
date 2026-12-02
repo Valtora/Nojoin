@@ -1,6 +1,7 @@
 import logging
 from dataclasses import replace
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import Depends, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
@@ -283,5 +284,10 @@ async def export_content(
     return Response(
         content=content,
         media_type=MEDIA_TYPES[query.export_format],
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{filename.encode("ascii", "ignore").decode()}"; '
+                f"filename*=UTF-8''{quote(filename, safe='')}"
+            )
+        },
     )

@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AxiosError, type AxiosAdapter, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
-import api from "@/lib/api";
+import api, { notesConflictOf, updateNotes } from "@/lib/api";
 import type { NotesOutput } from "@/types";
-import type { NotesViewProps } from "./NotesView";
+import NotesView, { type NotesViewProps } from "./NotesView";
 import NotesOutputsView from "./NotesOutputsView";
+import type { NotesConflictChoice, NotesSaveOutcome } from "@/lib/notesSave";
+import { renderCounter } from "@/test/renderCounts";
 
 const extra: NotesOutput = {
   id: 11, recording_id: 1, kind: "notes", name: "Task list", notes: "Extra tasks",
@@ -26,6 +28,7 @@ let generateError: string | null;
 let listRead: (() => Promise<NotesOutput[]>) | null;
 let firstSaveGate: Promise<void> | null;
 let saveError: boolean;
+let mainNotes: { notes: string; notes_revision: string };
 const requests: { method: string; url: string; data: Record<string, unknown> }[] = [];
 const originalAdapter = api.defaults.adapter;
 const response = (config: InternalAxiosRequestConfig, data: unknown, status = 200): AxiosResponse => ({
@@ -71,7 +74,13 @@ const adapter: AxiosAdapter = async (config) => {
     sets = sets.map((item) => item.id === id ? saved : item);
     return response(config, saved);
   }
-  if (url.endsWith("/notes")) return response(config, { notes: "First notes", notes_template_id: primaryTemplateId });
+  if (url.endsWith("/notes")) {
+    if (method === "put") {
+      if (data.base_revision !== mainNotes.notes_revision) return refuse(config, { code: "notes_conflict", ...mainNotes });
+      mainNotes = { notes: String(data.notes), notes_revision: "saved-main-revision" };
+    }
+    return response(config, { ...mainNotes, notes_template_id: primaryTemplateId });
+  }
   if (url.includes("notes-templates")) return response(config, { templates, builtin: { name: "Nojoin default", description: null } });
   if (url.endsWith("/settings")) return response(config, { spellcheck_language: "disabled" });
   return response(config, {});
@@ -87,6 +96,7 @@ beforeEach(() => {
   listRead = null;
   firstSaveGate = null;
   saveError = false;
+  mainNotes = { notes: "First notes", notes_revision: "main-revision" };
   requests.length = 0;
 });
 afterEach(() => { api.defaults.adapter = originalAdapter; vi.useRealTimers(); });
@@ -213,6 +223,101 @@ describe("notes sets through the API", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use saved version" }));
     await screen.findByText("Other person's edit");
     expect(sets[0].notes).toBe("Other person's edit");
+  });
+
+  it("discards a set's pending debounce when choosing the saved version", async () => {
+    sets = [{ ...extra }];
+    render(<NotesOutputsView {...props()} />);
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    vi.useFakeTimers();
+    await editNotes("Refused edit");
+    sets = [{ ...extra, notes: "Other person's edit", notes_revision: "other-revision" }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(screen.getByRole("alert")).toHaveTextContent("changed in another tab");
+    await editNotes("Pending rejected draft");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Use saved version" })); });
+    expect(screen.getByText("Other person's edit")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(setWrites()).toHaveLength(1);
+    await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "Meeting notes" })); });
+    expect(setWrites()).toHaveLength(1);
+    expect(sets[0].notes).toBe("Other person's edit");
+  });
+
+  it("discards the main notes' pending debounce when adopting the saved version", async () => {
+    let choose!: (choice: NotesConflictChoice) => void;
+    const save: NotesViewProps["onNotesChange"] = async (notes, revision): Promise<NotesSaveOutcome> => {
+      try {
+        const saved = await updateNotes("rec-1", notes, revision());
+        return { status: "saved", revision: saved.notes_revision };
+      } catch (cause) {
+        if (!notesConflictOf(cause)) throw cause;
+        return { status: "conflict", resolution: new Promise((resolve) => { choose = resolve; }) };
+      }
+    };
+    const primary = { ...props(), onNotesChange: save };
+    const view = render(<NotesView {...primary} />);
+    await screen.findByText("First notes");
+    vi.useFakeTimers();
+    await editNotes("Refused main edit");
+    mainNotes = { notes: "Other person's main edit", notes_revision: "other-main-revision" };
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    view.rerender(<NotesView {...primary} notes={mainNotes.notes} notesRevision={mainNotes.notes_revision} />);
+    await editNotes("Pending rejected main draft");
+    await act(async () => choose({ choice: "theirs" }));
+    expect(screen.getByText("Other person's main edit")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    const mainWrites = () => requests.filter((request) => request.method === "put" && request.url.endsWith("/notes"));
+    expect(mainWrites()).toHaveLength(1);
+    await editNotes("Fresh main edit");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(mainWrites()[1].data.base_revision).toBe("other-main-revision");
+    expect(mainNotes.notes).toBe("Fresh main edit");
+    view.unmount();
+    expect(mainWrites()).toHaveLength(2);
+  });
+
+  it("polls a generating background set, stops when completed and refreshes idle sets on focus", async () => {
+    sets = [{ ...extra, notes_status: "generating", notes_run_id: "set-run" }];
+    vi.useFakeTimers();
+    render(<NotesOutputsView {...props()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole("tab", { name: "Meeting notes", selected: true })).toBeInTheDocument();
+    const reads = () => requests.filter((request) => request.url.endsWith("/notes/outputs") && request.method === "get");
+    expect(reads()).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(reads()).toHaveLength(2);
+    sets = [{ ...extra }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(reads()).toHaveLength(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    expect(reads()).toHaveLength(3);
+    sets = [{ ...extra, notes: "Changed while idle" }];
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(reads()).toHaveLength(4);
+    await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "Task list" })); });
+    expect(screen.getByText("Changed while idle")).toBeInTheDocument();
+  });
+
+  it("does not redraw the notes wrapper or view for an unchanged focus response", async () => {
+    sets = [{ ...extra }];
+    render(<NotesOutputsView {...props()} />);
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    // Tiptap reports its editor on the next tick; finish mounting before measuring.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const counter = await renderCounter();
+    try {
+      await counter.take();
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      const unchanged = await counter.take();
+      expect(unchanged("components/NotesOutputsView.tsx", "NotesOutputsView")).toBe(0);
+      expect(unchanged("components/NotesView.tsx", "NotesView")).toBe(0);
+      sets = [{ ...extra, notes: "Changed after focus", notes_revision: "focus-revision" }];
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(screen.getByText("Changed after focus")).toBeInTheDocument();
+    } finally { await counter.stop(); }
   });
 
   it("does not adopt a poll fetched before a newer save", async () => {

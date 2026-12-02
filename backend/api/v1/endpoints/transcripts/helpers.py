@@ -27,6 +27,8 @@ from backend.utils.canonical_pipeline.live_compatibility import (
     prepare_live_compatibility_mutation,
 )
 from backend.utils.config_manager import config_manager
+from backend.utils.generation_claim import NOTES_RUN
+from backend.utils.generation_run import retire_row
 from backend.utils.live_speaker_labels import speaker_prompt_name
 from backend.utils.reprocess_publication import (
     REPROCESS_RUNNING_MESSAGE,
@@ -421,4 +423,6 @@ async def _apply_find_replace_to_notes_outputs(
         )
         if staged.notes != output.notes:
             output.notes = staged.notes
+            if output.notes_status == "generating":
+                retire_row(output, NOTES_RUN)
             db.add(output)

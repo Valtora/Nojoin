@@ -200,6 +200,9 @@ export default function NotesView({
 
   /** Let go of the held text and show the notes as they are now. */
   const adoptIncoming = () => {
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = null;
+    pendingSaveRef.current = null;
     holdRef.current = false;
     const { displayNotes: incoming, notesRevision: revision } = incomingRef.current;
     setLocalNotes(incoming || "");

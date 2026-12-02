@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 from httpx import AsyncClient
@@ -537,12 +538,26 @@ async def test_owner_and_recording_checks(
         )
         db.add_all([other, own])
         await db.flush()
+        db.add(
+            Transcript(
+                recording_id=own.id,
+                transcript_status="completed",
+                text="Other meeting.",
+                segments=[{"text": "Other meeting.", "start": 0, "end": 1}],
+                notes="Other meeting notes.",
+                notes_status="completed",
+            )
+        )
         await db.commit()
     await sign_in_as(reader_client, reader_sessions, 2)
     private_template_id = await create_template(reader_client, "Private")
     await sign_in_as(reader_client, reader_sessions, 1)
     extra_id = await create_extra(reader_client, meeting[1])
     await cancel_extra(reader_client, extra_id)
+    saved = await reader_client.put(
+        f"{PATH}/outputs/{extra_id}", json={"notes": "Private set notes."}
+    )
+    assert saved.status_code == 200, saved.text
     for recording in ("private", "own"):
         path = f"/api/v1/transcripts/{recording}/notes/outputs/{extra_id}"
         assert (
@@ -570,6 +585,42 @@ async def test_owner_and_recording_checks(
         )
     ).status_code == 404
     assert len(stub_celery_dispatch) == 1
+
+
+@pytest.mark.parametrize("unicode_source", ["set", "recording"])
+async def test_export_unicode_filename(
+    reader_client: AsyncClient,
+    reader_sessions: async_sessionmaker[AsyncSession],
+    meeting: tuple[int, int],
+    unicode_source: str,
+) -> None:
+    params: dict[str, str | int] = {"sections": "notes"}
+    if unicode_source == "set":
+        template_id = await create_template(reader_client, "会議")
+        output_id = await create_extra(reader_client, template_id)
+        await cancel_extra(reader_client, output_id)
+        saved = await reader_client.put(
+            f"{PATH}/outputs/{output_id}", json={"notes": "Selected notes."}
+        )
+        assert saved.status_code == 200, saved.text
+        params["notes_output_id"] = output_id
+    else:
+        async with reader_sessions() as db:
+            recording = await db.get(Recording, meeting[0])
+            recording.name = "会議"
+            await db.commit()
+    response = await reader_client.get(
+        "/api/v1/transcripts/meeting/export", params=params
+    )
+    assert response.status_code == 200, response.text
+    fallback, encoded = response.headers["content-disposition"].split("; filename*=")
+    assert fallback.startswith('attachment; filename="')
+    assert fallback.endswith('.txt"') and fallback.isascii()
+    assert encoded.startswith("UTF-8''")
+    assert "会議" in unquote(encoded.removeprefix("UTF-8''"))
+    assert (
+        "Selected notes." if unicode_source == "set" else "Primary decision."
+    ) in response.text
 
 
 async def test_extra_export_and_chat_still_default_to_primary(

@@ -34,6 +34,8 @@ from sqlmodel import select
 
 from backend.models.notes_output import NotesOutput
 from backend.models.transcript import Transcript
+from backend.utils.generation_claim import NOTES_RUN
+from backend.utils.generation_run import retire_row
 from backend.utils.meeting_notes import split_user_notes_section
 from backend.utils.notes_revision import notes_revision, save_notes
 
@@ -90,8 +92,10 @@ def propagate_speaker_rename_to_notes(
         if count:
             if isinstance(holder, Transcript):
                 save_notes(session, recording_id, notes, notes_revision(holder.notes))
-            else:
+            elif notes != holder.notes:
                 holder.notes = notes
+                if holder.notes_status == "generating":
+                    retire_row(holder, NOTES_RUN)
                 session.add(holder)
             replacements += count
 
