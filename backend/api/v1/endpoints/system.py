@@ -4,8 +4,6 @@ from typing import Any, Optional
 
 from celery.exceptions import TimeoutError as CeleryTimeoutError
 from celery.result import AsyncResult
-from docker.client import DockerClient
-from docker.errors import DockerException, NotFound
 from fastapi import (
     APIRouter,
     Depends,
@@ -16,9 +14,9 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import docker
 from backend.api.deps import (
     get_current_active_superuser,
     get_current_active_superuser_ws,
@@ -31,9 +29,12 @@ from backend.api.services.health_service import (
     get_system_health_status,
 )
 from backend.api.services.log_download import (
+    LOG_SERVICES,
     all_services_log,
+    follow,
+    log_files,
     one_service_log,
-    open_log_stream,
+    service_name,
 )
 from backend.api.v1.endpoints.setup import (
     FIRST_RUN_SETUP_ACCESS_DENIED_DETAIL,
@@ -53,18 +54,23 @@ from backend.models.system_public import ModelStatusInfo
 from backend.models.user import User
 from backend.preload_models import check_model_status
 from backend.seed_demo import seed_demo_data
-from backend.services.model_preparation import enqueue_model_preparation
+from backend.services.model_preparation import (
+    enqueue_model_preparation,
+    preparation_request,
+)
 from backend.services.model_status import add_nemotron_preparation_status
+from backend.utils.config_defaults import DEFAULT_SYSTEM_CONFIG
 from backend.utils.config_manager import (
-    DEFAULT_SYSTEM_CONFIG,
     config_manager,
     get_trusted_web_origin,
 )
 from backend.utils.download_progress import (
+    PROGRESS_MODELS,
     get_download_progress,
     is_download_in_progress,
 )
 from backend.utils.model_utils import WHISPER_MODEL_SIZES_MB
+from backend.utils.time import utc_now
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -154,69 +160,13 @@ def resolve_tls_fingerprint() -> str | None:
         return None
 
 
-client: DockerClient | None = None
-client_init_error: str | None = None
-try:
-    client = docker.from_env()
-except DockerException as e:
-    logger.error(f"Failed to initialize Docker client: {e}")
-    client_init_error = str(e)
-
-
-ALLOWED_CONTAINERS = {
-    # Production container names
-    "nojoin-api",
-    "nojoin-worker-gpu",
-    "nojoin-worker-cpu",
-    "nojoin-worker-io",
-    "nojoin-worker-parse",
-    "nojoin-worker",  # legacy single-worker deployments
-    "nojoin-frontend",
-    "nojoin-nginx",
-    "nojoin-redis",
-    "nojoin-db",
-    "nojoin-socket-proxy",
-    # Development container names
-    "nojoin-dev-api",
-    "nojoin-dev-worker-gpu",
-    "nojoin-dev-worker-cpu",
-    "nojoin-dev-worker-io",
-    "nojoin-dev-worker-parse",
-    "nojoin-dev-worker",  # legacy single-worker deployments
-    "nojoin-dev-frontend",
-    "nojoin-dev-nginx",
-    "nojoin-dev-redis",
-    "nojoin-dev-db",
-    "nojoin-dev-socket-proxy",
-}
-
 # What the live log view streams, and the download holds, when "all" is
-# selected. Matches the picker in SystemLogs.tsx; the legacy single worker and
-# the socket proxy are left out.
-LOG_ALL_CONTAINERS = (
-    "nojoin-api",
-    "nojoin-worker-gpu",
-    "nojoin-worker-cpu",
-    "nojoin-worker-io",
-    "nojoin-worker-parse",
-    "nojoin-frontend",
-    "nojoin-nginx",
-    "nojoin-redis",
-    "nojoin-db",
-)
+# selected: the names the picker in SystemLogs.tsx shows for Nojoin's own
+# services. Each reads that service's log file (log_download.py).
+LOG_ALL_CONTAINERS = tuple(f"nojoin-{service}" for service in LOG_SERVICES)
 
 # The picker's value for every service at once.
 LOG_ALL = "all"
-
-
-def _open_one_log(docker_client: DockerClient, container: str) -> Any:
-    try:
-        return open_log_stream(docker_client, container)
-    except NotFound:
-        raise HTTPException(status_code=404, detail=f"Container {container} not found")
-    except Exception as e:  # noqa: BLE001 -- boundary: docker-py raises assorted errors; all of them become one 500
-        logger.error(f"Error fetching logs for {container}: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/logs/download")
@@ -224,30 +174,29 @@ def download_logs(
     container: str, current_user: User = Depends(get_current_active_superuser)
 ):
     """
-    Download one container's whole log, or with ``all`` the newest lines of
+    Download one service's whole log, or with ``all`` the newest lines of
     every service the live view streams, merged by time into one file.
     Requires Superuser privileges.
 
-    Streamed as Docker reads it, so a long log never sits whole in memory.
+    ``container`` is a service's container name (``nojoin-api``) or ``all``.
+    Streamed from the log files, so a long log never sits whole in memory.
     """
-    if container != LOG_ALL and container not in ALLOWED_CONTAINERS:
-        raise HTTPException(status_code=403, detail="Forbidden")
-
-    docker_client = client
-    if docker_client is None:
-        raise HTTPException(status_code=503, detail="Docker client unavailable")
-
     if container == LOG_ALL:
-        body = all_services_log(docker_client, LOG_ALL_CONTAINERS)
-        filename = "nojoin-all_logs.txt"
-    else:
-        body = one_service_log(container, _open_one_log(docker_client, container))
-        filename = f"{container}_logs.txt"
-
+        return StreamingResponse(
+            all_services_log(LOG_ALL_CONTAINERS),
+            media_type="text/plain",
+            headers={"Content-Disposition": "attachment; filename=nojoin-all_logs.txt"},
+        )
+    service = service_name(container)
+    if service is None:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    files = log_files(service)
+    if not files:
+        raise HTTPException(status_code=404, detail=f"No log from {container} yet")
     return StreamingResponse(
-        body,
+        one_service_log(files),
         media_type="text/plain",
-        headers={"Content-Disposition": f"attachment; filename={filename}"},
+        headers={"Content-Disposition": f"attachment; filename={container}_logs.txt"},
     )
 
 
@@ -259,26 +208,15 @@ async def websocket_logs(
 ):
     """
     WebSocket endpoint for streaming logs.
-    Uses threaded workers to read Docker logs (which is blocking)
+    Uses threaded workers to follow the log files (which blocks)
     and pushes to an asyncio queue to prevent blocking the main event loop.
-    Supports streaming from a single container or "all" containers.
+    Supports streaming from a single service or "all" of them.
     """
-    if container != LOG_ALL and container not in ALLOWED_CONTAINERS:
+    if container != LOG_ALL and service_name(container) is None:
         await websocket.close(code=1008)
         return
 
     await websocket.accept()
-
-    docker_client = client
-    if docker_client is None:
-        error_msg = (
-            f"Error: Docker client unavailable. {client_init_error}"
-            if client_init_error
-            else "Error: Docker client unavailable"
-        )
-        await websocket.send_text(error_msg)
-        await websocket.close()
-        return
 
     queue = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -288,15 +226,12 @@ async def websocket_logs(
         container_name: str, q: asyncio.Queue, loop: asyncio.AbstractEventLoop
     ):
         """
-        Thread target: reads logs from a container and puts them into the queue.
+        Thread target: follows a service's log file and puts its lines into the queue.
         """
+        service = service_name(container_name)
         try:
-            c = docker_client.containers.get(container_name)
-            # logs(stream=True) blocks until new log arrives
-            for line in c.logs(stream=True, tail=2000, follow=True, timestamps=True):
-                if not active:
-                    break
-                text = line.decode("utf-8")
+            for line in follow(service, should_stop=lambda: not active):
+                text = line.decode("utf-8", errors="replace")
                 formatted_line = f"[{container_name}] {text}"
                 # Schedule put_nowait/put to run in the main loop
                 asyncio.run_coroutine_threadsafe(q.put(formatted_line), loop)
@@ -326,7 +261,7 @@ async def websocket_logs(
     finally:
         active = False
         # Daemon threads exit when the process stops. The 'active' flag
-        # breaks the read loop on the next log line, since c.logs() blocks.
+        # ends each follow within its polling interval.
         try:
             await websocket.close()
         except:
@@ -341,7 +276,10 @@ class SetupRequest(BaseModel):
     include_demo_recording: bool = True
     # The wizard checkbox is this install's telemetry consent, so a first-run
     # install never needs the admin notice and can start pinging immediately.
-    enable_telemetry: bool = True
+    # None when setup sends no choice, as the wizard does after seeing a
+    # NOJOIN_TELEMETRY_ENABLED pin: none is recorded, so an absent field can
+    # never stand in for consent. Ignored while the pin is set, whatever it is.
+    enable_telemetry: Optional[bool] = None
 
     @field_validator("password")
     @classmethod
@@ -364,10 +302,12 @@ class SetupRequest(BaseModel):
 @router.get("/health")
 async def get_system_health(
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> Any:
     """
     Return authenticated system health detail.
     """
+    from backend.services.calendar_service.send_approvals import pending_ids
     from backend.utils import telemetry
 
     status = await get_system_health_status()
@@ -376,6 +316,14 @@ async def get_system_health(
     # setting, so telling them about it would be noise.
     if current_user.role in ("owner", "admin") or current_user.is_superuser:
         status["telemetry_notice_pending"] = telemetry.notice_pending()
+    # The caller's own calendar sends waiting for approval, which the web app
+    # raises a notification for. Health still answers with the database down.
+    try:
+        status["calendar_send_approvals_pending"] = await pending_ids(
+            db, current_user.id
+        )
+    except (SQLAlchemyError, OSError):
+        logger.warning("Could not read pending calendar sends for the health poll.")
     return status
 
 
@@ -487,6 +435,9 @@ async def setup_system(
         is_superuser=True,
         force_password_change=False,  # First user sets their own password, so no need to force change
         role="owner",
+        # The owner accepted the legal disclaimer on the wizard's Legal step,
+        # which comes before this one (#1004).
+        legal_accepted_at=utc_now(),
         settings=settings,
         # Opting out marks the demo as already seen so startup seeding also
         # skips it; Settings > Help can still force-recreate it later.
@@ -510,11 +461,12 @@ async def setup_system(
 
     # The wizard checkbox is an explicit, visible consent, so it also retires
     # the admin notice: a first-run install never needs to be told after the
-    # fact, and can start pinging on the next beat tick.
+    # fact, and can start pinging on the next beat tick. Under an environment
+    # pin, or when setup sends no choice, there is none to record.
     from backend.utils import telemetry
 
     try:
-        telemetry.set_enabled(setup_in.enable_telemetry)
+        telemetry.record_first_run_choice(setup_in.enable_telemetry)
     except Exception as e:  # noqa: BLE001 -- boundary: setup must not fail on a telemetry write
         logger.error("Failed to persist first-run telemetry choice: %s", e)
 
@@ -539,12 +491,17 @@ async def setup_system(
 
 @router.get("/download-progress")
 async def get_download_progress_endpoint(
+    model: str | None = None,
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """
     Get current automatic model preparation progress.
     """
-    progress = get_download_progress()
+    if model is not None and model not in PROGRESS_MODELS:
+        raise HTTPException(
+            status_code=422, detail=f"model must be one of {list(PROGRESS_MODELS)}"
+        )
+    progress = get_download_progress(model)
     if progress is None:
         return {
             "progress": 0,
@@ -555,7 +512,7 @@ async def get_download_progress_endpoint(
             "stage": None,
             "in_progress": False,
         }
-    progress["in_progress"] = is_download_in_progress()
+    progress["in_progress"] = is_download_in_progress(model)
     return progress
 
 
@@ -664,12 +621,6 @@ async def prepare_models_endpoint(
     del current_user
     target = (payload or ModelPreparationRequest()).target
 
-    if is_download_in_progress():
-        raise HTTPException(
-            status_code=409,
-            detail="Model preparation is already running. Wait for it to finish.",
-        )
-
     # The transcription keys are install-wide, so config.json holds the model an
     # administrator chose. Reloaded in case the file was edited by hand since.
     config_manager.reload()
@@ -686,21 +637,27 @@ async def prepare_models_endpoint(
         transcription_backend = target
         include_core = False
 
-    try:
-        task_id = await enqueue_model_preparation(
-            transcription_backend=transcription_backend,
-            target=target
-            if target in {"nemotron", "forced_aligner"}
-            else "core"
-            if include_core
-            else "active",
-        )
-    except Exception as e:  # noqa: BLE001 -- boundary: a queue failure becomes a 503 the admin page can act on
-        logger.error("Failed to queue model preparation: %s", e, exc_info=True)
-        raise HTTPException(
-            status_code=503,
-            detail="Could not queue model preparation. Is the worker running?",
-        )
+    async with preparation_request() as claimed:
+        if not claimed or is_download_in_progress():
+            raise HTTPException(
+                status_code=409,
+                detail="Model preparation is already running. Wait for it to finish.",
+            )
+        try:
+            task_id = await enqueue_model_preparation(
+                transcription_backend=transcription_backend,
+                target=target
+                if target in {"nemotron", "forced_aligner"}
+                else "core"
+                if include_core
+                else "active",
+            )
+        except Exception as e:  # noqa: BLE001 -- boundary: a queue failure becomes a 503 the admin page can act on
+            logger.error("Failed to queue model preparation: %s", e, exc_info=True)
+            raise HTTPException(
+                status_code=503,
+                detail="Could not queue model preparation. Is the worker running?",
+            )
 
     return {"task_id": task_id, "target": target, "status": "queued"}
 

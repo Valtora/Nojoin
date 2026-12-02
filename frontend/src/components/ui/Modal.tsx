@@ -5,6 +5,7 @@ import { Dialog, Transition, TransitionChild } from "@headlessui/react";
 import { X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { isImeComposing } from "@/lib/imeComposition";
 import IconButton from "./IconButton";
 
 export type ModalSize = "sm" | "md" | "lg" | "xl";
@@ -27,6 +28,12 @@ interface ModalProps {
    * away sets it before closing. Null leaves focus to go back to the opener.
    */
   returnFocus?: RefObject<HTMLElement | null>;
+  /**
+   * A link first in the panel, before the title and the close control, that
+   * shows only while it has focus and moves focus to the element with
+   * `targetId`. For a dialog whose form sits below a long run of links.
+   */
+  skipLink?: { label: string; targetId: string };
   className?: string;
   children: ReactNode;
 }
@@ -59,6 +66,7 @@ export default function Modal({
   hideCloseButton = false,
   dismissible = true,
   returnFocus,
+  skipLink,
   className,
   children,
 }: ModalProps) {
@@ -105,7 +113,27 @@ export default function Modal({
                   SIZES[size],
                   className,
                 )}
+                // Headless UI closes the dialog on any Escape that reaches the
+                // window. One that cancels an input method's composition in a
+                // field here is the field's, and closing would lose what was typed.
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && isImeComposing(event)) event.stopPropagation();
+                }}
               >
+                {skipLink && (
+                  // Clipped to nothing until focused, so a pointer never meets it.
+                  // Focused, it takes its own line above the title.
+                  <a
+                    href={`#${skipLink.targetId}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.currentTarget.ownerDocument.getElementById(skipLink.targetId)?.focus();
+                    }}
+                    className="sr-only text-sm font-medium text-action-text underline focus:not-sr-only focus:mx-5 focus:mt-3 focus:self-start focus:rounded-md focus:px-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  >
+                    {skipLink.label}
+                  </a>
+                )}
                 {(title || !hideCloseButton) && (
                   <div data-ui="modal-header" className="flex items-start justify-between gap-4 border-b border-surface-divider px-5 py-4">
                     <div className="min-w-0">
@@ -132,7 +160,7 @@ export default function Modal({
                   </div>
                 )}
 
-                <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+                <div className="relative min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
 
                 {footer && (
                   <div data-ui="modal-footer" className="flex flex-wrap items-center justify-end gap-2 border-t border-surface-divider px-5 py-4">

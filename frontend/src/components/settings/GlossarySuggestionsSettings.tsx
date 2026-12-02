@@ -9,10 +9,9 @@ interface Props {
   onPersist: (settings: Settings) => void | Promise<void>;
 }
 
-/** 5 to 50, the bounds the settings API accepts. */
 const LIMITS = Array.from({ length: 10 }, (_, index) => (index + 1) * 5);
 
-/** Per-user controls for the built-in glossary output, alongside notes structures. */
+/** Per-user controls, beside the notes structures used for each meeting. */
 export default function GlossarySuggestionsSettings({ settings, onPersist }: Props) {
   return <>
     <SettingsRow id="notes-glossary-suggestions" label="Suggest glossary terms automatically"
@@ -23,9 +22,9 @@ export default function GlossarySuggestionsSettings({ settings, onPersist }: Pro
         aria-labelledby="notes-glossary-suggestions-label" aria-describedby="notes-glossary-suggestions-help"
         onCheckedChange={(checked) => void onPersist({ ...settings, glossary_suggestions_enabled: checked })} />
     </SettingsRow>
-    <SettingsRow id="notes-glossary-suggestions-limit" label="Glossary suggestions per extraction"
+    <SettingsRow id="notes-glossary-suggestions-limit" label="Maximum glossary suggestions"
       controlId="glossary-suggestions-limit" descriptionId="glossary-suggestions-limit-help"
-      description="How many terms to suggest each time. You can extract more from the glossary output.">
+      description="How many terms to suggest each time. Choose Find more terms in the Glossary tab to add more suggestions.">
       <SelectBase id="glossary-suggestions-limit" aria-describedby="glossary-suggestions-limit-help"
         data-ui-fill="control" data-ui-disabled-fill="control-disabled" data-ui-border="full"
         className={SETTINGS_SELECT_CLASS} value={settings.glossary_suggestions_limit ?? 15}

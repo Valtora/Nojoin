@@ -39,8 +39,15 @@ check_untyped_defs = true
 files = [
     # Configuration and core security/persistence contracts.
     "backend/utils/config_manager.py",
+    "backend/utils/config_defaults.py",
     "backend/utils/env_comments.py",
     "backend/utils/time.py",
+    "backend/utils/time_units.py",
+    "backend/utils/notes_output_run.py",
+    "backend/utils/notes_output_generation.py",
+    "backend/worker/tasks/glossary_outputs.py",
+    "backend/utils/glossary_suggestions.py",
+    "backend/worker/tasks/notes_outputs.py",
     "backend/utils/primary_owner.py",
     "backend/utils/url_redaction.py",
     "backend/core/exceptions.py",
@@ -49,24 +56,35 @@ files = [
     "backend/core/db.py",
     "backend/api/deps.py",
     "backend/api/error_handling.py",
+    "backend/api/params.py",
     "backend/utils/upload_limit.py",
     "backend/utils/storage_hygiene.py",
     "backend/utils/storage_hygiene_breaker.py",
     "backend/utils/storage_hygiene_report.py",
     "backend/utils/storage_hygiene_scan.py",
     "backend/storage_hygiene.py",
+    "backend/utils/beat_schedule_store.py",
+    "backend/utils/worker_idle_recycle.py",
     "backend/core/backup/restore/legacy_owners.py",
+    "backend/services/recording_search.py",
     "backend/services/exports",
     "backend/services/calendar_service/provider_errors.py",
+    "backend/services/recording_tag_reads.py",
+    "backend/services/oauth_client_identity.py",
     # API-facing schema and ORM models (public/cross-module surface).
     "backend/models/base.py",
+    "backend/models/int_bounds.py",
     "backend/models/recording.py",
     "backend/models/recording_public.py",
     "backend/models/analytics_public.py",
+    "backend/models/notes_public.py",
+    "backend/models/notes_output.py",
+    "backend/models/notes_output_public.py",
     "backend/models/speaker.py",
     "backend/models/transcript.py",
     "backend/models/user.py",
     "backend/models/calendar.py",
+    "backend/models/calendar_send_approval.py",
     "backend/models/task.py",
     "backend/models/document.py",
     "backend/models/chat.py",
@@ -81,8 +99,11 @@ files = [
     "backend/processing/vad_muting.py",
     "backend/processing/documents/vision_input.py",
     "backend/processing/unheard_words.py",
+    "backend/processing/sentence_start.py",
+    "backend/utils/canonical_pipeline/live_sentence_start.py",
     "backend/processing/live_diarization",
     "backend/utils/canonical_pipeline/live_labels.py",
+    "backend/utils/canonical_pipeline/manual_speaker_parts.py",
     "backend/utils/live_speaker_labels.py",
     "backend/utils/speaker_names/live.py",
     "backend/utils/word_text.py",
@@ -94,7 +115,7 @@ cache-dir = ".cache/ruff"
 # Vendored third-party model cards (e.g. pyannote) ship Markdown with embedded
 # Python snippets. Ruff 0.16+ formats code blocks inside Markdown, so exclude the
 # vendored tree to avoid reformatting upstream content we do not own.
-extend-exclude = ["bundled_models"]
+extend-exclude = ["backend/bundled_models"]
 
 [tool.ruff.lint]
 select = [

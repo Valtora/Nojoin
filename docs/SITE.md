@@ -15,8 +15,8 @@ gate.
 | any other path | `site/src/pages/404.astro` | Not found |
 
 Every page uses `site/src/layouts/Base.astro`, with `Header`, `Footer`, `Shot` (a framed
-screenshot) and `Mark` (the logo, inlined from `assets/images/nojoin-mark.svg`) in
-`site/src/components/`.
+screenshot) and `Mark` (the logo, inlined from `site/src/assets/nojoin-mark.svg`, of which
+`site/public/favicon.svg` is a copy) in `site/src/components/`.
 
 Documentation stays on GitHub and the site links to it. `/docs` redirects (301) to
 `docs/README.md` on GitHub and `/docs/<PAGE>` to `docs/<PAGE>.md`, with any trailing `.html` or
@@ -51,7 +51,7 @@ Change these only by the site owner's decision.
   - a six-card tool showcase giving a count per group, never a list of tools;
   - a wider bridge card for the CRM claim.
 
-  The prose names Claude and ChatGPT. The tool counts ("thirty-two tools, nineteen of which
+  The prose names Claude and ChatGPT. The tool counts ("forty tools, twenty-three of which
   write", and the six group counts) are copied by hand from [MCP.md](MCP.md#available-tools)
   into `index.astro` and into the `agents` rows of `comparison.ts`. Re-count both whenever a
   tool is added or removed.

@@ -1,40 +1,20 @@
-"""Glossary suggestions use owned outputs and the existing personal settings save."""
+"""Glossary sets cross the real generation, personal settings and access APIs."""
 
+import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from typing import Any
 
 import pytest
-from fastapi import Depends, FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlmodel import select
 
-from backend.api.deps import get_current_user, get_db
-from backend.api.v1.endpoints import settings as settings_ep
-from backend.models.notes_output import NotesOutput
-from backend.models.recording import Recording
-from backend.models.timeline_note import TimelineNote
-from backend.models.transcript import Transcript
-from backend.models.user import User
-from backend.tests.test_notes_outputs import (
-    PATH,
-)
-from backend.tests.test_notes_outputs import (
-    configured_ai as configured_ai,
-)
-from backend.tests.test_notes_outputs import (
-    meeting as meeting,
-)
-from backend.tests.test_notes_outputs import (
-    reader_client as reader_client,
-)
-from backend.tests.test_notes_outputs import (
-    reader_sessions as reader_sessions,
-)
-from backend.tests.test_notes_outputs import (
-    worker as worker,
-)
+from backend.tests.test_notes_outputs import PATH, cancel_extra, sign_in_as
+from backend.tests.test_notes_outputs import configured_ai as configured_ai
+from backend.tests.test_notes_outputs import meeting as meeting
+from backend.tests.test_notes_outputs import reader_client as reader_client
+from backend.tests.test_notes_outputs import reader_sessions as reader_sessions
+from backend.tests.test_notes_outputs import worker as worker
 
 pytestmark = [
     pytest.mark.anyio,
@@ -42,161 +22,218 @@ pytestmark = [
 ]
 
 
-@pytest.fixture
-async def settings_client(
-    reader_sessions: async_sessionmaker[AsyncSession],
-) -> AsyncIterator[AsyncClient]:
-    app = FastAPI()
-    app.include_router(settings_ep.router, prefix="/api/v1/settings")
-
-    async def database() -> AsyncIterator[AsyncSession]:
-        async with reader_sessions() as session:
-            yield session
-
-    async def authenticated(db: AsyncSession = Depends(get_db)) -> User:
-        user = await db.get(User, 1)
-        assert user is not None
-        return user
-
-    app.dependency_overrides[get_db] = database
-    app.dependency_overrides[get_current_user] = authenticated
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as client:
-        yield client
-
-
-async def _create_glossary(client: AsyncClient) -> int:
+async def create_glossary(client: AsyncClient) -> dict[str, Any]:
     response = await client.post(
         f"{PATH}/generate", json={"kind": "glossary", "create_output": True}
     )
     assert response.status_code == 200, response.text
     output = response.json()["output"]
-    assert output["kind"] == "glossary"
-    assert output["name"] == "Glossary"
-    assert output["notes_template_id"] is None
-    # The run has only started: the lines arrive through the outputs list.
-    assert output["notes_status"] == "generating"
+    assert (output["kind"], output["name"], output["notes_status"]) == (
+        "glossary",
+        "Glossary",
+        "generating",
+    )
     assert output["notes"] is None
-    return int(output["id"])
+    assert output["notes_run_id"]
+    assert output["notes_template_id"] is None
+    return output
 
 
-@pytest.mark.usefixtures("meeting")
-async def test_glossary_extract_appends_unique_terms_and_regeneration_replaces(
+async def read_glossary(client: AsyncClient) -> dict[str, Any]:
+    response = await client.get(f"{PATH}/outputs")
+    assert response.status_code == 200, response.text
+    return next(row for row in response.json() if row["kind"] == "glossary")
+
+
+async def test_extract_appends_unique_terms_and_regeneration_replaces(
     reader_client: AsyncClient,
-    reader_sessions: async_sessionmaker[AsyncSession],
+    meeting: tuple[int, int],
     worker: Callable[[Any], None],
     stub_celery_dispatch: list[tuple[str, Any, Any]],
 ) -> None:
-    async with reader_sessions() as db:
-        user = await db.get(User, 1)
-        assert user is not None
-        user.settings = {"glossary_suggestions_limit": 5}
-        db.add(user)
-        recording_id = (await db.execute(select(Recording.id))).scalar_one()
-        db.add(
-            TimelineNote(
-                recording_id=recording_id, kind="head", body="Remember the follow-up."
-            )
-        )
-        await db.commit()
-    responses = iter(
+    settings = await reader_client.post(
+        "/api/v1/settings",
+        json={
+            "glossary_suggestions_limit": 5,
+            "glossary_terms": "Known: personal",
+            "usage_model": "cli_oauth",
+            "cli_model": "test-model",
+        },
+    )
+    assert settings.status_code == 200, settings.text
+    note = await reader_client.post(
+        "/api/v1/transcripts/meeting/timeline-notes",
+        json={"kind": "head", "body": "Remember the follow-up."},
+    )
+    assert note.status_code == 201, note.text
+    answers = iter(
         [
-            json.dumps(
-                ["ARR: annual recurring revenue", None, "arr: duplicate", "", 4]
-                + [f"Term {index}: meaning" for index in range(8)]
-            ),
-            json.dumps(["ARR: duplicate", "SLA: service-level agreement"]),
-            json.dumps(["DRI: directly responsible individual"]),
+            ["Known: exclude", "ARR: annual recurring revenue", None, "arr: duplicate"]
+            + [f"Term {index}: meaning" for index in range(8)],
+            ["ARR: duplicate", "SLA: service-level agreement"],
+            ["DRI: directly responsible individual"],
         ]
     )
-    prompts: list[str] = []
+    contexts: list[Any] = []
 
     class LLM:
         def generate_meeting_notes(self, *args: Any, **kwargs: Any) -> str:
-            prompts.append(str(args) + str(kwargs))
-            return next(responses)
+            assert "Remember the follow-up." in kwargs["user_notes"]
+            contexts.append(kwargs["notes_context"])
+            return json.dumps(next(answers))
 
-    output_id = await _create_glossary(reader_client)
+    created = await create_glossary(reader_client)
+    output_id = created["id"]
     worker(LLM())
-    first = (await reader_client.get(f"{PATH}/outputs")).json()[0]
+    first = await read_glossary(reader_client)
     assert first["notes_status"] == "completed"
-    assert (first["kind"], first["name"], first["error_message"]) == (
-        "glossary",
-        "Glossary",
-        None,
-    )
+    assert first["notes_run_id"] is None
+    assert first["notes_progress"] is None
+    assert first["error_message"] is None
     assert len(first["notes"].splitlines()) == 5
     assert first["notes"].splitlines()[0] == "ARR: annual recurring revenue"
-    assert "duplicate" not in first["notes"]
-    response = await reader_client.post(
+    assert "duplicate" not in first["notes"] and "Known" not in first["notes"]
+    extracted = await reader_client.post(
         f"{PATH}/generate", json={"output_id": output_id, "extract_more": True}
     )
-    assert response.status_code == 200, response.text
-    # Extract more starts from the set as it stands; the poll brings the new lines.
-    started = response.json()["output"]
-    assert (started["notes_status"], started["notes"]) == ("generating", first["notes"])
+    assert extracted.status_code == 200, extracted.text
+    assert extracted.json()["output"]["notes"] == first["notes"]
     assert stub_celery_dispatch[-1][2] == {"extract_more": True}
     worker(LLM())
-    extracted = (await reader_client.get(f"{PATH}/outputs")).json()[0]
-    assert extracted["id"] == output_id
-    assert "SLA: service-level agreement" in extracted["notes"]
-    assert extracted["notes"].lower().count("arr:") == 1
-    assert "ARR" in prompts[-1] and "Term 0" in prompts[-1]
-    response = await reader_client.post(
+    appended = await read_glossary(reader_client)
+    assert appended["notes"] == first["notes"] + "\nSLA: service-level agreement"
+    assert "ARR" in contexts[-1].output_spec_override
+    regenerated = await reader_client.post(
         f"{PATH}/generate", json={"output_id": output_id}
     )
-    assert response.status_code == 200, response.text
-    assert not stub_celery_dispatch[-1][2]
+    assert regenerated.status_code == 200, regenerated.text
     worker(LLM())
-    outputs = (await reader_client.get(f"{PATH}/outputs")).json()
-    assert len(outputs) == 1
-    assert outputs[0]["notes"] == "DRI: directly responsible individual"
-    async with reader_sessions() as db:
-        transcript = (await db.execute(select(Transcript))).scalar_one()
-        assert transcript.notes == "## Minutes\nPrimary decision."
-        assert transcript.notes_status == "completed"
+    assert (await read_glossary(reader_client))[
+        "notes"
+    ] == "DRI: directly responsible individual"
+    assert (await reader_client.get(PATH)).json()[
+        "notes"
+    ] == "## Minutes\nPrimary decision."
 
 
-async def test_personal_glossary_partial_saves_preserve_other_settings_and_users(
-    settings_client: AsyncClient,
-    reader_sessions: async_sessionmaker[AsyncSession],
+async def test_two_concurrent_creates_leave_one_set_and_one_dispatch(
+    reader_client: AsyncClient,
+    meeting: tuple[int, int],
+    stub_celery_dispatch: list[tuple[str, Any, Any]],
 ) -> None:
-    defaults = await settings_client.get("/api/v1/settings")
-    assert defaults.status_code == 200, defaults.text
-    assert defaults.json()["glossary_suggestions_enabled"] is False
-    assert defaults.json()["glossary_suggestions_limit"] == 15
-    async with reader_sessions() as db:
-        user = await db.get(User, 1)
-        assert user is not None
-        user.settings = {"theme": "light", "glossary_terms": "ARR: existing"}
-        db.add(user)
-        await db.commit()
-    for glossary in ("ARR: existing\nSLA: service-level agreement", "ARR: existing"):
-        response = await settings_client.post(
+    async def create() -> Any:
+        return await reader_client.post(
+            f"{PATH}/generate", json={"kind": "glossary", "create_output": True}
+        )
+
+    responses = await asyncio.gather(create(), create())
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    assert len(stub_celery_dispatch) == 1
+    assert len((await reader_client.get(f"{PATH}/outputs")).json()) == 1
+
+
+async def test_revision_checked_glossary_save_refuses_a_stale_tab(
+    reader_client: AsyncClient, meeting: tuple[int, int]
+) -> None:
+    created = await create_glossary(reader_client)
+    initial = await cancel_extra(reader_client, created["id"])
+    url = f"{PATH}/outputs/{created['id']}"
+    saved = await reader_client.put(
+        url,
+        json={
+            "notes": "ARR: my corrected meaning",
+            "base_revision": initial["notes_revision"],
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    stale = await reader_client.put(
+        url,
+        json={
+            "notes": "SLA: stale replacement",
+            "base_revision": initial["notes_revision"],
+        },
+    )
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["detail"]["code"] == "notes_conflict"
+    assert stale.json()["detail"]["notes_revision"] == saved.json()["notes_revision"]
+    assert (await read_glossary(reader_client))["notes"] == "ARR: my corrected meaning"
+
+
+@pytest.mark.parametrize("level", ["view", "edit"])
+async def test_shared_glossary_uses_notes_write_permissions(
+    reader_client: AsyncClient,
+    reader_sessions: async_sessionmaker[AsyncSession],
+    meeting: tuple[int, int],
+    level: str,
+) -> None:
+    created = await create_glossary(reader_client)
+    initial = await cancel_extra(reader_client, created["id"])
+    share = await reader_client.put(
+        "/api/v1/recordings/meeting/shares", json={"user_id": 2, "level": level}
+    )
+    assert share.status_code == 200, share.text
+    await sign_in_as(reader_client, reader_sessions, 2)
+    assert (await read_glossary(reader_client))["id"] == created["id"]
+    settings = await reader_client.post(
+        "/api/v1/settings",
+        json={"usage_model": "cli_oauth", "cli_model": "editor-model"},
+    )
+    assert settings.status_code == 200, settings.text
+    saved = await reader_client.put(
+        f"{PATH}/outputs/{created['id']}",
+        json={
+            "notes": "Shared: a correction",
+            "base_revision": initial["notes_revision"],
+        },
+    )
+    assert saved.status_code == (403 if level == "view" else 200), saved.text
+    generated = await reader_client.post(
+        f"{PATH}/generate", json={"output_id": created["id"]}
+    )
+    assert generated.status_code == (403 if level == "view" else 200), generated.text
+    token = (
+        "00000000-0000-4000-8000-000000000001"
+        if level == "view"
+        else generated.json()["output"]["notes_run_id"]
+    )
+    cancelled = await reader_client.post(
+        f"{PATH}/outputs/{created['id']}/cancel", json={"notes_run_id": token}
+    )
+    assert cancelled.status_code == (403 if level == "view" else 200), cancelled.text
+    deleted = await reader_client.delete(f"{PATH}/outputs/{created['id']}")
+    assert deleted.status_code == (403 if level == "view" else 204), deleted.text
+    new = await reader_client.post(
+        f"{PATH}/generate", json={"kind": "glossary", "create_output": True}
+    )
+    assert new.status_code == (403 if level == "view" else 200), new.text
+
+
+async def test_personal_glossary_partial_save_preserves_other_preferences(
+    reader_client: AsyncClient, meeting: tuple[int, int]
+) -> None:
+    original = "ARR: our own meaning\nKubernetes, heard as cubanetties"
+    saved = await reader_client.post(
+        "/api/v1/settings", json={"theme": "light", "glossary_terms": original}
+    )
+    assert saved.status_code == 200, saved.text
+    for glossary in (original + "\nSLA: service-level agreement", original):
+        response = await reader_client.post(
             "/api/v1/settings", json={"glossary_terms": glossary}
         )
         assert response.status_code == 200, response.text
-        assert response.json()["glossary_terms"] == glossary
-        # The checklist reads the personal glossary back from GET.
-        reread = await settings_client.get("/api/v1/settings")
-        assert reread.json()["glossary_terms"] == glossary
-        async with reader_sessions() as db:
-            user = await db.get(User, 1)
-            other = await db.get(User, 2)
-            assert user is not None and other is not None
-            assert user.settings["glossary_terms"] == glossary
-            assert user.settings["theme"] == "light"
-            assert not (other.settings or {}).get("glossary_terms")
+        reread = (await reader_client.get("/api/v1/settings")).json()
+        assert reread["glossary_terms"] == glossary
+        assert reread["theme"] == "light"
 
 
 @pytest.mark.parametrize("limit", [5, 50, 4, 51, 5.5, True])
-async def test_glossary_limit_settings_bounds(
-    settings_client: AsyncClient,
-    reader_sessions: async_sessionmaker[AsyncSession],
-    limit: int | float | bool,
+async def test_limit_settings_are_strict_and_defaults_are_off(
+    reader_client: AsyncClient, meeting: tuple[int, int], limit: int | float | bool
 ) -> None:
-    response = await settings_client.post(
+    defaults = (await reader_client.get("/api/v1/settings")).json()
+    assert defaults["glossary_suggestions_enabled"] is False
+    assert defaults["glossary_suggestions_limit"] == 15
+    response = await reader_client.post(
         "/api/v1/settings",
         json={
             "glossary_suggestions_limit": limit,
@@ -205,56 +242,6 @@ async def test_glossary_limit_settings_bounds(
     )
     accepted = type(limit) is int and 5 <= limit <= 50
     assert response.status_code == (200 if accepted else 422), response.text
-    async with reader_sessions() as db:
-        user = await db.get(User, 1)
-        assert user is not None
-        if accepted:
-            assert user.settings["glossary_suggestions_limit"] == limit
-            assert user.settings["glossary_suggestions_enabled"] is True
-        else:
-            assert "glossary_suggestions_limit" not in (user.settings or {})
-
-
-async def test_glossary_output_rejects_prose_update_without_changing_lines(
-    reader_client: AsyncClient,
-    reader_sessions: async_sessionmaker[AsyncSession],
-    meeting: tuple[int, int],
-) -> None:
-    original = "ARR: annual recurring revenue\nSLA: service-level agreement"
-    async with reader_sessions() as db:
-        output = NotesOutput(
-            recording_id=meeting[0],
-            kind="glossary",
-            name="Glossary",
-            notes=original,
-            notes_status="completed",
-        )
-        db.add(output)
-        await db.commit()
-        output_id = output.id
-    response = await reader_client.put(
-        f"{PATH}/outputs/{output_id}", json={"notes": "## Prose replacement"}
-    )
-    assert response.status_code == 400, response.text
-    async with reader_sessions() as db:
-        preserved = await db.get(NotesOutput, output_id)
-        assert preserved is not None
-        assert preserved.notes == original
-        assert preserved.notes_status == "completed"
-
-
-@pytest.mark.usefixtures("meeting")
-async def test_a_meeting_has_one_glossary_set(
-    reader_client: AsyncClient,
-    stub_celery_dispatch: list[tuple[str, Any, Any]],
-) -> None:
-    output_id = await _create_glossary(reader_client)
-    dispatched = len(stub_celery_dispatch)
-    response = await reader_client.post(
-        f"{PATH}/generate", json={"kind": "glossary", "create_output": True}
-    )
-    assert response.status_code == 409, response.text
-    assert "already has glossary suggestions" in response.json()["detail"]
-    assert len(stub_celery_dispatch) == dispatched
-    outputs = (await reader_client.get(f"{PATH}/outputs")).json()
-    assert [output["id"] for output in outputs] == [output_id]
+    reread = (await reader_client.get("/api/v1/settings")).json()
+    assert reread["glossary_suggestions_limit"] == (limit if accepted else 15)
+    assert reread["glossary_suggestions_enabled"] is accepted

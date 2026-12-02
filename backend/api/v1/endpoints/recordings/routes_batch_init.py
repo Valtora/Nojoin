@@ -8,24 +8,32 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import backend.api.v1.endpoints.recordings as recordings_module
-from backend.api.deps import get_current_recording_client_user, get_current_user, get_db
+from backend.api.deps import (
+    enforce_legal_acceptance,
+    get_current_recording_client_user,
+    get_current_user,
+    get_db,
+)
 from backend.models.recording import (
     ClientStatus,
     Recording,
     RecordingInitResponse,
     RecordingStatus,
+    chosen_recording_name,
 )
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.services.restore_requests import close_asks_for_deleted, settle_asks
 from backend.utils.document_storage import (
     delete_document_files,
     recording_document_paths,
 )
 from backend.utils.recording_storage import delete_recording_artifacts_after_commit
 from backend.utils.time import utc_now
+from backend.utils.timezones import get_user_timezone_name
 from backend.utils.transcript_settling import new_capture_settling_state
 
-from .helpers import revoke_recording_task
+from .helpers import lock_recording_for_delete, revoke_recording_task
 from .router import router
 
 logger = logging.getLogger(__name__)
@@ -121,6 +129,7 @@ async def batch_restore_recordings(
         recording.is_deleted = False
         recording.is_archived = False
         db.add(recording)
+    await settle_asks(db, [recording.id for recording in changed if recording.id])
 
     await db.commit()
     logger.info("Batch restore: %s requested, %s restored", requested, len(changed))
@@ -163,14 +172,16 @@ async def batch_permanently_delete_recordings(
     """
     recordings, requested = await _requested_recordings(db, batch, current_user.id)
 
-    # Locked in id order, so two batches over the same recordings, or a batch
-    # and a user deletion, take the locks in one order and cannot deadlock.
+    # Locked in id order, each in the single delete's order (audio lock,
+    # Transcript, row), so two batches over the same recordings, or a batch and
+    # a user deletion, take the locks in one order and cannot deadlock.
+    # One deleted by another request while this waited is skipped.
     recordings = sorted(recordings, key=lambda recording: recording.id)
+    locked: list[Recording] = []
     for recording in recordings:
-        # Locked, as in delete_recording, so keep_imported_audio_task cannot
-        # repoint audio_path between this read and the delete.
-        await db.refresh(recording, with_for_update=True)
-    binned = [recording for recording in recordings if recording.is_deleted]
+        if await lock_recording_for_delete(db, recording):
+            locked.append(recording)
+    binned = [recording for recording in locked if recording.is_deleted]
 
     for recording in binned:
         await revoke_recording_task(recording)
@@ -185,6 +196,7 @@ async def batch_permanently_delete_recordings(
         db, [recording.id for recording in binned]
     )
     result = _batch_result(binned, requested)
+    await close_asks_for_deleted(db, [recording.id for recording in binned])
     for recording in binned:
         await db.delete(recording)
 
@@ -207,6 +219,10 @@ async def init_upload(
     """
     Initialize a multipart upload.
     """
+    # Starting a capture needs the terms accepted (#1004). Its segments, pause,
+    # resume, finalize and discard do not, so one running at an upgrade ends
+    # normally.
+    enforce_legal_acceptance(current_user)
     active_recording = await recordings_module._get_active_capture_recording_for_user(
         db, current_user.id
     )
@@ -219,11 +235,18 @@ async def init_upload(
     unique_filename = f"{uuid4()}.wav"
     file_path = str(recordings_module.recordings_root_dir() / unique_filename)
 
+    # A name given here is the user's, which the AI title does not replace
+    # (issue #837). The web app sends none, so its captures take the AI title.
+    name = chosen_recording_name(name)
+    name_chosen = name is not None
     if not name:
-        name = recordings_module.generate_default_meeting_name()
+        name = recordings_module.generate_default_meeting_name(
+            get_user_timezone_name(current_user.settings)
+        )
 
     recording = Recording(
         name=name,
+        title_user_edited=name_chosen,
         audio_path=file_path,
         status=RecordingStatus.UPLOADING,
         # A live capture declares itself here rather than leaving client_status

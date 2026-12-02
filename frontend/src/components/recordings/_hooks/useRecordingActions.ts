@@ -14,6 +14,12 @@ import {
   discardRecordingCapture,
   exportAudio,
   inferSpeakers,
+  generateNotes,
+  cancelNotes,
+  cancelNotesOutput,
+  updateNotesOutput,
+  deleteNotesOutput,
+  notesConflictState,
   renameRecording,
   reprocessRecording,
   setRecordingTranscriptionLanguage,
@@ -24,7 +30,9 @@ import { getErrorDetail, getErrorStatus } from "@/lib/errors";
 import { useNotificationStore } from "@/lib/notificationStore";
 import { forgetRecordingNotes } from "@/lib/notes/noteOutboxes";
 import { dispatchRecordingRemoved } from "@/lib/recordingEvents";
-import { LanguageNotice, RecordingId } from "@/types";
+import { parseServerTimestamp } from "@/lib/serverTimestamp";
+import { formatTimeZoneDate, getBrowserTimeZone, getUserTimeZone } from "@/lib/timezone";
+import { LanguageNotice, Recording, RecordingId, NotesLifecycle, NotesOutput, GenerateNotesRequest } from "@/types";
 
 import {
   NOTHING_TO_UNDO,
@@ -41,8 +49,8 @@ import {
 /**
  * Shared action model for the per-recording actions used by the sidebar list
  * (`Sidebar.tsx`), the header's capture slot (`RecordingCaptureSlot.tsx`) and the
- * recording page (`useRecordingDetail.ts`, for the audio export, and
- * `LanguageNoticeBanner.tsx`, for the language notice's answers).
+ * recording page (`useRecordingDetail.ts`, for the audio export and the title's
+ * rename, and `LanguageNoticeBanner.tsx`, for the language notice's answers).
  *
  * DEVELOPMENT.md requires these surfaces to stay behaviourally synchronised,
  * and this hook is the single source of truth for that behaviour.
@@ -80,6 +88,12 @@ export const RECORDING_ACTION_IDS = [
   "editTranscriptLine",
   "assignTranscriptLine",
   "splitTranscriptLine",
+  "generateNotes",
+  "cancelNotes",
+  "generateNotesOutput",
+  "cancelNotesOutput",
+  "saveNotesOutput",
+  "deleteNotesOutput",
 ] as const;
 
 export type RecordingActionId = (typeof RECORDING_ACTION_IDS)[number];
@@ -108,6 +122,12 @@ export interface MoveToBinCallbacks extends RecordingListActionCallbacks {
 }
 
 export interface RecordingActions extends TranscriptRecordingActions {
+  generateNotesOutput: (id: RecordingId, templateId: number | null, output?: Parameters<typeof generateNotes>[2]) => Promise<NotesOutput>;
+  cancelNotesOutput: (id: RecordingId, outputId: number, notesRunId: string) => Promise<NotesOutput>;
+  saveNotesOutput: (id: RecordingId, outputId: number, notes: string, baseRevision: string) => Promise<NotesOutput>;
+  deleteNotesOutput: (id: RecordingId, outputId: number) => Promise<void>;
+  generateNotes: (id: RecordingId, templateId?: number | null) => Promise<NotesLifecycle | null>;
+  cancelNotes: (id: RecordingId, notesRunId: string) => Promise<NotesLifecycle | null>;
   rename: (
     id: RecordingId,
     name: string,
@@ -154,9 +174,9 @@ export interface RecordingActions extends TranscriptRecordingActions {
     tagName: string,
     callbacks?: RecordingListActionCallbacks,
   ) => Promise<void>;
+  /** Saves the audio as `<day>_<name>.mp3`, the day in the reader's zone. */
   exportAudio: (
-    id: RecordingId,
-    name: string,
+    recording: Pick<Recording, "id" | "name" | "created_at">,
     callbacks?: RecordingActionCallbacks,
   ) => Promise<void>;
   /** Sets the recording's language without reprocessing ("Keep English"). */
@@ -202,6 +222,21 @@ interface UndoOutcome {
   message: string;
 }
 
+/** Notes sets need no capture subscription; both consumers share these actions. */
+export const notesOutputActions = {
+  generateNotesOutput: async (
+    id: RecordingId, templateId: number | null,
+    output?: Pick<GenerateNotesRequest, "create_output" | "output_id" | "kind" | "extract_more">,
+  ): Promise<NotesOutput> => {
+    const response = await generateNotes(id, templateId, output);
+    if (!response.output) throw new Error("The notes set could not be started. Please try again.");
+    return response.output;
+  },
+  cancelNotesOutput: (id: RecordingId, outputId: number, runId: string) => cancelNotesOutput(id, outputId, runId),
+  saveNotesOutput: (id: RecordingId, outputId: number, notes: string, revision: string) => updateNotesOutput(id, outputId, notes, revision),
+  deleteNotesOutput: (id: RecordingId, outputId: number) => deleteNotesOutput(id, outputId),
+};
+
 /** What to say once an undo has been answered, from the count it reversed. */
 const undone = (count: number, say: (count: number) => string): UndoOutcome =>
   count === 0
@@ -211,10 +246,11 @@ const undone = (count: number, say: (count: number) => string): UndoOutcome =>
 export function useRecordingActions(): RecordingActions {
   const { addNotification } = useNotificationStore();
   const {
+    controller: captureController,
     cancel: cancelCapture,
-    recordingId: captureRecordingId,
+    ownedRecordingId,
     pausedRecording,
-    runtimeActive,
+    attentionRecordings,
   } = useCapture();
 
   return useMemo<RecordingActions>(() => {
@@ -273,6 +309,26 @@ export function useRecordingActions(): RecordingActions {
     };
 
     return {
+      ...notesOutputActions,
+      generateNotes: async (id, templateId) => {
+        try {
+          return await generateNotes(id, templateId);
+        } catch (error: unknown) {
+          addNotification({ type: "error", message: getErrorDetail(error) ?? "Failed to generate notes. Configure an AI provider and model in Settings, then try again." });
+          return notesConflictState(error);
+        }
+      },
+      cancelNotes: async (id, notesRunId) => {
+        try {
+          return await cancelNotes(id, notesRunId);
+        } catch (error: unknown) {
+          const current = notesConflictState(error);
+          addNotification({ type: current ? "warning" : "error", message: current
+            ? "These notes have another generation running. The current run is shown."
+            : getErrorDetail(error) ?? "Failed to cancel notes. Please try again." });
+          return current;
+        }
+      },
       ...transcriptLineActions((message) => addNotification({ type: "error", message })),
       rename: async (id, name, callbacks) => {
         try {
@@ -300,7 +356,7 @@ export function useRecordingActions(): RecordingActions {
         } catch (e: unknown) {
           console.error("Failed to infer speakers", e);
           addNotification({
-            message: "Failed to infer speakers.",
+            message: getErrorDetail(e) ?? "Failed to infer speakers.",
             type: "error",
           });
           callbacks?.onError?.();
@@ -308,6 +364,7 @@ export function useRecordingActions(): RecordingActions {
       },
 
       discard: async (id, callbacks) => {
+        let throughCapture = false;
         try {
           // If this browser owns the live or paused capture for this recording,
           // route through the capture controller so the MediaRecorder, uploader,
@@ -316,12 +373,14 @@ export function useRecordingActions(): RecordingActions {
           // the row while the client kept recording to a missing recording or
           // stayed blocked behind a stale paused lock. For a queued/processing
           // recording, or one owned by another tab, a plain discard is correct.
-          const ownsLiveCapture =
-            runtimeActive && captureRecordingId === id;
-          const ownsPausedCapture = pausedRecording?.id === id;
+          // Includes a failed stop's retained runtime, whose media is released.
+          const ownsLiveCapture = ownedRecordingId === id;
+          const ownsPausedCapture = pausedRecording?.id === id ||
+            attentionRecordings.some((recording) => recording.id === id);
           if (ownsLiveCapture || ownsPausedCapture) {
             // The controller announces the removal itself once the capture is
             // torn down, so this branch must not announce it a second time.
+            throughCapture = true;
             await cancelCapture(id);
           } else {
             await discardRecordingCapture(id, "user_discarded");
@@ -336,10 +395,14 @@ export function useRecordingActions(): RecordingActions {
           callbacks?.onSuccess?.();
         } catch (e: unknown) {
           console.error("Failed to discard recording", e);
-          addNotification({
-            message: "Failed to discard recording.",
-            type: "error",
-          });
+          // A refusal the capture controller reports itself, such as a failed
+          // discard of this tab's capture, is not reported twice (issue #930).
+          if (!(throughCapture && captureController.getState().error)) {
+            addNotification({
+              message: getErrorDetail(e) ?? "Failed to discard recording.",
+              type: "error",
+            });
+          }
           callbacks?.onError?.();
         }
       },
@@ -422,9 +485,15 @@ export function useRecordingActions(): RecordingActions {
             ),
         }),
 
-      exportAudio: async (id, name, callbacks) => {
+      exportAudio: async (recording, callbacks) => {
         try {
-          await exportAudio(id, name);
+          const created = parseServerTimestamp(recording.created_at);
+          const timeZone = await getUserTimeZone().catch(getBrowserTimeZone);
+          await exportAudio(
+            recording.id,
+            recording.name,
+            created ? formatTimeZoneDate(created, timeZone, "yyyyMMdd") : undefined,
+          );
           callbacks?.onSuccess?.();
         } catch (e: unknown) {
           console.error("Failed to export audio", e);
@@ -474,9 +543,10 @@ export function useRecordingActions(): RecordingActions {
     };
   }, [
     addNotification,
+    captureController,
     cancelCapture,
-    captureRecordingId,
+    ownedRecordingId,
     pausedRecording,
-    runtimeActive,
+    attentionRecordings,
   ]);
 }

@@ -34,7 +34,7 @@ import backend.core.backup.restore.stages as backup_stages
 from backend.core.backup import BackupManager, runtime
 from backend.core.backup import export as backup_export
 from backend.core.db import driver_urls
-from backend.tests.postgres_setup import migrate_empty_database
+from backend.tests.postgres_setup import ALEMBIC_INI, migrate_empty_database
 from backend.tests.test_backup_legacy_owners import (
     PEOPLE,
     PEOPLE_TAGS,
@@ -61,12 +61,47 @@ COLUMNS_ADDED_AFTER_BEFORE = {
     ("documents", "note_id"): "BIGINT",
     ("documents", "use_in_notes"): "BOOLEAN NOT NULL DEFAULT false",
     ("timeline_notes", "file_removed"): "BOOLEAN NOT NULL DEFAULT false",
+    ("recordings", "first_processed_at"): "TIMESTAMP",
+    ("recordings", "title_user_edited"): "BOOLEAN NOT NULL DEFAULT false",
+    ("users", "legal_accepted_at"): "TIMESTAMP",
+    ("calendar_connections", "provider_secrets_encrypted"): "TEXT",
+    ("calendar_connections", "sync_progress_done"): "INTEGER",
+    ("calendar_connections", "sync_progress_total"): "INTEGER",
+    ("calendar_sources", "sender_email"): "VARCHAR(320)",
+    ("user_task_recordings", "recording_name"): "VARCHAR",
+    ("calendar_events", "start_time_zone"): "VARCHAR(64)",
+    ("calendar_events", "end_time_zone"): "VARCHAR(64)",
+    ("calendar_events", "range_start"): "TIMESTAMP",
+    ("calendar_events", "range_end"): "TIMESTAMP",
+    ("calendar_events", "show_as"): "VARCHAR(16) NOT NULL DEFAULT 'busy'",
+    ("calendar_events", "organiser"): "JSON",
+    ("calendar_events", "is_organiser"): "BOOLEAN",
+    ("calendar_events", "my_response"): "VARCHAR(16)",
+    ("calendar_events", "series_key"): "VARCHAR(512)",
+    ("calendar_events", "original_start"): "TIMESTAMP",
+    ("calendar_events", "original_start_date"): "DATE",
+    ("calendar_events", "occurrence_type"): "VARCHAR(16) NOT NULL DEFAULT 'single'",
+    ("calendar_events", "recurrence_rule"): "TEXT",
+    ("calendar_events", "provider_revision"): "VARCHAR(255)",
+    ("calendar_events", "provider_data"): "JSON",
+    ("transcripts", "notes_progress"): "VARCHAR(255)",
+    ("transcripts", "notes_run_id"): "UUID",
+}
+# Backed-up tables a later revision creates. An archive made at BEFORE has no
+# member for them, so the old archive is made without them.
+TABLES_ADDED_AFTER_BEFORE = {
+    "notes_outputs",
+    "user_identities",
+    "recording_shares",
+    "recording_restore_requests",
+    "calendar_attendee_invites",
+    "mcp_write_audit",
 }
 
 
 def _alembic(database_url: str, *args: str) -> None:
     result = subprocess.run(
-        [sys.executable, "-m", "alembic", *args],
+        [sys.executable, "-m", "alembic", "-c", str(ALEMBIC_INI), *args],
         cwd=REPO_ROOT,
         env={**os.environ, "DATABASE_URL": database_url},
         capture_output=True,
@@ -230,6 +265,15 @@ def _add_columns_added_after_before(conn: psycopg.Connection) -> None:
         "List each column a revision after BEFORE adds in COLUMNS_ADDED_AFTER_BEFORE: "
         f"{sorted(missing)}"
     )
+    missing_tables = {
+        model.__tablename__
+        for _, model in runtime.MODELS
+        if model.__tablename__ not in tables
+    }
+    assert missing_tables == TABLES_ADDED_AFTER_BEFORE, (
+        "List each backed-up table a revision after BEFORE creates in "
+        f"TABLES_ADDED_AFTER_BEFORE: {sorted(missing_tables)}"
+    )
     for (table, column), ddl in COLUMNS_ADDED_AFTER_BEFORE.items():
         conn.execute(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {ddl}')
 
@@ -312,19 +356,17 @@ def test_an_old_archive_restores_as_the_upgraded_install_would(
     with psycopg.connect(databases.src) as conn:
         _seed_before(conn)
         _add_columns_added_after_before(conn)
-    # An archive from BEFORE has no extra outputs table. Match that older
-    # export's table list while using today's exporter for the shared tables.
-    with monkeypatch.context() as old_schema:
-        old_schema.setattr(
+    with monkeypatch.context() as before:
+        before.setattr(
             runtime,
             "MODELS",
             [
                 (name, model)
                 for name, model in runtime.MODELS
-                if name != "notes_outputs"
+                if model.__tablename__ not in TABLES_ADDED_AFTER_BEFORE
             ],
         )
-        old_archive = _back_up(databases.src, old_schema)
+        old_archive = _back_up(databases.src, before)
     with psycopg.connect(databases.src) as conn:
         _drop_columns_added_after_before(conn)
     _alembic(databases.src, "upgrade", "head")

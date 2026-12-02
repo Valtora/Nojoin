@@ -7,8 +7,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
+from backend.api.params import RowId
 from backend.mcp_server.auth import get_current_mcp_user
 from backend.mcp_server.server import _parse_iso_datetime, mcp_tool
+from backend.utils.live_speaker_labels import render_indexed_transcript_for_llm
 
 logger = logging.getLogger(__name__)
 
@@ -21,13 +23,14 @@ async def search_context(  # noqa: PLR0913 - each parameter is a documented tool
     limit: int = 10,
     sources: Literal["all", "transcripts", "documents"] = "all",
     recording_ids: Optional[list[str]] = None,
-    tag_ids: Optional[list[int]] = None,
+    tag_ids: Optional[list[RowId]] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ) -> dict[str, Any]:
     """Semantic search across every meeting transcript and attached document.
 
-    Embeds the query and ranks the user's indexed content by similarity,
+    Embeds the query and ranks the indexed content of every meeting the user
+    can open, their own and those shared with them, by similarity,
     so it finds passages that match in meaning, not just wording. Results
     carry provenance: the recording, timestamps for transcript passages,
     and document title and page for document passages. Results labelled
@@ -79,7 +82,7 @@ async def search_context(  # noqa: PLR0913 - each parameter is a documented tool
     async with async_session_maker() as db:
         scored = await search_context_chunks(
             db,
-            user_id=user.id,
+            user=user,
             query_embedding=query_embedding,
             limit=limit,
             sources=sources,
@@ -127,10 +130,9 @@ async def search_context(  # noqa: PLR0913 - each parameter is a documented tool
             source = meta.get("source") or "transcript"
         item["source"] = source
         if source == "transcript":
-            # Resolve raw diarization labels to display names, as chat does.
-            for label, name in speaker_maps.get(chunk.recording_id, {}).items():
-                if label and name and label != name:
-                    content = content.replace(f"{label}:", f"{name}:")
+            content = render_indexed_transcript_for_llm(
+                content, speaker_maps.get(chunk.recording_id, {})
+            )
             item["start"] = meta.get("start")
             item["end"] = meta.get("end")
         elif source == "document":

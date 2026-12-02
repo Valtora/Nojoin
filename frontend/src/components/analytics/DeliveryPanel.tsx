@@ -24,7 +24,8 @@ interface DeliveryPanelProps {
   baselines: Record<string, AnalyticsDeliveryBaseline>;
   /** This meeting's speaker colours, so a person is one colour throughout. */
   colors: Record<string, string>;
-  onGenerate: () => void;
+  /** Omitted when the viewer may not run it: only a meeting's owner can. */
+  onGenerate?: () => void;
   generating: boolean;
 }
 
@@ -113,7 +114,7 @@ export default function DeliveryPanel({
         />
       )}
 
-      <div className="@container overflow-x-auto">
+      <div className="@container relative overflow-x-auto">
         <table className="analytics-table w-full text-sm">
           <thead>
             <tr className="border-b border-surface-divider text-left text-xs text-contrast-helper">

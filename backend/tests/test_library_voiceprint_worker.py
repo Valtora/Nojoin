@@ -175,8 +175,9 @@ class _FakeSession:
 def _learn_segment(monkeypatch, tmp_path, person, incoming, seconds, **link):
     """Move a segment onto a recording speaker linked to ``person``; returns the speaker.
 
-    ``link`` sets the link's ``name_source`` and ``identity_locked``, and
-    ``owner_settings`` the recording owner's settings.
+    ``link`` sets the link's ``name_source`` and ``identity_locked``,
+    ``owner_settings`` the recording owner's settings, and ``teach_person``
+    the task's flag of that name.
     """
     from backend.processing.embedding import RecordingVoiceprint
     from backend.worker.tasks.embeddings import update_speaker_embedding_task
@@ -185,6 +186,9 @@ def _learn_segment(monkeypatch, tmp_path, person, incoming, seconds, **link):
     audio.write_bytes(b"wav")
     recording = SimpleNamespace(id=1, audio_path=str(audio), proxy_path=None, user_id=1)
     owner = SimpleNamespace(settings=link.pop("owner_settings", {}))
+    task_kwargs = (
+        {"teach_person": link.pop("teach_person")} if "teach_person" in link else {}
+    )
     speaker = SimpleNamespace(
         id=9,
         diarization_label="SPEAKER_00",
@@ -205,7 +209,7 @@ def _learn_segment(monkeypatch, tmp_path, person, incoming, seconds, **link):
         recording, speaker, person, owner
     )
     try:
-        update_speaker_embedding_task.run(1, 0.0, 30.0, 9)
+        update_speaker_embedding_task.run(1, 0.0, 30.0, 9, **task_kwargs)
     finally:
         update_speaker_embedding_task._session = None
     return speaker
@@ -281,6 +285,33 @@ def test_a_moved_segment_teaches_only_a_confirmed_link_by_default(
 
     expected = _blend(PERSON, _at_cosine(0.9), 0.5) if teaches else PERSON
     assert person.embedding == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("person_voiceprint", [PERSON, None])
+def test_a_segment_someone_else_moved_teaches_only_the_meetings_speaker(
+    monkeypatch, tmp_path, person_voiceprint
+) -> None:
+    """A line moved by someone the meeting is shared with leaves the person alone."""
+    person = SimpleNamespace(
+        id=7,
+        embedding=list(person_voiceprint) if person_voiceprint else None,
+        embedding_version=2 if person_voiceprint else None,
+        is_voiceprint_locked=False,
+    )
+
+    speaker = _learn_segment(
+        monkeypatch,
+        tmp_path,
+        person,
+        _at_cosine(0.9),
+        25.0,
+        name_source="user",
+        identity_locked=True,
+        teach_person=False,
+    )
+
+    assert person.embedding == (list(person_voiceprint) if person_voiceprint else None)
+    assert speaker.embedding == pytest.approx(_blend(PERSON, _at_cosine(0.9), 0.5))
 
 
 @pytest.mark.parametrize(

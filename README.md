@@ -14,12 +14,12 @@ Nojoin records your Meet, Teams and Zoom calls from the browser and transcribes 
 
 ## Why Nojoin?
 
-- **Your assistant works on your meetings.** A built-in [MCP server](docs/MCP.md) gives Claude, ChatGPT and other clients 32 tools, 19 of which write: search every meeting and document, fix a misheard line, file the action items as tasks, reconcile attendees with your CRM. The most an assistant can delete is a move to the bin.
+- **Your assistant works on your meetings.** A built-in [MCP server](docs/MCP.md) gives Claude, ChatGPT and other clients 40 tools, 23 of which write: search every meeting and document, fix a misheard line, file the action items as tasks, reconcile attendees with your CRM. The most an assistant can delete is a move to the bin.
 - **Speakers recognised across meetings.** Name someone once and their voiceprint matches them in later calls. You can correct the speaker library and rebuild it.
 - **Notes from the model you choose:** an API provider, your existing Claude or ChatGPT subscription, or Ollama on the same machine for fully local processing.
 - **Meeting Edge** suggests questions, flags points you've missed and explains terms while the call is still running.
 - **Analytics measured from the audio:** talk-time share, turn-taking and overlapping speech, with an optional AI reading of decisions and unanswered questions.
-- Also: Google and Outlook calendar sync, search across every meeting and document, a chat for each meeting, tasks, and PDF, Word or plain-text export.
+- Also: Google, Outlook and Proton calendar sync (Proton through an unofficial route), calendar changes by your assistant, search across every meeting and document, a chat for each meeting, tasks, and PDF, Word or plain-text export.
 
 ## Quick Start
 
@@ -44,7 +44,7 @@ You need Docker with Compose. An NVIDIA GPU is strongly recommended (GTX 16 or R
 
 4. Open `https://localhost:14443/setup`, enter your `FIRST_RUN_PASSWORD` and complete the wizard. Its last screen checks that your browser can record.
 
-Recording works in Chrome on Windows, Linux and macOS, in other Chromium browsers on Windows and Linux, and in Chrome on Android and iOS with the microphone only; the [capture guide](docs/CAPTURE.md) has the details. Reaching Nojoin from another device needs HTTPS through a reverse proxy, which [Remote Access](docs/DEPLOYMENT.md#remote-access-and-trusted-public-origin) covers. [Getting Started](docs/GETTING_STARTED.md) walks through the whole path.
+Recording works in Chrome on Windows, Linux and macOS, in other Chromium browsers on Windows and Linux, and with the microphone only in Firefox, Safari and mobile browsers; the [capture guide](docs/CAPTURE.md) has the details. Reaching Nojoin from another device needs HTTPS through a reverse proxy, which [Remote Access](docs/DEPLOYMENT.md#remote-access-and-trusted-public-origin) covers. [Getting Started](docs/GETTING_STARTED.md) walks through the whole path.
 
 ## Managed Nojoin
 
@@ -66,4 +66,4 @@ Nojoin sends a daily heartbeat with a random install ID and the version, plus an
 
 Nojoin is licensed under the **GNU Affero General Public License v3.0 (AGPLv3)**. Recording laws vary by jurisdiction, so review the [legal disclaimer](docs/LEGAL.md) before using it. Report vulnerabilities through the [security policy](docs/SECURITY.md). Contributions are welcome: see [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 
-If Nojoin is useful to you, please consider [buying me a coffee](https://ko-fi.com/valtorra).
+If Nojoin is useful to you, please consider [buying me a coffee](https://ko-fi.com/valtora).

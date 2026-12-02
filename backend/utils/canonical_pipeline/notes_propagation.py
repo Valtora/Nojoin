@@ -30,12 +30,14 @@ and discards notes the user may be happy with.
 import re
 from typing import Any
 
-from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import select
 
 from backend.models.notes_output import NotesOutput
 from backend.models.transcript import Transcript
+from backend.utils.generation_claim import NOTES_RUN
+from backend.utils.generation_run import retire_row
 from backend.utils.meeting_notes import split_user_notes_section
+from backend.utils.notes_revision import notes_revision, save_notes
 
 # Below this length a name is more likely to collide with ordinary words than
 # to be a real reference, even on a word boundary. Initials and short handles
@@ -70,10 +72,17 @@ def propagate_speaker_rename_to_notes(
         return 0
 
     transcript = session.execute(
-        select(Transcript).where(Transcript.recording_id == recording_id)
+        select(Transcript)
+        .where(Transcript.recording_id == recording_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     outputs = session.execute(
-        select(NotesOutput).where(NotesOutput.recording_id == recording_id)
+        select(NotesOutput)
+        .where(NotesOutput.recording_id == recording_id)
+        .order_by(NotesOutput.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalars()
     replacements = 0
     for holder in [transcript, *outputs]:
@@ -81,9 +90,13 @@ def propagate_speaker_rename_to_notes(
             continue
         notes, count = _rename_in_notes(holder.notes, candidates, resolved_new_name)
         if count:
-            holder.notes = notes
-            flag_modified(holder, "notes")
-            session.add(holder)
+            if isinstance(holder, Transcript):
+                save_notes(session, recording_id, notes, notes_revision(holder.notes))
+            elif notes != holder.notes:
+                holder.notes = notes
+                if holder.notes_status == "generating":
+                    retire_row(holder, NOTES_RUN)
+                session.add(holder)
             replacements += count
 
     return replacements

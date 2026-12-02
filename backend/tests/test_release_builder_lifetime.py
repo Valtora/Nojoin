@@ -7,6 +7,7 @@ faked here; nothing reaches Docker.
 
 import argparse
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,6 +103,7 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "layout_config", lambda layout: CONFIG)
     monkeypatch.setattr(module, "scan_images", fake.step("scan"))
     monkeypatch.setattr(module, "smoke", fake.step("smoke"))
+    monkeypatch.setattr(module, "check_codex_tools", fake.step("codex"))
     monkeypatch.setattr(module, "check_cli_advisories", fake.step("advisories"))
     monkeypatch.setattr(module, "verify_pushed", fake.step("verify"))
     monkeypatch.setattr(module, "tag_and_publish", fake.step("tag"))
@@ -131,6 +133,7 @@ def test_release_removes_builder_after_the_push_bake(host, capsys, rm_fails):
         "bake build",
         "bake load",
         "smoke",
+        "codex",
         "advisories",
         "bake push",
         "rm",
@@ -152,6 +155,7 @@ def test_dry_run_removes_builder_after_the_load_bake(host):
         "bake load",
         "rm",
         "smoke",
+        "codex",
         "advisories",
     ]
 
@@ -188,3 +192,142 @@ def test_builder_left_by_an_earlier_run_is_replaced(host):
 
     assert host.events == ["rm", "create"]
     assert release.builder
+
+
+def test_codex_gate_checks_the_worker_io_image_it_built(monkeypatch, tmp_path, capsys):
+    """The Codex tools check runs on this release's worker-io image, before the
+    push, through the same script an operator runs after a rebuild."""
+    calls = []
+
+    def run(command, *, log=None, **kwargs):
+        calls.append(command)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("PASS one\nWARNING made-up notice\nPASS two\nPASS three\n")
+        return ""
+
+    monkeypatch.setattr(release_script, "WORK_ROOT", tmp_path)
+    monkeypatch.setattr(release_script, "run", run)
+    release = release_script.Release(
+        version="9.9.9", sha="a" * 40, previous_tag=None, dry_run=True
+    )
+
+    release_script.check_codex_tools(release)
+
+    assert calls == [
+        [
+            sys.executable,
+            str(SCRIPT.parent / "check_codex_cli.py"),
+            "ghcr.io/valtora/nojoin-worker-io:9.9.9",
+            "--name",
+            "nojoin-release-smoke-codex",
+        ]
+    ]
+    assert "3 checks passed" in capsys.readouterr().out
+
+
+def test_codex_check_script_runs_offline_without_privileges():
+    spec = importlib.util.spec_from_file_location(
+        "nojoin_check_codex_cli", SCRIPT.parent / "check_codex_cli.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    command = module.command("example/worker-io:1", "agent-example-codex")
+
+    def value(flag):
+        return command[command.index(flag) + 1]
+
+    assert command[:3] == ["docker", "run", "--rm"]
+    assert value("--name") == "agent-example-codex"
+    assert value("--network") == "none"
+    assert value("--user") == "10001:10001"
+    assert value("--cap-drop") == "ALL"
+    assert value("--security-opt") == "no-new-privileges"
+    assert command[-3:] == [
+        "example/worker-io:1",
+        "-m",
+        "backend.tests.codex_cli_check",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout", "stderr", "passes"),
+    [
+        (0, "ok\n", "", True),
+        (1, "", "no log file from worker-gpu", False),
+        (0, "", "", False),
+    ],
+)
+def test_smoke_checks_every_service_wrote_its_log_file(
+    monkeypatch, returncode, stdout, stderr, passes
+):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+    monkeypatch.setattr(release_script, "subprocess", SimpleNamespace(run=run))
+
+    if passes:
+        release_script.check_log_files()
+    else:
+        with pytest.raises(release_script.ReleaseError, match="log files"):
+            release_script.check_log_files()
+
+    [command] = commands
+    assert command[:3] == ["docker", "exec", "nojoin-release-smoke-api"]
+
+
+def test_process_uids_reads_every_row_of_docker_top():
+    top = "UID  PID  COMMAND\n10001 4012 python\n10001 4100 celery\n0 4200 sh\n"
+
+    assert release_script.process_uids(top) == ["10001", "10001", "0"]
+
+
+def test_socket_mounts_finds_the_docker_socket_by_either_end():
+    mounts = [
+        {"Source": "/srv/nojoin/data", "Destination": "/app/data"},
+        {"Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock"},
+        {"Source": "/run/user/1000/docker.sock", "Destination": "/proxy.sock"},
+        {"Source": "/srv/elsewhere", "Destination": "/run/docker.sock"},
+    ]
+
+    assert release_script.socket_mounts(mounts) == [
+        "/var/run/docker.sock -> /var/run/docker.sock",
+        "/run/user/1000/docker.sock -> /proxy.sock",
+        "/srv/elsewhere -> /run/docker.sock",
+    ]
+
+
+def test_the_privilege_check_names_a_root_process_and_a_socket(monkeypatch):
+    tops = {
+        "c-api": "UID PID COMMAND\n10001 1 uvicorn\n",
+        "c-redis": "UID PID COMMAND\n0 1 redis-server\n",
+        "c-proxy": "UID PID COMMAND\n10001 1 nginx\n",
+    }
+    mounts = {
+        "c-api": [],
+        "c-redis": [],
+        "c-proxy": [{"Source": "/var/run/docker.sock", "Destination": "/s"}],
+    }
+
+    def run(command, **kwargs):
+        if command[-2:] == ["ps", "--quiet"]:
+            return "c-api\nc-redis\nc-proxy\n"
+        if command[:2] == ["docker", "top"]:
+            return tops[command[2]]
+        if command[-2] == "{{.Name}}":
+            return f"/nojoin-release-smoke-{command[-1][2:]}\n"
+        return json.dumps(mounts[command[-1]])
+
+    monkeypatch.setattr(release_script, "run", run)
+
+    with pytest.raises(release_script.ReleaseError) as raised:
+        release_script.assert_unprivileged(["docker", "compose"])
+
+    message = str(raised.value)
+    assert "redis runs a process as uid 0" in message
+    assert "proxy mounts /var/run/docker.sock -> /s" in message
+    assert "only 3 of the 9 services ran" in message

@@ -1,5 +1,4 @@
 import logging
-import re
 
 from fastapi import Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -26,6 +25,7 @@ from backend.processing.embedding import (
 from backend.processing.embedding_version import EMBEDDING_METHOD_VERSION
 from backend.utils.embedding_audio import select_recording_audio_for_embedding
 from backend.utils.speaker_names.events import UserNameAct, record_user_link
+from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
 from backend.utils.transcript_change import change_sequence_bump
 
 from .helpers import (
@@ -102,7 +102,7 @@ async def extract_voiceprint(
     Extract a voiceprint (embedding) for a specific speaker in a recording.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-    _require_recording_speaker_mutations_supported(recording)
+    await _require_recording_speaker_mutations_supported(db, recording)
 
     statement = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id,
@@ -238,7 +238,7 @@ async def apply_voiceprint_action(
     Apply a voiceprint action after extraction.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-    _require_recording_speaker_mutations_supported(recording)
+    await _require_recording_speaker_mutations_supported(db, recording)
 
     statement = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id,
@@ -263,10 +263,7 @@ async def apply_voiceprint_action(
                 detail="new_speaker_name is required for create_new action",
             )
 
-        placeholder_pattern = re.compile(
-            r"^(SPEAKER_\d+|Speaker \d+|Unknown)$", re.IGNORECASE
-        )
-        if placeholder_pattern.match(action.new_speaker_name):
+        if is_placeholder_speaker_name(action.new_speaker_name):
             raise HTTPException(
                 status_code=400,
                 detail="Cannot use a placeholder name for Global Speaker",
@@ -358,7 +355,7 @@ async def delete_voiceprint(
     Delete the voiceprint (embedding) from a RecordingSpeaker.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-    _require_recording_speaker_mutations_supported(recording)
+    await _require_recording_speaker_mutations_supported(db, recording)
 
     statement = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id,
@@ -388,7 +385,7 @@ async def extract_all_voiceprints(
     Extract voiceprints for all speakers in a recording that don't have one.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-    _require_recording_speaker_mutations_supported(recording)
+    await _require_recording_speaker_mutations_supported(db, recording)
 
     statement = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id

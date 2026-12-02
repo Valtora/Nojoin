@@ -1,12 +1,14 @@
 """Additional notes; Transcript.notes remains the meeting's primary output."""
 
-from sqlalchemy import BigInteger, Column, ForeignKey, String, Text
+from uuid import UUID
+
+from sqlalchemy import BigInteger, Column, ForeignKey, String, Text, Uuid
 from sqlmodel import Field
 
 from .base import BaseDBModel
 
-# A set generated from a notes template. Other kinds of output need no template,
-# which is why the template columns are nullable.
+# Template notes and glossary suggestions share this row's independent run and
+# content. Glossary sets need no template, so the template columns are nullable.
 NOTES_OUTPUT_KIND_NOTES = "notes"
 
 
@@ -41,17 +43,9 @@ class NotesOutput(BaseDBModel, table=True):
     # of its template never changes what Regenerate produces.
     notes_template_sections: str | None = Field(default=None, sa_column=Column(Text))
     notes_status: str = "pending"
+    notes_run_id: UUID | None = Field(default=None, sa_column=Column(Uuid))
+    notes_progress: str | None = Field(default=None, sa_column=Column(Text))
     error_message: str | None = Field(default=None, sa_column=Column(Text))
 
     def set_notes_error_message(self, message: str | None) -> None:
         self.error_message = message
-
-
-class NotesOutputRead(BaseDBModel):
-    kind: str
-    name: str
-    notes: str | None = None
-    notes_template_id: int | None = None
-    notes_template_sections: str | None = None
-    notes_status: str
-    error_message: str | None = None

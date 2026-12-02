@@ -6,6 +6,7 @@ import redis
 from celery import Celery, bootsteps
 from celery.signals import setup_logging, task_postrun, task_prerun, worker_ready
 
+import backend.utils.worker_idle_recycle  # noqa: F401 -- connects the idle restart's worker signals (#1054)
 from backend.core.redis import REDIS_URL
 from backend.utils.deployment_warnings import log_deployment_warnings
 from backend.utils.logging_config import setup_logging as configure_logging
@@ -218,13 +219,18 @@ TASK_ROUTES = {
     "backend.worker.tasks.cleanup_backup_artifacts": {"queue": IO_QUEUE},
     # IO/LLM lane: network-bound (LLM APIs, calendar) and light bookkeeping.
     "backend.worker.tasks.refresh_meeting_edge_task": {"queue": IO_QUEUE},
+    "backend.worker.tasks.refresh_live_speaker_names_task": {"queue": IO_QUEUE},
+    "backend.worker.tasks.ask_live_speaker_names_task": {"queue": IO_QUEUE},
     # One long LLM call over a finished transcript. Network-bound for every
     # provider but local Ollama, so it belongs with the rest of the meeting
     # intelligence rather than on a lane a live meeting is waiting for.
     "backend.worker.tasks.compute_meeting_analysis_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.generate_notes_task": {"queue": IO_QUEUE},
+    "backend.worker.tasks.generate_notes_output_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.generate_meeting_intelligence_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.infer_speakers_task": {"queue": IO_QUEUE},
+    # One query, and a write only for a hold whose speaker inference was lost.
+    "backend.worker.tasks.release_stale_side_run_holds_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.meeting_chat_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.generate_notes_structure_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.codex_device_login_task": {"queue": IO_QUEUE},
@@ -240,6 +246,7 @@ TASK_ROUTES = {
     "backend.worker.tasks.sync_calendar_connections_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.ensure_calendar_push_channels_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.renew_calendar_push_channels_task": {"queue": IO_QUEUE},
+    "backend.worker.tasks.prune_mcp_write_audit_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.cleanup_temp_recordings": {"queue": IO_QUEUE},
     # Local disk work on the model volume. Belongs on a worker at all because
     # the API mounts that volume read-only.
@@ -283,6 +290,10 @@ celery_app.conf.update(
     # as worker-parse does because one document can be arbitrarily large. Beat
     # is forked by the main process, not the pool, so the schedule is unaffected.
     worker_max_tasks_per_child=500,
+    # Beat's schedule in a JSON file replaced atomically, in place of Celery's
+    # shelve: the worker image's dbm is Berkeley DB, whose file a killed beat
+    # leaves unreadable, and Celery then resets every interval (#917).
+    beat_scheduler="backend.utils.beat_schedule_store:JsonFileScheduler",
     beat_schedule={
         "cleanup-temp-recordings-every-24h": {
             "task": "backend.worker.tasks.cleanup_temp_recordings",
@@ -308,6 +319,19 @@ celery_app.conf.update(
         "renew-calendar-push-channels-every-30m": {
             "task": "backend.worker.tasks.renew_calendar_push_channels_task",
             "schedule": 1800.0,
+        },
+        # The assistants' change log is kept 12 months (docs/MCP.md).
+        "prune-mcp-write-audit-every-24h": {
+            "task": "backend.worker.tasks.prune_mcp_write_audit_task",
+            "schedule": 86400.0,
+        },
+        # Hands a finished meeting back from a speaker inference lost with its
+        # worker once its hold is older than the claim expiry (issue #828). An
+        # io worker's own restart hands such a hold back at once; this covers
+        # a pool child killed mid-run and a dispatch that never arrived.
+        "release-stale-side-run-holds-every-5m": {
+            "task": "backend.worker.tasks.release_stale_side_run_holds_task",
+            "schedule": 300.0,
         },
         # Optional usage diagnostics (docs/TELEMETRY.md). The task itself is a
         # no-op unless the install is enabled and has consented, so scheduling it
@@ -455,7 +479,7 @@ class HeartbeatThread(threading.Thread):
                     r.set("nojoin:worker:heartbeat", "1", ex=self.expire)
                 except Exception as e:  # noqa: BLE001 -- boundary: the heartbeat loop must survive a Redis outage and retry
                     logger.warning(f"Heartbeat error: {e}")
-                time.sleep(self.interval)
+                self.stop_event.wait(self.interval)
         except Exception as e:  # noqa: BLE001 -- boundary: a failed heartbeat thread is logged; the worker keeps serving
             logger.error(f"Heartbeat thread failed to start: {e}")
 

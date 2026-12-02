@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
+from backend.api.params import PageOffset, RowId
 from backend.core.security import MCP_WRITE_SCOPE
 from backend.mcp_server.auth import get_current_mcp_user
 from backend.mcp_server.server import _require_write_scope, mcp_tool
@@ -24,8 +25,14 @@ from backend.utils.speaker_names.sources import name_is_pending
 logger = logging.getLogger(__name__)
 
 
-def _compact_speaker(speaker: Any) -> dict[str, Any]:
-    """The displayed name and person; a strong voice match isn't pending."""
+def _compact_speaker(speaker: Any, *, owns_library: bool) -> dict[str, Any]:
+    """The displayed name and person; a strong voice match isn't pending.
+
+    The person's title and company are the owner's notes on their own
+    contact, so anyone else the meeting is shared with gets the id and name
+    alone, as the web app gives them (``_CONTACT_FIELDS`` in
+    ``models/recording_public.py``).
+    """
     display_name = (
         speaker.local_name
         or (speaker.global_speaker.name if speaker.global_speaker else None)
@@ -37,9 +44,10 @@ def _compact_speaker(speaker: Any) -> dict[str, Any]:
         person = {
             "id": speaker.global_speaker.id,
             "name": speaker.global_speaker.name,
-            "title": speaker.global_speaker.title,
-            "company": speaker.global_speaker.company,
         }
+        if owns_library:
+            person["title"] = speaker.global_speaker.title
+            person["company"] = speaker.global_speaker.company
     return {
         "display_name": display_name,
         "diarization_label": speaker.diarization_label,
@@ -55,30 +63,34 @@ async def get_speakers(recording_id: str) -> dict[str, Any]:
 
     Each speaker carries the display name used in the transcript and, when
     the speaker is linked to a saved person, that person's People-library
-    entry (usable with list_people and import_people).
+    entry (usable with list_people and import_people). On a meeting someone
+    else shared with the user, the person carries only its id and name.
 
     Args:
         recording_id: The recording's string id from list_recordings.
     """
-    from backend.api.v1.endpoints.transcripts.helpers import _get_owned_recording
     from backend.core.db import async_session_maker
+    from backend.mcp_server.access import recording_for
     from backend.models.recording import Recording
     from backend.models.speaker import RecordingSpeaker
+    from backend.services.recording_access import Access
 
     user = get_current_mcp_user()
     async with async_session_maker() as db:
-        recording = await _get_owned_recording(
+        recording = await recording_for(
             db,
             recording_id,
-            user.id,
+            user,
+            Access.VIEW,
             options=(
                 selectinload(Recording.speakers).options(
                     selectinload(RecordingSpeaker.global_speaker)
                 ),
             ),
         )
+        owns_library = recording.user_id == user.id
         speakers = [
-            _compact_speaker(speaker)
+            _compact_speaker(speaker, owns_library=owns_library)
             for speaker in recording.speakers
             if not speaker.merged_into_id
         ]
@@ -109,7 +121,7 @@ def _compact_person(person: Any) -> dict[str, Any]:
 async def list_people(
     query: Optional[str] = None,
     limit: int = 50,
-    skip: int = 0,
+    skip: PageOffset = 0,
 ) -> list[dict[str, Any]]:
     """List the user's People library (saved people), sorted by name.
 
@@ -144,8 +156,12 @@ async def list_people(
 
 
 @mcp_tool()
-async def get_person(person_id: int) -> dict[str, Any]:
+async def get_person(person_id: RowId) -> dict[str, Any]:
     """Get one person from the People library, with the meetings they are in.
+
+    The meetings are the ones their People entry counts, newest first: every
+    meeting of yours they are in, leaving out deleted meetings and any where
+    all of their lines were moved to other speakers.
 
     Args:
         person_id: The person's integer id from list_people.
@@ -153,6 +169,7 @@ async def get_person(person_id: int) -> dict[str, Any]:
     from backend.core.db import async_session_maker
     from backend.models.recording import Recording
     from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
+    from backend.services.person_meetings import counted_speaker
 
     user = get_current_mcp_user()
     async with async_session_maker() as db:
@@ -160,13 +177,15 @@ async def get_person(person_id: int) -> dict[str, Any]:
         if person is None or person.user_id != user.id:
             raise ToolError(f"No person with id {person_id} in your library.")
 
+        # The meetings Person Details and list_people count for this person.
         meetings_result = await db.execute(
             select(Recording)
             .join(RecordingSpeaker, RecordingSpeaker.recording_id == Recording.id)
             .where(RecordingSpeaker.global_speaker_id == person_id)
+            .where(Recording.user_id == user.id)
             .where(Recording.is_deleted.is_(False))
-            .where(RecordingSpeaker.merged_into_id.is_(None))
-            .order_by(Recording.created_at.desc())
+            .where(counted_speaker())
+            .order_by(Recording.created_at.desc(), Recording.id.desc())
             .distinct()
         )
         meetings = [
@@ -359,13 +378,17 @@ async def set_speaker_name(
     "SPEAKER_00") in a meeting. If a person with that exact name already
     exists in the People library, the speaker is linked to them (so the
     person's meeting list and voiceprint stay in sync); otherwise the name
-    is applied to this recording only. To link to a new person, import them
-    first with import_people, then call this. Requires the mcp:write scope.
+    is applied to this recording only. On a meeting someone else shared
+    with the user, it links only to a person already in that meeting and
+    leaves that person's voiceprint as it is. To link to a new person,
+    import them first with import_people, then call this. Requires the
+    mcp:write scope.
 
     When the speaker is linked, ``library_voiceprint`` says what happened to
     the person's voiceprint: "saved" or "folded", or why it was skipped (for
     example "skipped_insufficient_speech": a person's first voiceprint needs
-    ``required_speech_seconds`` of clear speech).
+    ``required_speech_seconds`` of clear speech). It is null when nothing was
+    offered, as on a meeting shared with the user.
 
     Args:
         recording_id: The recording's string id from list_recordings.

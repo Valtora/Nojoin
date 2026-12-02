@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import api from "./client";
 import { exportContent } from "./export";
-import { deleteNotesOutput, generateNotes, listNotesOutputs, updateNotesOutput } from "./notes";
+import { cancelNotesOutput, deleteNotesOutput, generateNotes, listNotesOutputs, updateNotesOutput } from "./notes";
 
 // The real axios instance runs, on its fetch adapter, against a stubbed fetch.
 const originalAdapter = api.defaults.adapter;
@@ -35,12 +35,18 @@ describe("notes outputs transport", () => {
 
   it("lists, saves and deletes a set at its own address", async () => {
     await listNotesOutputs("rec-1");
-    expect(await updateNotesOutput("rec-1", 11, "Edited")).toEqual(saved);
+    expect(await updateNotesOutput("rec-1", 11, "Edited", "rev-before")).toEqual(saved);
     await deleteNotesOutput("rec-1", 11);
     expect(requests.map(route)).toEqual([
       "GET /rec-1/notes/outputs", "PUT /rec-1/notes/outputs/11", "DELETE /rec-1/notes/outputs/11",
     ]);
-    expect(await requests[1].json()).toEqual({ notes: "Edited" });
+    expect(await requests[1].json()).toEqual({ notes: "Edited", base_revision: "rev-before" });
+  });
+
+  it("cancels only the named set's run", async () => {
+    await cancelNotesOutput("rec-1", 11, "set-run");
+    expect(requests.map(route)).toEqual(["POST /rec-1/notes/outputs/11/cancel"]);
+    expect(await requests[0].json()).toEqual({ notes_run_id: "set-run" });
   });
 
   it("exports a chosen set only when one is named", async () => {

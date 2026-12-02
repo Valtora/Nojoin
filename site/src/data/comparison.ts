@@ -239,7 +239,7 @@ export const rows: Row[] = [
     label: "What an assistant can do with your meetings",
     cells: {
       nojoin: {
-        text: "Thirty-two tools on your deployment: correct a line, name a speaker, re-run the notes, file the tasks. Every change is labelled and reversible."
+        text: "Forty tools on your deployment: correct a line, name a speaker, re-run the notes, file the tasks. Every change is labelled and reversible."
       },
       jamie: {
         text: "Thirteen tools for Claude, ChatGPT, Cursor and Copilot. Nine read meetings, transcripts, tasks and people; four create and apply tags."
@@ -419,7 +419,7 @@ export const summaryRows: SummaryRow[] = [
     key: "agents",
     label: "An assistant can edit your meetings",
     cells: {
-      nojoin: yes("Thirty-two tools on your server"),
+      nojoin: yes("Forty tools on your server"),
       jamie: partial("Creates and applies tags"),
       otter: no("Reads Otter, writes elsewhere"),
       granola: no("Reads notes and transcripts"),

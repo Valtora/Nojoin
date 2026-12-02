@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ALEMBIC_INI = REPO_ROOT / "backend" / "alembic.ini"
 
 # Values that are legal in the column's type but break naive predicates. The
 # jsonb `null` entries are the ones that mattered: they are what the manual
@@ -178,13 +179,23 @@ ON CONFLICT (file_path) DO NOTHING;
 -- A note kept after its file was removed: rolling the fence back drops the
 -- column with a row set.
 UPDATE timeline_notes SET file_removed = true WHERE public_id = 'mc-tn4';
+
+-- A calendar send waiting for approval, with JSON null and an empty list in
+-- its JSON columns: rolling its migration back drops the table with a row in it.
+DELETE FROM calendar_send_approvals WHERE user_id = 900001;
+INSERT INTO calendar_send_approvals (created_at, updated_at, user_id, tool,
+                                     action, user_zone, arguments, preview,
+                                     recipients, status, expires_at)
+VALUES (now(), now(), 900001, 'create_calendar_event', 'create', 'UTC',
+        '{"title": "mc-send"}'::json, 'null'::json, '[]'::json,
+        'pending_approval', now() + interval '1 day');
 """
 
 
 def _alembic(database_url: str, *args: str) -> None:
     env = {**os.environ, "DATABASE_URL": database_url}
     result = subprocess.run(
-        [sys.executable, "-m", "alembic", *args],
+        [sys.executable, "-m", "alembic", "-c", str(ALEMBIC_INI), *args],
         cwd=REPO_ROOT,
         env=env,
         capture_output=True,

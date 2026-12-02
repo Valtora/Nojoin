@@ -39,7 +39,8 @@ SCHEMA_STATEMENTS = [
         settings JSON,
         has_seen_demo_recording BOOLEAN NOT NULL DEFAULT 0,
         invitation_id INTEGER,
-    ai_analysis_daily_limit INTEGER
+    ai_analysis_daily_limit INTEGER,
+    legal_accepted_at DATETIME
     )
     """,
     """
@@ -197,6 +198,7 @@ async def test_revoke_jwt_by_payload_inserts_jti_and_is_idempotent(
         scopes=[security.WEB_SESSION_SCOPE],
         expires_delta=timedelta(minutes=10),
         token_version=user.token_version,
+        user_id=user.id,
     )
     payload = security.decode_access_token(token)
 

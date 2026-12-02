@@ -1,27 +1,44 @@
 import logging
-from typing import Literal, Optional
+from typing import Optional
 
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
 from backend.core.task_dispatch import dispatch_task
-from backend.models.notes_output import NotesOutput, NotesOutputRead
-from backend.models.recording import Recording, is_live_capture
-from backend.models.speaker import RecordingSpeaker
+from backend.models.notes_public import (
+    CancelNotesRequest,
+    GenerateNotesResponse,
+    NotesRunPublicRead,
+    notes_run_state,
+)
+from backend.models.recording import is_live_capture
 from backend.models.transcript import TRANSCRIPTION_FAILED_NOTES_MESSAGE, Transcript
 from backend.models.user import User
+from backend.services.recording_access import (
+    Access,
+    RecordingGrant,
+    require_recording,
+    resolve_grant,
+)
 from backend.utils.canonical_pipeline import build_transcript_segments_for_read
 from backend.utils.config_manager import is_meeting_edge_enabled
-from backend.utils.llm_config import resolve_llm_config_async
-from backend.utils.notes_templates import (
-    ResolvedNotesTemplate,
-    builtin_notes_template,
-    resolve_notes_template_async,
+from backend.utils.generation_claim import NOTES_RUN, generation_active
+from backend.utils.generation_run import (
+    acquire_run,
+    lock_owned_run,
+    lock_transcript,
+    retire_run,
 )
+from backend.utils.llm_config import resolve_llm_config_async
+from backend.utils.notes_revision import (
+    NOTES_CONFLICT_CODE,
+    NotesConflict,
+    notes_revision,
+    save_notes,
+)
+from backend.utils.notes_templates import resolve_notes_template_async
 from backend.utils.reprocess_publication import (
     REPROCESS_RUNNING_MESSAGE,
     reprocess_replacement_running,
@@ -36,185 +53,35 @@ from .helpers import (
     MeetingEdgeFocusUpdate,
     NotesUpdate,
     _dispatch_meeting_edge_refresh,
-    _get_notes_output,
     _get_owned_recording,
 )
 from .router import router
+from .routes_notes_outputs import NotesGenerationRequest, generate_output
 
 logger = logging.getLogger(__name__)
 
 
-class GenerateNotesRequest(BaseModel):
-    """Optional body for Regenerate Notes.
-
-    ``notes_template_id`` picks the structure for this run of the meeting's
-    notes, or for a new extra set (``create_output``): a template, not the
-    built-in structure. ``output_id`` reruns an extra set, always with the
-    structure saved when it was created. ``kind="glossary"`` creates the
-    built-in glossary output; ``extract_more`` appends new terms to an existing
-    glossary output instead of replacing its suggestions.
-    """
-
-    notes_template_id: Optional[int] = None
-    create_output: bool = False
-    output_id: int | None = None
-    kind: Literal["notes", "glossary"] = "notes"
-    extract_more: bool = False
+class GenerateNotesRequest(NotesGenerationRequest):
+    """Choose a structure for the main notes or create or regenerate an extra set."""
 
 
-async def _requested_template(
-    db: AsyncSession, user: User, template_id: int
-) -> ResolvedNotesTemplate:
-    # Resolution is done here rather than in the worker so an unusable choice
-    # is a 404 the user sees at once, instead of a failed job they discover
-    # minutes later.
-    template = await resolve_notes_template_async(
-        db, user.settings or {}, user_id=user.id, explicit_template_id=template_id
+NOTES_DURING_CAPTURE_MESSAGE = "Notes can be generated once the recording has stopped."
+NOTES_ALREADY_GENERATING_MESSAGE = "Meeting notes are already generating."
+
+
+async def _validate_requested_template(
+    db: AsyncSession, user: User, template_id: int | None
+) -> None:
+    if template_id is None:
+        return
+    resolved = await resolve_notes_template_async(
+        db,
+        user.settings or {},
+        user_id=user.id,
+        explicit_template_id=template_id,
     )
-    if template.template_id != template_id:
+    if resolved.template_id != template_id:
         raise HTTPException(status_code=404, detail="Notes template not found")
-    return template
-
-
-async def _refuse_repeated_set(
-    db: AsyncSession, transcript: Transcript, template: ResolvedNotesTemplate
-) -> None:
-    """A new set adds a structure the meeting lacks; Regenerate reruns one it has."""
-    if template.is_builtin:
-        raise HTTPException(
-            status_code=400, detail="Choose a notes template for the new set."
-        )
-    result = await db.execute(
-        select(NotesOutput.notes_template_id).where(
-            NotesOutput.recording_id == transcript.recording_id
-        )
-    )
-    used = set(result.scalars())
-    if transcript.notes:
-        used.add(transcript.notes_template_id)
-    if template.template_id in used:
-        raise HTTPException(
-            status_code=409,
-            detail="This meeting already has a set from that template; "
-            "regenerate that set instead.",
-        )
-
-
-async def _generation_output(
-    db: AsyncSession,
-    transcript: Transcript,
-    request: GenerateNotesRequest,
-    user: User,
-) -> NotesOutput | None:
-    """The extra set a run writes, or None for the meeting's own notes."""
-    if request.output_id is None and not request.create_output:
-        if request.notes_template_id is not None:
-            await _requested_template(db, user, request.notes_template_id)
-        return None
-    if request.output_id is not None and (
-        request.create_output or request.notes_template_id is not None
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="An existing set reruns its own structure; "
-            "choose a structure only for a new set.",
-        )
-    if transcript.transcript_status != "completed" or not transcript.notes:
-        raise HTTPException(
-            status_code=409,
-            detail="Generate the meeting's first notes before adding another set.",
-        )
-    if request.output_id is not None:
-        output = await _get_notes_output(db, transcript.recording_id, request.output_id)
-        if output.notes_status == "generating":
-            raise HTTPException(
-                status_code=409, detail="Meeting notes are already generating."
-            )
-        return output
-    if request.kind == "glossary":
-        existing = await db.execute(
-            select(NotesOutput.id).where(
-                NotesOutput.recording_id == transcript.recording_id,
-                NotesOutput.kind == "glossary",
-            )
-        )
-        if existing.first() is not None:
-            raise HTTPException(
-                status_code=409,
-                detail="This meeting already has glossary suggestions; "
-                "use Extract more or regenerate them instead.",
-            )
-        return NotesOutput(
-            recording_id=transcript.recording_id, kind="glossary", name="Glossary"
-        )
-    template = builtin_notes_template()
-    if request.notes_template_id is not None:
-        template = await _requested_template(db, user, request.notes_template_id)
-    await _refuse_repeated_set(db, transcript, template)
-    return NotesOutput(
-        recording_id=transcript.recording_id,
-        name=template.name,
-        notes_template_id=template.template_id,
-        notes_template_sections=template.sections,
-    )
-
-
-@router.get("/{recording_id}/notes/outputs", response_model=list[NotesOutputRead])
-async def list_notes_outputs(
-    recording_id: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> list[NotesOutput]:
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
-    result = await db.execute(
-        select(NotesOutput)
-        .where(NotesOutput.recording_id == recording.id)
-        .order_by(NotesOutput.id)
-    )
-    return list(result.scalars().all())
-
-
-@router.put("/{recording_id}/notes/outputs/{output_id}", response_model=NotesOutputRead)
-async def update_notes_output(
-    recording_id: str,
-    output_id: int,
-    update: NotesUpdate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> NotesOutput:
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
-    output = await _get_notes_output(db, recording.id, output_id)
-    if output.kind == "glossary":
-        raise HTTPException(
-            status_code=400,
-            detail="Regenerate glossary suggestions to replace their lines.",
-        )
-    if output.notes_status == "generating":
-        raise HTTPException(
-            status_code=409, detail="Meeting notes are already generating."
-        )
-    output.notes = update.notes
-    db.add(output)
-    await db.commit()
-    await db.refresh(output)
-    return output
-
-
-@router.delete("/{recording_id}/notes/outputs/{output_id}", status_code=204)
-async def delete_notes_output(
-    recording_id: str,
-    output_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> None:
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
-    output = await _get_notes_output(db, recording.id, output_id)
-    if output.notes_status == "generating":
-        raise HTTPException(
-            status_code=409, detail="Meeting notes are already generating."
-        )
-    await db.delete(output)
-    await db.commit()
 
 
 @router.get("/{recording_id}/notes")
@@ -222,11 +89,15 @@ async def get_notes(
     recording_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ):
     """
     Get the meeting notes for a recording.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
 
     stmt = select(Transcript).where(Transcript.recording_id == recording.id)
     result = await db.execute(stmt)
@@ -237,6 +108,7 @@ async def get_notes(
 
     return {
         "notes": transcript.notes,
+        "notes_revision": notes_revision(transcript.notes),
         # Provenance for the UI: which structure produced these notes. NULL means
         # they predate templates, which is the shipped built-in structure.
         "notes_template_id": transcript.notes_template_id,
@@ -288,56 +160,83 @@ async def update_notes(
     update: NotesUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
     """
     Update the meeting notes for a recording.
-    """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
 
-    stmt = select(Transcript).where(Transcript.recording_id == recording.id)
-    result = await db.execute(stmt)
-    transcript = result.scalar_one_or_none()
+    With ``base_revision``, the revision the edited text started from, a save
+    made after someone else's is refused with 409 ``notes_conflict``.
+    """
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
+
+    try:
+        transcript = await db.run_sync(
+            save_notes, recording.id, update.notes, update.base_revision
+        )
+    except NotesConflict as conflict:
+        # Someone else saved since this edit started. Hand back what is there
+        # now, so the client can show it and let its user choose.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": NOTES_CONFLICT_CODE,
+                "message": "The notes changed since you started editing.",
+                "notes": conflict.notes,
+                "notes_revision": conflict.revision,
+            },
+        )
 
     if not transcript:
         raise HTTPException(status_code=404, detail="Transcript not found")
 
-    transcript.notes = update.notes
-    db.add(transcript)
-    await db.execute(change_sequence_bump(recording.id))
     await db.commit()
     await db.refresh(transcript)
 
-    return {"notes": transcript.notes, "status": "success"}
+    return {
+        "notes": transcript.notes,
+        "notes_revision": notes_revision(transcript.notes),
+        "status": "success",
+    }
 
 
-@router.post("/{recording_id}/notes/generate")
+@router.post("/{recording_id}/notes/generate", response_model=GenerateNotesResponse)
 async def generate_notes(
     recording_id: str,
     request: Optional[GenerateNotesRequest] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
     """
     Generate meeting notes using the configured LLM provider.
 
+    Editors of a shared meeting may run it too. The notes are written with the
+    caller's own AI provider, settings and templates, so it never spends the
+    owner's AI budget.
+
     An optional ``notes_template_id`` picks the structure for this run. Omitting
     it falls through to the user's default, then the install default, then the
-    built-in structure. See ``GenerateNotesRequest`` for extra sets.
-    """
-    recording = await _get_owned_recording(
-        db,
-        recording_id,
-        current_user.id,
-        options=(
-            selectinload(Recording.speakers).options(
-                selectinload(RecordingSpeaker.global_speaker)
-            ),
-        ),
-    )
+    built-in structure.
 
-    stmt = select(Transcript).where(Transcript.recording_id == recording.id)
-    result = await db.execute(stmt)
-    transcript = result.scalar_one_or_none()
+    A live or paused capture is refused (issue #851). The run claims the
+    notes alone and leaves the recording's status as it is, so a run lost with
+    its worker strands only the notes, and only until the claim expires
+    (issue #828).
+    """
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
+    if is_live_capture(recording):
+        raise HTTPException(status_code=409, detail=NOTES_DURING_CAPTURE_MESSAGE)
+
+    transcript = await db.run_sync(
+        lambda session: lock_transcript(session, recording.id)
+    )
 
     if transcript and transcript.transcription_failed():
         raise HTTPException(status_code=409, detail=TRANSCRIPTION_FAILED_NOTES_MESSAGE)
@@ -357,55 +256,95 @@ async def generate_notes(
     if not segments:
         raise HTTPException(status_code=404, detail="Transcript not found or empty")
 
-    if transcript.notes_status == "generating":
-        raise HTTPException(
-            status_code=409, detail="Meeting notes are already generating."
-        )
-
     request = request or GenerateNotesRequest()
-    output = await _generation_output(db, transcript, request, current_user)
+    if request.is_output:
+        return await generate_output(db, transcript, current_user, request)
+
+    # A claim older than the expiry belongs to a run lost with its worker
+    # (issue #828), so it no longer refuses a new one.
+    if generation_active(transcript.notes_status, transcript.updated_at):
+        raise HTTPException(status_code=409, detail=NOTES_ALREADY_GENERATING_MESSAGE)
 
     llm_config = await resolve_llm_config_async(
         db, current_user.settings or {}, user_id=current_user.id
     )
     missing_llm_config = llm_config.missing_configuration_message()
+    # Resolve the requested template, if any. Resolution is done here rather
+    # than in the worker so an unusable choice is a 400 the user sees at once,
+    # instead of a failed job they discover minutes later.
+    requested_template_id = request.notes_template_id
+    await _validate_requested_template(db, current_user, requested_template_id)
+
+    transcript = await db.run_sync(
+        lambda session: acquire_run(session, recording.id, NOTES_RUN)
+    )
+    if transcript is None:
+        raise HTTPException(status_code=409, detail=NOTES_ALREADY_GENERATING_MESSAGE)
     if missing_llm_config:
-        if output is None:
-            transcript.notes_status = "error"
-            transcript.set_notes_error_message(missing_llm_config)
-            db.add(transcript)
-            await db.commit()
+        transcript.notes_status = "error"
+        transcript.notes_run_id = None
+        transcript.set_notes_error_message(missing_llm_config)
+        db.add(transcript)
+        await db.execute(change_sequence_bump(recording.id))
+        await db.commit()
         raise HTTPException(
             status_code=400,
             detail=f"{missing_llm_config}. Configure an AI provider and model in Settings.",
         )
-
-    target = output if output is not None else transcript
-    target.notes_status = "generating"
-    target.set_notes_error_message(None)
-    db.add(target)
+    db.add(transcript)
+    await db.execute(change_sequence_bump(recording.id))
+    response = GenerateNotesResponse(**notes_run_state(transcript).model_dump())
+    run_id = str(transcript.notes_run_id)
     await db.commit()
-    await db.refresh(target)
 
     task = await dispatch_task(
         "backend.worker.tasks.generate_notes_task",
-        args=(
-            [recording.id, None, output.id]
-            if output is not None
-            else [recording.id, request.notes_template_id]
-        ),
-        kwargs={"extract_more": True} if request.extract_more else None,
+        args=[recording.id, requested_template_id, current_user.id, run_id],
     )
     from backend.models.task import register_task_ownership
 
     await register_task_ownership(db, task.id, current_user.id)
 
-    return {
-        "status": "success",
-        "notes_status": target.notes_status,
-        "error_message": target.error_message,
-        "output": NotesOutputRead.model_validate(output)
-        if output is not None
-        else None,
-        "message": "Note generation started",
-    }
+    return response.model_dump(mode="json")
+
+
+@router.post("/{recording_id}/notes/cancel", response_model=NotesRunPublicRead)
+async def cancel_notes(
+    recording_id: str,
+    request: CancelNotesRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
+) -> NotesRunPublicRead:
+    """Retire this run under its publication lock, preserving independent edits.
+
+    Cancelling takes the level Generate does: the owner and editors of a
+    shared meeting, whoever started the run.
+    """
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
+    transcript = await db.run_sync(
+        lambda session: lock_owned_run(
+            session, recording.id, request.notes_run_id, NOTES_RUN
+        )
+    )
+    if transcript is not None:
+        retire_run(transcript, NOTES_RUN)
+        db.add(transcript)
+        await db.execute(change_sequence_bump(recording.id))
+    else:
+        transcript = await db.run_sync(
+            lambda session: lock_transcript(session, recording.id)
+        )
+        if transcript is None:
+            raise HTTPException(status_code=404, detail="Transcript not found")
+        if generation_active(transcript.notes_status, transcript.updated_at):
+            raise HTTPException(
+                status_code=409,
+                detail=notes_run_state(transcript).model_dump(mode="json"),
+            )
+    response = notes_run_state(transcript)
+    await db.commit()
+    return response

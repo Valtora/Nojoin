@@ -8,6 +8,9 @@ publisher are faked, so no Claude Agent SDK / redis is required.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
 from sqlalchemy import text
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine, select
@@ -30,7 +33,8 @@ CREATE TABLE users (
     settings JSON,
     has_seen_demo_recording BOOLEAN NOT NULL,
     invitation_id INTEGER,
-    ai_analysis_daily_limit INTEGER
+    ai_analysis_daily_limit INTEGER,
+    legal_accepted_at DATETIME
 );
 CREATE TABLE recordings (
     max_speakers INTEGER,
@@ -38,6 +42,7 @@ CREATE TABLE recordings (
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     name VARCHAR(255) NOT NULL,
+    title_user_edited BOOLEAN NOT NULL DEFAULT 0,
     public_id VARCHAR(36) NOT NULL,
     meeting_uid VARCHAR(36) NOT NULL,
     audio_path VARCHAR(1024) NOT NULL,
@@ -52,6 +57,7 @@ CREATE TABLE recordings (
     processing_step VARCHAR(255),
     processing_started_at DATETIME,
     processing_completed_at DATETIME,
+    first_processed_at DATETIME,
     pipeline_generation VARCHAR(32) DEFAULT 'unified',
     is_archived BOOLEAN NOT NULL,
     is_deleted BOOLEAN NOT NULL,
@@ -81,6 +87,8 @@ CREATE TABLE transcripts (
     notes_template_id INTEGER,
     notes_template_sections TEXT,
     notes_status VARCHAR NOT NULL,
+    notes_progress VARCHAR(255),
+    notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN DEFAULT 0,
     transcript_status VARCHAR NOT NULL,
     error_message TEXT,
@@ -264,3 +272,53 @@ def test_no_text_response_persists_nothing(monkeypatch):
     pub = _FakePublisher.instances[0]
     assert ("done", None) in pub.events
     assert _chat_rows(engine) == []
+
+
+@pytest.mark.parametrize(
+    ("task_args", "offered"),
+    [
+        ((1,), False),  # an older API's task: no say on the notes
+        ((1, False), False),  # a viewer, or an editor of a meeting put away
+        ((1, True), True),
+    ],
+    ids=["older-caller", "may-not-edit", "may-edit"],
+)
+def test_notes_tool_is_offered_only_when_the_api_says_the_asker_may_edit(
+    monkeypatch, task_args, offered
+):
+    """A subscription chat that falls back to a provider with the notes tool
+    offers it only to someone the API found may edit the notes."""
+    from backend.processing.llm_backends.base import LLMBackend
+    from backend.processing.llm_services import AnthropicLLMBackend
+
+    sent: dict = {}
+
+    class FakeStream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def __iter__(self):
+            return iter(())
+
+    class FakeMessages:
+        def stream(self, **kwargs):
+            sent.update(kwargs)
+            return FakeStream()
+
+    backend = object.__new__(AnthropicLLMBackend)
+    backend.model = "claude-test"
+    backend.client = SimpleNamespace(messages=FakeMessages())
+    monkeypatch.setattr(
+        LLMBackend,
+        "get_mapped_transcript_for_llm",
+        staticmethod(lambda *a, **k: "[00:01] Alice Example: May it is."),
+    )
+    _wire(monkeypatch, _engine(), backend)
+
+    tasks_module.meeting_chat_task.run(1, "Edit the notes", None, *task_args)
+
+    tools = {tool["name"] for tool in sent.get("tools") or []}
+    assert ("update_meeting_notes" in tools) is offered

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from typing import Optional
 
 from backend.processing.cli.codex_login import CODEX_PATH
 from backend.processing.cli.env_scrub import codex_child_env
@@ -26,13 +27,25 @@ def fetch_model_catalog() -> list[dict]:
     """Return ``[{"id": slug, "label": display_name}]`` for the user-facing
     models (``visibility == "list"``), ordered by codex's own priority. Empty on
     any failure (the API then serves a curated fallback)."""
+    raw = debug_models_output()
+    if raw is None:
+        return []
+    return _parse_catalog(raw)
+
+
+def debug_models_output(codex_path: str = CODEX_PATH) -> Optional[str]:
+    """The raw ``codex debug models`` JSON, or None when the CLI fails.
+
+    Shared by the model picker and by the driver, which hands ``codex exec`` a
+    copy with the tool fields switched off (``codex_driver``) and passes its
+    own binary path."""
     # A shared scratch CODEX_HOME (no per-user credential needed — the catalogue
     # is embedded in the binary). user_cli_dir(0) is a non-user scratch namespace.
     codex_home = user_cli_dir(0) / "codex-catalog"
     codex_home.mkdir(parents=True, exist_ok=True)
     try:
         result = subprocess.run(
-            [CODEX_PATH, "debug", "models"],
+            [codex_path, "debug", "models"],
             capture_output=True,
             text=True,
             timeout=_TIMEOUT_SECONDS,
@@ -40,13 +53,13 @@ def fetch_model_catalog() -> list[dict]:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("codex debug models failed: %s", exc)
-        return []
+        return None
     if result.returncode != 0:
         logger.warning(
             "codex debug models exit %s: %s", result.returncode, result.stderr[:200]
         )
-        return []
-    return _parse_catalog(result.stdout)
+        return None
+    return result.stdout
 
 
 def _parse_catalog(raw: str) -> list[dict]:

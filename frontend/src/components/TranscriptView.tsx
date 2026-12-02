@@ -8,7 +8,7 @@ import {
   TimelineNote,
   TranscriptSpeakerAssignment,
 } from "@/types";
-import { Fragment, useMemo, useState, type MouseEvent } from "react";
+import { Fragment, useCallback, useMemo, useState, type MouseEvent } from "react";
 import { ArrowDown, Radio } from "lucide-react";
 import { ButtonBase } from "./ui/nativeBases";
 import { buildLiveTranscriptPresentation, liveRenderIdentity,
@@ -41,8 +41,9 @@ import type { InlineNote, OutboxDraft } from "@/lib/notes/noteOutbox";
 import type { SpeakerNameDecision } from "@/lib/speakerNameReview";
 import CollapsedLineNotes from "./notes/CollapsedLineNotes";
 import TimelineNoteLine from "./notes/TimelineNoteLine";
-import { indexOverlaps, OverlapContext } from "./transcript/OverlapIndicator";
+import { indexOverlaps } from "./transcript/OverlapIndicator";
 import { appendPendingTranscriptGroups, isDiarisationPending } from "./transcript/pendingTranscriptGroups";
+import { liveSpeakerDisplayName, segmentSpeakerDisplayName } from "@/lib/recordingSpeakerUtils";
 
 interface TranscriptViewProps {
   /** The selected in-flight reader, with its source-specific actions. */
@@ -65,7 +66,7 @@ interface TranscriptViewProps {
   ) => void | boolean | Promise<void | boolean>;
   /**
    * Confirms or dismisses a speaker's suggested name; without it, lines show
-   * no "?" for one.
+   * no Suggested chip for one.
    */
   onReviewSpeakerName?: (
     label: string,
@@ -117,6 +118,7 @@ interface TranscriptViewProps {
 
 // One empty list for every render, so the memoised lines it reaches hold.
 const NO_PENDING_UPDATES: readonly string[] = [];
+const NO_LIVE_SPEAKERS: Readonly<Record<string, string>> = {};
 
 const NOTE_TIME_COLUMN =
   "min-w-16 md:min-w-[60px] shrink-0 pt-1 text-right font-mono text-sm text-contrast-icon-muted";
@@ -174,12 +176,24 @@ export default function TranscriptView({
   const keepLineGroups = isLive || hasPendingDiarisation;
   const LineList = isLive ? "ol" : "div";
   const LineItem = isLive ? "li" : "div";
-  const liveLines = useMemo(() => isLive ? buildLiveTranscriptPresentation(segments) : undefined, [segments, isLive]);
+  const suggestions = live?.liveSpeakerSuggestions;
+  const suggestionStarts = live?.liveSpeakerSuggestionStarts;
+  const liveLines = useMemo(() => isLive
+    ? buildLiveTranscriptPresentation(segments, suggestions, suggestionStarts) : undefined,
+  [segments, isLive, suggestions, suggestionStarts]);
 
   // The recording page's poll hands these over anew every few seconds, most
   // often with the same contents; every line reads them.
   const speakerMap = useContentStable(speakerMapProp);
   const speakers = useContentStable(speakersProp);
+  // Live speakers are line targets only in the live view (#861 decides it),
+  // which is the one the server accepts them from; a finished meeting that
+  // kept a live line offers none.
+  const liveSpeakerLabels = useContentStable(useMemo(() => isLive ? Object.fromEntries(
+    [...new Set(segments.map((segment) => segment.speaker))]
+      .filter((label) => liveSpeakerDisplayName(label) !== null)
+      .map((label) => [label, segmentSpeakerDisplayName(speakerMap, label)]),
+  ) : NO_LIVE_SPEAKERS, [isLive, segments, speakerMap]));
   const globalSpeakers = useContentStable(globalSpeakersProp);
   const speakerColors = useContentStable(speakerColorsProp);
   const pendingRemoteUtteranceIds = useContentStable(pendingRemoteUtteranceIdsProp);
@@ -258,7 +272,7 @@ export default function TranscriptView({
   }, [displaySegments]);
 
   // Each speaker's first final line, the one that offers a suggested name's
-  // "?" (a provisional line offers none).
+  // Suggested chip (a provisional line offers none).
   const speakerFirstLines = useMemo(() => {
     const firstLines = new Map<string, string>();
     for (const { segment, segmentId } of displaySegments) {
@@ -284,16 +298,21 @@ export default function TranscriptView({
   );
   const headNotes = notePlacements.filter((placement) => placement.slot === "head").map(({ note }) => note);
   const tailNotes = notePlacements.filter((placement) => placement.slot === "tail").map(({ note }) => note);
+  const [editingNote, setEditingNote] = useState<EditingNote | null>(null);
+  // A step from the editor put its note on another line: the editor follows.
+  const followMovedNote = useCallback((noteId: string, anchor: HTMLElement) =>
+    setEditingNote((open) => (open?.noteId === noteId && open.anchor !== anchor ? { noteId, anchor } : open)),
+  [setEditingNote]);
   const moves = useNoteMoves({
     segments,
     visibleIndexes,
     placements: notePlacements,
     regionRef: scrollContainerRef,
     onMoveNote,
+    onEditorMoved: followMovedNote,
   });
   // Each saved selection note's words, found in the lines as they read now.
   const { noteDecorations, wordsChanged } = useNoteHighlights(segments, timelineNotes);
-  const [editingNote, setEditingNote] = useState<EditingNote | null>(null);
   // The editor shows only while its note is a saved one in the list.
   const shownEditor =
     editingNote !== null &&
@@ -303,10 +322,27 @@ export default function TranscriptView({
   // An editor still open holds typed text or a write, so another note's marks
   // or pencil never replace it; one left as it opened has already closed on
   // the press (`NoteOnSelectionPopover`).
-  const openNoteEditor = (next: EditingNote) =>
-    setEditingNote((open) => (open !== null && open === shownEditor ? open : next));
-  const canEditNote = (note: TimelineNote | InlineNote) =>
-    onEditNote !== undefined && isSavedNote(note) && note.revision !== undefined;
+  const openNoteEditor = useCallback((next: EditingNote) =>
+    setEditingNote((open) => (open !== null && open === shownEditor ? open : next)), [shownEditor, setEditingNote]);
+  const hasNoteEditor = onEditNote !== undefined;
+  const canRetryNote = onRetryNote !== undefined;
+  const canDiscardNote = onDiscardNote !== undefined;
+  const retryNote = useStableCallback((key: string) => onRetryNote?.(key));
+  const discardNote = useStableCallback((key: string) => onDiscardNote?.(key));
+  const canEditNote = useCallback((note: TimelineNote | InlineNote) =>
+    hasNoteEditor && isSavedNote(note) && note.revision !== undefined, [hasNoteEditor]);
+  const { controlsFor, gapOf, focusAfterRetry, focusAfterEditorClose, hasRefusal } = moves;
+  const canMoveNote = useCallback((note: TimelineNote | InlineNote) =>
+    live ? isSavedNote(note) && note.revision !== undefined : canEditNote(note), [live, canEditNote]);
+  // The editor's Move up and Move down, for the note it is open on.
+  const editorNote = shownEditor
+    ? notePlacements.find((placement) => placement.note.id === shownEditor.noteId)?.note
+    : undefined;
+  const editorMove = editorNote ? controlsFor(editorNote, canMoveNote(editorNote)) : undefined;
+  const isFoldable = useCallback((note: TimelineNote | InlineNote) =>
+    (!("status" in note) || note.status !== "failed") && !hasRefusal(note.id) && shownEditor?.noteId !== note.id,
+  [hasRefusal, shownEditor]);
+  const toggleLineNotes = useStableCallback(lineNotes.toggle);
   // A click on a note's marked words edits the note, unless it ended a
   // drag that selected text, which is for a new note or a copy.
   const editNoteFromText = (event: MouseEvent<HTMLDivElement>) => {
@@ -317,10 +353,10 @@ export default function TranscriptView({
     if (window.getSelection()?.isCollapsed === false) return;
     openNoteEditor({ noteId, anchor: mark });
   };
-  const renderNote = (note: TimelineNote | InlineNote) => {
+  const renderNote = useCallback((note: TimelineNote | InlineNote) => {
     const key = "key" in note ? note.key : note.id;
     return (
-      <LineItem key={key} className="px-2" data-testid={live ? "live-transcript-note" : undefined} data-note-gap={moves.gapOf(note.id)}>
+      <LineItem key={key} className="px-2" data-testid={live ? "live-transcript-note" : undefined} data-note-gap={gapOf(note.id)}>
         <TimelineNoteLine
           noteId={note.id}
           body={note.body}
@@ -339,15 +375,16 @@ export default function TranscriptView({
           timeColumnClassName={NOTE_TIME_COLUMN}
           status={"status" in note ? note.status : "saved"}
           error={"error" in note ? note.error : null}
-          onRetry={onRetryNote ? () => { moves.focusAfterRetry(note.id); onRetryNote(key); } : undefined}
-          onDiscard={onDiscardNote ? () => onDiscardNote(key) : undefined}
-          // Not while its editor is open: a move would take the pencil it sits against.
-          move={moves.controlsFor(note, (live ? isSavedNote(note) && note.revision !== undefined : canEditNote(note)) && shownEditor?.noteId !== note.id)}
+          onRetry={canRetryNote ? () => { focusAfterRetry(note.id); retryNote(key); } : undefined}
+          onDiscard={canDiscardNote ? () => discardNote(key) : undefined}
+          // No grip while its editor is open, which has Move up and Move down.
+          move={controlsFor(note, canMoveNote(note) && shownEditor?.noteId !== note.id)}
           attachment={note.attachment}
         />
       </LineItem>
     );
-  };
+  }, [LineItem, live, gapOf, wordsChanged, canEditNote, openNoteEditor, canRetryNote, canDiscardNote,
+    retryNote, discardNote, focusAfterRetry, controlsFor, canMoveNote, shownEditor]);
 
   // --- Grouping Logic ---
   const trackGroups = useMemo(
@@ -399,6 +436,7 @@ export default function TranscriptView({
       preserveLiveIdentity: keepLineGroups,
       speakerMap,
       speakers,
+      liveSpeakerLabels,
       globalSpeakers,
       speakerColors,
       onUpdateSegmentSpeaker: updateSegmentSpeaker,
@@ -417,6 +455,7 @@ export default function TranscriptView({
       keepLineGroups,
       speakerMap,
       speakers,
+      liveSpeakerLabels,
       globalSpeakers,
       speakerColors,
       updateSegmentSpeaker,
@@ -447,7 +486,6 @@ export default function TranscriptView({
     );
 
   return (
-    <OverlapContext.Provider value={overlapBySegment}>
     <div id="transcript-view" data-testid={live ? "live-transcript-panel" : undefined}
       data-paused={live ? String(!!live.isPaused) : undefined} className="flex flex-col h-full relative min-h-0">
       <TranscriptToolbar
@@ -470,9 +508,16 @@ export default function TranscriptView({
       />
 
       {live && segments.length > 0 ? <p className="px-4 py-2 text-xs text-contrast-helper">
-        {segments.some((segment) => segment.settling_required)
-          ? "Lines settle as the conversation continues. Your corrections are kept."
-          : "Provisional. Corrected when the recording is processed."}
+        {!segments.some((segment) => segment.settling_required)
+          ? "Provisional. Corrected when the recording is processed."
+          // Once capture ends nothing settles any more: processing makes the
+          // final transcript from the audio.
+          : live.capturing
+            ? "Lines settle as the conversation continues. Your corrections are kept."
+            : "The full transcript is being made. Your corrections are kept."}
+      </p> : null}
+      {live?.liveBehind && !live.isPaused ? <p role="status" className="px-4 py-2 text-sm text-contrast-helper">
+        Live transcript is behind the recording. Nothing is lost: the full transcript is made after the meeting ends.
       </p> : null}
 
       <div
@@ -499,11 +544,11 @@ export default function TranscriptView({
                 <Radio className="h-4 w-4" />
               </div>
               <div className="text-sm font-semibold text-foreground">
-                {live ? live.isPaused ? "Recording is paused." : "Listening." : emptyStateTitle}
+                {live?.capturing ? live.isPaused ? "Recording is paused." : "Listening." : emptyStateTitle}
               </div>
-              {(live || emptyStateDescription) && (
+              {(live?.capturing || emptyStateDescription) && (
                 <div className="mt-1 text-sm leading-5 text-contrast-helper">
-                  {live ? live.hasLoaded
+                  {live?.capturing ? live.hasLoaded
                     ? "Text appears a few seconds behind the conversation, as each sentence completes."
                     : "Loading the transcript so far." : emptyStateDescription}
                 </div>
@@ -527,6 +572,7 @@ export default function TranscriptView({
                 <LineItem>
                 <TranscriptGroup
                   group={group}
+                  overlaps={overlapBySegment}
                   isGroupActive={isGroupActive}
                   // Only the group playback is in shows play or pause, so
                   // only it redraws when playback starts or stops.
@@ -551,20 +597,20 @@ export default function TranscriptView({
                   editor={holdsTheEditor(group.items) ? editing.editor : null}
                 />
                 </LineItem>
-                <CollapsedLineNotes
+                {notesAfterGroup.length > 0 ? <CollapsedLineNotes
                   as={LineItem}
                   notes={notesAfterGroup}
-                  isFoldable={(note) => (!("status" in note) || note.status !== "failed") &&
-                    !moves.hasRefusal(note.id) && shownEditor?.noteId !== note.id}
+                  isFoldable={isFoldable}
                   open={lineNotes.isExpanded(noteLineId)}
-                  onToggle={() => lineNotes.toggle(noteLineId)}
+                  lineId={noteLineId}
+                  onToggle={toggleLineNotes}
                   gapIndex={last.index}
                   saving={notesAfterGroup.some((note) => "status" in note && note.status === "saving")}
                   renderNote={renderNote}
-                  lineTime={() => formatTime(group.items[group.items.length - 1].segment.start)}
+                  lineTime={formatTime(last.segment.start)}
                   timeColumnClassName={NOTE_TIME_COLUMN}
                   className="px-2"
-                />
+                /> : null}
               </Fragment>
             );
           }),
@@ -572,9 +618,16 @@ export default function TranscriptView({
         ]}</LineList>}
       </div>
       {live && !isFollowingLatest ? <div className="pointer-events-none absolute bottom-4 left-0 right-0 flex justify-center">
-        <ButtonBase chrome="action" onClick={jumpToLatest}
-          className="pointer-events-auto inline-flex items-center gap-2 rounded-pill px-3 py-2 text-sm">
-          <ArrowDown aria-hidden className="h-4 w-4" /> Jump to latest
+        <ButtonBase
+          data-ui-fill="card"
+          data-ui-hover="action-tint"
+          data-ui-border="full"
+          chrome="action"
+          type="button"
+          onClick={jumpToLatest}
+          className="pointer-events-auto inline-flex items-center gap-1.5 rounded-pill border border-action-border bg-surface-card px-3 py-1.5 text-xs font-semibold text-action-text shadow-float transition-colors hover:bg-action-tint"
+        >
+          <ArrowDown aria-hidden className="h-3.5 w-3.5" /> Jump to latest
         </ButtonBase>
       </div> : null}
       <p role="status" className="sr-only">
@@ -586,12 +639,15 @@ export default function TranscriptView({
         <TranscriptNoteEditor
           editing={shownEditor}
           notes={timelineNotes}
+          move={editorMove
+            ? { onUp: editorMove.onUp, onDown: editorMove.onDown, refusal: editorMove.refusal }
+            : undefined}
           onEditNote={onEditNote}
           onDeleteNote={onDeleteNote}
           onClose={() => setEditingNote(null)}
+          afterReturnFocus={focusAfterEditorClose}
         />
       ) : null}
     </div>
-    </OverlapContext.Provider>
   );
 }

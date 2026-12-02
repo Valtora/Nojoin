@@ -63,7 +63,19 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
     ),
     ("/{recording_id}/notes", ("GET",), "get_notes", None),
     ("/{recording_id}/notes", ("PUT",), "update_notes", None),
-    ("/{recording_id}/notes/generate", ("POST",), "generate_notes", None),
+    # Notes cancellation adds an endpoint and types both lifecycle responses.
+    (
+        "/{recording_id}/notes/cancel",
+        ("POST",),
+        "cancel_notes",
+        "NotesRunPublicRead",
+    ),
+    (
+        "/{recording_id}/notes/generate",
+        ("POST",),
+        "generate_notes",
+        "GenerateNotesResponse",
+    ),
     ("/{recording_id}/notes/outputs", ("GET",), "list_notes_outputs", "list"),
     (
         "/{recording_id}/notes/outputs/{output_id}",
@@ -75,6 +87,12 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
         "/{recording_id}/notes/outputs/{output_id}",
         ("PUT",),
         "update_notes_output",
+        "NotesOutputRead",
+    ),
+    (
+        "/{recording_id}/notes/outputs/{output_id}/cancel",
+        ("POST",),
+        "cancel_notes_output",
         "NotesOutputRead",
     ),
     (
@@ -183,6 +201,18 @@ SPEAKERS_ROUTE_CONTRACT = [
         "LiveSpeakerNamesRead",
     ),
     (
+        "/recordings/{recording_id}/live/{label}/merge",
+        ("POST",),
+        "merge_live_speaker",
+        "LiveSpeakerNamesRead",
+    ),
+    (
+        "/recordings/{recording_id}/live/{label}/suggestions/reject",
+        ("POST",),
+        "dismiss_live_speaker_suggestion",
+        "LiveSpeakerSuggestionsRead",
+    ),
+    (
         "/recordings/{recording_id}/merge",
         ("POST",),
         "merge_recording_speakers",
@@ -192,6 +222,12 @@ SPEAKERS_ROUTE_CONTRACT = [
         "/recordings/{recording_id}/merged-speakers",
         ("GET",),
         "get_merged_recording_speakers",
+        "List",
+    ),
+    (
+        "/recordings/{recording_id}/speaker-candidates",
+        ("GET",),
+        "get_speaker_candidates",
         "List",
     ),
     (
@@ -267,6 +303,12 @@ SPEAKERS_ROUTE_CONTRACT = [
         ("DELETE",),
         "delete_global_speaker_embedding",
         None,
+    ),
+    (
+        "/{speaker_id}/meetings",
+        ("GET",),
+        "get_person_meetings",
+        "PersonMeetingsRead",
     ),
     ("/{speaker_id}/recalibrate", ("POST",), "recalibrate_voiceprint", None),
     ("/{speaker_id}/scan-matches", ("POST",), "scan_for_matches", None),

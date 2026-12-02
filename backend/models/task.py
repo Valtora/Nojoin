@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import Field, Relationship, SQLModel
 
 from backend.models.base import BaseDBModel
+from backend.models.int_bounds import RowId
 from backend.models.tag import TagRead
 
 if TYPE_CHECKING:
@@ -94,6 +95,11 @@ class UserTaskRecording(BaseDBModel, table=True):
             index=True,
         )
     )
+    # The meeting's name as the task's user last had it: set when the link is
+    # made and again when their access to a meeting shared with them ends
+    # (services/share_endings.py). A task whose user can no longer open the
+    # meeting shows this name, so later renames stop reaching them (#1093).
+    recording_name: Optional[str] = Field(default=None, nullable=True)
 
     task: UserTask = Relationship(back_populates="recording_links")
     recording: "Recording" = Relationship(sa_relationship_kwargs={"lazy": "selectin"})
@@ -107,13 +113,17 @@ class UserTaskRecordingRead(SQLModel):
     status: str
     is_archived: bool = False
     is_deleted: bool = False
+    # False once the task's user can no longer open the meeting: it was shared
+    # with them and is no longer. ``name`` is then the name it had when their
+    # access ended, and the archive and bin flags read false.
+    can_open: bool = True
 
 
 class UserTaskCreate(SQLModel):
     title: str = Field(min_length=1, max_length=255)
     body: Optional[str] = None
     due_at: Optional[datetime] = None
-    tag_ids: list[int] = Field(default_factory=list)
+    tag_ids: list[RowId] = Field(default_factory=list)
     recording_ids: list[str] = Field(default_factory=list)
 
 
@@ -123,7 +133,7 @@ class UserTaskUpdate(SQLModel):
     due_at: Optional[datetime] = None
     completed: Optional[bool] = None
     archived: Optional[bool] = None
-    tag_ids: Optional[list[int]] = None
+    tag_ids: Optional[list[RowId]] = None
     recording_ids: Optional[list[str]] = None
 
 

@@ -2,9 +2,8 @@ from abc import ABC, abstractmethod
 
 # Config key the finalize pipeline sets on the config it hands an engine: True
 # when the audio the engine reads is VAD-muted, so every sample outside the
-# speech VAD kept is an exact zero. With VAD on but transcription unmuted
-# (vad_mute_transcription) it is False. An engine may rely on the zeros only
-# when it is set; the live lane never sets it.
+# speech VAD kept is an exact zero. With VAD off it is False. An engine may
+# rely on the zeros only when it is set; the live lane never sets it.
 VAD_MUTED_INPUT = "vad_muted_input"
 
 # Config key the finalize pipeline sets when VAD ran: the path of the VAD-muted
@@ -12,6 +11,12 @@ VAD_MUTED_INPUT = "vad_muted_input"
 # an automatic language on this file's speech rather than on the start of the
 # file it reads (#671). Unset with VAD off and in the live lane.
 LANGUAGE_DETECTION_AUDIO = "language_detection_audio"
+
+# Config key the live lane's settling steps set once a capture's automatic
+# language is known (#776): the code Whisper detected on that capture's earlier
+# steps. On automatic, Whisper transcribes in it instead of detecting again; a
+# set language still wins. Unset in the finalize pipeline.
+CAPTURE_LANGUAGE = "capture_language"
 
 
 class TranscriptionEngine(ABC):

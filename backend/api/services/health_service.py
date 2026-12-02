@@ -22,13 +22,22 @@ from backend.utils.download_progress import (
     get_download_progress,
     is_download_in_progress,
 )
-from backend.utils.llm_config import resolve_llm_config_async
+from backend.utils.llm_config import (
+    install_wide_ollama_url,
+    resolve_llm_config_async,
+)
+from backend.utils.ollama_url_policy import (
+    OllamaURLValidationError,
+    validate_ollama_api_url,
+)
 from backend.utils.version import get_installed_version
 
 HF_VALIDATE_URL = "https://huggingface.co/api/whoami-v2"
 HF_VALIDATION_TTL_SECONDS = 300.0
 
 _hf_validation_cache: tuple[float, str, dict[str, Any]] | None = None
+# The Celery ping in flight, which concurrent health polls share.
+_worker_ping: asyncio.Task[str] | None = None
 
 
 def _build_component(
@@ -48,10 +57,15 @@ def _build_component(
     return component
 
 
+def _probe_db() -> None:
+    with Session(sync_engine) as session:
+        session.execute(text("SELECT 1"))
+
+
 async def _get_db_component() -> tuple[dict[str, Any], bool]:
     try:
-        with Session(sync_engine) as session:
-            session.execute(text("SELECT 1"))
+        # A synchronous query, so it runs on a thread rather than the event loop.
+        await asyncio.to_thread(_probe_db)
         return (
             _build_component(
                 "ok",
@@ -115,14 +129,37 @@ async def _resolve_worker_status() -> str:
             await heartbeat_client.close()
 
     if worker_status != "active":
-        try:
-            inspector = celery_app.control.inspect()
-            active_workers = inspector.ping()
-            worker_status = "active" if active_workers else "inactive"
-        except Exception:  # noqa: BLE001 -- boundary: a health probe reports the failure instead of raising
-            worker_status = "error"
+        worker_status = await _shared_worker_ping()
 
     return worker_status
+
+
+def _ping_workers() -> str:
+    """Broadcast a Celery ping, blocking until its one-second timeout ends."""
+    try:
+        active_workers = celery_app.control.inspect().ping()
+    except Exception:  # noqa: BLE001 -- boundary: a health probe reports the failure instead of raising
+        return "error"
+    return "active" if active_workers else "inactive"
+
+
+async def _shared_worker_ping() -> str:
+    """Ping the workers on a thread, once for every health poll waiting on it.
+
+    The ping blocks for its whole timeout whenever no worker answers. Run on the
+    event loop, it held every other request for that second on each health poll
+    while the worker was down (issue #904). Polls that arrive while a ping is in
+    flight wait for that one instead of each taking a thread of their own, and
+    the shield keeps one poll's cancellation from cancelling it for the others.
+    """
+    global _worker_ping
+
+    loop = asyncio.get_running_loop()
+    ping = _worker_ping
+    if ping is None or ping.done() or ping.get_loop() is not loop:
+        ping = loop.create_task(asyncio.to_thread(_ping_workers))
+        _worker_ping = ping
+    return await asyncio.shield(ping)
 
 
 async def _get_worker_component() -> tuple[dict[str, Any], str]:
@@ -198,7 +235,8 @@ def _get_storage_component() -> tuple[dict[str, Any], bool]:
             "Not writable",
             detail or "The recordings storage directory is not writable.",
             "Correct the ownership of the host directory bound to /app/data so it is "
-            "owned by uid 1000, then restart the API and worker services.",
+            "owned by uid 10001 (sudo chown -R 10001:10001 ./data), then restart the API "
+            "and worker services.",
             path=path,
         ),
         False,
@@ -241,9 +279,9 @@ def _get_ffmpeg_component() -> tuple[dict[str, Any], bool]:
 
 
 def _current_download_summary() -> dict[str, Any]:
-    progress = get_download_progress()
+    progress = get_download_progress("core")
     return {
-        "in_progress": bool(progress and is_download_in_progress()),
+        "in_progress": bool(progress and is_download_in_progress("core")),
         "status": progress.get("status") if progress else None,
         "stage": progress.get("stage") if progress else None,
         "message": progress.get("message") if progress else None,
@@ -616,12 +654,47 @@ AI_PROVIDER_LABELS = {
 }
 
 
+def _fallback_ollama_refusal(config) -> str | None:
+    """Why the fallback Ollama's address would be refused where it is used.
+
+    The same check the workers make when they build the fallback, so a refusal
+    that turns the fallback off silently shows here as well as in their log.
+    """
+    secondary = config.secondary_config()
+    if secondary is None or secondary.provider != "ollama" or not secondary.api_url:
+        return None
+    try:
+        validate_ollama_api_url(
+            secondary.api_url, trusted_url=install_wide_ollama_url(secondary)
+        )
+    except OllamaURLValidationError as exc:
+        # Fixed text naming the rule, never the address or what it resolved to.
+        return str(exc)
+    return None
+
+
 async def _get_optional_ai_component(db: AsyncSession) -> dict[str, Any]:
     # Judged on the same resolved server-default config the workers use, so a
     # provider with a credential but no model is not reported as configured.
     config = await resolve_llm_config_async(db)
     label = AI_PROVIDER_LABELS.get(config.provider, config.provider)
     has_credential = config.provider == "ollama" or bool(config.api_key)
+    # An address other than the stored one may need a DNS lookup.
+    fallback_refusal = await asyncio.to_thread(_fallback_ollama_refusal, config)
+    if fallback_refusal:
+        return _build_component(
+            "warning",
+            "Fallback off",
+            f"The fallback Ollama address is refused: {fallback_refusal} "
+            + (
+                f"Every AI request goes to {label} ({config.model}) alone."
+                if has_credential and config.model
+                else f"{label} has no {'model' if has_credential else 'credential'} either, so AI requests fail."
+            ),
+            "Correct SECONDARY_OLLAMA_API_URL in .env, or the fallback address "
+            "in Settings > AI providers.",
+            configured=bool(has_credential and config.model),
+        )
 
     if has_credential and config.model:
         return _build_component(
@@ -757,7 +830,8 @@ async def get_admin_health_status(db: AsyncSession) -> dict[str, Any]:
     model_status = check_model_status(
         whisper_model_size=str(config_manager.get("whisper_model_size", "turbo"))
     )
-    download = _current_download_summary()
+    # Read from Redis with the synchronous client, so off the event loop.
+    download = await asyncio.to_thread(_current_download_summary)
 
     database_component, _ = await _get_db_component()
     queue_component, _ = await _get_queue_component()

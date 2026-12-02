@@ -186,6 +186,8 @@ export default function SystemLogs() {
   } = useNavigationStore();
   const { addNotification } = useNotificationStore();
 
+  // Nojoin's own services, whose log files the API reads. PostgreSQL, Redis,
+  // nginx and the web app write none; the card's description says so.
   const containers = [
     "all",
     "nojoin-api",
@@ -193,10 +195,6 @@ export default function SystemLogs() {
     "nojoin-worker-cpu",
     "nojoin-worker-io",
     "nojoin-worker-parse",
-    "nojoin-frontend",
-    "nojoin-nginx",
-    "nojoin-redis",
-    "nojoin-db",
   ];
 
   const logLevels = ["ALL", "DEBUG", "INFO", "WARN", "ERROR"];
@@ -376,7 +374,7 @@ export default function SystemLogs() {
     <SettingsCard
       id="system-logs"
       title="Logs"
-      description="Live output from the Nojoin services."
+      description="Live output from the api and the workers. PostgreSQL, Redis, nginx and the web app are not shown here; read theirs with docker compose logs on the server."
     >
       <SettingsBlock className="grid gap-3 @min-[44rem]:grid-cols-[10rem_7rem_minmax(0,1fr)_auto]">
         <div>
@@ -530,7 +528,7 @@ export default function SystemLogs() {
             onScroll={handleLogScroll}
             role="log"
             aria-label="Service logs"
-            className="flex-1 overflow-y-auto overscroll-contain p-3 font-mono text-[11px] leading-relaxed"
+            className="relative flex-1 overflow-y-auto overscroll-contain p-3 font-mono text-[11px] leading-relaxed"
           >
             {filteredLogs.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 select-none contrast-helper">

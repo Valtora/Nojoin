@@ -1,13 +1,19 @@
 import type {
+  CancelNotesRequest,
+  GenerateNotesRequest,
+  GenerateNotesResponse,
   NoteAttachment,
   NoteFileRemoval,
+  NotesLifecycle,
   NotesOutput,
+  NotesRunPublicRead,
   RecordingId,
   TimelineNote,
   TimelineNoteCreate,
   TimelineNoteUpdate,
 } from "@/types";
 import api, { API_BASE_URL } from "./client";
+import { isAxiosError, isRecord } from "@/lib/errors";
 
 export const getNotes = async (
   recordingId: RecordingId,
@@ -24,15 +30,46 @@ export const getNotes = async (
   return response.data;
 };
 
+export interface NotesSaveResult {
+  notes: string;
+  /** The saved notes' revision, to send as the base of the next save. */
+  notes_revision?: string;
+  status: string;
+}
+
+/**
+ * Saves the notes. With `baseRevision`, the revision the edit started from,
+ * the server refuses the save with 409 if someone else changed the notes
+ * meanwhile; `notesConflictOf` reads what they hold now.
+ */
 export const updateNotes = async (
   recordingId: RecordingId,
   notes: string,
-): Promise<{ notes: string; status: string }> => {
-  const response = await api.put<{ notes: string; status: string }>(
-    `/transcripts/${recordingId}/notes`,
-    { notes },
-  );
+  baseRevision?: string,
+): Promise<NotesSaveResult> => {
+  const response = await api.put<NotesSaveResult>(`/transcripts/${recordingId}/notes`, {
+    notes,
+    ...(baseRevision ? { base_revision: baseRevision } : {}),
+  });
   return response.data;
+};
+
+/** The notes someone else saved, when a save was refused as a conflict. */
+export interface NotesConflict {
+  notes: string | null;
+  notes_revision: string;
+}
+
+export const notesConflictOf = (error: unknown): NotesConflict | null => {
+  const response = (error as { response?: { status?: number; data?: unknown } })?.response;
+  if (response?.status !== 409) return null;
+  const detail = (response.data as { detail?: unknown } | undefined)?.detail as
+    | { code?: string; notes?: string | null; notes_revision?: string }
+    | undefined;
+  if (detail?.code !== "notes_conflict" || typeof detail.notes_revision !== "string") {
+    return null;
+  }
+  return { notes: detail.notes ?? null, notes_revision: detail.notes_revision };
 };
 
 const timelineNotesPath = (recordingId: RecordingId) =>
@@ -165,32 +202,15 @@ export const updateMeetingEdgeFocus = async (
 export const generateNotes = async (
   recordingId: RecordingId,
   notesTemplateId?: number | null,
-  output?: {
-    create_output?: boolean;
-    output_id?: number;
-    kind?: "notes" | "glossary";
-    extract_more?: boolean;
-  },
-): Promise<{
-  status: string;
-  notes_status?: string;
-  error_message?: string | null;
-  message?: string;
-  output?: NotesOutput | null;
-}> => {
-  const response = await api.post<{
-    status: string;
-    notes_status?: string;
-    error_message?: string | null;
-    message?: string;
-    output?: NotesOutput | null;
-  }>(`/transcripts/${recordingId}/notes/generate`, {
+  output?: Pick<GenerateNotesRequest, "create_output" | "output_id" | "kind" | "extract_more">,
+): Promise<GenerateNotesResponse> => {
+  const body: GenerateNotesRequest = {
     // null when no template was picked, so the backend falls through to the
-    // user default, the install default and then the built-in structure. A
-    // new extra set needs a template the meeting has not used yet.
+    // user default, the install default and then the built-in structure.
     notes_template_id: notesTemplateId ?? null,
     ...output,
-  });
+  };
+  const response = await api.post<GenerateNotesResponse>(`/transcripts/${recordingId}/notes/generate`, body);
   return response.data;
 };
 
@@ -199,13 +219,48 @@ export const listNotesOutputs = async (recordingId: RecordingId): Promise<NotesO
   return response.data;
 };
 
-export const updateNotesOutput = async (recordingId: RecordingId, outputId: number, notes: string): Promise<NotesOutput> => {
-  const response = await api.put<NotesOutput>(`/transcripts/${recordingId}/notes/outputs/${outputId}`, { notes });
+export const updateNotesOutput = async (
+  recordingId: RecordingId, outputId: number, notes: string, baseRevision: string,
+): Promise<NotesOutput> => {
+  const response = await api.put<NotesOutput>(`/transcripts/${recordingId}/notes/outputs/${outputId}`, {
+    notes, base_revision: baseRevision,
+  });
   return response.data;
 };
 
 export const deleteNotesOutput = async (recordingId: RecordingId, outputId: number): Promise<void> => {
   await api.delete(`/transcripts/${recordingId}/notes/outputs/${outputId}`);
+};
+
+export const cancelNotesOutput = async (
+  recordingId: RecordingId, outputId: number, notesRunId: string,
+): Promise<NotesOutput> => {
+  const response = await api.post<NotesOutput>(`/transcripts/${recordingId}/notes/outputs/${outputId}/cancel`, {
+    notes_run_id: notesRunId,
+  });
+  return response.data;
+};
+
+export const cancelNotes = async (recordingId: RecordingId, notesRunId: string): Promise<NotesRunPublicRead> => {
+  const body: CancelNotesRequest = {
+    notes_run_id: notesRunId,
+  };
+  const response = await api.post<NotesRunPublicRead>(`/transcripts/${recordingId}/notes/cancel`, body);
+  return response.data;
+};
+
+/** A stale Cancel answers with the replacement run, which the page applies directly. */
+export const notesConflictState = (error: unknown): NotesLifecycle | null => {
+  if (!isAxiosError(error) || error.response?.status !== 409) return null;
+  const payload: unknown = error.response.data;
+  const detail = isRecord(payload) ? payload.detail : null;
+  if (!isRecord(detail) || typeof detail.notes_status !== "string" ||
+    !(detail.notes_run_id === null || typeof detail.notes_run_id === "string") ||
+    !(detail.notes_progress === null || typeof detail.notes_progress === "string") ||
+    !(detail.error_message === null || typeof detail.error_message === "string") ||
+    !(detail.notes === null || typeof detail.notes === "string") ||
+    !(detail.notes_revision == null || typeof detail.notes_revision === "string")) return null;
+  return detail as unknown as NotesLifecycle;
 };
 
 export const findAndReplaceNotes = async (

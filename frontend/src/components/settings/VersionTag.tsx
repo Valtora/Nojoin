@@ -37,7 +37,7 @@ export default function VersionTag() {
           className="cursor-pointer hover:underline hover:text-contrast-muted transition-colors"
           onClick={() =>
             versionInfo.release_url &&
-            window.open(versionInfo.release_url, "_blank")
+            window.open(versionInfo.release_url, "_blank", "noopener,noreferrer")
           }
         >
           {versionInfo.latest_version} (Latest)

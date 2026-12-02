@@ -1,81 +1,126 @@
-"""Additional notes survive the real archive and restore path."""
+"""Sets created and edited through the API survive the real archive path."""
 
 import json
 import zipfile
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
-from sqlalchemy import Engine
-from sqlmodel import Session, select
+from httpx import AsyncClient
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.core.backup import BackupManager
-from backend.models.notes_output import NotesOutput
-from backend.models.notes_template import NotesTemplate
-from backend.models.recording import Recording, RecordingStatus
-from backend.models.transcript import Transcript
-from backend.models.user import User
-from backend.tests.test_backup_settling_state_postgres import engine as engine
+from backend.core.backup import BackupManager, runtime
+from backend.core.db import driver_urls
+from backend.tests.test_notes_outputs import (
+    PATH,
+    SECTIONS,
+    create_extra,
+)
+from backend.tests.test_notes_outputs import (
+    configured_ai as configured_ai,
+)
+from backend.tests.test_notes_outputs import (
+    meeting as meeting,
+)
+from backend.tests.test_notes_outputs import (
+    reader_client as reader_client,
+)
+from backend.tests.test_notes_outputs import (
+    reader_sessions as reader_sessions,
+)
+from backend.tests.test_notes_outputs import (
+    worker as worker,
+)
+
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.usefixtures("stub_text_embedding", "stub_celery_dispatch"),
+]
+
+
+@pytest.fixture
+async def backup_engine(
+    reader_sessions: async_sessionmaker[AsyncSession],
+    postgres_test_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[Engine]:
+    engine = create_engine(
+        driver_urls(postgres_test_url)[1],
+        connect_args={"options": "-csearch_path=live_settling_readers_test,public"},
+    )
+    for name in ("recordings", "documents"):
+        (tmp_path / name).mkdir()
+    paths = SimpleNamespace(
+        user_data_directory=tmp_path,
+        recordings_directory=tmp_path / "recordings",
+        documents_directory=tmp_path / "documents",
+        config_path=tmp_path / "config.json",
+    )
+    monkeypatch.setattr(runtime, "sync_engine", engine)
+    monkeypatch.setattr(runtime, "PathManager", lambda: paths)
+    monkeypatch.setattr(runtime, "get_app_version", lambda: "3.0.0")
+    try:
+        yield engine
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize("status", ["completed", "generating"])
-@pytest.mark.usefixtures("stub_celery_dispatch")
-def test_notes_outputs_round_trip(engine: Engine, status: str) -> None:
-    with Session(engine) as db:
-        user = User(username="notes-owner", hashed_password="x")
-        db.add(user)
-        db.flush()
-        recording = Recording(
-            name="Planning",
-            audio_path="/tmp/notes-backup.wav",
-            user_id=user.id,
-            status=RecordingStatus.PROCESSED,
+async def test_notes_outputs_round_trip(
+    backup_engine: Engine,
+    reader_client: AsyncClient,
+    meeting: tuple[int, int],
+    worker: Callable[[Any], None],
+    status: str,
+) -> None:
+    class LLM:
+        def generate_meeting_notes(self, *args: Any, **kwargs: Any) -> str:
+            return "Extra tasks."
+
+    output_id = await create_extra(reader_client, meeting[1])
+    worker(LLM())
+    output = (await reader_client.get(f"{PATH}/outputs")).json()[0]
+    saved = await reader_client.put(
+        f"{PATH}/outputs/{output_id}",
+        json={"notes": "Edited tasks.", "base_revision": output["notes_revision"]},
+    )
+    assert saved.status_code == 200, saved.text
+    if status == "generating":
+        response = await reader_client.post(
+            f"{PATH}/generate", json={"output_id": output_id}
         )
-        template = NotesTemplate(
-            name="Task list", sections="## Tasks\nOwners.", user_id=user.id
-        )
-        db.add_all([recording, template])
-        db.flush()
-        db.add(
-            Transcript(
-                recording_id=recording.id,
-                notes="Primary minutes.",
-                transcript_status="completed",
-                notes_status="completed",
-            )
-        )
-        db.add(
-            NotesOutput(
-                recording_id=recording.id,
-                name=template.name,
-                notes="Extra tasks.",
-                notes_template_id=template.id,
-                notes_template_sections=template.sections,
-                notes_status=status,
-            )
-        )
-        db.commit()
+        assert response.status_code == 200, response.text
+        assert response.json()["output"]["notes_run_id"]
+
     archive_path, _ = BackupManager.create_backup_blocking(include_audio=False)
     try:
         with zipfile.ZipFile(archive_path) as archive:
-            assert (
-                json.loads(archive.read("notes_outputs.json"))[0]["notes"]
-                == "Extra tasks."
-            )
+            archived = json.loads(archive.read("notes_outputs.json"))[0]
+            assert archived["notes"] == "Edited tasks."
+            assert archived["notes_template_sections"] == SECTIONS
         result = BackupManager.restore_backup_blocking(
             "notes-outputs", archive_path, clear_existing=True
         )
         assert result["status"] == "completed", result
-        with Session(engine) as db:
-            output = db.exec(select(NotesOutput)).one()
-            template = db.exec(select(NotesTemplate)).one()
-            recording = db.exec(select(Recording)).one()
-            assert output.notes == "Extra tasks."
-            assert output.recording_id == recording.id
-            assert output.notes_template_id == template.id
-            assert output.notes_template_sections == "## Tasks\nOwners."
-            assert output.notes_status == (
-                "completed" if status == "completed" else "error"
-            )
-            assert db.exec(select(Transcript)).one().notes == "Primary minutes."
+        response = await reader_client.get(f"{PATH}/outputs")
+        assert response.status_code == 200, response.text
+        restored = response.json()[0]
+        templates = (await reader_client.get("/api/v1/notes-templates")).json()[
+            "templates"
+        ]
+        assert restored["notes"] == "Edited tasks."
+        assert restored["notes_template_id"] in {item["id"] for item in templates}
+        assert restored["notes_template_sections"] == SECTIONS
+        assert restored["notes_status"] == (
+            "completed" if status == "completed" else "error"
+        )
+        assert restored["notes_run_id"] is None
+        assert restored["notes_progress"] is None
+        primary = await reader_client.get(PATH)
+        assert primary.json()["notes"] == "## Minutes\nPrimary decision."
     finally:
         Path(archive_path).unlink(missing_ok=True)

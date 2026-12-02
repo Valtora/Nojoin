@@ -3,7 +3,7 @@
 import { ButtonBase, InputBase, TextareaBase } from '@/components/ui/nativeBases';
 import { SurfaceBase } from '@/components/ui/SurfaceBase';
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -20,10 +20,11 @@ import {
 } from "lucide-react";
 
 import Workspace from "./Workspace";
+import ActiveTagFilters from "./ActiveTagFilters";
+import { useNavigationStore } from "@/lib/store";
 import {
   createUserTask,
   deleteUserTask,
-  getRecordings,
   getTags,
   getUserTasks,
   updateUserTask,
@@ -33,9 +34,11 @@ import { useNotificationStore } from "@/lib/notificationStore";
 import { parseServerTimestamp } from "@/lib/serverTimestamp";
 import { formatTimeZoneLocale } from "@/lib/timezone";
 import { useUserTimeZone } from "@/lib/useUserTimeZone";
-import type { Recording, RecordingId, Tag, UserTask } from "@/types";
+import type { Tag, UserTask } from "@/types";
 import TaskDeadlineModal from "./ui/TaskDeadlineModal";
+import TaskRecordingPicker, { type TaskRecordingChoice } from "./TaskRecordingPicker";
 import { loadingButtonProps } from "@/components/ui/loadingButton";
+import RecordingAttentionBadge from "./RecordingAttentionBadge";
 
 type TaskView = "open" | "completed" | "archived";
 
@@ -44,7 +47,7 @@ interface TaskDraft {
   body: string;
   dueAt: string;
   tagIds: number[];
-  recordingIds: RecordingId[];
+  recordings: TaskRecordingChoice[];
 }
 
 const EMPTY_DRAFT: TaskDraft = {
@@ -52,7 +55,7 @@ const EMPTY_DRAFT: TaskDraft = {
   body: "",
   dueAt: "",
   tagIds: [],
-  recordingIds: [],
+  recordings: [],
 };
 
 function getErrorMessage(error: unknown, fallback: string): string {
@@ -90,8 +93,8 @@ function getTaskTagIds(task: UserTask): number[] {
   return task.tags?.map((tag) => tag.id) ?? [];
 }
 
-function getTaskRecordingIds(task: UserTask): RecordingId[] {
-  return task.linked_recordings?.map((recording) => recording.id) ?? [];
+function getTaskRecordings(task: UserTask): TaskRecordingChoice[] {
+  return task.linked_recordings ?? [];
 }
 
 function sortTasks(tasks: UserTask[]): UserTask[] {
@@ -163,56 +166,6 @@ function TagSelector({
   );
 }
 
-function RecordingSelector({
-  recordings,
-  selectedIds,
-  onChange,
-}: {
-  recordings: Recording[];
-  selectedIds: RecordingId[];
-  onChange: (ids: RecordingId[]) => void;
-}) {
-  const selected = new Set(selectedIds);
-
-  if (recordings.length === 0) {
-    return (
-      <p className="rounded-2xl border border-dashed border-control-border px-4 py-3 text-sm text-contrast-helper">
-        No recordings available to link yet.
-      </p>
-    );
-  }
-
-  return (
-    <SurfaceBase data-ui-fill="card" data-ui-border="full" kind="card" className="max-h-32 space-y-2 overflow-y-auto rounded-2xl border border-surface-border bg-surface-card p-2">
-      {recordings.map((recording) => {
-        const isSelected = selected.has(recording.id);
-
-        return (
-          <ButtonBase
-            key={recording.id}
-            type="button"
-            onClick={() => {
-              onChange(
-                isSelected
-                  ? selectedIds.filter((id) => id !== recording.id)
-                  : [...selectedIds, recording.id],
-              );
-            }}
-            className={`flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-colors ${
-              isSelected
-                ? "bg-action-tint text-action-text"
-                : "text-contrast-muted hover:bg-surface-inset"
-            }`}
-          >
-            <FileAudio className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{recording.name}</span>
-          </ButtonBase>
-        );
-      })}
-    </SurfaceBase>
-  );
-}
-
 function DeadlinePickerButton({
   value,
   timeZone,
@@ -247,11 +200,10 @@ function DeadlinePickerButton({
   );
 }
 
-export default function TasksWorkspace() {
+export default function TasksWorkspace({ initialTaskId }: { initialTaskId?: number }) {
   const timeZone = useUserTimeZone();
   const [tasks, setTasks] = useState<UserTask[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
-  const [recordings, setRecordings] = useState<Recording[]>([]);
   const [view, setView] = useState<TaskView>("open");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -264,45 +216,44 @@ export default function TasksWorkspace() {
     null,
   );
   const addNotification = useNotificationStore((state) => state.addNotification);
+  const selectedTagIds = useNavigationStore((state) => state.selectedTagIds);
+  const toggleTagFilter = useNavigationStore((state) => state.toggleTagFilter);
+  const clearTagFilters = useNavigationStore((state) => state.clearTagFilters);
+  const viewPickedForTaskId = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
-
-    const load = async () => {
+    // A tag edit elsewhere reloads quietly: the list stays up, and on failure
+    // it keeps what it last showed.
+    const loadTasks = async (quiet: boolean) => {
+      if (!quiet) setLoading(true);
       try {
-        const [taskData, tagData, recordingData] = await Promise.all([
-          getUserTasks("all"),
-          getTags(),
-          getRecordings({ include_archived: true }),
-        ]);
+        const taskData = await getUserTasks("all", { tagIds: selectedTagIds });
         if (!cancelled) {
+          const target = taskData.find((task) => task.id === initialTaskId);
           setTasks(sortTasks(taskData));
-          setTags(tagData);
-          setRecordings(recordingData.filter((recording) => !recording.is_deleted));
+          // Only a linked task picks the view, once; otherwise keep any view chosen
+          // while loading, and don't override the view when tag filters reload.
+          if (target && viewPickedForTaskId.current !== initialTaskId) {
+            viewPickedForTaskId.current = initialTaskId;
+            setView(target.archived_at ? "archived" : target.completed_at ? "completed" : "open");
+          }
         }
       } catch (error: unknown) {
         if (!cancelled) {
+          if (!quiet) setTasks([]);
           addNotification({
             type: "error",
             message: getErrorMessage(error, "Failed to load tasks."),
           });
         }
       } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
+        if (!cancelled) setLoading(false);
       }
     };
-
-    void load();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [addNotification]);
-
-  useEffect(() => {
+    void loadTasks(false);
     const handleTagsUpdated = () => {
+      void loadTasks(true);
       getTags()
         .then(setTags)
         .catch((error: unknown) => {
@@ -312,9 +263,37 @@ export default function TasksWorkspace() {
           });
         });
     };
-
     window.addEventListener("tags-updated", handleTagsUpdated);
-    return () => window.removeEventListener("tags-updated", handleTagsUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("tags-updated", handleTagsUpdated);
+    };
+  }, [addNotification, initialTaskId, selectedTagIds]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const tagData = await getTags();
+        if (!cancelled) {
+          setTags(tagData);
+        }
+      } catch (error: unknown) {
+        if (!cancelled) {
+          addNotification({
+            type: "error",
+            message: getErrorMessage(error, "Failed to load tags."),
+          });
+        }
+      }
+    };
+
+    void load();
+
+    return () => {
+      cancelled = true;
+    };
   }, [addNotification]);
 
   const taskGroups = useMemo(() => {
@@ -352,7 +331,7 @@ export default function TasksWorkspace() {
         body: draft.body.trim() || null,
         due_at: draft.dueAt ? new Date(draft.dueAt).toISOString() : null,
         tag_ids: draft.tagIds,
-        recording_ids: draft.recordingIds,
+        recording_ids: draft.recordings.map((recording) => recording.id),
       });
       setTasks((currentTasks) => sortTasks([...currentTasks, createdTask]));
       setDraft(EMPTY_DRAFT);
@@ -413,7 +392,7 @@ export default function TasksWorkspace() {
       body: task.body ?? "",
       dueAt: task.due_at ?? "",
       tagIds: getTaskTagIds(task),
-      recordingIds: getTaskRecordingIds(task),
+      recordings: getTaskRecordings(task),
     });
   };
 
@@ -436,7 +415,7 @@ export default function TasksWorkspace() {
         body: editDraft.body.trim() || null,
         due_at: editDraft.dueAt ? new Date(editDraft.dueAt).toISOString() : null,
         tag_ids: editDraft.tagIds,
-        recording_ids: editDraft.recordingIds,
+        recording_ids: editDraft.recordings.map((recording) => recording.id),
       },
       "Task updated.",
     );
@@ -526,10 +505,23 @@ export default function TasksWorkspace() {
           </div>
         </div>
 
+        <p className="mt-4 text-sm text-contrast-helper">
+          Select tags in the navigation to show tasks matching any selected tag.
+        </p>
+        <ActiveTagFilters
+          tags={tags}
+          selectedTagIds={selectedTagIds}
+          toggleTagFilter={toggleTagFilter}
+          clearTagFilters={clearTagFilters}
+        />
+
         {isCreateOpen && (
+          // grid-cols-1 is minmax(0, 1fr). Below lg the form is one column, and
+          // without it the column would widen to the longest recording name in
+          // the picker, which the picker truncates instead (#1001).
           <form
             onSubmit={handleCreateTask}
-            className="density-surface-subtle mt-8 grid items-stretch gap-4 border border-action-border bg-action-tint p-4 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.42fr)]"
+            className="density-surface-subtle mt-8 grid grid-cols-1 items-stretch gap-4 border border-action-border bg-action-tint p-4 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,0.42fr)]"
           >
             <div className="flex flex-col gap-3">
               <InputBase
@@ -567,11 +559,11 @@ export default function TasksWorkspace() {
                   setDraft((current) => ({ ...current, tagIds }))
                 }
               />
-              <RecordingSelector
-                recordings={recordings}
-                selectedIds={draft.recordingIds}
-                onChange={(recordingIds) =>
-                  setDraft((current) => ({ ...current, recordingIds }))
+              <TaskRecordingPicker
+                selected={draft.recordings}
+                timeZone={timeZone}
+                onChange={(recordings) =>
+                  setDraft((current) => ({ ...current, recordings }))
                 }
               />
               <div className="mt-auto flex gap-2">
@@ -617,7 +609,9 @@ export default function TasksWorkspace() {
           </SurfaceBase>
         ) : visibleTasks.length === 0 ? (
           <SurfaceBase data-ui-fill="card" data-ui-border="full" kind="card" className="density-surface-subtle border border-dashed border-control-border bg-surface-card p-8 text-center text-sm text-contrast-helper">
-            No {view} tasks.
+            {selectedTagIds.length > 0
+              ? `No ${view} tasks match the selected tags.`
+              : `No ${view} tasks.`}
           </SurfaceBase>
         ) : (
           visibleTasks.map((task) => {
@@ -634,7 +628,8 @@ export default function TasksWorkspace() {
                 className="density-surface-subtle border border-surface-border bg-surface-card p-5 shadow-card"
               >
                 {isEditing ? (
-                  <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,0.45fr)]">
+                  // grid-cols-1 for the reason the create form gives.
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,0.45fr)]">
                     <div className="space-y-3">
                       <InputBase
                         data-ui-fill="card"
@@ -675,13 +670,13 @@ export default function TasksWorkspace() {
                           setEditDraft((current) => ({ ...current, tagIds }))
                         }
                       />
-                      <RecordingSelector
-                        recordings={recordings}
-                        selectedIds={editDraft.recordingIds}
-                        onChange={(recordingIds) =>
+                      <TaskRecordingPicker
+                        selected={editDraft.recordings}
+                        timeZone={timeZone}
+                        onChange={(recordings) =>
                           setEditDraft((current) => ({
                             ...current,
-                            recordingIds,
+                            recordings,
                           }))
                         }
                       />
@@ -757,16 +752,30 @@ export default function TasksWorkspace() {
                             </span>
                           );
                         })}
-                        {task.linked_recordings?.map((recording) => (
-                          <Link
-                            key={recording.id}
-                            href={`/recordings/${recording.id}`}
-                            className="inline-flex items-center gap-2 rounded-pill border border-status-info-border bg-status-info-bg px-3 py-1 text-xs font-semibold text-status-info-fg transition-colors hover:border-status-info-border hover:text-status-info-fg"
-                          >
-                            <FileAudio className="h-3.5 w-3.5" />
-                            {recording.name}
-                          </Link>
-                        ))}
+                        {task.linked_recordings?.map((recording) =>
+                          recording.can_open === false ? (
+                            // No longer shared with you: the name it had then,
+                            // and nothing to open (issue #1093).
+                            <span
+                              key={recording.id}
+                              className="inline-flex flex-wrap items-center gap-2 rounded-pill border border-surface-border bg-surface-inset px-3 py-1 text-xs font-semibold text-contrast-muted"
+                            >
+                              <FileAudio className="h-3.5 w-3.5" />
+                              {recording.name}
+                              <span className="font-normal">No longer shared with you</span>
+                            </span>
+                          ) : (
+                            <Link
+                              key={recording.id}
+                              href={`/recordings/${recording.id}`}
+                              className="inline-flex flex-wrap items-center gap-2 rounded-pill border border-status-info-border bg-status-info-bg px-3 py-1 text-xs font-semibold text-status-info-fg transition-colors hover:border-status-info-border hover:text-status-info-fg"
+                            >
+                              <FileAudio className="h-3.5 w-3.5" />
+                              {recording.name}
+                              <RecordingAttentionBadge recordingId={recording.id} />
+                            </Link>
+                          ),
+                        )}
                       </div>
                     </div>
 

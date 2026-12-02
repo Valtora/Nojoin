@@ -22,7 +22,8 @@ This is the operator reference for running Nojoin. For a first install, follow [
 1. Set `FIRST_RUN_PASSWORD`, `DATA_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD` in `.env` ([Always Set](#always-set)).
 2. Set `WEB_APP_URL` if anyone will reach Nojoin from another machine ([Remote Access](#remote-access-and-trusted-public-origin)).
 3. Keep private or machine-specific changes in `docker-compose.yml`. The repository ships no other compose override.
-4. Run `docker compose up -d` and open `https://localhost:14443/setup`.
+4. Create `data/` owned by uid 10001, the user Nojoin runs as: `mkdir -p data && sudo chown 10001:10001 data` ([Data Directory Ownership](#data-directory-ownership)).
+5. Run `docker compose up -d` and open `https://localhost:14443/setup`.
 
 Compose stops with `Set FIRST_RUN_PASSWORD in .env` while that variable is unset or empty. After changing it, run `docker compose up -d` again so the `api` container receives it. [SECURITY.md](SECURITY.md#first-run-bootstrap-protection) describes how setup reports a denial.
 
@@ -42,9 +43,9 @@ The compose template is set up for GPU inference.
 
 ### GPU Requirements
 
-The worker image is built on CUDA 13.0, which needs:
+The worker image is built on CUDA 13.2, which needs:
 
-- **NVIDIA driver 580 or newer** on the host, Linux or Windows.
+- **NVIDIA driver 580 or newer** on the host, Linux or Windows. Every CUDA 13 release runs on a 580 driver, so the image does not need the newer driver that CUDA 13.2 itself shipped with.
 - **A Turing-generation GPU or later** (compute capability 7.5 or higher): GTX 16 and RTX 20 series and newer, including RTX 50 series. Maxwell, Pascal and Volta cards (GTX 900 and 10 series, TITAN V, Tesla P4, P40, P100 and V100) are not supported.
 
 Check both with:
@@ -108,17 +109,83 @@ docker compose exec worker-gpu ldconfig -p | grep libcudnn_adv
 
 An empty result means the base image moved cuDNN and the image needs rebuilding against the new path. A handful of memcpy nodes in ONNX Runtime's log is normal. Hundreds or thousands mean the graph is running on the CPU.
 
+Whisper's word timestamps fall back the same way. When its Triton kernels cannot launch, it aligns words with slower CPU kernels, and `worker-gpu` logs a warning the first time, once per worker process, beginning `Whisper could not launch its Triton GPU kernels`. The image build fails if Triton does not import, so on a released image the warning means Triton loaded but could not compile or launch its kernels on this GPU.
+
 ## Data Directory Ownership
 
-The `api` and `worker-*` containers run as UID 1000 (`appuser`). Their entrypoints start as root only to fix ownership of the `./data` bind mount, because Docker creates a missing bind-mount source as `root:root`, then drop to `appuser` through `gosu`. Each directory Nojoin writes to under `data/` is created and checked on its own. A mis-owned data root, as on the first boot of a fresh `data/`, gets one recursive pass.
+The `api` and `worker-*` containers run as uid 10001 (`appuser`, a system account with no login shell) from their first process, and so does the bundled `nginx`. Nothing runs as root, so no container can take ownership of a directory it is given: the host directory bound to `/app/data` must belong to uid 10001 before the first start.
 
-Some bind-mount backends, such as a Windows drive under Docker Desktop, reject or ignore `chown`. The containers still start and report the problem:
+```bash
+mkdir -p data && sudo chown 10001:10001 data
+```
 
-- The API logs an error naming the unwritable path.
-- **Settings > System and logs** shows the **Storage** check as **Not writable**.
-- Uploads and imports fail with a 503.
+On every start the api and worker entrypoints check that the data directory and each directory Nojoin writes under it (created when missing) are writable, and the workers check the model cache too. Redis checks it can read and write every file in its volume. If one cannot, the container stops with a message naming the path and the command that fixes it, and Compose restarts it until the fix is made:
 
-Make the host directory bound to `/app/data` owned by UID 1000, then restart the api and worker services.
+- **`./data`:** `sudo chown -R 10001:10001 ./data`, from the directory that holds `docker-compose.yml`.
+- **The `model_cache` volume:** a one-off command that runs as root, for that one command only:
+
+  ```bash
+  docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE \
+    --entrypoint chown worker-cpu -R 10001:10001 /home/appuser/.cache
+  ```
+
+- **The `redis_data` volume:** a one-off command of the same kind, which gives it to the `redis` user of the Redis image:
+
+  ```bash
+  docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE \
+    --entrypoint chown redis -R redis:redis /data
+  ```
+
+A fresh `model_cache` or `redis_data` volume takes the ownership its image gives the mount point, so only an install from before 3.2.0 needs these ([Upgrading From Before 3.2.0](#upgrading-from-before-320)). Until 3.2.0 Redis ran as root, because the example's `command:` skips the image's own switch to its `redis` user, and Redis writes `dump.rdb` readable by its owner alone. `postgres_data` needs nothing: PostgreSQL's entrypoint has always switched to its `postgres` user, which owns the database files. Some bind-mount backends, such as a Windows drive under Docker Desktop, ignore ownership and let any user write; the check passes there.
+
+The application under `/app`, the entrypoint scripts included, belongs to root and is read-only to `appuser`, which can write only to `/app/data`, the model cache, `/tmp` and its home directory. The images give every file there mode 644 and every directory 755 as they copy it in, whatever modes the checkout has, so an image built from a checkout made under a strict umask such as `077` still starts. `docker compose exec` runs as `appuser` too, unless given `--user`.
+
+The bundled nginx reads `nginx/` and `docker/init-ssl.sh` from the checkout itself, as uid 10001. Under a strict umask, `git pull` writes them readable by your own user alone, and nginx stops with `open() "/etc/nginx/nginx.conf" failed (13: Permission denied)`. Make them readable again after each pull: `chmod a+rx nginx docker/init-ssl.sh && chmod a+r nginx/*.conf`.
+
+## Container Privileges
+
+No process in the stack runs as root, and no service mounts the Docker socket. Each service runs as its own unprivileged user from its first process, with `cap_drop: [ALL]`, no added capability and `no-new-privileges`:
+
+| Service | User | Root file system |
+| --- | --- | --- |
+| `api`, `worker-*` | `appuser`, uid 10001 | Writable: `/tmp` holds upload spools and pipeline scratch audio, which a tmpfs would keep in memory. Everything else in it belongs to root. |
+| `nginx` | uid 10001, to read the TLS key the api writes | Read-only, `tmpfs` at `/tmp` |
+| `frontend` | `nextjs`, uid 1001 | Read-only, `tmpfs` at `/tmp` and `.next/cache` |
+| `db` | `postgres`, uid 999 | Read-only, `tmpfs` at `/tmp` and `/var/run/postgresql` |
+| `redis` | `redis`, uid 999 | Read-only, `tmpfs` at `/tmp` |
+
+`worker-gpu` reaches the GPU as uid 10001 through the device nodes the NVIDIA Container Toolkit mounts. The driver creates `/dev/nvidia*` world-readable and writable (`crw-rw-rw-`), so no group or capability is needed.
+
+The limit: Docker's default setup maps uid 10001 in a container to uid 10001 on the host. A process that escaped a container would be that user on the host, with no capability, not root. To map container users to unprivileged host ranges as well, run Docker with user namespace remapping (`userns-remap` in `daemon.json`) or in rootless mode; both are host-wide choices outside Compose, and Docker's documentation covers them.
+
+## Service Logs
+
+**Settings > System and logs** shows the logs of the `api` and the four worker lanes ([ADMIN.md](ADMIN.md#system-and-logs)). Each of those containers runs its service under `backend/log_tee.py`, which passes every line on to `docker compose logs` unchanged and also appends it, with the time it arrived, to `data/logs/<service>.log` (`api.log`, `worker-gpu.log` and so on). A file is kept under 10 MB, with two older copies, `.1` and `.2`, the budget Compose gives Docker's own log. Each service writes only its own file, and only the services that write one mount `./data`.
+
+The viewer reads those files, so no container needs the Docker API. PostgreSQL, Redis, nginx and the frontend write no such file and are not in the viewer: read theirs with `docker compose logs <service>`. A log file that cannot be written is reported once in the service's own output, and the service runs on.
+
+## Host Firewall for the Stack
+
+Compose gives the stack a bridge network with a route to the internet, which the AI providers, calendar sync, model downloads and the update check need. That network can also reach your LAN and other private ranges. To keep the stack off them while it still reaches the internet, add rules to Docker's `DOCKER-USER` chain on the host. This example is for iptables, run as root; it lets replies through, keeps traffic inside the stack's own network, allows one Ollama server you name, and rejects the private and link-local ranges:
+
+```bash
+SUBNET=$(docker network inspect nojoin_nojoin_net --format '{{(index .IPAM.Config 0).Subnet}}')
+OLLAMA=192.168.1.20   # your Ollama server, or leave the rule out
+
+iptables -I DOCKER-USER 1 -s "$SUBNET" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+iptables -I DOCKER-USER 2 -s "$SUBNET" -d "$SUBNET" -j RETURN
+iptables -I DOCKER-USER 3 -s "$SUBNET" -d "$OLLAMA" -p tcp --dport 11434 -j RETURN
+iptables -I DOCKER-USER 4 -s "$SUBNET" -d 10.0.0.0/8 -j REJECT
+iptables -I DOCKER-USER 5 -s "$SUBNET" -d 172.16.0.0/12 -j REJECT
+iptables -I DOCKER-USER 6 -s "$SUBNET" -d 192.168.0.0/16 -j REJECT
+iptables -I DOCKER-USER 7 -s "$SUBNET" -d 100.64.0.0/10 -j REJECT
+iptables -I DOCKER-USER 8 -s "$SUBNET" -d 169.254.0.0/16 -j REJECT
+```
+
+- The network's name is your Compose project's name plus `_nojoin_net`; `docker network ls` lists it. Its subnet can change when the network is recreated, so run the rules again after `docker compose down`, or pin the subnet under `networks:` in `docker-compose.yml`.
+- `DOCKER-USER` filters traffic Docker forwards. A connection to the host itself, such as an Ollama server on the same machine through `host.docker.internal`, goes through the host's `INPUT` chain instead, which these rules leave alone.
+- An identity provider, calendar server or proxy on your LAN needs a `RETURN` rule of its own, as the Ollama one has.
+- The rules last until the host reboots unless you save them with your distribution's tool, such as `iptables-persistent` or `netfilter-persistent`. On an nftables host, write the same rules for its `DOCKER-USER` equivalent, and add matching `ip6tables` rules if the network has IPv6.
 
 ## Temporary Files and the Data Directory
 
@@ -137,7 +204,7 @@ docker compose exec --user appuser worker-io python -m backend.storage_hygiene  
 docker compose exec --user appuser worker-io python -m backend.storage_hygiene --delete  # remove them
 ```
 
-`exec` skips the entrypoint's drop to `appuser`, so `--user appuser` runs the command with the application's own permissions. Stored paths are relative to `/app`, where `exec` starts.
+`exec` runs the command as `appuser`, the image's own user, and `--user appuser` keeps it so under an older image that started as root. Stored paths are relative to `/app`, where `exec` starts.
 
 The CLI lists each flagged file with its size above the table, so you can check them before `--delete`: up to 100, or all of them with `--show 0`. A run that removes files, daily or from the CLI, logs each one it removes.
 
@@ -171,9 +238,9 @@ Models live in the `model_cache` volume (`XDG_CACHE_HOME` and `HF_HOME` on the w
 
 Changing the transcription model downloads nothing by itself. **Settings > Transcription** offers to fetch the new model, and **Model downloads**, under **Advanced** in **Settings > AI providers**, has a **Download** action with progress. A model that was never prepared is fetched on first use, which holds up live transcription and Meeting Edge. One preparation runs at a time, and a second request gets a 409. Deleting a cached model runs on a worker too, because the API mounts `model_cache` read-only, so both actions need running workers.
 
-After each task, workers release cached models and CUDA memory. The exception is while a recording is uploading live, when the live ASR model stays loaded between segments. Final processing releases any live model before it loads diarisation.
+After each task, workers release cached models and CUDA memory. The exception is while a recording is uploading live, when the live ASR model stays loaded between segments. Final processing releases any live model before it loads diarisation. What the process keeps after a release, the imported ML libraries and what a first inference leaves behind, goes only when `worker-gpu` restarts itself after an idle spell ([Idle Worker Restart](#idle-worker-restart)).
 
-`worker-io` runs Celery Beat (`-B`) for the periodic jobs, among them calendar sync, cleanup, search index backfill and telemetry. Its schedule file is `data/celerybeat-schedule`, so the cadence survives restarts. Give `-B` to one lane only, or every periodic job runs twice. Calendar live sync also needs the instance reachable from the internet over HTTPS at `WEB_APP_URL` ([CALENDAR.md](CALENDAR.md)).
+`worker-io` runs Celery Beat (`-B`) for the periodic jobs, among them calendar sync, cleanup, search index backfill and telemetry. Beat records each job's last run in `data/celerybeat-schedule.json`, the `-s` path plus `.json`, and replaces the whole file after every task it sends, so the cadence survives restarts, even when Docker has to kill a busy `worker-io`. Give `-B` to one lane only, or every periodic job runs twice. Calendar live sync also needs the instance reachable from the internet over HTTPS at `WEB_APP_URL` ([CALENDAR.md](CALENDAR.md)). Proton Calendar needs nothing in Compose: the `nojoin-proton` helper ships in the `api` and `worker-io` images, and with a Proton account connected both make outbound HTTPS requests to `mail.proton.me`.
 
 ### Forced Aligner Assets
 
@@ -189,15 +256,17 @@ The native Qwen feature extractor now supplies the encoder's mel padding for arb
 
 ### Optional Native Speaker Assets
 
-The native Nemotron runtime supplies live speaker labels on eligible CUDA captures when `speaker_engine` is `auto` and live labels are enabled ([Live Speaker Labels](#live-speaker-labels)). The same install-level engine setting also enables the offline final speaker pass on CUDA captures, imports and reprocessing with verified assets and no recording speaker cap. The live-label master switch does not control final processing.
+The native Nemotron runtime supplies live speaker labels on eligible CUDA captures when `speaker_engine` is `auto` and live labels are enabled ([Live Speaker Labels](#live-speaker-labels)). The same install-level engine setting also enables the offline final speaker pass on CUDA captures, imports and reprocessing with verified assets. A recording with a speaker cap keeps the combined result only when it fits the cap ([Final Speaker Pass](ARCHITECTURE.md#final-speaker-pass)). The live-label master switch does not control final processing.
 
-An administrator can prepare it ahead of the first recording, or repair it, through **Settings > AI providers > Advanced > Model downloads > Nemotron**, or `POST /api/v1/system/models/prepare` with `{"target":"nemotron"}`. This prepares only Nemotron, regardless of the transcription engine. The existing `active` and `core` targets retain their meaning. `GET /api/v1/system/models/status` reports its download `state` (`absent`, `downloading`, `ready` or `failed`), manifest-derived `size_bytes`, `verification_state` (`missing`, `partial`, `verified` or `invalid`), revision and manifest identity. The row stays visible when unused and explains the CUDA/automatic-engine requirement. `DELETE /api/v1/system/models/nemotron` removes its managed cache through a worker, using the same shared-blob safeguards as other models. These operations require running workers; explicit preparation and deletion require an administrator.
+An administrator can prepare it ahead of the first recording, or repair it, through **Settings > AI providers > Advanced > Model downloads > Nemotron**, or `POST /api/v1/system/models/prepare` with `{"target":"nemotron"}`. This prepares only Nemotron, regardless of the transcription engine. The existing `active` and `core` targets retain their meaning. `GET /api/v1/system/models/status` reports its download `state` (`absent`, `downloading`, `ready`, `failed` or `retry_wait`), manifest-derived `size_bytes`, `verification_state` (`missing`, `partial`, `verified` or `invalid`), revision and manifest identity. The row stays visible when unused and explains the CUDA/automatic-engine requirement. `DELETE /api/v1/system/models/nemotron` removes its managed cache through a worker, using the same shared-blob safeguards as other models. These operations require running workers; explicit preparation and deletion require an administrator.
 
 The three official files occupy **396,956,673 bytes**, including **396,954,592 bytes** of safetensors weights, under `$HF_HOME/hub/models--nvidia--Nemotron-3-Diarization/snapshots/f667ed73aee57d40cc39428eb768b4fd87a0a29e/`. `HF_HUB_CACHE` overrides the hub root when set. Keep that directory on the existing `model_cache` volume. Its `nojoin-verification.json` receipt sits in the repository directory, outside the upstream snapshot. A completed receipt and unchanged file metadata indicate completed preparation; the worker rehashes the actual files before its first model load. An interrupted download or a changed file is never reported as verified. Explicit preparation repairs it.
 
-The worker pins Transformers **5.20.2**, loads only the verified local safetensors snapshot with remote code disabled, and uses fp32/SDPA on CUDA. No checkpoint is baked into an image or fetched by settings saves, health polling or startup. The clean worker build adds **55,894,050 bytes** of installed package payload, excluding bytecode and console scripts; this is not a compressed image-layer measurement. The API has no Transformers dependency, and CPU-only workers do not import the native runtime's ML dependencies.
+The worker pins Transformers in `requirements/worker.txt`, loads only the verified local safetensors snapshot with remote code disabled, and uses fp32/SDPA on CUDA. No checkpoint is baked into an image or fetched by settings saves or health polling, and startup never makes a first download. The clean worker build adds **55,894,050 bytes** of installed package payload, excluding bytecode and console scripts; this is not a compressed image-layer measurement. The API has no Transformers dependency, and CPU-only workers do not import the native runtime's ML dependencies.
 
-If verified assets are missing when live labels start, the worker uses clustering for the whole capture without requesting preparation. After a capture ends, an eligible CUDA final pass requests preparation when assets are absent and keeps community-1 for that recording. Imports and reprocessing use the same final-pass request, independently of the live-label setting. Requests are deduplicated: another recording does not queue a second download while one is pending. The final pass does not wait for the download; a later eligible capture can use Nemotron for live labels, and a later eligible final pass can use the union once preparation completes. CPU processing, `classic` mode and recordings with a speaker cap do not request final-pass preparation. A failed request needs administrator repair or another eligible recording's request. Preparation shares the single `gpu` worker slot, so administrators can prepare ahead to avoid first-use fallback and queue delays. Native packet timing measures neither the complete live lane nor final processing.
+If verified assets are missing when live labels start, the worker uses clustering for the whole capture without requesting preparation. After a capture ends, an eligible CUDA final pass requests preparation when assets are absent and keeps community-1 for that recording. Imports and reprocessing use the same final-pass request, independently of the live-label setting. Requests are deduplicated: another recording does not queue a second download while one is pending. The final pass does not wait for the download; a later eligible capture can use Nemotron for live labels, and a later eligible final pass can use the union once preparation completes. CPU processing and `classic` mode do not request final-pass preparation. A recording with a speaker cap requests it as any other does. After a failed preparation, other recordings' requests wait ten minutes before queueing it again, and its row says **Waiting to retry** meanwhile; **Retry** in **Model downloads** runs at once. Preparation runs on `worker-cpu`, and administrators can prepare ahead to avoid first-use fallback. Native packet timing measures neither the complete live lane nor final processing.
+
+An installed copy that no longer verifies is prepared again at startup. An upgrade that changes the asset manifest, such as a new checkpoint revision, leaves a receipt naming the old manifest, which reads as `invalid`. A Transformers update leaves the manifest unchanged; only the upgrade that removed the Transformers version from it re-verifies once this way. The preparation the API queues when it starts sees that once the transcription engine is ready and queues Nemotron's preparation on `worker-cpu`, as it does the [forced aligner's](#forced-aligner-assets). That task re-hashes the unchanged files and writes a new receipt without downloading them, so live labels and the final pass use Nemotron again once it finishes. It is queued only for a copy prepared before, with `speaker_engine` on `auto` and `processing_device` other than `cpu`; a missing or interrupted copy still waits for a final pass or an administrator, as above.
 
 ### Worker Concurrency Lanes
 
@@ -206,21 +275,46 @@ Worker tasks are split across four Celery queues, each drained by its own contai
 | Service | Queue | Shipped pool | Work |
 | --- | --- | --- | --- |
 | `worker-gpu` | `gpu` | `--pool=solo --concurrency=1` | Final processing, live ASR, speaker embeddings, overlap analytics, transcription and Pyannote speaker model preparation. The only lane with GPU access. |
-| `worker-cpu` | `cpu` | `--pool=prefork --concurrency=3` | ffmpeg transcodes, playback proxies, imported audio, delivery analytics, backups, all Nemotron and forced aligner downloads, including the aligner download that preparing Canary queues. |
-| `worker-io` | `io` | `--pool=prefork --concurrency=4`, plus Celery Beat | Meeting Edge, notes, chat, transcript indexing, calendar sync, restores, cleanup, model deletion, telemetry. |
-| `worker-parse` | `parse` | `--pool=prefork --concurrency=2 --max-tasks-per-child=25` | Document parsing and search index rebuilds. |
+| `worker-cpu` | `cpu` | `--pool=prefork --autoscale=3,1 --max-memory-per-child=400000` | ffmpeg transcodes, playback proxies, imported audio, delivery analytics, backups, all Nemotron and forced aligner downloads, including the aligner download that preparing Canary queues. |
+| `worker-io` | `io` | `--pool=prefork --autoscale=4,1 --max-memory-per-child=400000`, plus Celery Beat | Meeting Edge, notes, chat, transcript indexing, calendar sync, restores, cleanup, model deletion, telemetry. |
+| `worker-parse` | `parse` | `--pool=prefork --autoscale=2,1 --max-memory-per-child=400000 --max-tasks-per-child=25` | Document parsing and search index rebuilds. |
 
 `worker-parse` runs the `worker-io` image, because visual parsing can use a subscription CLI that ships only there. It is a separate lane because a parse has no page cap, and one large upload on the IO lane could slow Meeting Edge during a live meeting. Routing is `TASK_ROUTES` in `backend/celery_app.py`, and an unrouted task goes to the GPU lane.
 
-Tune `--concurrency` in `docker-compose.yml` to your host. Keep the GPU lane at 1 unless you have several GPUs or one card that can hold two pipelines. PostgreSQL's default `max_connections` (100) covers the shipped sizing, so raise it if you widen the lanes a lot.
+Tune the pools in `docker-compose.yml` to your host: `--autoscale=<most>,<fewest>` children on a prefork lane, or a fixed `--concurrency`. Keep the GPU lane at `--concurrency=1` unless you have several GPUs or one card that can hold two pipelines. PostgreSQL's default `max_connections` (100) covers the shipped sizing, so raise it if you widen the lanes a lot.
 
 Keep `--pool` at `solo` or `prefork`. Worker code queues follow-on tasks with a blocking call, which is safe only while each task has an operating-system process to itself. A pool that runs several tasks in one process, such as `gevent`, `eventlet` or `threads`, lets one blocked dispatch stall the others, and no test catches the change.
 
 #### Worker Child Recycling
 
-Prefork children are replaced after 500 tasks (`worker_max_tasks_per_child` in `backend/celery_app.py`). A lane's `--max-tasks-per-child` flag overrides that, as `worker-parse` does with 25, because one document can leave a child far heavier than any other task. The setting has no effect on `worker-gpu`, whose solo pool has no children, and does not touch Celery Beat.
+The prefork lanes autoscale. `worker-io` keeps one child while it is idle, adds children up to four while tasks wait, and removes the extra ones once the lane has been quiet for about a minute. `worker-cpu` grows to three children and `worker-parse` to two. An idle install then runs three prefork children instead of nine.
 
-A recycle never interrupts or loses a task, and the new child re-imports what its first task needs. Recycling bounds how far an undetected leak can grow. It does not lower steady-state memory. Raise the limit for a lane whose tasks are slow to warm up, and lower it for one whose tasks are memory-hungry.
+`--max-memory-per-child=400000` replaces a child after its task once the child has used more than 400,000 KiB (about 390 MiB) of resident memory. Celery measures the child's peak, not what it holds when the task ends, so one heavy task, such as a long backup, a large document or a model preparation, is enough. The task always finishes first.
+
+Prefork children are also replaced after 500 tasks (`worker_max_tasks_per_child` in `backend/celery_app.py`). A lane's `--max-tasks-per-child` flag overrides that, as `worker-parse` does with 25, because one document can leave a child far heavier than any other task. None of these settings affects `worker-gpu`, whose solo pool has no children, or Celery Beat.
+
+A recycle never interrupts or loses a task, and the new child re-imports what its first task needs. The task limit bounds how far an undetected leak can grow, and the memory limit hands back what a heavy task left behind. Raise either limit for a lane whose tasks are slow to warm up, and lower it for one whose tasks are memory-hungry.
+
+A `docker-compose.yml` from before 3.2.0 keeps fixed pools. To adopt autoscaling, replace `--concurrency=<n>` with `--autoscale=<n>,1` and add `--max-memory-per-child=400000` on `worker-cpu`, `worker-io` and `worker-parse`, as `docker-compose.example.yml` has them.
+
+### Idle Worker Restart
+
+`worker-gpu` releases its models after every task, but its process keeps what importing the ML libraries and running a first inference leave behind: about 1.5 GB of host memory on a CUDA install, and the GPU's CUDA context, with no model loaded. Only a process exit returns that memory, so once the worker has been idle long enough it restarts itself in place. It finishes a warm shutdown and then runs its own command line again in the same process: the container, process ID and environment stay the same, and nothing depends on the restart policy.
+
+It restarts once all of these hold:
+
+- `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES`, 15 by default, have passed since its last task finished.
+- It has run at least one task since it started, so a worker that has just restarted waits for work first.
+- No capture is recording or paused. While one is, the idle time does not count, and it starts counting when the capture stops or is discarded.
+- No task is running or waiting on the worker.
+
+It logs one line as it goes, `Idle for 15.4 minutes: restarting this worker in place to free memory. Models load again on the next task.`, followed by its usual startup lines. A task sent during the few seconds it takes waits in the queue and runs once the worker is back. The restarted worker skips the startup sweep that sends waiting recordings to the queue again ([Runs Lost With A Worker](ARCHITECTURE.md#runs-lost-with-a-worker)): it held no task, so each one still has its task queued, and a second would process the recording twice. A container restart or a crash still runs the sweep.
+
+The next task loads its models again. The first live caption of a capture that starts after a restart arrives about 14 seconds after its segment, against about 12.5 seconds when the models were only released, and about 20 seconds with live speaker labels. Final transcripts are unaffected.
+
+Set `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES` in `.env` in minutes, or `0` to turn the restart off. The shipped compose file passes it to `worker-gpu` alone. A `docker-compose.yml` from before 3.2.0 does not pass it, so the worker restarts after the default 15 minutes until you add `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES: ${NOJOIN_WORKER_IDLE_RECYCLE_MINUTES:-}` to `worker-gpu`'s `environment:` block.
+
+Only a solo pool restarts this way; the prefork lanes shed children instead ([Worker Child Recycling](#worker-child-recycling)). While **Settings > System and logs** is open, it asks `worker-gpu` for its processing device every 30 seconds, and each of those requests is a task, so close the page to see the worker restart.
 
 ## CPU-Only Deployment
 
@@ -247,14 +341,14 @@ Nojoin generates its JWT signing keyring at `data/.secret_keys.json` ([JWT Signi
 
 Restart after changing `.env` (`docker compose up -d`). The LLM provider, Ollama URL and Ollama context window variables take precedence over the same settings in `data/config.json`.
 
-Put each comment on a line of its own. Compose strips a comment that follows a value, so `KEY=value # note` sets `value`, but with nothing before the `#` it keeps the comment: `KEY= # note` sets the variable to `# note`. The `.env.example` of earlier releases had up to nine lines of that shape, and for those nine variables Nojoin reads a value that starts with `#` as empty, and the api and each worker log a warning naming them when they start ([Version Notes](#unreleased-changes-on-main)). Any other variable takes the comment as its value.
+Put each comment on a line of its own. Compose strips a comment that follows a value, so `KEY=value # note` sets `value`, but with nothing before the `#` it keeps the comment: `KEY= # note` sets the variable to `# note`. The `.env.example` of earlier releases had up to nine lines of that shape, and for those nine variables Nojoin reads a value that starts with `#` as empty, and the api and each worker log a warning naming them when they start ([Version Notes](#upgrading-from-before-300)). Any other variable takes the comment as its value.
 
 ### Always Set
 
 | Variable | Purpose |
 | --- | --- |
 | `FIRST_RUN_PASSWORD` | Password for the setup wizard at `/setup` on an uninitialised system. Setup refuses the example value from `.env.example`. Unused once setup is done. |
-| `DATA_ENCRYPTION_KEY` | Encrypts calendar OAuth client secrets, users' calendar tokens and subscription (CLI OAuth) credentials. See [DATA_ENCRYPTION_KEY Guidance](#data_encryption_key-guidance). |
+| `DATA_ENCRYPTION_KEY` | Encrypts calendar OAuth client secrets, users' calendar tokens, a Proton connection's session and key passphrase, and subscription (CLI OAuth) credentials. See [DATA_ENCRYPTION_KEY Guidance](#data_encryption_key-guidance). |
 | `POSTGRES_PASSWORD` | Database password. Set it before the first start: PostgreSQL keeps the password its data directory was initialised with. |
 | `REDIS_PASSWORD` | Redis password. |
 
@@ -297,8 +391,8 @@ MCP and telemetry:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `MCP_ENABLED` | `true` | `false` turns off the built-in [MCP connector](MCP.md): `/mcp`, its OAuth discovery documents and the connector authorisation endpoints all return 404. |
-| `MCP_ANONYMOUS_DISCOVERY` | `true` | Answers the MCP handshake and tool listing without authentication, so clients that cannot start OAuth from a `401` (Codex Desktop) can connect. Only generic tool metadata is exposed, and no tool runs without a signed-in user. `false` requires authentication for every request. |
-| `NOJOIN_TELEMETRY_ENABLED` | Empty | Empty sends the daily install heartbeat and leaves usage diagnostics to **Settings > Privacy**. `false` stops both, and `true` opts in to both. Either value makes the Settings toggle read-only and suppresses the one-time admin notice. The heartbeat goes out within fifteen minutes of starting, so set `false` before the first start if nothing may ever be sent. See [TELEMETRY.md](TELEMETRY.md). |
+| `MCP_ANONYMOUS_DISCOVERY` | `false` | `false` answers every unauthenticated `/mcp` request with `401`, so clients such as Claude detect that sign-in is required. `true` answers the MCP handshake and tool listing without authentication, for Codex Desktop setups that cannot start OAuth from a `401`. Only generic tool metadata is exposed and no tool runs without a signed-in user, but Claude then no longer detects that sign-in is required ([MCP.md](MCP.md#anonymous-discovery)). |
+| `NOJOIN_TELEMETRY_ENABLED` | Empty | Empty sends the daily install heartbeat and leaves usage diagnostics to **Settings > Privacy**. `false` stops both, and `true` opts in to both. Either value makes the setup wizard's checkbox and the Settings toggle read-only, and suppresses the one-time admin notice. The heartbeat goes out within fifteen minutes of starting, so set `false` before the first start if nothing may ever be sent. See [TELEMETRY.md](TELEMETRY.md). |
 | `NOJOIN_TELEMETRY_ENDPOINT` | Empty | Test override for the diagnostics ingest URL. The heartbeat goes to `heartbeat` beside it. Not in `.env.example`. |
 
 Operations:
@@ -312,6 +406,7 @@ Operations:
 | `NOJOIN_STALL_WATCHDOG_ENABLED` | `true` | Logs API stalls and host pressure ([Stall Detection](#stall-detection)). |
 | `WHISPER_ENABLE_WORD_TIMESTAMPS` | `true` | Whisper word timestamps, which let the merge assign speakers word by word. |
 | `NVIDIA_VISIBLE_DEVICES`, `NVIDIA_DRIVER_CAPABILITIES` | `all`, `compute,utility` | GPU passthrough for `worker-gpu`. |
+| `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES` | `15` | Minutes `worker-gpu` stays idle before it restarts itself in place to free memory. `0` turns it off ([Idle Worker Restart](#idle-worker-restart)). |
 | `NOJOIN_CODEX_PATH` | `/usr/local/bin/codex` | Codex CLI path on the workers ([CLI OAuth](#cli-oauth-worker-io-image)). Not in `.env.example`. |
 
 Not in `.env.example` and not passed by the shipped compose file. Set them in the service's `environment:` block:
@@ -356,7 +451,7 @@ Set any of them in `.env`. Only `NOJOIN_STALL_WATCHDOG_ENABLED` is listed in `.e
 
 ## Configuration Model
 
-User settings live in the database. Install-wide settings an administrator changes in the UI, such as AI models, the transcription engine and model, the install glossary, the default notes structure and export branding, are written to `data/config.json`, so `data/` must be writable by UID 1000. If it is not, saving them fails with an error. Workers re-read `config.json` before every task, so a hand edit reaches the next task. Restart the api to be sure it sees the edit too.
+User settings live in the database. Install-wide settings an administrator changes in the UI, such as AI models, the transcription engine and model, the install glossary, the default notes structure and export branding, are written to `data/config.json`, so `data/` must be writable by uid 10001. If it is not, saving them fails with an error. Workers re-read `config.json` before every task, so a hand edit reaches the next task. Restart the api to be sure it sees the edit too.
 
 First-run setup can pre-fill values from environment variables, and that prefill is also locked behind `FIRST_RUN_PASSWORD`. Setup writes the wizard's Whisper model size to `config.json`, except that the wizard default (`turbo`) does not replace a different size already in a pre-seeded file.
 
@@ -364,16 +459,17 @@ First-run setup can pre-fill values from environment variables, and that prefill
 
 Speech and speaker tuning is per user (**Settings > Recording > Advanced**, **Speech and speaker tuning**), and each value inherits by default. Set an installation default for any key as a flat entry in `data/config.json`. It applies to every user who has not set their own:
 
-| Key | Shipped default | Accepted range |
-| --- | --- | --- |
-| `vad_threshold` | 0.5 | 0.15 to 0.90 |
-| `asr_word_length_cap_s` | 0.4 | 0.2 to 0.45 |
-| `phantom_max_duration_s` | 3.0 | 0 to 10 |
-| `phantom_max_segments` | 3 | 0 to 20 (whole number) |
-| `phantom_embedding_floor` | 0.35 | 0 to 0.95, below `phantom_merge_threshold` |
-| `phantom_merge_threshold` | 0.60 | 0.05 to 1.0 |
-| `word_flip_max_duration_s` | 0.45 | 0 to 2.0 |
-| `word_flip_max_gap_s` | 0.25 | 0 to 1.0 |
+| Key | Field on the settings page | Shipped default | Accepted range |
+| --- | --- | --- | --- |
+| `vad_threshold` | Speech detection threshold | 0.5 | 0.15 to 0.90 |
+| `asr_word_length_cap_s` | Longest word (Parakeet only) | 0.4 | 0.2 to 0.45 |
+| `phantom_max_duration_s` | Speakers heard only briefly: Check speakers under (seconds) | 3.0 | 0 to 10 |
+| `phantom_max_segments` | Speakers heard only briefly: And up to (turns) | 3 | 0 to 20 (whole number) |
+| `phantom_embedding_floor` | Speakers heard only briefly: Treat as noise below (voice match) | 0.35 | 0 to 0.95, below `phantom_merge_threshold` |
+| `phantom_merge_threshold` | Speakers heard only briefly: Merge from (voice match) | 0.60 | 0.05 to 1.0 |
+| `phantom_filter_off` | Speakers heard only briefly: Check speakers heard only briefly (unticked sets it) | unset (the check runs) | `true` skips the check; unset, `null` or `false` runs it |
+| `word_flip_max_duration_s` | Stray one-word speaker changes: Words up to (seconds) | 0.45 | 0 to 2.0 |
+| `word_flip_max_gap_s` | Stray one-word speaker changes: Pause up to (seconds) | 0.25 | 0 to 1.0 |
 
 `asr_word_length_cap_s` is the longest a Parakeet word can last. Its maximum is the default `word_flip_max_duration_s`, so at default smoothing every capped word is short enough to smooth. It replaces the retired `asr_word_end_padding_s` ([Version Notes](#version-notes)).
 
@@ -392,9 +488,11 @@ An existing `config.json` without `live_speaker_labels` inherits `auto`; a store
 
 Any other value is off. Workers re-read `config.json` before each task, so changing the master switch reaches the next live segment. Turning labels on after a capture has begun uses clustering if the earlier audio is unavailable to the label engine.
 
+`sentence_start_correction` (`true` by default, with no setting on the page) moves the first words of a reply from the previous speaker to the person replying, in live labels and in processed transcripts ([ADMIN.md](ADMIN.md#transcription)). `false` turns it off; a configuration without the key keeps it on.
+
 The install-wide `speaker_engine` key selects the speaker engine independently of that master switch:
 
-- `auto`, the default: use verified Nemotron on CUDA, with clustering running alongside it. Missing assets, model failure or two seconds of activity on each of its eight channels switch live labels to clustering for the rest of the capture. Settled labels and manual assignments stay authoritative; matching earlier voices is best-effort. Final processing runs community-1, releases it, then runs offline Nemotron. If Nemotron ever uses its eighth speaker channel, keep community-1; otherwise combine native turns with community speech outside them. Setting **Max Speakers** keeps community-1.
+- `auto`, the default: use verified Nemotron on CUDA, with clustering running alongside it. Missing assets, model failure or two seconds of activity on each of its eight channels switch live labels to clustering for the rest of the capture. Settled labels and manual assignments stay authoritative; matching earlier voices is best-effort. Final processing runs community-1, releases it, then runs offline Nemotron. If Nemotron ever uses its eighth speaker channel, keep community-1; otherwise combine native turns with community speech outside them. With **Max Speakers** set, keep that combination only if it has no more speakers than the limit, and otherwise community-1 with the limit. Live labels ignore **Max Speakers**.
 - `classic`: use live clustering and final community-1, without native loading or preparation.
 
 Set these keys in `data/config.json`; neither has a settings-page control. Owners and administrators can also save them through the settings API. Other users cannot change them or supply personal overrides. `speaker_engine` is resolved when labels first start for a capture and retained across worker restarts; a later change applies to subsequent captures. Final processing reads the current install selection on each run. An invalid stored engine value is logged and uses `auto`. Neither key enables live speaker labels on CPU-only hosts. CPU final processing retains community-1.
@@ -475,7 +573,7 @@ Do not add a second `Strict-Transport-Security` header at the edge, because a br
 Browser capture uploads its segments as ordinary HTTP requests. Three things need proxy support:
 
 - **Server-sent events.** Meeting chat answers stream as `text/event-stream`. A buffering proxy holds the whole answer until it ends, so replies arrive all at once or time out. Turn off response buffering and allow read timeouts of several minutes. The bundled proxy uses `proxy_buffering off` and 300 second timeouts.
-- **WebSocket upgrades.** Only `/api/v1/system/logs/live`, the live log viewer in **Settings > System and logs**, uses a WebSocket. Without upgrades, that panel fails to connect and nothing else is affected.
+- **WebSocket upgrades.** Only `/api/v1/system/logs/live`, the live log viewer in **Settings > System and logs**, uses a WebSocket. Without upgrades, that panel fails to connect and nothing else is affected. Pass the browser's `Origin` header through unchanged: the API refuses a handshake signed in with the session cookie unless it comes from `WEB_APP_URL`.
 - **Request body size.** The bundled proxy accepts bodies up to 500 MB. A smaller limit at the edge rejects uploads with `413`. Nginx defaults to 1 MB, below the 15 MB live capture segment limit and far below document and backup uploads.
 
 Caddy streams responses, forwards upgrades and has no body limit by default. Nginx needs all three configured.
@@ -590,20 +688,30 @@ Leaving this unset is not a security problem. Per-IP limits then count every rem
 Nojoin publishes `ghcr.io/valtora/nojoin-api`, `nojoin-worker`, `nojoin-worker-io` and `nojoin-frontend`. Each release is tagged with its version (`2.10.0`) and commit (`sha-<7 characters>`), and the rolling `major.minor` (`2.10`) and `latest` tags then move to it.
 
 - **Pinned inputs:** Base images, including the BuildKit image that builds the release, are pinned by `@sha256:` digest, and the release workflow's actions by commit SHA. Dependabot proposes updates weekly. Each passes CI before merging, and reaches published images only in a new release.
-- **Checks before publishing:** Every image passes a Trivy vulnerability scan, the api and frontend images boot and pass their healthchecks, and every image's long-running process is checked to run as a non-root user, before anything is pushed.
-- **Signed images:** Every image is signed with keyless [cosign](https://github.com/sigstore/cosign), bound to the release workflow's GitHub identity. The workflow signs an image only after checking that its revision label names the release tag's commit.
+- **Checks before publishing:** Every image passes a Trivy vulnerability scan; the whole stack boots from `docker-compose.example.yml`, every service healthy or ready, with no process in any container running as root and no container mounting the Docker socket; and the worker-io image's Codex CLI is checked to offer no tools, before anything is pushed.
+- **Signed images:** Every image is signed with keyless [cosign](https://github.com/sigstore/cosign), bound to the release workflow's GitHub identity for the release tag. The workflow runs only for a pushed `vX.Y.Z` tag, and signs an image only after checking that its revision label names the tag's commit.
 - **Provenance and SBOM:** Every image carries BuildKit provenance and SBOM attestations. Images are built on the maintainer's release host, so the provenance records the source commit, build arguments and pinned bases, with no GitHub runner identity.
 
 [ARCHITECTURE.md](ARCHITECTURE.md#release-model) describes the release pipeline.
 
 ### Verifying an Image Before Deploying
 
-Verify the cosign signature, replacing the tag as needed. Use cosign 3.0 or later: cosign 2 reports `no signatures found` for these images.
+Verify the cosign signature, replacing the version as needed. Use cosign 3.0 or later: cosign 2 reports `no signatures found` for these images. A release image is signed by the release workflow running for that release's tag, so require that tag and the `push` that started the run:
+
+```bash
+cosign verify ghcr.io/valtora/nojoin-api:3.2.0 \
+  --certificate-identity "https://github.com/Valtora/Nojoin/.github/workflows/release.yml@refs/tags/v3.2.0" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-trigger push
+```
+
+For a rolling tag such as `latest`, accept any release tag:
 
 ```bash
 cosign verify ghcr.io/valtora/nojoin-api:latest \
-  --certificate-identity-regexp "^https://github.com/Valtora/Nojoin/.github/workflows/release.yml@.*$" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  --certificate-identity-regexp '^https://github\.com/Valtora/Nojoin/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-trigger push
 ```
 
 The provenance and SBOM are BuildKit attestations in the image index, not cosign attestations, so read them with `docker buildx imagetools` rather than `cosign verify-attestation`:
@@ -630,7 +738,7 @@ docker compose up -d
 
 The api runs database migrations when it starts. Check the release notes for breaking changes and [Upgrading and Migration](#upgrading-and-migration) for notes on your version, and make a short test recording afterwards.
 
-If your `docker-compose.yml` has its own `build:` directives, run `docker compose build` in place of `pull`. `worker-io` is built `FROM` the shared worker image through a named build context, `worker_base`, so Compose builds the base first and rebuilds `worker-io` when it changes. The example file points that context at the published `nojoin-worker:latest`. A full source build points it at `service:worker-gpu` and gives the worker services `build:` stanzas.
+If your `docker-compose.yml` has its own `build:` directives, run `docker compose build` in place of `pull`. Building needs Docker Engine 28 or later (BuildKit 0.20), for the Dockerfile syntax the api and worker images use. `worker-io` is built `FROM` the shared worker image through a named build context, `worker_base`, so Compose builds the base first and rebuilds `worker-io` when it changes. The example file points that context at the published `nojoin-worker:latest`. A full source build points it at `service:worker-gpu` and gives the worker services `build:` stanzas.
 
 **Settings > Updates** shows the installed and latest published versions ([ADMIN.md](ADMIN.md#updates)). The installed version comes from build metadata in the API image, and a local source build falls back to `docs/VERSION`.
 
@@ -638,14 +746,41 @@ If your `docker-compose.yml` has its own `build:` directives, run `docker compos
 
 ### File Permissions
 
-- **TLS key:** `nginx/cert.key` is created with mode `600`. A key generated by an older release may be `644`. Restrict it with `chmod 600 nginx/cert.key`.
+- **TLS key:** the api creates `data/tls/cert.key` with mode `600`, owned by uid 10001, which the bundled nginx also runs as. A certificate of your own goes in `data/tls` as `cert.crt` and `cert.key`, owned by that uid.
 - **Data files:** Recordings, keys, logs, documents and configuration default to owner-only permissions, and a startup pass secures existing files under the data directory, skipping symbolic links. To match on the host, run `chmod -R 700 ./data`. If a host integration needs group or world read access, set `NOJOIN_UMASK`, for example `0022` or `0002`.
 
 ### Version Notes
 
 These run on the first start after the upgrade and need no action unless a note says so.
 
-#### Unreleased Changes on Main
+#### Upgrading From Before 3.2.0
+
+- **No root and no Docker socket (#1113).** The api and worker images run as uid 10001 from their first process, where they started as root and switched to uid 1000; nginx, PostgreSQL and Redis run as unprivileged users too, and the socket proxy is gone, because the log viewer now reads log files ([Container Privileges](#container-privileges), [Service Logs](#service-logs)). nginx listens on 8080 and 8443 inside its container; the host ports stay 14141 and 14443, but a proxy that reaches `nojoin-nginx` on Docker's network must move to the new ports. The bundled nginx's certificate moves from `nginx/` to `data/tls/`, which the api fills on its first start if it is empty. An existing install needs, once, with the stack stopped and in the directory that holds `docker-compose.yml`:
+  1. `git pull`, for the new `nginx/nginx.conf` and `docker/init-ssl.sh`. Under a strict umask, make them readable to nginx's uid as [Data Directory Ownership](#data-directory-ownership) shows.
+  2. To keep your certificate, and the browser exceptions made for it: `mkdir -p data/tls && sudo mv nginx/cert.crt nginx/cert.key data/tls/`.
+  3. `sudo chown -R 10001:10001 data`.
+  4. The changes to `docker-compose.yml` that the release notes give as a diff, then `docker compose pull`.
+  5. `docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown worker-cpu -R 10001:10001 /home/appuser/.cache`, which runs once as root to give the `model_cache` volume to uid 10001.
+  6. `docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown redis -R redis:redis /data`, which runs once as root to give the `redis_data` volume to Redis' own user. Redis ran as root until now and wrote `dump.rdb` readable by root alone, so without this it stops on the file.
+  7. `docker compose up -d`. The PostgreSQL volume needs nothing: PostgreSQL already ran as its image's own user.
+
+  Until then a container that cannot use its directory or volume stops and names the command it needs ([Data Directory Ownership](#data-directory-ownership)).
+- **Idle restart and autoscaling lanes (#1054).** `worker-gpu` now restarts itself in place 15 minutes after its last task, never while a capture is recording or paused, to hand back the memory its process keeps ([Idle Worker Restart](#idle-worker-restart)). An existing `docker-compose.yml` gets this without a change; to set `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES`, or `0` to turn it off, add the variable to `worker-gpu` as that section shows. The example's `worker-cpu`, `worker-io` and `worker-parse` now autoscale from one child and replace a child that has used more than 400,000 KiB, while an existing `docker-compose.yml` keeps its fixed pools until you copy those commands ([Worker Child Recycling](#worker-child-recycling)).
+- **Each user accepts the terms of use (#1004).** Alembic revision `ed5d42732014` adds the nullable `users.legal_accepted_at`, a naive UTC timestamp like the schema's others, with no backfill. From the upgrade, every account except the setup account is shown the terms of use once, at its next page load, and the API refuses it a new capture or import until it accepts ([SECURITY.md](SECURITY.md#terms-of-use-acceptance)). A capture or import already under way finishes normally. The setup account is not asked again and keeps an empty date, since none was recorded when it accepted during setup. A downgrade drops the column and every recorded acceptance. A newer worker fails on the missing column until the API has migrated, so upgrade the API and the workers together.
+- **Notes progress and Cancel (#939).** Alembic revisions `e3c9a7b15d42` and `f1a6c9d2e743` add the nullable `transcripts.notes_progress`, the step a long meeting's notes are on, and `transcripts.notes_run_id`, which fences every write a notes run makes. The second ends any notes run still marked generating: a meeting with notes keeps them and reads as completed, one without reads as pending, and both offer **Generate Notes** again. A notes task queued before the upgrade exits without writing, so restart the workers with the API, as the upgrade commands do. A downgrade drops both columns.
+
+#### Upgrading From Before 3.1.0
+
+- **Live speaker name suggestions (#803).** A new per-user setting, `suggest_live_speaker_names`, on by default, shown as **Suggest speaker names during a meeting** under **Settings > Notes and live assistance** ([USAGE.md](USAGE.md#live-transcription)). From the first capture after the upgrade, Nojoin checks unnamed live speakers for a self-introduction and, with an AI provider set up, sends recent transcript lines to it whether Meeting Edge is on or off. A user who does not want that turns the setting off before recording.
+- **Reply starts and the brief-speaker check (#922).** A new install-wide key, `sentence_start_correction` in `data/config.json`, `true` by default, has no setting on the page ([ADMIN.md](ADMIN.md#transcription)). On, processing and live Nemotron labels move the first words of a reply that the speaker model gave to the previous speaker to the person replying. A new per-user setting, `phantom_filter_off`, empty by default, shows as **Check speakers heard only briefly**, ticked while it is empty or `false`; unticking it stores `true` and skips the check ([USAGE.md](USAGE.md#tuning-speech-detection-and-speaker-separation)). A speaker the check folds into another now keeps their words. Reprocess a recording to apply both to it.
+- **Muting for transcription is no longer a setting (#961).** **Mute non-speech for transcription** (`vad_mute_transcription`) is retired and fixed at its default: with voice activity detection on, transcription always hears what it kept plus what speaker separation heard as speech. Anyone who had turned it off gets the default from the next recording processed or reprocessed. To have transcription hear the whole recording again, turn off **Voice activity detection** under **Settings > Recording > Advanced**. A stored value is ignored, dropped from a user's settings on their next save, and dropped from `config.json` like any key it no longer reads. An older settings page that still sends it is ignored. **Mute non-speech for speaker separation** keeps its key, `vad_mute_diarization`, and its default, off, as **Faster speaker separation**.
+- **Settings renamed (#961).** **Live word settling** is now **Refine live words**, with **Off**, **On with a GPU** (`auto`) and **On, also without a GPU (heavy)** (`always`), and its two timing values sit under **Fine-tune**. The tuning rows **Word length cap**, **Phantom speaker filter** and **Single-word flip smoothing** are now **Longest word (Parakeet only)**, **Speakers heard only briefly** and **Stray one-word speaker changes**. No key, value or default changes.
+- **Ollama thinking (#937).** New install-wide keys `ollama_think` and `secondary_ollama_think`, `false` by default, set as **Thinking** on the default and fallback provider cards in **Settings > AI providers** ([ADMIN.md](ADMIN.md#ai-providers)), with no environment variable. Ollama makes every model that can think do so unless told not to, so from the upgrade a thinking model answers without reasoning until an administrator turns **Thinking** on.
+- **Model files checked again (#868, #896).** The worker moves to Transformers 5.21.0, and the Nemotron and forced aligner asset manifests no longer name a Transformers version, so a copy prepared on 3.0.0 no longer matches its manifest. On the first start the API queues a repair that hashes the unchanged files again and downloads nothing.
+- **Beat schedule kept in a JSON file (#917).** Celery Beat on `worker-io` now keeps its schedule in `data/celerybeat-schedule.json`. It used to be a Berkeley DB file, `data/celerybeat-schedule.db`, which a `worker-io` killed at the end of `docker stop`'s grace period could leave unreadable; beat then deleted it and every periodic job waited a full interval again. The first start carries each job's last run over from the old file and deletes it. If the old file is unreadable, every interval starts again this once, and the `worker-io` log says so. The `-s /app/data/celerybeat-schedule` argument in `docker-compose.yml` stays as it is. A downgrade ignores the JSON file and starts a new schedule.
+- **Chosen meeting names (#889).** Alembic revision `bb518dd1f469` adds `recordings.title_user_edited`, `false` by default and set by a rename or a name given at import or capture start; processing writes the AI title over a recording's name only while it is false. Nothing recorded which existing names were chosen, so the revision sets it on every recording whose name is not a default one such as `Monday 2nd Nov, Morning Meeting`. A meeting renamed before the upgrade then keeps its name through a reprocess, at the cost of an older AI title staying where a reprocess would have written a new one. Restoring an archive from an earlier release applies the same rule. A downgrade drops the column, and 3.0.0 writes the AI title over every name again.
+
+#### Upgrading From Before 3.0.0
 
 - **Live word settling (#735).** Alembic revision `f2a6e1d9c735` adds `transcripts.change_sequence`, `0` by default, which a finished recording's page checks every 15 s to notice edits made elsewhere, and the nullable `transcripts.settling_state`, with no backfill: existing recordings keep their usual behaviour. A downgrade drops both. A newer worker fails on the missing columns until the API has migrated, so upgrade the API and the workers together.
 - **Settling on by default on GPU (#735).** New `live_text_settling` (`off`, `auto` or `always`), `live_text_settling_k` (3) and `live_text_settling_window_s` (10) keys in `data/config.json` ([ADMIN.md](ADMIN.md#transcription)). An installation without a stored mode inherits `auto`, so from the next capture a CUDA worker settles live words, and a CPU worker keeps whole-line live transcription. A stored `off` stays off. `always` settles on a CPU worker too, decoding the recent audio again at every step, which needs a lot of CPU and RAM.

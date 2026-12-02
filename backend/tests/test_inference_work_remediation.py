@@ -35,7 +35,8 @@ SCHEMA_STATEMENTS = [
         settings JSON,
         has_seen_demo_recording BOOLEAN,
         invitation_id INTEGER,
-    ai_analysis_daily_limit INTEGER
+    ai_analysis_daily_limit INTEGER,
+    legal_accepted_at DATETIME
     )
     """,
     """
@@ -45,6 +46,7 @@ SCHEMA_STATEMENTS = [
         created_at DATETIME,
         updated_at DATETIME,
         name VARCHAR,
+        title_user_edited BOOLEAN NOT NULL DEFAULT 0,
         public_id VARCHAR UNIQUE,
         meeting_uid VARCHAR,
         audio_path VARCHAR,
@@ -59,6 +61,7 @@ SCHEMA_STATEMENTS = [
         processing_step VARCHAR,
         processing_started_at DATETIME,
         processing_completed_at DATETIME,
+        first_processed_at DATETIME,
         pipeline_generation VARCHAR,
         is_archived BOOLEAN,
         is_deleted BOOLEAN,
@@ -90,6 +93,8 @@ SCHEMA_STATEMENTS = [
         notes_template_id INTEGER,
         notes_template_sections TEXT,
         notes_status VARCHAR,
+        notes_progress VARCHAR(255),
+        notes_run_id CHAR(32),
         notes_stale_documents BOOLEAN DEFAULT 0,
         transcript_status VARCHAR,
         error_message TEXT,

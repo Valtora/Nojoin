@@ -54,18 +54,20 @@ describe("NotesTemplatePicker", () => {
     expect(listNotesTemplates).not.toHaveBeenCalled();
   });
 
-  it("offers glossary output only when its separate generation action is supplied", async () => {
-    const onSelect = vi.fn();
+  it("shows glossary suggestions only for adding sets and disables a set already in the meeting", async () => {
     const onSelectGlossary = vi.fn();
-    const { rerender } = render(<NotesTemplatePicker onSelect={onSelect} />);
-    fireEvent.click(screen.getByLabelText("Choose notes structure"));
-    await screen.findByText("Interview notes");
-    expect(screen.queryByRole("button", { name: /Glossary suggestions/ })).not.toBeInTheDocument();
-    rerender(<NotesTemplatePicker onSelect={onSelect} onSelectGlossary={onSelectGlossary} />);
+    const view = render(<NotesTemplatePicker onSelect={vi.fn()} label="Add notes set" onSelectGlossary={onSelectGlossary} />);
+    fireEvent.click(screen.getByRole("button", { name: "Add notes set" }));
     fireEvent.click(screen.getByRole("button", { name: /Glossary suggestions/ }));
     expect(onSelectGlossary).toHaveBeenCalledOnce();
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(screen.queryByText("Interview notes")).not.toBeInTheDocument();
+    view.rerender(<NotesTemplatePicker onSelect={vi.fn()} label="Add notes set" onSelectGlossary={onSelectGlossary} glossaryUsed />);
+    fireEvent.click(screen.getByRole("button", { name: "Add notes set" }));
+    expect(screen.getByRole("button", { name: /Glossary suggestions Already in this meeting/ })).toBeDisabled();
+    view.unmount();
+    render(<NotesTemplatePicker onSelect={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText("Choose notes structure"));
+    await screen.findByText("Interview notes");
+    expect(screen.queryByText("Glossary suggestions")).not.toBeInTheDocument();
   });
 
   it("passes null for the built-in structure and an id for a template", async () => {
@@ -83,6 +85,14 @@ describe("NotesTemplatePicker", () => {
     fireEvent.click(screen.getByLabelText("Choose notes structure"));
     fireEvent.click(await screen.findByText("Interview notes"));
     expect(onSelect).toHaveBeenLastCalledWith(7);
+  });
+
+  it("offers glossary suggestions even when there are no extra meeting notes structures", async () => {
+    listNotesTemplates.mockResolvedValue({ ...TEMPLATES, templates: [] });
+    render(<NotesTemplatePicker onSelect={vi.fn()} onSelectGlossary={vi.fn()} isTemplateUsed={() => false} label="Add notes set" />);
+    fireEvent.click(screen.getByRole("button", { name: "Add notes set" }));
+    expect(await screen.findByText("Add a structure in Settings for other meeting notes.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Glossary suggestions/ })).toBeEnabled();
   });
 
   it("stays usable when the structures cannot be loaded", async () => {

@@ -2,7 +2,6 @@
 
 import json
 from collections.abc import Mapping
-from typing import Any
 
 from backend.utils.notes_templates import _glossary_entry_key
 
@@ -10,7 +9,8 @@ GLOSSARY_OUTPUT_KIND = "glossary"
 DEFAULT_SUGGESTIONS_LIMIT = 15
 
 
-def suggestions_limit(settings: Mapping[str, Any] | None) -> int:
+def suggestions_limit(settings: Mapping[str, object] | None) -> int:
+    """Resolve a valid per-user extraction cap, falling back for old settings."""
     value = (settings or {}).get("glossary_suggestions_limit")
     return (
         value if type(value) is int and 5 <= value <= 50 else DEFAULT_SUGGESTIONS_LIMIT
@@ -18,6 +18,7 @@ def suggestions_limit(settings: Mapping[str, Any] | None) -> int:
 
 
 def glossary_extraction_spec(limit: int, excluded: str = "") -> str:
+    """Request supported terms as data rather than a meeting-notes section."""
     return (
         "Extract useful glossary candidates from the meeting: organisation-specific "
         "terms, acronyms, people's names, products, project names and specialist vocabulary. Infer a concise "
@@ -36,48 +37,48 @@ def glossary_extraction_spec(limit: int, excluded: str = "") -> str:
     )
 
 
-def _answer_entries(answer: str) -> list[Any]:
-    """The JSON array in the answer, ignoring a code fence or text around it."""
+def _answer_entries(answer: str) -> list[object]:
+    """Read a JSON array even when the model wraps it in prose or a code fence."""
     try:
-        entries: list[Any] = json.loads(
-            answer[answer.index("[") : answer.rindex("]") + 1]
-        )
-    except ValueError:  # No brackets, or not JSON between them.
+        entries: object = json.loads(answer[answer.index("[") : answer.rindex("]") + 1])
+    except ValueError:
         raise ValueError(
             "The model did not return a list of terms. Try again."
         ) from None
+    if not isinstance(entries, list):
+        raise ValueError("The model did not return a list of terms. Try again.")
     return entries
 
 
+def _normalised_entry(entry: object) -> tuple[str, str] | None:
+    """Accept one bounded, plain Term: meaning line from an untrusted answer."""
+    if not isinstance(entry, str) or len(entry.splitlines()) != 1:
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in entry):
+        return None
+    term, separator, meaning = entry.partition(":")
+    term, meaning = term.strip(), meaning.strip()
+    if not separator or not term or not meaning or len(term) > 80 or len(entry) > 1000:
+        return None
+    if term.startswith(("#", "- ", "* ", "+ ")) or "=" in term:
+        return None
+    return term.casefold(), f"{term}: {meaning}"
+
+
 def parse_glossary_suggestions(answer: str, *, limit: int, excluded: str = "") -> str:
-    """Read the answer's JSON array, discarding malformed and already-known entries."""
+    """Discard malformed, duplicate and already-known entries before applying the cap."""
     entries = _answer_entries(answer)
     used = {_exclusion_key(line) for line in excluded.splitlines() if line.strip()}
     result: list[str] = []
     for entry in entries:
-        if (
-            not isinstance(entry, str)
-            or len(entry.splitlines()) != 1
-            or any(ord(char) < 32 or ord(char) == 127 for char in entry)
-        ):
+        parsed = _normalised_entry(entry)
+        if parsed is None:
             continue
-        term, separator, meaning = entry.partition(":")
-        term, meaning = term.strip(), meaning.strip()
-        if (
-            not separator
-            or not term
-            or not meaning
-            or len(term) > 80
-            or len(entry) > 1000
-        ):
-            continue
-        if term.startswith(("#", "- ", "* ", "+ ")) or "=" in term:
-            continue
-        key = term.casefold()
+        key, line = parsed
         if key in used:
             continue
         used.add(key)
-        result.append(f"{term}: {meaning}")
+        result.append(line)
         if len(result) >= limit:
             break
     return "\n".join(result)

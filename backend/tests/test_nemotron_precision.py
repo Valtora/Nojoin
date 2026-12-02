@@ -13,7 +13,6 @@ import pytest
 
 from backend.processing import nemotron_model as runtime_module
 from backend.processing.nemotron_model import NemotronRuntime
-from backend.processing.nemotron_types import NEMOTRON_TRANSFORMERS_VERSION
 from backend.tests.nemotron_asset_helpers import native_assets as native_assets
 from backend.tests.test_nemotron_loader import constructor_spies as constructor_spies
 
@@ -26,11 +25,22 @@ def _flags() -> tuple[bool, bool]:
     return torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32
 
 
-def _set_flags(monkeypatch: pytest.MonkeyPatch, prior: tuple[bool, bool]) -> None:
+def _set_flags(prior: tuple[bool, bool]) -> None:
     import torch
 
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", prior[0])
-    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", prior[1])
+    torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = prior
+
+
+@pytest.fixture(autouse=True)
+def _restore_flags() -> Iterator[None]:
+    """Put the TF32 flags back after each test.
+
+    They are set by hand: torch serves cuBLAS's allow_tf32 through
+    ``__getattr__``, which monkeypatch cannot restore from pytest 9.2.
+    """
+    prior = _flags()
+    yield
+    _set_flags(prior)
 
 
 @pytest.mark.parametrize("prior", PRIOR_FLAGS)
@@ -45,7 +55,7 @@ def test_inference_precision_is_local_on_success_and_failure(
     import torch
     from transformers.feature_extraction_utils import BatchFeature
 
-    _set_flags(monkeypatch, prior)
+    _set_flags(prior)
     calls: list[str] = []
 
     def processor(audio: np.ndarray, **options: Any) -> Any:
@@ -190,7 +200,7 @@ def test_loading_precision_covers_constructor_and_acceptance_then_restores(
     prior: tuple[bool, bool],
     stage: str,
 ) -> None:
-    _set_flags(monkeypatch, prior)
+    _set_flags(prior)
     calls: list[str] = []
     original = constructor_spies.model_class.from_pretrained
 
@@ -213,11 +223,7 @@ def test_loading_precision_covers_constructor_and_acceptance_then_restores(
     monkeypatch.setattr(runtime_module, "check_streaming_frontend", acceptance)
     expectation = nullcontext() if stage == "success" else pytest.raises(RuntimeError)
     with expectation:
-        runtime_module._build_runtime(
-            constructor_spies.path,
-            "cuda:0",
-            {"transformers_version": NEMOTRON_TRANSFORMERS_VERSION},
-        )
+        runtime_module._build_runtime(constructor_spies.path, "cuda:0")
     assert calls == (
         ["constructor"] if stage == "constructor" else ["constructor", "frontend"]
     )

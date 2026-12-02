@@ -19,6 +19,7 @@ from sqlmodel import Session, SQLModel, select
 
 from backend.core.db import async_session_maker, sync_engine  # noqa: F401
 from backend.models.calendar import (  # noqa: F401
+    CalendarAttendeeInvite,
     CalendarConnection,
     CalendarEvent,
     CalendarProvider,
@@ -28,10 +29,15 @@ from backend.models.calendar import (  # noqa: F401
 from backend.models.chat import ChatMessage  # noqa: F401
 from backend.models.document import Document  # noqa: F401
 from backend.models.document_page import DocumentPage  # noqa: F401
+from backend.models.mcp_write_audit import McpWriteAudit  # noqa: F401
 from backend.models.notes_output import NotesOutput
 from backend.models.notes_template import NotesTemplate  # noqa: F401
 from backend.models.people_tag import PeopleTag, PeopleTagLink  # noqa: F401
 from backend.models.recording import Recording  # noqa: F401
+from backend.models.recording_restore_request import (  # noqa: F401
+    RecordingRestoreRequest,
+)
+from backend.models.recording_share import RecordingShare  # noqa: F401
 from backend.models.speaker import (  # noqa: F401
     GlobalSpeaker,
     RecordingSpeaker,
@@ -42,17 +48,25 @@ from backend.models.task import UserTask, UserTaskRecording, UserTaskTag  # noqa
 from backend.models.timeline_note import TimelineNote, TimelineNoteTombstone
 from backend.models.transcript import Transcript  # noqa: F401
 from backend.models.user import User  # noqa: F401
+from backend.models.user_identity import UserIdentity  # noqa: F401
 from backend.utils.path_manager import PathManager  # noqa: F401
 from backend.utils.version import get_installed_version
 
 MODELS: List[Tuple[str, Type[SQLModel]]] = [
     ("users", User),
+    # Kept so an SSO user signing in after a restore lands on their restored
+    # account, rather than the provider creating a second one beside it.
+    ("user_identities", UserIdentity),
     # Ahead of transcripts, which reference a template as provenance.
     ("notes_templates", NotesTemplate),
     ("calendar_provider_configs", CalendarProviderConfig),
     ("calendar_connections", CalendarConnection),
     ("calendar_sources", CalendarSource),
     ("calendar_events", CalendarEvent),
+    ("calendar_attendee_invites", CalendarAttendeeInvite),
+    # The user's change log of what assistants changed; after the calendar
+    # rows its links name.
+    ("mcp_write_audit", McpWriteAudit),
     ("user_tasks", UserTask),
     ("p_tags", PeopleTag),
     ("global_speakers", GlobalSpeaker),
@@ -60,7 +74,9 @@ MODELS: List[Tuple[str, Type[SQLModel]]] = [
     ("tags", Tag),
     ("user_task_tags", UserTaskTag),
     ("recordings", Recording),
+    ("recording_shares", RecordingShare),
     ("user_task_recordings", UserTaskRecording),
+    ("recording_restore_requests", RecordingRestoreRequest),
     ("recording_speakers", RecordingSpeaker),
     ("recording_speaker_drift_refusals", RecordingSpeakerDriftRefusal),
     ("recording_tags", RecordingTag),

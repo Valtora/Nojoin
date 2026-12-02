@@ -3,11 +3,13 @@
 import { ButtonBase } from "@/components/ui/nativeBases";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { formatDistance } from "date-fns";
 import ColorPicker from "@/components/ColorPicker";
 import { Switch } from "@/components/ui/Switch";
 import { COLOR_PALETTE } from "@/lib/constants";
 import {
   CalendarConnection,
+  CalendarOAuthProvider,
   CalendarOverview,
   CalendarProvider,
   CalendarSyncStatus,
@@ -22,6 +24,8 @@ import {
 } from "@/lib/api";
 import { getErrorMessage } from "@/lib/errors";
 import { useNotificationStore } from "@/lib/notificationStore";
+import { parseServerTimestamp } from "@/lib/serverTimestamp";
+import { useNow } from "@/lib/useNow";
 import {
   CheckCircle2,
   ExternalLink,
@@ -35,12 +39,14 @@ import {
   CALENDAR_CONNECT_LABELS as CONNECT_LABELS,
   describeCalendarConnectFailure,
 } from "./calendarConnectResult";
+import CalendarSyncProgress from "./CalendarSyncProgress";
+import ProtonConnectModal, { SYNC_POLL_MS } from "./ProtonConnectModal";
 import SettingsBlock from "./SettingsBlock";
 import SettingsCallout from "./SettingsCallout";
 import SettingsCard from "./SettingsCard";
 import { useSettingsContext } from "./SettingsProvider";
 import SettingsRow from "./SettingsRow";
-import SettingsStatusBadge from "./SettingsStatusBadge";
+import SettingsStatusBadge, { type SettingsStatusBadgeTone } from "./SettingsStatusBadge";
 import {
   SETTINGS_BUTTON_DANGER,
   SETTINGS_BUTTON_PRIMARY,
@@ -53,6 +59,7 @@ import { loadingButtonProps } from "@/components/ui/loadingButton";
 const PROVIDER_LABELS: Record<CalendarProvider, string> = {
   google: "Google",
   microsoft: "Microsoft",
+  proton: "Proton",
 };
 
 const STATUS_LABELS: Record<CalendarSyncStatus, string> = {
@@ -62,6 +69,68 @@ const STATUS_LABELS: Record<CalendarSyncStatus, string> = {
   error: "Needs attention",
   reauthorisation_required: "Reconnect required",
 };
+
+const RECONNECT_REQUIRED: CalendarSyncStatus = "reauthorisation_required";
+
+
+/**
+ * The badge beside a provider's name once the user has an account from it:
+ * how many, or a warning when any of them needs signing in again.
+ */
+function describeProviderConnections(
+  connections: CalendarConnection[],
+): { tone: SettingsStatusBadgeTone; label: string } | null {
+  if (connections.length === 0) {
+    return null;
+  }
+  if (connections.some((connection) => connection.sync_status === RECONNECT_REQUIRED)) {
+    return { tone: "warning", label: "Reconnect required" };
+  }
+  return {
+    tone: "success",
+    label: connections.length === 1 ? "Connected" : `${connections.length} connected`,
+  };
+}
+
+
+/**
+ * The account card's description: its sync status, when it last synced, how
+ * often it syncs without live sync, and how many calendars it shows.
+ */
+function describeConnectionSync(connection: CalendarConnection, now: number): string {
+  const reconnect = connection.sync_status === RECONNECT_REQUIRED;
+  const parts: string[] = [];
+  // The badge beside the account's name already says it needs reconnecting.
+  if (!reconnect) {
+    parts.push(`${STATUS_LABELS[connection.sync_status]}.`);
+  }
+  // last_synced_at moves only when a sync succeeds; last_sync_completed_at
+  // also moves when one fails.
+  const synced = parseServerTimestamp(connection.last_synced_at);
+  if (synced) {
+    // A server clock a little ahead of the browser's still reads as just now.
+    const at = Math.min(synced.getTime(), now);
+    parts.push(`Last synced ${formatDistance(at, now, { addSuffix: true })}.`);
+  } else if (connection.sync_status !== "syncing") {
+    parts.push("Not synced yet.");
+  }
+  // The worker syncs every account with a selected calendar every 15 minutes
+  // (backend/celery_app.py) and skips one that needs reconnecting. Live sync
+  // brings changes in between.
+  if (!connection.push_active && !reconnect && connection.selected_calendar_count > 0) {
+    parts.push("Syncs every 15 minutes.");
+  }
+  const count = connection.selected_calendar_count;
+  parts.push(`${count} calendar${count === 1 ? "" : "s"} selected.`);
+  return parts.join(" ");
+}
+
+
+/** Its own component, so the clock's tick re-renders this text alone. */
+function ConnectionSyncSummary({ connection }: { connection: CalendarConnection }) {
+  const now = useNow();
+  return <>{describeConnectionSync(connection, now)}</>;
+}
 
 
 function replaceConnection(
@@ -78,6 +147,20 @@ function replaceConnection(
       connection.id === updatedConnection.id ? updatedConnection : connection,
     ),
   };
+}
+
+
+function upsertConnection(
+  currentOverview: CalendarOverview | null,
+  connection: CalendarConnection,
+): CalendarOverview | null {
+  if (!currentOverview) {
+    return currentOverview;
+  }
+  const known = currentOverview.connections.some((item) => item.id === connection.id);
+  return known
+    ? replaceConnection(currentOverview, connection)
+    : { ...currentOverview, connections: [...currentOverview.connections, connection] };
 }
 
 
@@ -108,6 +191,11 @@ export default function CalendarConnectionsSettings() {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const { addNotification } = useNotificationStore();
   const handledCallbackRef = useRef(false);
+  // Proton signs in inside Nojoin, so it opens a modal instead of a redirect.
+  const [protonModal, setProtonModal] = useState<{ open: boolean; address: string | null }>({
+    open: false,
+    address: null,
+  });
   // A sign-in arrives by a full page load, so the outcome it carries in the
   // query string is read once, when the card first renders. The effect below
   // then strips it from the address bar.
@@ -175,16 +263,52 @@ export default function CalendarConnectionsSettings() {
     void loadOverview();
   }, [addNotification, loadOverview, pathname, router, searchParams]);
 
+  // Proton needs no app credentials, so only the OAuth providers decide
+  // whether an administrator has setting up to do.
   const configuredProviders = useMemo(
-    () => overview?.providers.filter((provider) => provider.configured) ?? [],
+    () =>
+      overview?.providers.filter(
+        (provider) => provider.configured && provider.provider !== "proton",
+      ) ?? [],
     [overview],
   );
 
+  const handleProtonConnected = (connection: CalendarConnection) => {
+    setOverview((currentOverview) => upsertConnection(currentOverview, connection));
+    addNotification({ type: "success", message: "Proton Calendar connected successfully" });
+  };
+
+  const handleConnectionUpdated = useCallback((connection: CalendarConnection) => {
+    setOverview((currentOverview) => upsertConnection(currentOverview, connection));
+  }, []);
+
+  // A sync under way (a Proton account's first, run in the background)
+  // reports its progress on the connection: read it until it finishes.
+  const anySyncing =
+    overview?.connections.some((connection) => connection.sync_status === "syncing") ?? false;
+  useEffect(() => {
+    if (!anySyncing) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      getCalendarOverview()
+        .then(setOverview)
+        .catch(() => undefined);
+    }, SYNC_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [anySyncing]);
+
   const handleConnect = async (provider: CalendarProvider) => {
     setConnectFailure(null);
+    if (provider === "proton") {
+      setProtonModal({ open: true, address: null });
+      return;
+    }
     setBusyKey(`connect:${provider}`);
     try {
-      const { authorisation_url } = await startCalendarAuthorisation(provider);
+      const { authorisation_url } = await startCalendarAuthorisation(
+        provider as CalendarOAuthProvider,
+      );
       window.location.assign(authorisation_url);
 
         } catch (error: unknown) {
@@ -317,8 +441,16 @@ export default function CalendarConnectionsSettings() {
     <SettingsCard
       id="integrations-calendars"
       title="Calendars"
-      description="Connect a Google or Outlook account, approve access on its own sign-in page, then choose which calendars Nojoin shows you."
+      description="Connect a Google, Outlook or Proton account, then choose which calendars Nojoin shows you."
     >
+      <ProtonConnectModal
+        key={protonModal.address ?? "new"}
+        open={protonModal.open}
+        reconnectAddress={protonModal.address}
+        onClose={() => setProtonModal({ open: false, address: null })}
+        onConnected={handleProtonConnected}
+        onUpdated={handleConnectionUpdated}
+      />
       {connectFailure && (
         <SettingsBlock>
           <div role="alert">
@@ -351,12 +483,31 @@ export default function CalendarConnectionsSettings() {
         <>
           {overview?.providers.map((provider) => {
             const isConnecting = busyKey === `connect:${provider.provider}`;
+            const connected = describeProviderConnections(
+              overview.connections.filter(
+                (connection) => connection.provider === provider.provider,
+              ),
+            );
             return (
               <SettingsRow
                 key={provider.provider}
                 label={CONNECT_LABELS[provider.provider]}
+                badge={
+                  <>
+                    {provider.provider === "proton" && (
+                      <SettingsStatusBadge tone="warning">Unofficial</SettingsStatusBadge>
+                    )}
+                    {connected && (
+                      <SettingsStatusBadge tone={connected.tone}>
+                        {connected.label}
+                      </SettingsStatusBadge>
+                    )}
+                  </>
+                }
                 description={
-                  provider.configured
+                  provider.provider === "proton"
+                    ? "Sign in with your Proton password. Nojoin uses Proton's private API; read the risks before you connect."
+                    : provider.configured
                     ? `You will be redirected to ${PROVIDER_LABELS[provider.provider]} to sign in and approve access.`
                     : isAdmin
                       ? "Needs this installation's app credentials, under Advanced."
@@ -379,7 +530,8 @@ export default function CalendarConnectionsSettings() {
                   ) : (
                     <ExternalLink className="h-4 w-4" aria-hidden="true" />
                   )}
-                  Connect
+                  {/* Each provider takes several accounts. */}
+                  {connected ? "Connect another" : "Connect"}
                 </ButtonBase>
               </SettingsRow>
             );
@@ -413,15 +565,29 @@ export default function CalendarConnectionsSettings() {
           {overview?.connections.length
             ? overview.connections.map((connection) => {
                 const isBusy = busyKey?.endsWith(`:${connection.id}`) ?? false;
+                const needsReconnect = connection.sync_status === RECONNECT_REQUIRED;
+                const isReconnecting =
+                  connection.provider !== "proton" &&
+                  busyKey === `connect:${connection.provider}`;
+                const canSignIn =
+                  overview.providers.find((item) => item.provider === connection.provider)
+                    ?.configured ?? false;
                 return (
                   <SettingsBlock
                     key={connection.id}
                     label={
                       <span className="flex flex-wrap items-center gap-2">
-                        {connection.email || connection.display_name || "Connected account"}
+                        <span>
+                          {connection.email || connection.display_name || "Connected account"}
+                        </span>
                         <SettingsStatusBadge tone="neutral">
                           {PROVIDER_LABELS[connection.provider]}
                         </SettingsStatusBadge>
+                        {needsReconnect ? (
+                          <SettingsStatusBadge tone="warning">Reconnect required</SettingsStatusBadge>
+                        ) : (
+                          <SettingsStatusBadge tone="success">Connected</SettingsStatusBadge>
+                        )}
                         {connection.push_active && (
                           <SettingsStatusBadge tone="success">
                             <Zap className="mr-1 h-3 w-3" aria-hidden="true" />
@@ -430,9 +596,39 @@ export default function CalendarConnectionsSettings() {
                         )}
                       </span>
                     }
-                    description={`${STATUS_LABELS[connection.sync_status]}. ${connection.selected_calendar_count} calendar${connection.selected_calendar_count === 1 ? "" : "s"} selected.`}
+                    description={<ConnectionSyncSummary connection={connection} />}
                     aside={
                       <div className="flex flex-wrap gap-2">
+                        {needsReconnect && (
+                          // Proton signs in again in its modal; Google and
+                          // Outlook sign in at the provider, which updates
+                          // this account when the same one is chosen.
+                          <ButtonBase
+                            data-ui-fill="action"
+                            data-ui-hover="action-hover"
+                            data-ui-active="action-active"
+                            data-ui-border="full"
+                            chrome="action"
+                            type="button"
+                            {...(connection.provider === "proton"
+                              ? {
+                                  onClick: () =>
+                                    setProtonModal({
+                                      open: true,
+                                      address: connection.email ?? null,
+                                    }),
+                                }
+                              : loadingButtonProps(isReconnecting, !canSignIn, () =>
+                                  handleConnect(connection.provider),
+                                ))}
+                            className={SETTINGS_BUTTON_PRIMARY}
+                          >
+                            {isReconnecting && (
+                              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                            )}
+                            Reconnect
+                          </ButtonBase>
+                        )}
                         <ButtonBase
                           data-ui-fill="card"
                           data-ui-hover="inset"
@@ -470,6 +666,11 @@ export default function CalendarConnectionsSettings() {
                       </div>
                     }
                   >
+                    {connection.provider === "proton" && connection.sync_status === "syncing" && (
+                      <div className="mb-3">
+                        <CalendarSyncProgress connection={connection} />
+                      </div>
+                    )}
                     {connection.sync_error && (
                       <SettingsCallout tone="warning" className="mb-3">
                         <span className="flex items-start gap-2">

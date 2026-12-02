@@ -11,9 +11,8 @@ interface NotesTemplatePickerProps {
   /** Template that produced the current notes, if any. */
   activeTemplateId?: number | null;
   onSelect: (notesTemplateId: number | null) => void;
-  /** Built-in output available only when adding another set. */
+  /** Built-in suggestions are offered only when adding a set. */
   onSelectGlossary?: () => void;
-  /** The meeting already has glossary suggestions: shown but disabled. */
   glossaryUsed?: boolean;
   label?: string;
   /**
@@ -103,15 +102,12 @@ export default function NotesTemplatePicker({
       {open && (
         <SurfaceBase data-ui-fill="card" data-ui-border="full" kind="float" className="absolute right-0 z-[var(--z-dropdown)] mt-1 w-64 rounded-md border border-surface-border bg-surface-card shadow-float py-1">
           <p className="px-3 py-1.5 text-[11px] uppercase tracking-wide contrast-helper">
-            {onSelectGlossary ? "Generate another set" : "Generate with structure"}
+            {onSelectGlossary ? "Add notes set" : "Generate with structure"}
           </p>
-          {onSelectGlossary && <ButtonBase
-            type="button"
-            onClick={() => { setOpen(false); onSelectGlossary(); }}
-            disabled={glossaryUsed}
-            className="w-full px-3 py-2 text-left text-sm text-contrast-muted hover:bg-surface-inset disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
-          >
-            <span className="block">Glossary suggestions</span>
+          {onSelectGlossary && <ButtonBase type="button"
+            onClick={() => { setOpen(false); onSelectGlossary(); }} disabled={glossaryUsed}
+            className="w-full px-3 py-2 text-left text-sm text-contrast-muted hover:bg-surface-inset disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent">
+            <span className="block">Glossary suggestions</span>{" "}
             <span className="block text-xs contrast-helper">
               {glossaryUsed ? "Already in this meeting" : "Terms to add to your personal glossary."}
             </span>
@@ -137,7 +133,7 @@ export default function NotesTemplatePicker({
             <p className="px-3 py-2 text-sm contrast-helper">Loading...</p>
           ) : isTemplateUsed && templates.length === 0 ? (
             <p className="px-3 py-2 text-sm contrast-helper">
-              Add a structure in Settings to generate another set.
+              Add a structure in Settings for other meeting notes.
             </p>
           ) : (
             templates.map((template) => (
