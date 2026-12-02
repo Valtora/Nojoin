@@ -282,6 +282,9 @@ describe("LiveMeetingControls", () => {
       await waitFor(() => expect(cancel).toHaveBeenCalledOnce());
       expect(nativeConfirm).not.toHaveBeenCalled();
       nativeConfirm.mockRestore();
+      // A discard tells the page 300 ms later; waiting for it keeps that timer
+      // from outliving the test (#1023).
+      await waitFor(() => expect(onMeetingDiscard).toHaveBeenCalledOnce());
     },
   );
 });

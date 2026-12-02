@@ -119,7 +119,7 @@ Record the context that forced the decision, the alternatives weighed and the tr
 
 - **Triage cadence and labels:** [SUPPORT.md](SUPPORT.md) and [labels.yml](labels.yml).
 - **Dependency updates:** [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md#dependency-update-policy).
-- **Test reliability:** [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md#test-reliability) and the flaky-test path under [Reporting Issues](#reporting-issues).
+- **Test reliability:** [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md#test-reliability) for the backend, [Frontend Test Reliability](../docs/DEVELOPMENT.md#frontend-test-reliability) for the frontend, and the flaky-test path under [Reporting Issues](#reporting-issues).
 
 ## Code of Conduct
 
