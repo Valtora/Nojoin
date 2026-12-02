@@ -111,7 +111,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The MCP consent page shows where it will send you, under its heading and above **Allow**, and marks apps Nojoin can't confirm: only Claude, returning to `claude.ai`, shows Claude's logo, and Claude Code and Codex show as an app on this computer. `GET /api/v1/oauth/authorize/info` carries the page's `redirect_host`, `redirect_kind` and `verified_app` (#1108). `GET /api/v1/oauth/grants`, `GET /api/v1/calendar/send-approvals` and `GET /api/v1/calendar/assistant-changes` carry the same three fields for the app behind each entry (#1111).
 
 - `POST /api/v1/recordings/import` takes the limits of `/upload`: it refuses a file over 250 MB with 413, a third upload at once from the same user, counted across both routes, with 429, and, like `/upload` now, an upload that would leave less than 2 GB free on the recordings volume with 507. Send larger files through the chunked import, as the web app does (#1113).
-- `POST /api/v1/transcripts/{id}/notes/cancel` with a `notes_run_id` ends that notes run, and answers 409 with the current run's state when another run has replaced it. While notes generate, `POST .../notes/generate` and the recording's `transcript` carry `notes_run_id` and `notes_progress` (#939).
+- `POST /api/v1/transcripts/{id}/notes/cancel` with a `notes_run_id` ends that notes run, and answers 409 with the current run's state when another run has replaced it. It takes the level `POST .../notes/generate` does, so someone a meeting is shared with to view gets 403. Both answer with the notes and their `notes_revision`, and while notes generate, they and the recording's `transcript` carry `notes_run_id` and `notes_progress` (#939).
 
 ### Deployment and dependencies
 
