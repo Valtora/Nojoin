@@ -84,6 +84,8 @@ COLUMNS_ADDED_AFTER_BEFORE = {
     ("calendar_events", "recurrence_rule"): "TEXT",
     ("calendar_events", "provider_revision"): "VARCHAR(255)",
     ("calendar_events", "provider_data"): "JSON",
+    ("transcripts", "notes_progress"): "VARCHAR(255)",
+    ("transcripts", "notes_run_id"): "UUID",
 }
 # Backed-up tables a later revision creates. An archive made at BEFORE has no
 # member for them, so the old archive is made without them.

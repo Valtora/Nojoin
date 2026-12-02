@@ -104,7 +104,8 @@ vi.mock("@/lib/store", () => ({
   },
 }));
 
-vi.mock("@/lib/api", () => ({
+vi.mock("@/lib/api", async (importOriginal) => ({
+  notesConflictState: (await importOriginal<typeof import("@/lib/api")>()).notesConflictState,
   // The session dialog asks which sign-in methods to offer.
   getLoginMethods: async () => ({
     password: true,

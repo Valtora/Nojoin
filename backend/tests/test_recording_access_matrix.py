@@ -130,6 +130,7 @@ ROUTE_ACCESS = {
     ("PUT", "/transcripts/{recording_id}/meeting-edge-focus"): OWNER_ONLY,
     ("GET", "/transcripts/{recording_id}/notes"): VIEW,
     ("PUT", "/transcripts/{recording_id}/notes"): EDIT,
+    ("POST", "/transcripts/{recording_id}/notes/cancel"): EDIT,
     ("POST", "/transcripts/{recording_id}/notes/generate"): EDIT,
     ("POST", "/transcripts/{recording_id}/replace"): EDIT,
     ("PUT", "/transcripts/{recording_id}/segments"): EDIT,
@@ -301,6 +302,9 @@ REQUESTS: dict[tuple[str, str], dict] = {
     ("POST", "/transcripts/{recording_id}/chat"): {"json": {"message": "Hi"}},
     ("PUT", "/transcripts/{recording_id}/meeting-edge-focus"): {
         "json": {"meeting_edge_focus": "Decisions"}
+    },
+    ("POST", "/transcripts/{recording_id}/notes/cancel"): {
+        "json": {"notes_run_id": "00000000-0000-4000-8000-000000000001"}
     },
     ("PUT", "/transcripts/{recording_id}/notes"): {"json": {"notes": "Notes"}},
     ("POST", "/transcripts/{recording_id}/replace"): {

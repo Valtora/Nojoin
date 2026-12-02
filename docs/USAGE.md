@@ -261,7 +261,7 @@ A line whose text was changed by hand in the web app is marked `Edited`. `AI cor
 **Share** in a meeting's header lets the owner give other people access. Search for a person or, on an installation with [single sign-on](ADMIN.md#single-sign-on), one of your own groups, choose **Can edit** or **Can view**, and click the row to share. **Who has access** lists everyone the meeting is shared with, where you can change their access or remove them. Sharing with a group covers everyone in it at their latest sign-in.
 
 - **Can view** opens the meeting, its transcript, notes, documents and analytics, plays the audio and exports it.
-- **Can edit** also changes the transcript, speakers and their names, the meeting notes, timeline notes and documents, and renames the meeting. It can also generate the notes, run the analyses and parse documents again. Generating, analysing, and reading a document or a note's picture with AI all use the AI settings of whoever uploads or starts them, and an analysis counts against their own daily allowance.
+- **Can edit** also changes the transcript, speakers and their names, the meeting notes, timeline notes and documents, and renames the meeting. It can also generate the notes or cancel a notes run, run the analyses and parse documents again. Generating, analysing, and reading a document or a note's picture with AI all use the AI settings of whoever uploads or starts them, and an analysis counts against their own daily allowance.
 - A speaker's name is the owner's to manage. Someone who can edit can pick a person already in the meeting, but a new name they type stays a name in this meeting only and is not added to the owner's **People**. The owner can add it later with **Add to People**. Names they give and lines they move leave a person's voiceprint as it is: only the owner's own edits teach it.
 - Deleting, archiving, reprocessing, voiceprints, **Add to People**, linking a calendar event and sharing stay with the owner.
 - **Meeting Chat** and tags are your own: others don't see your questions or your tags, and chat answers use your own AI settings. Chat changes the meeting notes when asked only for someone who can edit them.
@@ -364,6 +364,8 @@ A voiceprint that cannot be rebuilt, because its meeting's audio was removed or 
 - **Analytics** reports how the conversation went, measured from the transcript and audio, with an optional AI reading of what was discussed.
 - A link in **Meeting notes** or a **Meeting Chat** answer opens in a new tab, which gets no access to the Nojoin page. Only web and email addresses (`http`, `https` and `mailto`) become links; any other address stays as text.
 - **Search** in the recordings list and **Search** and **Find & Replace** in the transcript are covered under [Recordings List](#recordings-list) and [Transcript And Playback](#transcript-and-playback).
+
+While notes generate, **Cancel** takes the place of the structure arrow beside the busy button, for **Regenerate Notes** and for the automatic notes written during processing. It keeps the notes you had, with any edits, and offers **Generate Notes** or **Regenerate Notes** again at once. A model request already under way, with the provider's own retries, may run to its end, and its answer is discarded; no further part or request starts. A meeting still processing finishes once that request returns, and you can generate new notes meanwhile. The same request names the meeting and suggests speaker names, so cancelling the notes written during processing leaves the meeting's name as it was and suggests no names from the AI. If two tabs press **Generate Notes** at once, one run starts and both show it. Someone the meeting is shared with to view sees neither button.
 
 ### Analytics
 
@@ -490,7 +492,7 @@ A hosted provider (Anthropic, OpenAI or Gemini) reads a whole meeting in one cal
 
 For long meetings, use a hosted provider, or keep Ollama as the primary and have an administrator add a hosted [secondary provider](#secondary-llm-provider), which receives any meeting too long for Ollama whole and returns notes in one call.
 
-Without one, Ollama writes notes for parts of the meeting and combines them. That takes several times as long and keeps less detail, the more so the smaller the window. Meeting Chat on such a meeting answers from the notes and the passages of the transcript most relevant to your question, so it can miss a detail a hosted provider would find, and it says so when the passages do not answer.
+Without one, Ollama writes notes for parts of the meeting and combines them. That takes several times as long and keeps less detail, the more so the smaller the window. While it runs, the **Regenerate Notes** button shows the step it is on in place of "Generating...", such as "Drafting notes, part 2 of 5" or "Combining notes" (hover it for a step too long to fit), and in the processing view while the meeting itself is still processing. A step marked "(retrying)" is a call asked again after an answer that could not be used. Meeting Chat on such a meeting answers from the notes and the passages of the transcript most relevant to your question, so it can miss a detail a hosted provider would find, and it says so when the passages do not answer.
 
 ## AI Assistant Connections (MCP)
 

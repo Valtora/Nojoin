@@ -183,7 +183,11 @@ async def test_notes_dispatch_with_live_canonical_speech_and_empty_snapshot(
     assert response.json()["notes_status"] == "generating"
     # The last argument is who asked: the notes run on their AI settings.
     assert stub_celery_dispatch == [
-        ("backend.worker.tasks.generate_notes_task", [recording_id, None, 1], None)
+        (
+            "backend.worker.tasks.generate_notes_task",
+            [recording_id, None, 1, response.json()["notes_run_id"]],
+            None,
+        )
     ]
     async with reader_sessions() as session:
         transcript = (
