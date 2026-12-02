@@ -1,5 +1,3 @@
-import { join, sep } from "node:path";
-
 import { afterAll, afterEach, beforeEach } from "vitest";
 
 import {
@@ -7,6 +5,7 @@ import {
   CLEARED_AFTER_EACH_TEST,
   type PendingTimerRule,
 } from "./pendingTimerAllowlist";
+import { describeFrames, errorAt, stackFrames } from "./stackFrames";
 
 /**
  * Fails a test that leaves a real timer pending (#1023).
@@ -49,25 +48,12 @@ export interface PendingTimerRules {
 
 type TimerHandle = Parameters<typeof clearTimeout>[0];
 
-const STACK_FRAMES_SHOWN = 6;
 // Longer than the longest allowed timeout, ProseMirror's 20 ms.
 const SETTLE_LIMIT_MS = 50;
-// Not `new URL(..., import.meta.url)`: jsdom's URL resolves it to "/".
-const FRONTEND_ROOT = join(import.meta.dirname, "..", "..") + sep;
-// Frames that say nothing about who armed the timer: Vitest running the test,
-// and the promise plumbing between it and the test.
-const RUNNER_FRAME = /node_modules\/(vitest|@vitest)\/|\(<anonymous>\)|\(node:/;
-
-function stackFrames(timer: TrackedTimer): string[] {
-  return (timer.origin.stack ?? "")
-    .split("\n")
-    .filter((line) => line.trimStart().startsWith("at "))
-    .map((line) => line.trim().replace(/file:\/\//g, ""));
-}
 
 /** The file that called `setTimeout` or `setInterval`. */
 export function armingFile(timer: TrackedTimer): string {
-  const frame = stackFrames(timer)[0] ?? "";
+  const frame = stackFrames(timer.origin.stack)[0] ?? "";
   const location = /\(?([^\s()]+?):\d+:\d+\)?$/.exec(frame);
   return location ? location[1] : frame;
 }
@@ -78,13 +64,8 @@ function matches(rules: readonly PendingTimerRule[], timer: TrackedTimer): boole
 }
 
 function describeTimer(timer: TrackedTimer): string {
-  // Without the leading "at", which would make Vitest read these lines of
-  // the message as the error's own stack.
-  const frames = stackFrames(timer)
-    .filter((frame) => !RUNNER_FRAME.test(frame))
-    .slice(0, STACK_FRAMES_SHOWN)
-    .map((frame) => `    ${frame.slice("at ".length).replaceAll(FRONTEND_ROOT, "")}`);
-  return [`  ${timer.kind}, ${timer.delay} ms, armed at:`, ...frames].join("\n");
+  const heading = `  ${timer.kind}, ${timer.delay} ms, armed at:`;
+  return [heading, ...describeFrames(timer.origin.stack)].join("\n");
 }
 
 export function leakMessage(leaked: readonly TrackedTimer[]): string {
@@ -104,10 +85,7 @@ export function leakMessage(leaked: readonly TrackedTimer[]): string {
  * armed, so Vitest shows that line of source rather than this file's hook.
  */
 export function leakError(leaked: readonly TrackedTimer[]): Error {
-  const error = new Error(leakMessage(leaked));
-  const armedAt = (leaked[0]?.origin.stack ?? "").split("\n").filter((line) => /^\s+at /.test(line));
-  error.stack = [`${error.name}: ${error.message}`, ...armedAt].join("\n");
-  return error;
+  return errorAt(leakMessage(leaked), leaked[0]?.origin.stack);
 }
 
 /**
