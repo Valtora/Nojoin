@@ -14,12 +14,12 @@ Nojoin records your Meet, Teams and Zoom calls from the browser and transcribes 
 
 ## Why Nojoin?
 
-- **Your assistant works on your meetings.** A built-in [MCP server](docs/MCP.md) gives Claude, ChatGPT and other clients 32 tools, 19 of which write: search every meeting and document, fix a misheard line, file the action items as tasks, reconcile attendees with your CRM. The most an assistant can delete is a move to the bin.
+- **Your assistant works on your meetings.** A built-in [MCP server](docs/MCP.md) gives Claude, ChatGPT and other clients 40 tools, 23 of which write: search every meeting and document, fix a misheard line, file the action items as tasks, reconcile attendees with your CRM. The most an assistant can delete is a move to the bin.
 - **Speakers recognised across meetings.** Name someone once and their voiceprint matches them in later calls. You can correct the speaker library and rebuild it.
 - **Notes from the model you choose:** an API provider, your existing Claude or ChatGPT subscription, or Ollama on the same machine for fully local processing.
 - **Meeting Edge** suggests questions, flags points you've missed and explains terms while the call is still running.
 - **Analytics measured from the audio:** talk-time share, turn-taking and overlapping speech, with an optional AI reading of decisions and unanswered questions.
-- Also: Google and Outlook calendar sync, search across every meeting and document, a chat for each meeting, tasks, and PDF, Word or plain-text export.
+- Also: Google, Outlook and Proton calendar sync (Proton through an unofficial route), calendar changes by your assistant, search across every meeting and document, a chat for each meeting, tasks, and PDF, Word or plain-text export.
 
 ## Quick Start
 

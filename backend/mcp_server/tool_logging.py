@@ -18,6 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.exceptions import HTTPException
 
 from backend.mcp_server.auth import current_mcp_user
+from backend.services.recording_access import INSUFFICIENT_ACCESS_DETAIL
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ _LOGGABLE_ARG_NAMES = frozenset(
         "task_id",
         "utterance_id",
         "calendar_event_id",
+        "approval_id",
         "notes_template_id",
         "diarization_label",
         "on_conflict",
@@ -50,6 +52,24 @@ _LOGGABLE_ARG_NAMES = frozenset(
         "start_date",
         "end_date",
         "after_revision",
+        "calendar_id",
+        "calendar_ids",
+        "event_id",
+        "scope",
+        "all_day",
+        "show_as",
+        "notify_attendees",
+        "notify_organiser",
+        "dry_run",
+        "response",
+        "order",
+        "include_unselected",
+        "include_all_day",
+        "include_holds",
+        "refresh",
+        "series_id",
+        "time_zone",
+        "min_free_minutes",
     }
 )
 
@@ -86,6 +106,8 @@ def _route_refusal(exc: HTTPException) -> str:
     detail = exc.detail
     if isinstance(detail, dict):
         detail = detail.get("message")
+    if detail == INSUFFICIENT_ACCESS_DETAIL:
+        return "The user's access to this shared meeting does not allow that."
     if isinstance(detail, str) and detail.strip():
         return detail
     try:
@@ -127,12 +149,14 @@ def logged_tool(func: Callable) -> Callable:
         try:
             result = await func(*args, **kwargs)
         except ToolError as exc:
+            # A refusal that carries structured details (addresses among them)
+            # names what the log may keep instead of its full text.
             logger.warning(
                 "mcp tool %s rejected user=%s %s: %s",
                 func.__name__,
                 user_id,
                 arg_summary,
-                exc,
+                getattr(exc, "log_summary", exc),
             )
             raise
         except HTTPException as exc:

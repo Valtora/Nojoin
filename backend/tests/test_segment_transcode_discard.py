@@ -19,6 +19,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
+from backend.tests.sqlite_schemas import SHARING_SCHEMAS
 from backend.tests.test_recording_pause_resume import DOCUMENTS_SCHEMA
 from backend.tests.test_recording_segment_transcode import (
     TRUSTED_ORIGIN,
@@ -77,6 +78,8 @@ async def staged(
     """A capture whose one segment is staged as WebM, waiting for its transcode."""
     with sync_engine.begin() as connection:
         connection.execute(text(DOCUMENTS_SCHEMA))
+        for schema in SHARING_SCHEMAS:
+            connection.execute(text(schema))
     set_session_cookie(client)
     init = await client.post(
         "/api/v1/recordings/init",

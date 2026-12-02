@@ -25,8 +25,15 @@ from backend.models.speaker import RecordingSpeaker
 from backend.models.tag import RecordingTag
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.processing.llm_backends.base import notes_editor_backend
 from backend.processing.text_embedding_version import TEXT_EMBEDDING_VERSION
 from backend.services.live_chat import chat_transcript_in_progress
+from backend.services.recording_access import (
+    Access,
+    RecordingGrant,
+    require_recording,
+    resolve_grant,
+)
 from backend.utils.chat_prompt import ChatTranscript, TranscriptExcerpts
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.live_speaker_labels import render_indexed_transcript_for_llm
@@ -55,15 +62,21 @@ async def get_chat_history(
     recording_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ):
     """
     Get the chat history for a recording.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
 
+    # Chat is personal: in a shared meeting each person sees their own.
     stmt = (
         select(ChatMessage)
         .where(ChatMessage.recording_id == recording.id)
+        .where(ChatMessage.user_id == current_user.id)
         .order_by(ChatMessage.created_at)
     )
     result = await db.execute(stmt)
@@ -80,13 +93,20 @@ async def clear_chat_history(
     recording_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ):
     """
     Clear the chat history for a recording.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
 
-    stmt = select(ChatMessage).where(ChatMessage.recording_id == recording.id)
+    stmt = select(ChatMessage).where(
+        ChatMessage.recording_id == recording.id,
+        ChatMessage.user_id == current_user.id,
+    )
     result = await db.execute(stmt)
     messages = result.scalars().all()
 
@@ -203,11 +223,15 @@ async def chat_with_meeting(
     request: ChatRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ):
     """
     Chat with the meeting transcript using LLM (Streaming).
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
     in_flight = recording.status in IN_FLIGHT_TRANSCRIPT_STATUSES
 
     stmt = select(Transcript).where(Transcript.recording_id == recording.id)
@@ -223,9 +247,11 @@ async def chat_with_meeting(
     meeting_notes = (transcript_obj.notes if transcript_obj else "") or ""
 
     # Full history; the LLM backend truncates it if it must.
+    # Chat is personal: in a shared meeting each person sees their own.
     stmt = (
         select(ChatMessage)
         .where(ChatMessage.recording_id == recording.id)
+        .where(ChatMessage.user_id == current_user.id)
         .order_by(ChatMessage.created_at)
     )
     result = await db.execute(stmt)
@@ -389,6 +415,10 @@ async def chat_with_meeting(
             detail=f"No API key configured for {llm_config.provider}. Please configure it in settings.",
         )
 
+    # Chat's notes tool is only for someone who may save the notes directly,
+    # at the level PUT /notes needs (a share of a meeting put away is view).
+    notes_editor = grant.access >= Access.EDIT
+
     # CLI OAuth chat runs in worker-io (the API image has no Agent SDK): dispatch
     # to a Celery task on the io lane and relay its token stream back over the
     # same SSE contract, so the browser client is unchanged. The worker persists
@@ -399,7 +429,13 @@ async def chat_with_meeting(
 
         task = await dispatch_task(
             "backend.worker.tasks.meeting_chat_task",
-            args=[recording.id, augmented_message, formatted_history],
+            args=[
+                recording.id,
+                augmented_message,
+                formatted_history,
+                current_user.id,
+                notes_editor,
+            ],
         )
         await register_task_ownership(db, task.id, current_user.id)
         return StreamingResponse(
@@ -423,6 +459,8 @@ async def chat_with_meeting(
     except Exception as e:  # noqa: BLE001 -- boundary: backend construction raises provider-specific errors; all of them are a 500
         logger.error(f"Failed to initialize LLM backend: {e}")
         raise HTTPException(status_code=500, detail="Failed to initialize AI service")
+    if notes_editor:
+        llm_backend = notes_editor_backend(llm_backend)
 
     def ask(diarized_transcript: ChatTranscript):
         # None: the backend reads the whole transcript itself via recording_id.

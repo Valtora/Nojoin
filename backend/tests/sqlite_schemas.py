@@ -582,6 +582,9 @@ CREATE TABLE calendar_connections (
     last_sync_started_at DATETIME,
     last_sync_completed_at DATETIME,
     last_synced_at DATETIME,
+    provider_secrets_encrypted TEXT,
+    sync_progress_done INTEGER,
+    sync_progress_total INTEGER,
     UNIQUE(user_id, provider, provider_account_id)
 )
 """
@@ -606,6 +609,7 @@ CREATE TABLE calendar_sources (
     last_synced_at DATETIME,
     sync_window_start DATETIME,
     sync_window_end DATETIME,
+    sender_email VARCHAR(320),
     UNIQUE(connection_id, provider_calendar_id)
 )
 """
@@ -666,6 +670,183 @@ CREATE TABLE calendar_events (
     meeting_url VARCHAR(2048),
     source_url VARCHAR(2048),
     external_updated_at DATETIME,
+    start_time_zone VARCHAR(64),
+    end_time_zone VARCHAR(64),
+    range_start DATETIME,
+    range_end DATETIME,
+    show_as VARCHAR(16) NOT NULL DEFAULT 'busy',
+    organiser JSON,
+    is_organiser BOOLEAN,
+    my_response VARCHAR(16),
+    series_key VARCHAR(512),
+    original_start DATETIME,
+    original_start_date DATE,
+    occurrence_type VARCHAR(16) NOT NULL DEFAULT 'single',
+    recurrence_rule TEXT,
+    provider_revision VARCHAR(255),
+    provider_data JSON,
     UNIQUE(calendar_id, provider_event_id)
+)
+"""
+
+# Sharing (backend/services/recording_access.py). A test whose requests list
+# recordings, or reach a recording as someone other than its owner, needs both.
+RECORDING_SHARES_SCHEMA = """
+CREATE TABLE recording_shares (
+    id INTEGER PRIMARY KEY,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    recording_id INTEGER NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    group_name VARCHAR,
+    level VARCHAR(8) NOT NULL,
+    created_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+)
+"""
+
+USER_IDENTITIES_SCHEMA = """
+CREATE TABLE user_identities (
+    id INTEGER PRIMARY KEY,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    issuer VARCHAR NOT NULL,
+    subject VARCHAR NOT NULL,
+    email VARCHAR,
+    display_name VARCHAR,
+    groups JSON NOT NULL DEFAULT '[]',
+    created_account BOOLEAN NOT NULL DEFAULT 0,
+    last_sign_in_at DATETIME,
+    UNIQUE (issuer, subject)
+)
+"""
+
+RECORDING_RESTORE_REQUESTS_SCHEMA = """
+CREATE TABLE recording_restore_requests (
+    id INTEGER PRIMARY KEY,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    recording_id INTEGER NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    kind VARCHAR(16) NOT NULL,
+    task_id INTEGER NOT NULL,
+    requested_by_id INTEGER,
+    UNIQUE (recording_id, kind)
+)
+"""
+
+SHARING_SCHEMAS = (
+    RECORDING_SHARES_SCHEMA,
+    USER_IDENTITIES_SCHEMA,
+    RECORDING_RESTORE_REQUESTS_SCHEMA,
+)
+
+CALENDAR_ATTENDEE_INVITES_SCHEMA = """
+CREATE TABLE calendar_attendee_invites (
+    id INTEGER PRIMARY KEY,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    calendar_source_id INTEGER NOT NULL
+        REFERENCES calendar_sources(id) ON DELETE CASCADE,
+    event_uid VARCHAR(512) NOT NULL,
+    email VARCHAR(320) NOT NULL,
+    invited_at DATETIME,
+    invited_sequence INTEGER,
+    cancelled_at DATETIME,
+    UNIQUE(calendar_source_id, event_uid, email)
+)
+"""
+
+MCP_WRITE_AUDIT_SCHEMA = """
+CREATE TABLE mcp_write_audit (
+    id INTEGER PRIMARY KEY,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    completed_at DATETIME,
+    grant_id VARCHAR(64),
+    client_name VARCHAR(256),
+    area VARCHAR(32) NOT NULL,
+    tool VARCHAR(64) NOT NULL,
+    action VARCHAR(16) NOT NULL,
+    scope VARCHAR(16),
+    connection_id INTEGER REFERENCES calendar_connections(id) ON DELETE SET NULL,
+    calendar_source_id INTEGER REFERENCES calendar_sources(id) ON DELETE SET NULL,
+    calendar_event_id INTEGER REFERENCES calendar_events(id) ON DELETE SET NULL,
+    provider VARCHAR(32),
+    calendar_name VARCHAR(255),
+    provider_event_key VARCHAR(512),
+    event_title VARCHAR(512),
+    event_start DATETIME,
+    changes JSON,
+    notifications JSON,
+    outcome VARCHAR(16) NOT NULL,
+    error_code VARCHAR(32),
+    idempotency_key VARCHAR(128),
+    request_fingerprint VARCHAR(64),
+    response_snapshot JSON
+)
+"""
+
+CALENDAR_SEND_APPROVALS_SCHEMA = """
+CREATE TABLE calendar_send_approvals (
+    id INTEGER PRIMARY KEY,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    grant_id VARCHAR(64),
+    client_name VARCHAR(256),
+    tool VARCHAR(64) NOT NULL,
+    action VARCHAR(16) NOT NULL,
+    scope VARCHAR(16),
+    connection_id INTEGER REFERENCES calendar_connections(id) ON DELETE SET NULL,
+    calendar_source_id INTEGER REFERENCES calendar_sources(id) ON DELETE SET NULL,
+    calendar_event_id INTEGER REFERENCES calendar_events(id) ON DELETE SET NULL,
+    audit_id INTEGER REFERENCES mcp_write_audit(id) ON DELETE SET NULL,
+    provider VARCHAR(32),
+    calendar_name VARCHAR(255),
+    sends_from VARCHAR(320),
+    event_title VARCHAR(512),
+    event_start DATETIME,
+    event_revision VARCHAR(255),
+    user_zone VARCHAR(64) NOT NULL,
+    arguments JSON NOT NULL,
+    preview JSON NOT NULL,
+    recipients JSON NOT NULL,
+    status VARCHAR(24) NOT NULL,
+    expires_at DATETIME NOT NULL,
+    decided_at DATETIME,
+    completed_at DATETIME,
+    error_code VARCHAR(32),
+    error_message VARCHAR(1000),
+    result_summary VARCHAR(1000),
+    idempotency_key VARCHAR(128),
+    request_fingerprint VARCHAR(64)
+)
+"""
+
+# The OAuth grant tables, for tests that check a grant's write access.
+OAUTH_CLIENTS_SCHEMA = """
+CREATE TABLE oauth_clients (
+    client_id VARCHAR(64) PRIMARY KEY,
+    client_name VARCHAR(256),
+    redirect_uris TEXT NOT NULL,
+    token_endpoint_auth_method VARCHAR(32) NOT NULL DEFAULT 'none',
+    created_at DATETIME NOT NULL,
+    last_used_at DATETIME
+)
+"""
+
+OAUTH_REFRESH_TOKENS_SCHEMA = """
+CREATE TABLE oauth_refresh_tokens (
+    token_hash VARCHAR(64) PRIMARY KEY,
+    grant_id VARCHAR(64) NOT NULL,
+    client_id VARCHAR(64) NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    scope VARCHAR(256) NOT NULL,
+    resource TEXT,
+    expires_at DATETIME NOT NULL,
+    created_at DATETIME NOT NULL,
+    last_used_at DATETIME,
+    revoked_at DATETIME
 )
 """

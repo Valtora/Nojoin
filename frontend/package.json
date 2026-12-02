@@ -17,6 +17,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@headlessui/react": "^2.2.10",
     "@tiptap/core": "^3.35.0",
+    "@tiptap/extension-link": "^3.35.0",
     "@tiptap/extension-table": "^3.35.0",
     "@tiptap/pm": "^3.35.0",
     "@tiptap/react": "^3.35.0",
@@ -29,7 +30,7 @@
     "dictionary-en-gb": "^3.0.0",
     "driver.js": "^1.14.0",
     "fuse.js": "^7.5.0",
-    "lucide-react": "^1.79.0",
+    "lucide-react": "^1.80.0",
     "next": "16.4.6",
     "nspell": "^2.1.5",
     "react": "19.3.1",
@@ -61,7 +62,7 @@
     "postcss-selector-parser": "7.2.1",
     "tailwindcss": "^4",
     "typescript": "^6",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "eslint-plugin-react-hooks": "7.0.1",

@@ -38,6 +38,7 @@ def test_session_token_round_trip_carries_jti_iat_and_tv(isolated_keyring):
         scopes=[security.WEB_SESSION_SCOPE],
         expires_delta=timedelta(minutes=5),
         token_version=7,
+        user_id=1,
     )
 
     decoded = security.decode_access_token(token)
@@ -56,6 +57,7 @@ def test_keyring_rotation_keeps_old_tokens_verifying(isolated_keyring):
         scopes=[security.WEB_SESSION_SCOPE],
         expires_delta=timedelta(minutes=5),
         token_version=0,
+        user_id=1,
     )
 
     new_kid = security.rotate_signing_key()
@@ -66,6 +68,7 @@ def test_keyring_rotation_keeps_old_tokens_verifying(isolated_keyring):
         scopes=[security.WEB_SESSION_SCOPE],
         expires_delta=timedelta(minutes=5),
         token_version=0,
+        user_id=1,
     )
 
     # Old key still in keyring, so the old token still verifies.
@@ -84,6 +87,7 @@ def test_pruning_retired_keys_invalidates_tokens_signed_by_them(isolated_keyring
         scopes=[security.WEB_SESSION_SCOPE],
         expires_delta=timedelta(minutes=5),
         token_version=0,
+        user_id=1,
     )
     original_kid = security.get_active_signing_key()[0]
 
@@ -121,6 +125,7 @@ def _session_token() -> str:
         scopes=[security.WEB_SESSION_SCOPE],
         expires_delta=timedelta(minutes=5),
         token_version=0,
+        user_id=1,
     )
 
 

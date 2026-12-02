@@ -114,6 +114,7 @@ describe.each([
   it("preserves both explicit offsets in connected-app connection and last-use clocks", async () => {
     const app: ConnectedApp = {
       grant_id: "grant", client_name: "Assistant", scope: "mcp:read",
+      redirect_kind: "verified", verified_app: "claude", redirect_host: "claude.ai",
       created_at: "2026-10-27T14:30:00+02:00", last_used_at: "2026-10-27T08:00:00-04:00",
     };
     mocks.getConnectedApps.mockResolvedValue([app]);
@@ -127,6 +128,7 @@ describe.each([
   it("keeps the connected-app missing and invalid timestamp fallbacks", async () => {
     mocks.getConnectedApps.mockResolvedValue([{
       grant_id: "grant", client_name: "Assistant", scope: "mcp:read",
+      redirect_kind: "verified", verified_app: "claude", redirect_host: "claude.ai",
       created_at: "not-a-timestamp", last_used_at: null,
     } satisfies ConnectedApp]);
     render(<ConnectedAppsSettings />);

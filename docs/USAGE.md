@@ -30,9 +30,9 @@ The dashboard holds:
 ### Calendar Surface
 
 - The agenda opens on today. Select a day in the month grid to show only that day, and **Whole month** to return to the month.
-- It lists synced calendar events with your unlinked Nojoin recordings, which are orange. Each calendar keeps its own colour.
+- It lists synced calendar events from Google, Outlook and Proton calendars with your unlinked Nojoin recordings, which are orange. Each calendar keeps its own colour. A hold an assistant made on a Proton calendar shows with a `Hold: ` title until it is confirmed.
 - In the current month the agenda starts at the next item, and **Show _n_ past events** adds the earlier ones. Past months show everything.
-- Click a timed event for its time, calendar, location, join link and linked recordings. A live event with a trusted meeting link shows **Join**.
+- Click a timed event for its time, calendar, location, join link and linked recordings. A live event with a trusted meeting link shows **Join**. Only a web address (`http` or `https`) is offered as a join link.
 - Times use the timezone set in **Settings > Appearance**.
 
 [CALENDAR.md](CALENDAR.md) covers connecting a calendar.
@@ -256,6 +256,25 @@ Longer transcript lines produce fewer timestamps and paragraphs. Text exports re
 
 A line whose text was changed by hand in the web app is marked `Edited`. `AI corrected text` and `AI corrected speaker` mark changes an assistant made through the [MCP connector](MCP.md), and a speaker an assistant named shows `AI named` in the speaker panel. Edits made before Nojoin recorded where they came from show as `Edited`.
 
+## Sharing A Meeting
+
+**Share** in a meeting's header lets the owner give other people access. Search for a person or, on an installation with [single sign-on](ADMIN.md#single-sign-on), one of your own groups, choose **Can edit** or **Can view**, and click the row to share. **Who has access** lists everyone the meeting is shared with, where you can change their access or remove them. Sharing with a group covers everyone in it at their latest sign-in.
+
+- **Can view** opens the meeting, its transcript, notes, documents and analytics, plays the audio and exports it.
+- **Can edit** also changes the transcript, speakers and their names, the meeting notes, timeline notes and documents, and renames the meeting. It can also generate the notes, run the analyses and parse documents again. Generating, analysing, and reading a document or a note's picture with AI all use the AI settings of whoever uploads or starts them, and an analysis counts against their own daily allowance.
+- A speaker's name is the owner's to manage. Someone who can edit can pick a person already in the meeting, but a new name they type stays a name in this meeting only and is not added to the owner's **People**. The owner can add it later with **Add to People**. Names they give and lines they move leave a person's voiceprint as it is: only the owner's own edits teach it.
+- Deleting, archiving, reprocessing, voiceprints, **Add to People**, linking a calendar event and sharing stay with the owner.
+- **Meeting Chat** and tags are your own: others don't see your questions or your tags, and chat answers use your own AI settings. Chat changes the meeting notes when asked only for someone who can edit them.
+- An assistant connected through the [MCP connector](MCP.md) has the same access as you: it sees the meetings shared with you, and changes them only where you can.
+
+A meeting shared with you shows a people icon in the recordings list and **Shared by** with the owner's name in its header. **Leave** in the header, or **Leave Shared Meeting** in the list's **⋯** menu, removes it from your list. A meeting shared with a group you are in has neither: only its owner can remove it.
+
+When the owner archives a shared meeting or moves it to the bin, the people it is shared with can still open it but only read it. Its header says so, with **Ask to unarchive it** or **Ask to restore it**, which adds a task to the owner's **Tasks** linked to the meeting. There is one such task per meeting for unarchiving and one for restoring, however many people ask and whatever the meeting is called, and bringing the meeting back completes it. Deleting the meeting for good completes it too, with a note that the meeting was deleted. An ask is withdrawn once the person who made it can no longer open the meeting, because the owner removed their share, they left it, or a sign-in dropped the group it was shared with: the task is completed with a note saying so, and anyone the meeting is still shared with can ask again.
+
+Your own tasks can link to any meeting you can open, shared ones included. When a meeting stops being shared with you, a task that links it keeps it under the name it had then, marked **No longer shared with you**: later renames don't reach you and it no longer opens. Editing the task keeps the link, and you can unlink it, but you can't link it again unless it is shared with you again, when its current name comes back.
+
+When two people edit the meeting notes at once, the one who saves second sees a notice that someone else changed them. **Show their version** loads the other version, and **Keep mine** saves yours over it.
+
 ## Speaker Management
 
 The speaker panel lists the meeting's speakers. Right-click one for **Rename / Assign**, **Merge into...**, **Split / Unmerge Speaker**, **Create Voiceprint**, **Add to People** and **Delete**.
@@ -343,6 +362,7 @@ A voiceprint that cannot be rebuilt, because its meeting's audio was removed or 
 - **Meeting Chat** answers questions from the transcript, with your edits and speaker names, the notes and the meeting's documents. It is available while recording, paused, uploading, queued and processing, on desktop and mobile. Each question uses the transcript so far, including current speaker names and your timeline notes; wording and speakers may still change. If the transcript exceeds the model's context, Chat uses the most recent part and marks that answer as trimmed. Each answer reflects the meeting as it was when you asked, and earlier answers stay as written when the transcript updates; chat cannot watch a meeting or act later, so ask again for a newer answer. **Context** in the chat header adds meetings with the tags you choose.
 - **Documents** holds files attached to the meeting, which the notes and Meeting Chat draw on. A note's file is with its note, and the AI reads it only while it is switched on ([Captures](#captures)).
 - **Analytics** reports how the conversation went, measured from the transcript and audio, with an optional AI reading of what was discussed.
+- A link in **Meeting notes** or a **Meeting Chat** answer opens in a new tab, which gets no access to the Nojoin page. Only web and email addresses (`http`, `https` and `mailto`) become links; any other address stays as text.
 - **Search** in the recordings list and **Search** and **Find & Replace** in the transcript are covered under [Recordings List](#recordings-list) and [Transcript And Playback](#transcript-and-playback).
 
 While notes generate, **Cancel** takes the place of the structure arrow beside the busy button, for **Regenerate Notes** and for the automatic notes written during processing. It keeps the notes you had, with any edits, and offers **Generate Notes** or **Regenerate Notes** again at once. A model request already under way, with the provider's own retries, may run to its end, and its answer is discarded; no further part or request starts. A meeting still processing finishes once that request returns, and you can generate new notes meanwhile. If two tabs press **Generate Notes** at once, one run starts and both show it.
@@ -478,6 +498,18 @@ Without one, Ollama writes notes for parts of the meeting and combines them. Tha
 
 Nojoin has a built-in MCP connector, so AI assistants such as Claude can read your meeting library and make recoverable changes for you. Add `https://your-nojoin-domain/mcp` as a custom connector in the assistant and approve access on Nojoin's authorisation page. [MCP.md](MCP.md) covers setup, the tools and revoking access.
 
+Any app can register under any name, so Nojoin names a connected app by where its sign-in returns, on the authorisation page and in **Settings > Integrations**. Claude, returning to `claude.ai`, is called Claude. An app such as Claude Code or Codex, which signs in through a port on your own computer, is **An app on this computer**, and any other is **An unverified app**; for both, the name the app gave itself is shown as its own, as in **An unverified app calling itself "Claude"**.
+
+### Approving Calendar Sends
+
+An assistant can change a calendar Nojoin writes to, such as a Proton one, but anything that would email people waits for you: an invitation, an update mailed to an event's attendees, or a cancellation. The assistant gets a pending request and tells you to approve it, and nothing is written to the calendar or sent until you do.
+
+1. When a request arrives, a notification says which app asked, named as above, whom it would email and about which event. It stays until you close it. Select **Review**.
+2. **Settings > Integrations > Pending approvals** shows each waiting request in full: what kind it is (**New invitation**, **Update** or **Cancellation**), the title, when the event is, the calendar and the address it sends from, every recipient, what an update changes, the description as plain text, and which app asked and when.
+3. Select **Approve** to make the change and send its mail, or **Decline** to drop it. Nothing is sent on a decline.
+
+A request you leave expires after 24 hours and is never sent. If the event, its attendees or the calendar changed after the assistant asked, or you disconnected the app, approving does not send it and the request says why; ask the assistant again. Decided and expired requests stay listed under **Earlier requests** for 30 days, and every change that went through is in **Changes made by assistants**. Only you can approve your requests, from the web app; an assistant cannot approve its own.
+
 ## Settings
 
 Each settings category is its own page. Every user has **Profile and security**, **Appearance**, **Integrations** (calendars and connected apps), **Recording**, **Transcription**, **Notes and live assistance**, **Your AI**, **Updates** and **Help**; [ADMIN.md](ADMIN.md#settings-structure) lists the administrator categories. **Search settings...** finds a setting by name, including one inside a collapsed **Advanced** block.
@@ -536,6 +568,6 @@ When a newer release is out, owners and administrators get a persistent notifica
 
 - For capture problems, such as missing remote participants, a missing microphone or an unsupported browser, see [CAPTURE.md](CAPTURE.md#troubleshooting).
 - A paused or interrupted recording blocks new capture until you resume it, stop and process it, or discard it.
-- A recording that failed shows its reason on its transcript tab. Fix the cause and use **Retry processing** there, or **Retry Processing** in the recordings list; the account that set up Nojoin can check the logs in **Settings > System and logs**.
+- A recording that failed shows its reason on its transcript tab. Fix the cause and use **Retry processing** there, or **Retry Processing** in the recordings list; the account that set up Nojoin can check the api and worker logs in **Settings > System and logs**.
 - If Nojoin restarts while notes, **Analyse meeting** or **Measure delivery** are running, that output shows **Generation did not finish. Try again.** within 15 minutes; run it again. A meeting left processing by **Retry Speaker Inference** returns as soon as Nojoin's workers are back, or within 20 minutes.
 - For calendar sync problems, see [CALENDAR.md](CALENDAR.md#troubleshooting).

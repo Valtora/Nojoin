@@ -73,4 +73,27 @@ def renew_calendar_push_channels_task(self):
     return {"status": "success", "connections_reconciled": reconciled}
 
 
+@celery_app.task(name="backend.worker.tasks.prune_mcp_write_audit_task", bind=True)
+def prune_mcp_write_audit_task(self):
+    """
+    Daily: delete assistant change-log rows older than 12 months, expire the
+    calendar sends left waiting past their 24 hours, and delete requests
+    asked for over 30 days ago.
+    """
+    from backend.core.db import async_session_maker
+    from backend.services.calendar_service.send_approvals import prune_approvals
+    from backend.services.calendar_service.write_audit import prune_audit
+
+    async def _prune() -> tuple[int, int]:
+        async with async_session_maker() as db:
+            return await prune_audit(db), await prune_approvals(db)
+
+    removed, approvals_removed = _run_calendar_async(_prune())
+    return {
+        "status": "success",
+        "removed": removed,
+        "approvals_removed": approvals_removed,
+    }
+
+
 __all__ = [name for name in globals() if not name.startswith("__")]

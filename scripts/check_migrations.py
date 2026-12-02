@@ -179,6 +179,16 @@ ON CONFLICT (file_path) DO NOTHING;
 -- A note kept after its file was removed: rolling the fence back drops the
 -- column with a row set.
 UPDATE timeline_notes SET file_removed = true WHERE public_id = 'mc-tn4';
+
+-- A calendar send waiting for approval, with JSON null and an empty list in
+-- its JSON columns: rolling its migration back drops the table with a row in it.
+DELETE FROM calendar_send_approvals WHERE user_id = 900001;
+INSERT INTO calendar_send_approvals (created_at, updated_at, user_id, tool,
+                                     action, user_zone, arguments, preview,
+                                     recipients, status, expires_at)
+VALUES (now(), now(), 900001, 'create_calendar_event', 'create', 'UTC',
+        '{"title": "mc-send"}'::json, 'null'::json, '[]'::json,
+        'pending_approval', now() + interval '1 day');
 """
 
 

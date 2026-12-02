@@ -50,7 +50,7 @@ The api and worker startup logs, and the web app once you are signed in, warn wh
 
 ## Passwords, Sign-In and Rate Limits
 
-Passwords are hashed with Argon2 and need at least eight characters, not all of them whitespace. Registration needs an invitation code. After an admin password reset, the API accepts only three requests from that user until they choose a new password: reading their own profile, changing the password and signing out.
+Passwords are hashed with Argon2 and need at least eight characters, not all of them whitespace. Sign-in checks the password against an Argon2 hash even when no account has the username given, so an unknown username takes as long to refuse as a wrong password and the timing does not tell which usernames exist. Registration needs an invitation code. After an admin password reset, the API accepts only three requests from that user until they choose a new password: reading their own profile, changing the password and signing out.
 
 These endpoints are rate limited per client address:
 
@@ -60,9 +60,10 @@ These endpoints are rate limited per client address:
 | Registration | 10 per hour |
 | Invitation check | 30 per 10 minutes |
 | First-run setup | 60 per 10 minutes |
+| Single sign-on callback | 30 per 10 minutes |
 | OAuth client registration | 10 per 10 minutes |
 | OAuth token | 60 per 10 minutes |
-| Anonymous MCP requests | 30 per minute |
+| Anonymous MCP requests, with `MCP_ANONYMOUS_DISCOVERY=true` | 30 per minute |
 | Calendar webhooks, per provider | 300 per minute |
 
 ## Terms of Use Acceptance
@@ -75,21 +76,65 @@ Every account except the setup account accepts the terms of use ([LEGAL.md](LEGA
 - An account with a temporary password changes it first: the API refuses the acceptance until it does, so the terms are accepted under the account's own password.
 - `/users/me`, the users list and both sign-in responses carry `legal_acceptance_required`, so an API client can tell before it tries.
 
+## Single Sign-On
+
+Nojoin signs people in through an OpenID Connect provider when an administrator configures one ([ADMIN.md](ADMIN.md#single-sign-on)). It is a relying party using the authorization code flow with PKCE (`S256`).
+
+- `GET /api/v1/login/oidc/start` signs the `state`, a `nonce` and the PKCE verifier into a short-lived token (10 minutes) and sets it as the `nojoin_oidc_state` cookie: `Secure`, `HttpOnly`, `SameSite=Lax`, scoped to `/api/v1/login/oidc`. The callback refuses a `state` that does not match the cookie, and clears the cookie either way.
+- The ID token must be signed with an asymmetric algorithm under a key from the provider's JWKS. Nojoin checks `iss`, `aud`, `exp`, `iat` and the `nonce`, and `azp` when the token names several audiences or carries one. Groups missing from the ID token are read from the userinfo endpoint, whose `sub` must match.
+- An identity is matched to an account by issuer and subject alone, never by email address or username, so an account at the provider cannot take over a Nojoin account that shares its email.
+- Linking an existing account (`POST /api/v1/login/oidc/link`) needs a signed-in browser session and sends the person to the provider with `prompt=login`, so a session left open on someone else's computer cannot be linked to the wrong identity. An account links to at most one identity.
+- An account the provider created has no usable password: `PUT /api/v1/users/me/password` refuses it with `403` and the code `sso_account_has_no_password`, and an administrator cannot set one.
+- The provider creates no account while the installation has none, and the callback answers with the code `sso_setup_required`. First-run setup, behind `FIRST_RUN_PASSWORD`, runs only while no account exists, and startup promotes the first account to Owner when there is none, so an account created first would take setup's place.
+- When `NOJOIN_OIDC_ADMIN_GROUPS` changes an account's role at sign-in, its `token_version` is bumped, which ends its other sessions and tokens. An Owner's role never changes through the provider.
+- `NOJOIN_PASSWORD_LOGIN=owner_only` or `disabled` makes the password sign-in refuse the other accounts with `403` and the code `password_login_disabled`, and closes registration through invitations. With `disabled` the check runs before the password is, so the answer says nothing about whether a password was right. The api refuses to start with `disabled` and no provider configured.
+- A failed callback redirects to the sign-in page with an error code only. The reason, with the subject but no tokens, goes to the api log.
+
+## Shared Meetings
+
+An owner can share a meeting with another user or with a provider group, to view or to edit. The owner is `recordings.user_id`, and every other account gets the highest level among the shares that apply to it ([USAGE.md](USAGE.md#sharing-a-meeting)).
+
+- A route that serves a shared meeting declares the level it needs. A route that does not keeps the owner-only check, so a route added later stays closed to everyone but the owner until it opts in. `backend/tests/test_recording_access_matrix.py` calls every route that declares a level as owner, editor, viewer and stranger.
+- A stranger gets `404`, the same answer as for a meeting that does not exist, so sharing reveals nothing. An account with too low a level gets `403` with the detail `insufficient_access`. The matrix test sends each route a valid request, so the call reaches the access check rather than stopping at validation.
+- While the owner has a meeting archived or in the bin, every share of it counts as view (`shelved_cap`). Anyone it is shared with can ask for it back with `POST /api/v1/recordings/{id}/shares/me/restore-request`, which adds a task to the owner's own list. A `recording_restore_requests` row keeps it to one open ask per meeting and kind, and restoring the meeting completes the task. Deleting the meeting for good completes it with a note, and an ask is withdrawn, its task completed with a note and its row removed, once the person who asked can no longer open the meeting.
+- When an account can no longer open a meeting shared with it (the share removed or left, or a sign-in that drops the group), its tasks that link the meeting keep the name it had then (`user_task_recordings.recording_name`, settled by `services/share_endings.py`). The tasks API then gives that name with `can_open: false` and the archive and bin flags false, so the owner's later renames and moves do not reach it. The owner and current sharees get the live meeting.
+- Deleting, archiving, reprocessing, recording controls, calendar links, voiceprints, adding people to the owner's **People** and sharing stay with the owner. Only the owner's own link offers a speaker's voiceprint to a person: when an editor names or links a speaker, in the app or through MCP, or moves a line onto one, the person's voiceprint is neither blended nor given its first one. The link is still checked against that voiceprint, so a voice that doesn't match stays out of a later rebuild of it. Note generation, AI analyses and the visual analysis of uploaded documents and note pictures are open to editors and run on the AI settings of whoever uploads or starts them, never the owner's. An analysis counts against that person's daily allowance.
+- Notes saves are checked against the revision the edited text started from, with the transcript row locked for the check, so of two saves from the same base the second is refused with `409` rather than overwriting the first.
+- An editor links a speaker only to a person already linked in that meeting (`people_in_reach` in `services/recording_access.py`), whether by name or by id. Any other name stays local to the meeting, so an editor can neither see nor add to the rest of the owner's library.
+- A person's contact details (title, company, email, phone number, notes and tags) are left out of a shared meeting's speaker data for everyone but the owner, and the MCP `get_speakers` tool gives anyone else a person's id and name alone.
+- A user can share with a group only when they are in it themselves. Group membership comes from the provider at sign-in and is not checked with the provider in between.
+- MCP tools act with the caller's access: they list and search the caller's own and shared meetings, and each tool checks the level it needs, as the web app's routes do. Meeting chat and tags stay with each user, and a chat answer runs on the asker's own AI settings.
+
 ## Browser Session Request Protection
 
-The browser session is a `Secure`, `HttpOnly`, `SameSite=Lax` cookie that lasts 12 hours. A cookie-authenticated request with an unsafe method (anything but `GET`, `HEAD` or `OPTIONS`) must carry an `Origin` header, or failing that a `Referer`, that matches the trusted web origin, `WEB_APP_URL` ([DEPLOYMENT.md](DEPLOYMENT.md#remote-access-and-trusted-public-origin)). Otherwise it is refused with `403`. Session sign-in is held to the same rule. Requests that present a bearer token are not origin-checked.
+The browser session is a `Secure`, `HttpOnly`, `SameSite=Lax` cookie that lasts 12 hours. A cookie-authenticated request with an unsafe method (anything but `GET`, `HEAD` or `OPTIONS`) must carry an `Origin` header, or failing that a `Referer`, that matches the trusted web origin, `WEB_APP_URL` ([DEPLOYMENT.md](DEPLOYMENT.md#remote-access-and-trusted-public-origin)). Otherwise it is refused with `403`. Session sign-in is held to the same rule, and so is every WebSocket handshake that authenticates with the cookie, although it is a `GET`: CORS does not apply to WebSockets, so without the check any page could open one with the visitor's cookie. Requests and handshakes that present a bearer token in the `Authorization` header are not origin-checked.
 
 `SameSite=Lax` keeps top-level redirects such as OAuth callbacks working, so a `GET` request must never change state.
 
 The API also refuses plain HTTP: a safe request is redirected to the HTTPS origin and an unsafe one gets `400`. It rejects a `Host` header naming anything other than the `WEB_APP_URL` host or a loopback address, answers CORS only for that origin and the local development origins, and serves its OpenAPI schema and docs only to signed-in users.
 
-The bundled nginx sends `Strict-Transport-Security: max-age=31536000` on every HTTPS response. It omits `includeSubDomains`, so the policy covers Nojoin's hostname and not its sibling hosts, and browsers apply it only over a trusted certificate ([DEPLOYMENT.md](DEPLOYMENT.md#hsts-and-other-security-headers)). The web app sends its own `Content-Security-Policy`, with a per-request nonce for scripts and styles, plus `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy` and `Permissions-Policy`. Besides Nojoin's own origin, the policy allows `data:` images, `blob:` media, WebSocket connections and, when the frontend was built with an absolute `NEXT_PUBLIC_API_URL`, the API origin, for requests, recordings and the images of notes' files. For `/api/`, `/mcp` and the OAuth discovery documents, nginx adds a `default-src 'none'` policy and the same headers, without `Permissions-Policy` on the MCP routes.
+The bundled nginx sends `Strict-Transport-Security: max-age=31536000` on every HTTPS response. It omits `includeSubDomains`, so the policy covers Nojoin's hostname and not its sibling hosts, and browsers apply it only over a trusted certificate ([DEPLOYMENT.md](DEPLOYMENT.md#hsts-and-other-security-headers)). The web app sends its own `Content-Security-Policy`, with a per-request nonce for scripts and styles, plus `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy` and `Permissions-Policy`. Besides Nojoin's own origin, the policy allows `data:` images, `blob:` media, WebSocket connections and, when the frontend was built with an absolute `NEXT_PUBLIC_API_URL`, the API origin, for requests, recordings and the images of notes' files. Every page gets the policy, a path that ends in a file extension such as `/recordings/12.png` included. Only Next's built files under `/_next/static/` and `/_next/image` and the files in `frontend/public/` (`/assets/`, `/audio-worklets/`, `/dictionaries/`, `/styles/` and `/favicon.ico`) go without it. For `/api/`, `/mcp` and the OAuth discovery documents, nginx adds a `default-src 'none'` policy and the same headers, without `Permissions-Policy` on the MCP routes.
+
+Every page except the OAuth consent page also sends `Cross-Origin-Opener-Policy: same-origin`. A page on another site that Nojoin opens, from a link in the notes say, gets no handle on the Nojoin tab, and a site that opens Nojoin gets none on the Nojoin window. The consent page goes without it because an MCP client may open it in a popup and wait for the redirect back to its own site through `window.opener` or `popup.closed`, which the header would cut off. Its detour through a password change stays inside that page, as the app moves between its pages without loading a new document.
+
+## Links in Notes and Chat
+
+Meeting notes and chat answers are Markdown, and the raw HTML in them is parsed, because notes keep underlined text, line breaks in table cells and tables with several paragraphs in a cell as HTML. Their text can come from an editor of a shared meeting, or from a model repeating a transcript or a document, so the HTML is treated as untrusted.
+
+- A link keeps only its address and its title. It always renders with Nojoin's own `target="_blank"`, `rel="noopener noreferrer"` and class, whatever the HTML gave it, so it cannot reach the Nojoin tab or be styled over the page.
+- Only an absolute `http`, `https` or `mailto` address becomes a link. Anything else, a relative path or another scheme, stays as text.
+- A link clicked in notes being edited opens with `window.open` and `noopener,noreferrer`. In notes that cannot be edited and in chat, the browser follows the link with the attributes above.
+- No other element keeps a class or a style from the HTML, apart from a code block's language and a table cell's alignment, which are read as values. Elements that notes have no use for, such as `div`, `span`, `img` and `iframe`, are dropped and their text kept.
+
+The dashboard's **Join** and **Join meeting** open a calendar event's meeting link only when it is an `http` or `https` address, and Proton links are cleaned on sync, as Google and Microsoft ones are.
 
 ## Standard JWT Containment
 
-Nojoin issues three kinds of JWT: browser sessions (12 hours), API tokens from `POST /api/v1/login/access-token` (1 hour) and MCP connector tokens (1 hour). Each carries a unique `jti`, an `iat`, and a `tv` claim copied from the user's `token_version`, and each can be cut off before it expires.
+Nojoin issues three kinds of JWT: browser sessions (12 hours), API tokens from `POST /api/v1/login/access-token` (1 hour) and MCP connector tokens (1 hour). Each carries a unique `jti`, an `iat`, the account's id in `uid` and a `tv` claim copied from the user's `token_version`, and each can be cut off before it expires.
 
-- A token whose `tv` no longer matches the user record is rejected. `token_version` is bumped when users change their own password, when an admin resets a password or deactivates an account, and by two endpoints:
+- A token finds its account by `uid`, since an account's id is never reassigned. `sub` still holds the username, for anything that reads the claims, but plays no part in finding the account, because a username can change and a deleted account's name can be taken again. A token is also refused by an account created after the token was issued.
+- Tokens issued before 3.2.0 carry no `uid` and find their account by username. They keep working until they expire, so the upgrade signs nobody out, but only for an account created before they were issued, and their `tv` is checked as usual.
+- A token whose `tv` no longer matches the user record is rejected. `token_version` is bumped when users change their own password or username, when an admin resets a password, changes a username or deactivates an account, and by two endpoints:
   - `POST /api/v1/users/me/sessions/revoke-all` invalidates every session and API token of the caller, the current session included.
   - `POST /api/v1/users/{user_id}/sessions/revoke-all` does the same for another user. Admins and owners may call it, and only an owner may revoke an owner's sessions.
 - Each bump also revokes all of the user's MCP connector grants ([MCP Connector Access](#mcp-connector-access)).
@@ -116,6 +161,7 @@ Nojoin encrypts these secrets in the database with a key derived from `DATA_ENCR
 
 - calendar provider OAuth client secrets
 - users' calendar access and refresh tokens
+- a Proton connection's session UID and the salted key passphrase derived from the user's Proton password, which opens every key on that Proton account and so could also decrypt the user's Proton Mail
 - calendar push-notification channel secrets
 - CLI OAuth subscription credentials
 
@@ -127,13 +173,15 @@ The MCP connector ([MCP.md](MCP.md)) runs its own OAuth 2.1 authorization server
 
 - An `mcp` token is bound to the `/mcp` resource and works nowhere else; every general API route rejects it.
 - Grants carry `mcp:read` and, if consented to since the write tools shipped, `mcp:write`. Any other scope, including the never-released `mcp:destroy`, is refused with `invalid_scope`. An older grant without `mcp:write` keeps working for reads, and the write tools tell the user to reconnect.
-- `mcp:write` covers recoverable changes only. No tool deletes data permanently or changes voiceprints, and assistants cannot write AI notes directly. The strongest deletion is moving a recording to the bin. Transcript corrections and speaker names made through MCP are labelled as AI edits in the app. `regenerate_notes` and `analyse_meeting` spend the user's own AI provider quota, and their tool descriptions say so.
-- Authorization codes are single-use, PKCE-bound (S256 only) and expire after 60 seconds. Refresh tokens last 180 days and rotate on every use. Reusing a rotated refresh token revokes the whole grant.
+- In the library, `mcp:write` changes nothing permanently: no tool deletes library data or edits a voiceprint directly (`set_speaker_name` offers a speaker's voiceprint to the person it links, as a rename in the app does, and only in the user's own meetings), assistants cannot write AI notes directly, and the strongest deletion is moving a recording to the bin. Transcript corrections and speaker names made through MCP are labelled as AI edits in the app. `regenerate_notes` and `analyse_meeting` spend the user's own AI provider quota, and their tool descriptions say so.
+- `mcp:write` alone also authorises calendar writes on calendars Nojoin can write to (Proton today): creating, changing and cancelling events at the provider, where a cancelled event is removed, and answering invitations. They email other people only when the call asks (`notify_attendees`, off by default), and a create, update or cancel that would email anyone waits for the user's approval in the web app: Nojoin stores the checked call and sends nothing to the provider or to anyone's inbox until the user approves it, from a browser session only (an API token is refused, and a connector token is not accepted by the API at all). Approval runs the stored call once, as the user, after checking again that the calendar is writable, that the app that asked still holds write access, and that neither the event nor its recipients changed; one conditional update decides each request, so two approvals, or an approval and a decline, cannot both act. A request expires unsent after 24 hours. Replies to an invitation do not wait: they go to the organiser unless the call turns `notify_organiser` off. Every calendar write past its argument checks is logged in the user's change log (`mcp_write_audit`, kept 12 months), which lists who was emailed and keeps a cancelled event's last state. Refusals reach the assistant as a JSON error object, and the call log keeps only the error code, never its details, which can hold addresses.
+- Authorization codes are single-use, PKCE-bound (S256 only) and expire after 60 seconds. The exchange locks the code's row, so of two exchanges of one code sent together the second waits for the first and is refused. Refresh tokens last 180 days and rotate on every use. Reusing a rotated refresh token revokes the whole grant.
 - Dynamic client registration is open, as the MCP specification requires, but rate limited. It accepts only public PKCE clients with HTTPS or loopback HTTP redirect URIs, and a registration grants nothing: every grant needs consent from a signed-in user on an origin-checked page.
 - Users list and revoke grants under **Settings > Integrations > Connected apps**. Revoking a grant stops it refreshing, and its current access token expires within the hour.
+- The consent page names an app from the host its redirect URI sends the browser to, never from the `client_name` it registered with, which any client can choose. **Connected apps**, **Pending approvals** and **Changes made by assistants** name it the same way, from the redirect URIs its client registered (`services/oauth_client_identity.py`). A client with several takes the label of the least trusted, because the grant may have come back through any of them, and one whose client can no longer be found reads as unverified. Only a verified app is called by its product's name; any other is described as an app on this computer or an unverified app, with the name it gave shown as its own.
 - Every `token_version` bump ([above](#standard-jwt-containment)) cuts off all of the user's connections at once. The new version rejects their access tokens, and the same transaction revokes every grant, because a refresh token carries no `tv`. A refresh racing the bump either finishes first and has its new token revoked, or waits and is refused. Each client then needs a fresh consent.
 - A user who must change their password before consenting is sent to `/settings/profile` and back to the consent page afterwards. The return target must resolve to `/oauth/authorize` on Nojoin's own origin, so a crafted link can at most open a consent screen.
-- `MCP_ANONYMOUS_DISCOVERY` (default `true`) lets `/mcp` answer five JSON-RPC methods without a token (`initialize`, `notifications/initialized`, `ping`, `tools/list` and `tools/call`), for clients such as Codex Desktop that cannot start OAuth from a bare `401`. An anonymous `tools/call` gets an in-band authentication challenge and runs nothing. The only data disclosed is generic tool metadata, the same on every deployment and published in MCP.md. Any other request, malformed ones included, gets `401`. Set the variable to `false` to send `401` to every unauthenticated request.
+- By default every unauthenticated request to `/mcp` gets `401` with a `WWW-Authenticate: Bearer resource_metadata="…"` challenge (RFC 9728), so clients detect that sign-in is required before any tool can be used. `MCP_ANONYMOUS_DISCOVERY=true` (default `false`) lets `/mcp` answer five JSON-RPC methods without a token (`initialize`, `notifications/initialized`, `ping`, `tools/list` and `tools/call`), for Codex Desktop setups that cannot start OAuth from a bare `401`. An anonymous `tools/call` then gets an in-band authentication challenge and runs nothing. The only data disclosed is generic tool metadata, the same on every deployment and published in MCP.md, and any other request, malformed ones included, still gets `401`. Only `true`, `1`, `yes` or `on` turns it on.
 - `MCP_ENABLED=false` removes the connector: `/mcp`, the OAuth endpoints and the discovery documents all return `404` ([DEPLOYMENT.md](DEPLOYMENT.md#configure-env)).
 
 ## CLI OAuth Subscription Access
@@ -141,8 +189,11 @@ The MCP connector ([MCP.md](MCP.md)) runs its own OAuth 2.1 authorization server
 Each user can route their AI inference through their own **Claude** (Pro/Max) or **ChatGPT** (Plus/Pro) subscription (the per-user **CLI OAuth** route, off until the user connects one). This is an accepted risk: it uses a consumer subscription contrary to the provider's terms (Anthropic's, or OpenAI's for ChatGPT and Codex).
 
 - The subscription token is encrypted at rest, one row per user and provider. It is never stored in user settings, logged or returned by the API.
-- Inference runs as a single-turn subprocess on the `worker-io` lane with tools off (the Claude Code CLI with no allowed tools, or `codex exec --sandbox read-only`), as uid 1000, under a wall-clock timeout. A prompt-injected transcript can therefore only produce text: it cannot write files, run a shell or make network calls. No OS sandbox is added, because the Agent SDK's sandbox governs tool use, which is already off, and its network lockdown would cut the CLI off from the provider.
-- The subprocess environment is scrubbed so an install-wide key cannot take precedence over the user's subscription. For Claude, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_USE_*` are removed and only `CLAUDE_CODE_OAUTH_TOKEN` is set. For ChatGPT, `OPENAI_API_KEY` and `CODEX_API_KEY` are left out. Unit tests lock both.
+- Inference runs as a single-turn subprocess on the `worker-io` lane, as uid 10001, under a wall-clock timeout, with tools off, so the turn's result is text.
+  - Claude: the Claude Code CLI runs with no allowed tools. Whatever the prompt holds, the turn can therefore only produce text: it cannot write files, run a shell or make network calls. No OS sandbox is added, because the Agent SDK's sandbox governs tool use, which is already off, and its network lockdown would cut the CLI off from the provider.
+  - ChatGPT: `codex exec` runs with every tool switched off through Codex's own settings, passed on its command line: the shell and code mode, `apply_patch`, web search, image viewing, sub-agents, goals, image generation, connectors, plugins and MCP servers, browser and computer use, and the user-input tools. Its `--sandbox read-only` flag does not do this, since it only sets the policy for commands the model asks to run. Codex also gets `--strict-config`, so a release that no longer recognises one of those settings refuses to start rather than run with a tool on. A test runs the real CLI against a fake provider and fails unless the request it sends offers no tools. CI has no CLI to run it on, so every release runs it inside the worker-io image it built, before pushing anything, and `scripts/check_codex_cli.py` runs it on any worker-io image ([DEVELOPMENT.md](DEVELOPMENT.md#release-gates)). Images for document parsing are attached to the prompt with `--image`, which needs no tool.
+  - ChatGPT, where the kernel supports Landlock (Linux 5.13 or later) and the container runtime allows it, as Docker's default profile does: the Codex process, and anything it starts, runs under a Landlock ruleset. It can read the system directories, write only that user's two Codex directories under `data/cli-oauth/`, and read nothing else in the application directory, `data/` included, nor the worker process's environment or memory. On Linux 6.7 or later it can connect only to TCP ports 443 and 53 and the port of a configured proxy, and on 6.12 or later it cannot signal processes outside the ruleset. Without Landlock the worker logs a warning once, and Codex runs with its tools off but without these limits.
+- The subprocess environment is scrubbed so an install-wide key cannot take precedence over the user's subscription. For Claude, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_USE_*` are removed and only `CLAUDE_CODE_OAUTH_TOKEN` is set. For ChatGPT, the environment is built from an allowlist: `PATH`, the locale and time zone, and the CA bundle and proxy variables, with `HOME` and `CODEX_HOME` set to that user's Codex directory. `OPENAI_API_KEY`, `CODEX_API_KEY`, the database and Redis URLs and every other worker setting are left out. Unit tests lock both.
 - Any failure, an exhausted usage limit included, falls back to the server's primary and then secondary provider.
 - Usage records hold only a daily per-user rollup of token and request counts and the latest rate-limit reading. Prompt and response content is never stored.
 - Disconnecting under **Settings > Your AI** deletes the encrypted credential and the user's CLI working directory.
@@ -166,9 +217,26 @@ Each user can route their AI inference through their own **Claude** (Pro/Max) or
 
 For capture setup and troubleshooting, see [CAPTURE.md](CAPTURE.md).
 
+## Proton Calendar
+
+Proton offers no public calendar API, so a Proton connection uses Proton's private API, the one its own apps use, through the `nojoin-proton` helper (`proton/PROTOCOL.md`). The risks and what is kept are in [CALENDAR.md](CALENDAR.md#proton-calendar-unofficial); the user reads them before signing in.
+
+- Proton's terms (clause 2.10) allow automated access only while it "remains indistinguishable from the standard client behavior of human users", and let Proton block access. Nojoin sends Proton requests one at a time on the usual 15-minute cadence and identifies itself honestly (`x-pm-appversion: Other`); it never poses as a Proton client.
+- The user types their Proton password into Nojoin, which hands it to the helper and keeps it in no store or log. Between sign-in steps the partial session is held ten minutes in Redis, encrypted and bound to the user. Sign-in attempts are limited to five per user per ten minutes, since wrong passwords can lock a Proton account.
+- The helper runs once per operation with secrets on stdin only, an allowlisted environment and a timeout that kills its process group. It writes no files and logs only an error code.
+- Refresh tokens rotate on every use and are committed before anything else, under the account's advisory lock. A refused refresh, or a password changed at Proton, leaves the account **Reconnect required**.
+- Backups leave the Proton session and key passphrase out ([BACKUP_RESTORE.md](BACKUP_RESTORE.md)).
+- Disconnecting ends the session at Proton before Nojoin deletes everything it kept for it.
+
 ## Calendar Webhooks
 
 Google and Microsoft call the push endpoints (`/api/v1/calendar/webhooks/google` and `/api/v1/calendar/webhooks/microsoft`) without a user session. Each notification is authenticated by a per-subscription secret encrypted at rest (the Google channel token or the Microsoft `clientState`). The payload only signals a change: the handler queues an incremental sync that runs with the account's stored tokens. Unknown or mismatched notifications are ignored, and the response never reveals whether a subscription exists.
+
+## Container Privileges
+
+No process in the Compose stack runs as root, and no service mounts the Docker socket. The api, the workers and the bundled nginx run as uid 10001 from their first process, the frontend as uid 1001, and PostgreSQL and Redis as their images' own users; every service drops all Linux capabilities and sets `no-new-privileges` ([DEPLOYMENT.md](DEPLOYMENT.md#container-privileges)). The admin log viewer reads log files the api and workers write, not the Docker API. `scripts/release.py` checks both before every release: no process in any container of the smoke stack has uid 0, and no container mounts a Docker socket.
+
+The limit is the container boundary itself. Without user namespace remapping or rootless Docker, uid 10001 in a container is uid 10001 on the host, so a process that escaped a container would run as that unprivileged host user. An operator who wants container users mapped to an unused host range can run Docker with `userns-remap` or in rootless mode.
 
 ## Outbound Connections and Anonymous Telemetry
 
@@ -177,7 +245,7 @@ The server makes these outbound connections:
 - **Release metadata:** the GitHub Releases API (`api.github.com`), falling back to the GHCR tag list (`ghcr.io`) and the `docs/VERSION` file on `raw.githubusercontent.com`, for the update status in Settings and the admin update notice. Results are cached for ten minutes.
 - **Models:** the transcription, diarisation and embedding models, mostly from Hugging Face, when first-run setup or an administrator prepares them, or on first use.
 - **AI providers:** only when a non-local provider or a CLI OAuth subscription is in use. Local Ollama keeps inference on your own network.
-- **Calendar providers:** only when a user connects a Google or Microsoft account.
+- **Calendar providers:** only when a user connects a Google, Microsoft or Proton account. Proton's API is reached by the `nojoin-proton` helper in the `api` and `worker-io` images, at `mail.proton.me` only.
 - **Anonymous telemetry:** a daily heartbeat (a random install ID and the version), and optional diagnostics every six hours, sent from `worker-io` to `telemetry.nojoin.co.uk`. Neither contains meeting content, names, hostnames, URLs, credentials or model names, and the collector stores nothing derived from the connection. `NOJOIN_TELEMETRY_ENABLED=false` or a network block stops both without affecting anything else. [TELEMETRY.md](TELEMETRY.md) lists every field and opt-out.
 
 ## Vulnerability Scanning and Severity Policy
@@ -190,7 +258,7 @@ The server makes these outbound connections:
 - Trivy cannot inspect the Codex CLI in `worker-io`, a stripped native binary, so the release script looks the installed Codex and Claude Code versions up in the GitHub advisory database and fails on any advisory ([DEVELOPMENT.md](DEVELOPMENT.md#release-gates)).
 - CI also runs an informational Trivy scan of the npm lockfiles and the pinned Python requirements in `requirements/`. It reports CRITICAL and HIGH findings without blocking merges.
 
-[DEPLOYMENT.md](DEPLOYMENT.md#verifying-an-image-before-deploying) covers image signing, provenance and SBOM attestations, the non-root runtime check, and how to verify an image.
+[DEPLOYMENT.md](DEPLOYMENT.md#verifying-an-image-before-deploying) covers image signing, provenance and SBOM attestations, the release's privilege check, and how to verify an image.
 
 ## Emergency Security Release and Artifact Revocation
 
@@ -199,7 +267,7 @@ The server makes these outbound connections:
 An out-of-band security fix skips none of the release gates; only the schedule is compressed.
 
 1. **Draft privately.** Develop the fix on a private branch or in a GitHub Security Advisory draft, so nothing is disclosed before an image exists.
-2. **Bump and release.** Merge the `docs/VERSION` bump and run `scripts/release.py` as for a normal release: a green `CI gate` on every commit since the last release, the build, the vulnerability scan, the health and non-root smoke and the CLI advisory lookup on the release host, then verification and cosign signing in the release workflow.
+2. **Bump and release.** Merge the `docs/VERSION` bump and run `scripts/release.py` as for a normal release: a green `CI gate` on every commit since the last release, the build, the vulnerability scan, the smoke with its privilege check, the Codex CLI tools check and the CLI advisory lookup on the release host, then verification and cosign signing in the release workflow.
 3. **Publish notes.** Give the affected versions, the severity and the required operator action, for example "upgrade immediately", under **Before you upgrade** in the release body and in the version's page under [docs/releases](releases/README.md) ([Release Notes](DEVELOPMENT.md#release-notes)).
 4. **Advisory.** Publish or update the GitHub Security Advisory, request a CVE where appropriate, and credit the reporter.
 

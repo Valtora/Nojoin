@@ -49,6 +49,8 @@ TEST_TABLE_NAMES = [
     "user_tasks",
     "user_task_tags",
     "user_task_recordings",
+    "recording_shares",
+    "user_identities",
 ]
 
 
@@ -2276,6 +2278,7 @@ async def test_create_task_links_owned_recordings(
             "status": "PROCESSED",
             "is_archived": False,
             "is_deleted": False,
+            "can_open": True,
         },
         {
             "id": "rec-retro",
@@ -2287,6 +2290,7 @@ async def test_create_task_links_owned_recordings(
             "status": "PROCESSED",
             "is_archived": False,
             "is_deleted": False,
+            "can_open": True,
         },
     ]
 

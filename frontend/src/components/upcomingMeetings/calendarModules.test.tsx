@@ -47,6 +47,7 @@ vi.mock("@/lib/timezone", async () => {
 });
 
 import AgendaCard from "./AgendaCard";
+import { EventDetailsPopoverContent } from "./EventDetailsPopover";
 import MonthGridCard from "./MonthGridCard";
 import { useCalendarDashboard } from "./useCalendarDashboard";
 import { fillMarkerViolations } from "@/test/fillMarkerContracts";
@@ -368,5 +369,42 @@ describe("calendar dashboard modules", () => {
     });
 
     expect(screen.getByRole("button", { name: "Today" })).toBeDisabled();
+  });
+});
+
+describe("event details Join link", () => {
+  it.each([
+    ["a phone number", "tel:+441632960000"],
+    ["a script", "javascript:void(0)"],
+    ["a file", "file:///etc/hosts"],
+    ["a path on this site", "/settings/profile"],
+  ])("offers no Join link when the meeting link is %s", (_, meetingUrl) => {
+    renderWithProviders(
+      <EventDetailsPopoverContent
+        event={makeEvent({ provider: "proton", title: "Design review", meeting_url: meetingUrl })}
+        timeZone="UTC"
+      />,
+    );
+
+    expect(screen.getByText("Design review")).toBeInTheDocument();
+    expect(screen.queryByText(/Join meeting/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("offers Join for a web link from a Proton event", () => {
+    renderWithProviders(
+      <EventDetailsPopoverContent
+        event={makeEvent({
+          provider: "proton",
+          title: "Design review",
+          meeting_url: "https://meet.example.com/abc-defg",
+        })}
+        timeZone="UTC"
+      />,
+    );
+
+    const join = screen.getByRole("link", { name: "Join meeting (meet.example.com)" });
+    expect(join).toHaveAttribute("href", "https://meet.example.com/abc-defg");
+    expect(join).toHaveAttribute("rel", "noopener noreferrer");
   });
 });

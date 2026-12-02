@@ -18,25 +18,22 @@ from sqlmodel import select
 
 from backend.api.params import RowId
 from backend.core.security import MCP_WRITE_SCOPE
+from backend.mcp_server.access import recording_for
 from backend.mcp_server.auth import get_current_mcp_user
-from backend.mcp_server.server import (
-    _parse_iso_datetime,
-    _require_write_scope,
-    mcp_tool,
-)
+from backend.mcp_server.server import _require_write_scope, mcp_tool
+from backend.services.recording_access import Access
 
 logger = logging.getLogger(__name__)
 
 _ATTACH_CONTENT_CHAR_LIMIT = 200_000
-_CALENDAR_EVENTS_LIMIT_MAX = 100
 
 
-async def _transcript_revision(db: Any, recording_public_id: str, user_id: int) -> int:
+async def _transcript_revision(db: Any, recording_public_id: str) -> int:
     """The recording's canonical revision cursor, 0 when it has none.
 
     Included in mutation responses so a caller can confirm from the write
     alone that the transcript cursor was not disturbed, without a
-    follow-up read.
+    follow-up read. Callers have already checked the user's access.
     """
     from sqlalchemy import func
 
@@ -45,10 +42,7 @@ async def _transcript_revision(db: Any, recording_public_id: str, user_id: int) 
 
     internal_id = (
         await db.execute(
-            select(Recording.id).where(
-                Recording.public_id == recording_public_id,
-                Recording.user_id == user_id,
-            )
+            select(Recording.id).where(Recording.public_id == recording_public_id)
         )
     ).scalar_one_or_none()
     if internal_id is None:
@@ -95,7 +89,6 @@ async def rename_recording(
             instead of overwriting another caller's change.
     """
     from backend.api.v1.endpoints.recordings.routes_actions import update_recording
-    from backend.api.v1.endpoints.transcripts.helpers import _get_owned_recording
     from backend.core.db import async_session_maker
     from backend.models.recording import RecordingUpdate
 
@@ -105,7 +98,7 @@ async def rename_recording(
         raise ToolError("name must not be empty.")
 
     async with async_session_maker() as db:
-        recording = await _get_owned_recording(db, recording_id, user.id)
+        recording = await recording_for(db, recording_id, user, Access.EDIT)
         if expected_name is not None and recording.name != expected_name:
             raise ToolError(
                 f"Rename conflict: the recording is currently named "
@@ -119,7 +112,7 @@ async def rename_recording(
             db=db,
             current_user=user,
         )
-        revision = await _transcript_revision(db, recording_id, user.id)
+        revision = await _transcript_revision(db, recording_id)
     return {
         "id": updated.id,
         "name": updated.name,
@@ -203,7 +196,7 @@ async def archive_recording(recording_id: str) -> dict[str, Any]:
     _require_write_scope("archiving recordings")
     async with async_session_maker() as db:
         updated = await api_archive_recording(recording_id, db=db, current_user=user)
-        revision = await _transcript_revision(db, recording_id, user.id)
+        revision = await _transcript_revision(db, recording_id)
     return _lifecycle_payload(updated, revision)
 
 
@@ -225,7 +218,7 @@ async def restore_recording(recording_id: str) -> dict[str, Any]:
     _require_write_scope("restoring recordings")
     async with async_session_maker() as db:
         updated = await api_restore_recording(recording_id, db=db, current_user=user)
-        revision = await _transcript_revision(db, recording_id, user.id)
+        revision = await _transcript_revision(db, recording_id)
     return _lifecycle_payload(updated, revision)
 
 
@@ -252,7 +245,7 @@ async def trash_recording(recording_id: str) -> dict[str, Any]:
         updated = await api_soft_delete_recording(
             recording_id, db=db, current_user=user
         )
-        revision = await _transcript_revision(db, recording_id, user.id)
+        revision = await _transcript_revision(db, recording_id)
     return _lifecycle_payload(updated, revision)
 
 
@@ -372,9 +365,6 @@ async def attach_document(
         title: A short document title.
         content: The document text (markdown or plain text).
     """
-    from backend.api.v1.endpoints.documents import (
-        _get_owned_recording as get_owned_recording_for_documents,
-    )
     from backend.api.v1.endpoints.documents import create_text_document
     from backend.core.db import async_session_maker
 
@@ -391,7 +381,7 @@ async def attach_document(
         )
 
     async with async_session_maker() as db:
-        recording = await get_owned_recording_for_documents(db, recording_id, user.id)
+        recording = await recording_for(db, recording_id, user, Access.EDIT)
         document = await create_text_document(
             db,
             recording=recording,
@@ -411,14 +401,13 @@ async def attach_document(
     }
 
 
-async def _load_recording_for_correction(db, recording_id: str, user_id: int):
+async def _load_recording_for_correction(db, recording_id: str, user: Any):
     from backend.api.v1.endpoints.transcripts.helpers import (
-        _get_owned_recording,
         _get_recording_transcript,
         _require_recording_transcript_mutations_supported,
     )
 
-    recording = await _get_owned_recording(db, recording_id, user_id)
+    recording = await recording_for(db, recording_id, user, Access.EDIT)
     transcript = await _get_recording_transcript(db, recording.id)
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
@@ -488,7 +477,7 @@ async def correct_utterance_text(
 
     async with async_session_maker() as db:
         recording, transcript = await _load_recording_for_correction(
-            db, recording_id, user.id
+            db, recording_id, user
         )
         await apply_canonical_utterance_text_update(
             db,
@@ -567,7 +556,7 @@ async def correct_utterance_speaker(
     )
     async with async_session_maker() as db:
         recording, transcript = await _load_recording_for_correction(
-            db, recording_id, user.id
+            db, recording_id, user
         )
         await apply_canonical_utterance_speaker_update(
             db,
@@ -630,7 +619,7 @@ async def unlock_utterance(
     _require_write_scope("manual-lock clearing")
     async with async_session_maker() as db:
         recording, transcript = await _load_recording_for_correction(
-            db, recording_id, user.id
+            db, recording_id, user
         )
         await apply_canonical_utterance_lock_clear(
             db,
@@ -650,72 +639,6 @@ async def unlock_utterance(
         "unlocked": True,
         "revision": revision,
     }
-
-
-@mcp_tool()
-async def list_calendar_events(
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None,
-    limit: int = 25,
-) -> list[dict[str, Any]]:
-    """List the user's synced calendar events, most recent first.
-
-    Use the numeric event id with link_calendar_event to associate a
-    recording with its meeting; recordings are of meetings that already
-    happened, so the default ordering puts the likeliest candidates
-    first. At most `limit` events are returned; narrow with the date
-    filters rather than paging.
-
-    Args:
-        start_date: Only events starting on or after this ISO 8601
-            date/datetime.
-        end_date: Only events starting on or before this ISO 8601
-            date/datetime.
-        limit: Maximum events to return (1-100, default 25).
-    """
-    from backend.core.db import async_session_maker
-    from backend.models.calendar import (
-        CalendarConnection,
-        CalendarEvent,
-        CalendarSource,
-    )
-
-    user = get_current_mcp_user()
-    limit = max(1, min(int(limit), _CALENDAR_EVENTS_LIMIT_MAX))
-    start = _parse_iso_datetime(start_date, "start_date")
-    end = _parse_iso_datetime(end_date, "end_date")
-
-    statement = (
-        select(CalendarEvent)
-        .join(CalendarSource, CalendarSource.id == CalendarEvent.calendar_id)
-        .join(
-            CalendarConnection,
-            CalendarConnection.id == CalendarSource.connection_id,
-        )
-        .where(CalendarConnection.user_id == user.id)
-    )
-    if start is not None:
-        statement = statement.where(CalendarEvent.starts_at >= start)
-    if end is not None:
-        statement = statement.where(CalendarEvent.starts_at <= end)
-    statement = statement.order_by(CalendarEvent.starts_at.desc()).limit(limit)
-
-    async with async_session_maker() as db:
-        events = (await db.execute(statement)).scalars().all()
-
-    return [
-        {
-            "id": event.id,
-            "title": event.title,
-            "starts_at": event.starts_at.isoformat() if event.starts_at else None,
-            "ends_at": event.ends_at.isoformat() if event.ends_at else None,
-            "is_all_day": event.is_all_day,
-            "status": event.status,
-            "location": event.location_text,
-            "meeting_url": event.meeting_url,
-        }
-        for event in events
-    ]
 
 
 @mcp_tool(scope=MCP_WRITE_SCOPE)

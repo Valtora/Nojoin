@@ -68,6 +68,11 @@ x-worker-base: &worker-base
     - ./data:/app/data
     - model_cache:/home/appuser/.cache
     - /sys/class/drm:/sys/class/drm:ro
+  # The image runs as uid 10001 from its first process. Its /tmp holds pipeline
+  # scratch audio, so the root file system stays writable rather than move that
+  # into memory; everything in it but /tmp and the home directory is root's.
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
   depends_on:
     db:
       condition: service_healthy
@@ -100,9 +105,18 @@ x-worker-environment: &worker-environment
   NUMEXPR_NUM_THREADS: 2
 
 services:
+  # Every service runs as a user other than root from its first process, with
+  # no capabilities, and no service mounts the Docker socket (DEPLOYMENT.md,
+  # "Container Privileges").
   db:
     container_name: nojoin-db
     image: pgvector/pgvector:pg18-trixie
+    # The image's postgres user, uid 999, which already owns the data volume.
+    user: postgres
+    read_only: true
+    tmpfs: [/tmp, "/var/run/postgresql:uid=999,gid=999"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     volumes:
       - postgres_data:/var/lib/postgresql
     environment:
@@ -126,7 +140,31 @@ services:
   redis:
     container_name: nojoin-redis
     image: redis:alpine
-    command: /bin/sh -ec 'printf "requirepass %s\n" "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf'
+    # The image's redis user, uid 999, which owns a new redis_data volume.
+    # Before 3.2.0 this command, which skips the image's own switch to that
+    # user, ran Redis as root, and Redis writes dump.rdb readable by its owner
+    # alone. The loop stops the start with the command that gives an older
+    # volume back, rather than let Redis exit on a file it cannot read.
+    user: redis
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        for path in /data /data/* /data/appendonlydir/*; do
+          [ -e "$$path" ] || continue
+          [ -r "$$path" ] && [ -w "$$path" ] && { [ ! -d "$$path" ] || [ -x "$$path" ]; } && continue
+          echo "nojoin: $$path is not readable and writable by uid $$(id -u), the user Redis runs as." >&2
+          echo "nojoin: From the directory that holds docker-compose.yml, run this once. It runs as root, for this one command only:" >&2
+          echo "nojoin:   docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown redis -R redis:redis /data" >&2
+          echo "nojoin: then start Nojoin again; see \"Data Directory Ownership\" in docs/DEPLOYMENT.md." >&2
+          exit 1
+        done
+        printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-change_to_secure_string}
       REDISCLI_AUTH: ${REDIS_PASSWORD:-change_to_secure_string}
@@ -137,19 +175,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
-    restart: unless-stopped
-    networks:
-      - nojoin_net
-    logging: *default-logging
-
-  socket-proxy:
-    container_name: nojoin-socket-proxy
-    image: tecnativa/docker-socket-proxy
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    environment:
-      CONTAINERS: "1"
-      POST: "0"
     restart: unless-stopped
     networks:
       - nojoin_net
@@ -166,15 +191,33 @@ services:
       # appuser-owned parent, which is issue #153.
       - ./data:/app/data
       - model_cache:/shared_model_cache:ro
+    # The image runs as uid 10001 from its first process. Its /tmp spools
+    # uploads of up to 500 MB, so the root file system stays writable; nothing
+    # in it but /tmp and the home directory belongs to that user.
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     environment:
       <<: *shared-app-environment
-      DOCKER_HOST: tcp://socket-proxy:2375
       MCP_ENABLED: ${MCP_ENABLED:-true}
-      MCP_ANONYMOUS_DISCOVERY: ${MCP_ANONYMOUS_DISCOVERY:-true}
+      MCP_ANONYMOUS_DISCOVERY: ${MCP_ANONYMOUS_DISCOVERY:-false}
       FIRST_RUN_PASSWORD: ${FIRST_RUN_PASSWORD:?Set FIRST_RUN_PASSWORD in .env}
       XDG_CACHE_HOME: /shared_model_cache
       HF_HOME: /shared_model_cache/huggingface
       NOJOIN_TRUSTED_PROXIES: ${NOJOIN_TRUSTED_PROXIES:-127.0.0.1,::1,nginx}
+      # Single sign-on through an OpenID Connect provider (docs/ADMIN.md#single-sign-on).
+      # No defaults here: backend/core/oidc_config.py owns them and reads an
+      # empty value as unset, so SSO stays off until the issuer is set.
+      NOJOIN_OIDC_ISSUER: ${NOJOIN_OIDC_ISSUER:-}
+      NOJOIN_OIDC_CLIENT_ID: ${NOJOIN_OIDC_CLIENT_ID:-}
+      NOJOIN_OIDC_CLIENT_SECRET: ${NOJOIN_OIDC_CLIENT_SECRET:-}
+      NOJOIN_OIDC_DISPLAY_NAME: ${NOJOIN_OIDC_DISPLAY_NAME:-}
+      NOJOIN_OIDC_SCOPES: ${NOJOIN_OIDC_SCOPES:-}
+      NOJOIN_OIDC_USERNAME_CLAIM: ${NOJOIN_OIDC_USERNAME_CLAIM:-}
+      NOJOIN_OIDC_GROUPS_CLAIM: ${NOJOIN_OIDC_GROUPS_CLAIM:-}
+      NOJOIN_OIDC_ALLOWED_GROUPS: ${NOJOIN_OIDC_ALLOWED_GROUPS:-}
+      NOJOIN_OIDC_ADMIN_GROUPS: ${NOJOIN_OIDC_ADMIN_GROUPS:-}
+      NOJOIN_OIDC_AUTO_CREATE: ${NOJOIN_OIDC_AUTO_CREATE:-}
+      NOJOIN_PASSWORD_LOGIN: ${NOJOIN_PASSWORD_LOGIN:-}
       # Only the api runs the stall watchdog. No defaults here:
       # backend/utils/stall_watchdog.py owns them and reads an empty value as unset.
       NOJOIN_STALL_WATCHDOG_ENABLED: ${NOJOIN_STALL_WATCHDOG_ENABLED:-}
@@ -186,8 +229,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      socket-proxy:
-        condition: service_started
     healthcheck:
       test:
         [
@@ -319,6 +360,12 @@ services:
   frontend:
     container_name: nojoin-frontend
     image: ghcr.io/valtora/nojoin-frontend:latest
+    # The image's nextjs user, uid 1001. Next.js caches optimised images in
+    # .next/cache, a tmpfs here.
+    read_only: true
+    tmpfs: [/tmp, "/app/.next/cache:uid=1001,gid=1001,mode=0700"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     depends_on:
       api:
         condition: service_healthy
@@ -333,16 +380,25 @@ services:
       - nojoin_net
     logging: *default-logging
 
+  # Runs as uid 10001, like the api, so it can read the TLS key the api writes
+  # into data/tls on its first start. It listens on 8080 and 8443 inside the
+  # container, which need no privilege to bind (nginx/nginx.conf).
   nginx:
     container_name: nojoin-nginx
-    image: nginx:alpine
+    image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    user: "10001:10001"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     ports:
-      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14141:80"
-      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14443:443"
+      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14141:8080"
+      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14443:8443"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./nginx:/etc/nginx/certs
-      - ./docker/init-ssl.sh:/docker-entrypoint.d/99-init-ssl.sh
+      - ./nginx:/etc/nginx/certs:ro
+      - ./data/tls:/etc/nginx/tls:ro
+      - ./docker/init-ssl.sh:/docker-entrypoint.d/99-init-ssl.sh:ro
     depends_on:
       frontend:
         condition: service_healthy
@@ -352,7 +408,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "curl -k -f -s -o /dev/null https://127.0.0.1/api/health && curl -k -f -s -o /dev/null https://127.0.0.1/",
+          "curl -k -f -s -o /dev/null https://127.0.0.1:8443/api/health && curl -k -f -s -o /dev/null https://127.0.0.1:8443/",
         ]
       interval: 10s
       timeout: 5s

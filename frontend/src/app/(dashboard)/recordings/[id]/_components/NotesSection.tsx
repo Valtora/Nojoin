@@ -1,5 +1,6 @@
 "use client";
 
+import type { NotesSaveOutcome } from "@/lib/notesSave";
 import { ButtonBase } from "@/components/ui/nativeBases";
 import { memo, useState } from "react";
 import { FileText, RefreshCw, X } from "lucide-react";
@@ -7,6 +8,7 @@ import { FileText, RefreshCw, X } from "lucide-react";
 import NotesView from "@/components/NotesView";
 import RichTextEditor from "@/components/RichTextEditor";
 import NotesGenerationControl from "@/components/NotesGenerationControl";
+import { canEditRecording } from "@/lib/sharing/access";
 import type { Recording } from "@/types";
 
 const ReadOnlyNotes = memo(RichTextEditor);
@@ -21,7 +23,10 @@ interface NotesSectionProps {
   isGenerating: boolean;
   canUndo: boolean;
   canRedo: boolean;
-  onNotesChange: (notes: string) => void;
+  onNotesChange: (
+    notes: string,
+    baseRevision: () => string | undefined,
+  ) => Promise<NotesSaveOutcome> | void;
   onGenerateNotes: (notesTemplateId?: number | null) => Promise<void>;
   onCancelNotes?: (notesRunId: string) => Promise<void>;
   onFindAndReplace: (
@@ -54,7 +59,10 @@ export default function NotesSection({
   // Dismissal is local and deliberately not persisted: the banner is advice,
   // not a task, and it reappears on reload while the notes remain stale.
   const [dismissed, setDismissed] = useState(false);
+  // Editors generate notes too, on their own AI settings.
+  const canGenerate = canEditRecording(recording);
   const showStaleBanner =
+    canGenerate &&
     !inFlight &&
     !isGenerating &&
     !dismissed &&
@@ -96,7 +104,7 @@ export default function NotesSection({
         </div>
       )}
       {inFlight ? <>
-        {(recording.transcript?.transcript_status === "completed" ||
+        {canGenerate && (recording.transcript?.transcript_status === "completed" ||
           (recording.transcript?.notes_status === "generating" && recording.transcript.notes_run_id)) &&
           <div className="flex justify-end border-b border-control-border px-3 py-3 md:px-6">
             <NotesGenerationControl label={recording.transcript?.notes?.trim() ? "Regenerate Notes" : "Generate Notes"}
@@ -109,6 +117,7 @@ export default function NotesSection({
       </> : <NotesView
         recordingId={recording.id}
         notes={recording.transcript?.notes || null}
+        notesRevision={recording.transcript?.notes_revision}
         onNotesChange={onNotesChange}
         onGenerateNotes={onGenerateNotes}
         onCancelNotes={onCancelNotes}
@@ -122,6 +131,8 @@ export default function NotesSection({
         generatingStep={recording.transcript?.notes_progress}
         onExport={onExport}
         disableExport={!canExport}
+        canGenerate={canGenerate}
+        readOnly={!canGenerate}
       />}
     </div>
   );

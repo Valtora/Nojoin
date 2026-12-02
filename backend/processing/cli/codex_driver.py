@@ -2,17 +2,27 @@
 
 The Codex counterpart to the Claude Agent SDK path in
 :mod:`backend.processing.cli.manager`. There is no first-party Python SDK for the
-subscription path, so this drives the ``codex`` binary as a single-turn,
-read-only subprocess:
+subscription path, so this drives the ``codex`` binary as a single-turn
+subprocess that may only call the model:
 
-    codex exec --json --ephemeral --skip-git-repo-check --ignore-user-config \
-        -s read-only -C <workdir> -o <last_message_file> [-m <model>] -
+    codex exec [-i <image>...] --json --ephemeral --skip-git-repo-check \
+        --ignore-user-config --strict-config -s read-only -C <workdir> \
+        -o <last_message_file> --disable <feature>... -c <key=value>... \
+        -c model_catalog_json=<catalog> [-m <model>] -
 
-The subscription token is injected per call via ``codex login
---with-access-token`` (which writes a valid ``auth.json`` into a per-user
-``CODEX_HOME`` — so Nojoin never has to reproduce that file's schema), and the
-child environment is built by :func:`codex_child_env` with the OpenAI key-auth
-vars removed so Codex bills the subscription, not an API key.
+``-s read-only`` only sets the sandbox policy for commands the model asks to
+run, so it is not what keeps tools away. Every tool is switched off through
+Codex's own configuration instead (:data:`DISABLED_FEATURES`,
+:data:`CONFIG_OVERRIDES` and a model catalogue with the tool fields cleared,
+:func:`tools_off_catalog`), and ``--strict-config`` makes Codex refuse to start
+if a later release no longer recognises one of those settings. Where the kernel
+supports Landlock the process also runs under :mod:`landlock_exec`, which limits
+it to the system directories, its own per-user directories and outbound HTTPS.
+
+The subscription credential is the stored ``auth.json`` blob, written into a
+per-user ``CODEX_HOME`` for the call, and the child environment is built by
+:func:`codex_child_env` from an allowlist, so the OpenAI key-auth variables and
+the worker's own settings never reach it.
 
 Only imported when a user actually routes through Codex (the manager imports this
 module lazily), so the Claude path never loads it.
@@ -27,14 +37,20 @@ import asyncio
 import json
 import logging
 import os
+import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterator, Optional, Sequence
+from urllib.parse import urlsplit
+
+from backend.processing.cli import landlock_exec
+from backend.processing.cli.codex_models import debug_models_output
+from backend.processing.cli.env_scrub import codex_child_env
 
 # Intra-package imports of the manager's shared inference types/helpers. Safe from
 # a cycle because the manager only imports this module lazily (inside a method),
 # so the manager is fully loaded by the time this import runs.
-from backend.processing.cli.env_scrub import codex_child_env
 from backend.processing.cli.manager import (
     CliOAuthUnavailableError,
     _TurnUsage,
@@ -52,6 +68,93 @@ logger = logging.getLogger(__name__)
 # otherwise never replace.
 CODEX_PATH = os.environ.get("NOJOIN_CODEX_PATH", "").strip() or "/usr/local/bin/codex"
 DEFAULT_TIMEOUT_SECONDS = 300
+
+# Codex features that add a tool, or run a process, beyond the one model call:
+# shell commands and the login shell Codex snapshots at start, code mode's
+# JavaScript cells and their nested tools, image viewing, sub-agents, goals,
+# image generation, connectors, plugins and their MCP servers and skills, tool
+# suggestions, browser and computer use, sleep, hooks and memories. Names are
+# from `codex features list`; --strict-config makes an unknown one an error.
+DISABLED_FEATURES: tuple[str, ...] = (
+    "shell_tool",
+    "unified_exec",
+    "shell_snapshot",
+    "code_mode",
+    "code_mode_host",
+    "code_mode_only",
+    "view_image",
+    "multi_agent",
+    "multi_agent_v2",
+    "goals",
+    "image_generation",
+    "apps",
+    "plugins",
+    "remote_plugin",
+    "skill_mcp_dependency_install",
+    "skill_search",
+    "tool_suggest",
+    "browser_use",
+    "browser_use_external",
+    "computer_use",
+    "in_app_browser",
+    "sleep_tool",
+    "hooks",
+    "memories",
+)
+
+# Settings with no feature flag: web search, the request_user_input tool, any
+# MCP server a system config could add, and Codex's own analytics events.
+CONFIG_OVERRIDES: tuple[str, ...] = (
+    'web_search="disabled"',
+    "tools.web_search=false",
+    "tools.experimental_request_user_input.enabled=false",
+    "mcp_servers={}",
+    "analytics.enabled=false",
+)
+
+# Model-catalogue fields through which a model brings its own tools whatever the
+# features say: the shell, apply_patch, code mode, the sub-agent version, the
+# model's experimental tools (clock, asynchronous user messages) and tool
+# search. Set on every model in the copy of the catalogue the driver hands to
+# Codex; a model the copy lacks gets Codex's fallback, which has none of them.
+CATALOG_TOOLS_OFF: dict[str, Any] = {
+    "shell_type": "disabled",
+    "apply_patch_tool_type": None,
+    "tool_mode": None,
+    "multi_agent_version": None,
+    "experimental_supported_tools": [],
+    "supports_search_tool": False,
+}
+
+# TCP ports the Landlock ruleset lets Codex connect to: HTTPS for the provider,
+# and DNS, which falls back to TCP for large answers. A proxy set in the
+# environment adds its own port (_connect_ports).
+_CONNECT_PORTS: tuple[int, ...] = (443, 53)
+_PROXY_ENV_VARS: tuple[str, ...] = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
+_PROXY_DEFAULT_PORTS = {"http": 80, "https": 443, "socks5": 1080, "socks5h": 1080}
+# Read-only for Codex under Landlock: the system and its libraries, the CA
+# bundle, resolver and time zone files, and /proc and /sys for its own process
+# and CPU information. Devices it may open for reading and writing.
+_SANDBOX_READ_PATHS: tuple[str, ...] = ("/usr", "/etc", "/proc", "/sys")
+_SANDBOX_DEVICES: tuple[str, ...] = (
+    "/dev/null",
+    "/dev/zero",
+    "/dev/full",
+    "/dev/random",
+    "/dev/urandom",
+)
+
+# The tools-off catalogue, per Codex binary, built once per worker process.
+_catalog_cache: dict[str, str] = {}
+# Whether this process has logged that Landlock is unavailable (logged once).
+_landlock_unavailable_logged: list[bool] = []
 
 _RATE_LIMIT_TOKENS = (
     "429",
@@ -87,6 +190,10 @@ class CodexExecDriver:
     ) -> tuple[str, _TurnUsage]:
         codex_home = self._prepare_dir(user_id, "codex")
         workdir = self._prepare_dir(user_id, "codex-work")
+        tmpdir = codex_home / "tmp"
+        tmpdir.mkdir(exist_ok=True)
+        catalog_path = codex_home / "tools-off-models.json"
+        _write_replacing(catalog_path, tools_off_catalog())
         self._inject_auth(codex_home, access_token)
 
         last_message = workdir / "last_message.txt"
@@ -94,9 +201,17 @@ class CodexExecDriver:
         last_message.unlink(missing_ok=True)
 
         with self._staged_images(workdir, images) as image_paths:
-            args = self._exec_args(model, workdir, last_message, image_paths)
+            args = self._exec_args(
+                model, workdir, last_message, image_paths, catalog_path
+            )
             env = codex_child_env(str(codex_home))
-            return_code, stdout, stderr = await self._run(args, prompt, env, timeout)
+            # Codex keeps its temporary files beside its home, the one place
+            # outside the work directory the sandbox lets it write.
+            env["TMPDIR"] = str(tmpdir)
+            command = _sandboxed(args, env, codex_home, workdir)
+            return_code, stdout, stderr = await self._run(
+                command, prompt, env, timeout, cwd=workdir
+            )
         if return_code != 0:
             raise self._classify_error(stderr)
 
@@ -167,28 +282,42 @@ class CodexExecDriver:
         workdir: Path,
         last_message: Path,
         image_paths: Optional[Sequence[Path]] = None,
+        catalog_path: Optional[Path] = None,
     ) -> list[str]:
-        args = [
-            CODEX_PATH,
-            "exec",
+        args = [CODEX_PATH, "exec"]
+        # `-i` attaches images to the initial prompt; Codex reads the files
+        # itself, outside the agent loop, so this needs no tool. The option takes
+        # several values, so the images go first and the next flag ends the
+        # list: placed last, it read the closing "-" as one more image.
+        for image_path in image_paths or ():
+            args += ["-i", str(image_path)]
+        args += [
             "--json",  # JSONL events on stdout (usage parsing)
             "--ephemeral",  # no session rollout files on disk
             "--skip-git-repo-check",  # inference-only; not a git workspace
             "--ignore-user-config",  # hermetic; auth still read from CODEX_HOME
+            # Refuse to start if any setting below is unknown to this Codex, so
+            # an upgrade that renames one fails instead of leaving a tool on.
+            "--strict-config",
+            # Sandbox policy for model-generated commands. It is not what keeps
+            # tools away: with the features and settings below there is no tool
+            # that could run a command.
             "-s",
-            "read-only",  # tools-off posture: no writes, no shell
+            "read-only",
             "-C",
             str(workdir),
             "-o",
             str(last_message),  # final agent message → file (reliable text)
         ]
+        for feature in DISABLED_FEATURES:
+            args += ["--disable", feature]
+        for override in CONFIG_OVERRIDES:
+            args += ["-c", override]
+        if catalog_path is not None:
+            # A JSON string is a valid TOML basic string for any path.
+            args += ["-c", f"model_catalog_json={json.dumps(str(catalog_path))}"]
         if model:
             args += ["-m", model]
-        # `-i` attaches images to the initial prompt. Codex reads the files
-        # itself, outside the agent loop, so this needs no tool grant and the
-        # read-only sandbox posture above is unchanged.
-        for image_path in image_paths or ():
-            args += ["-i", str(image_path)]
         args += ["-"]  # read the prompt from stdin
         return args
 
@@ -207,8 +336,14 @@ class CodexExecDriver:
         except OSError:  # best-effort; exotic filesystems may reject chmod
             pass
 
-    async def _run(
-        self, args: list[str], stdin_text: str, env: dict[str, str], timeout: int
+    async def _run(  # noqa: PLR0913 - cohesive subprocess params
+        self,
+        args: list[str],
+        stdin_text: str,
+        env: dict[str, str],
+        timeout: int,
+        *,
+        cwd: Optional[Path] = None,
     ) -> tuple[int, str, str]:
         """Run a codex subprocess, feeding ``stdin_text``; return (rc, out, err).
 
@@ -221,6 +356,7 @@ class CodexExecDriver:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
+                cwd=cwd,
             )
         except OSError as exc:
             # Not just FileNotFoundError: a path that exists but is not
@@ -274,6 +410,112 @@ class CodexExecDriver:
             return path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return ""
+
+
+# ---- tools-off catalogue and sandbox ----
+
+
+def tools_off_catalog() -> str:
+    """The installed Codex's model catalogue with :data:`CATALOG_TOOLS_OFF`
+    applied to every model, as JSON for ``model_catalog_json``.
+
+    Built from ``codex debug models``, so it matches whatever Codex the image
+    carries, and cached per binary for the life of the worker process. Raises
+    :class:`CliOAuthUnavailableError` when the catalogue cannot be read, so a
+    turn never runs on the stock catalogue and its tools."""
+    cached = _catalog_cache.get(CODEX_PATH)
+    if cached is not None:
+        return cached
+    raw = debug_models_output(CODEX_PATH) or ""
+    try:
+        # codex may print a warning line before the JSON; start at the {.
+        catalog = json.loads(raw[raw.index("{") :])
+    except ValueError:
+        catalog = None
+    models = catalog.get("models") if isinstance(catalog, dict) else None
+    if not isinstance(models, list) or not models:
+        raise CliOAuthUnavailableError(
+            "The Codex CLI did not report its model catalogue."
+        )
+    for model in models:
+        if isinstance(model, dict):
+            model.update(CATALOG_TOOLS_OFF)
+    text = json.dumps(catalog)
+    _catalog_cache[CODEX_PATH] = text
+    return text
+
+
+def _write_replacing(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` through a temporary file and a rename, so a
+    turn running in another worker process for the same user never reads a
+    half-written catalogue."""
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    finally:
+        # Gone already once the rename succeeded.
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _connect_ports(env: dict[str, str]) -> list[int]:
+    """The TCP ports Codex may connect to: :data:`_CONNECT_PORTS` and the port
+    of any proxy its environment names."""
+    ports = set(_CONNECT_PORTS)
+    for var in _PROXY_ENV_VARS:
+        value = env.get(var, "").strip()
+        if not value:
+            continue
+        parts = urlsplit(value if "://" in value else f"http://{value}")
+        try:
+            port = parts.port
+        except ValueError:  # a malformed port; Codex cannot use it either
+            continue
+        if port is None:
+            port = _PROXY_DEFAULT_PORTS.get(parts.scheme.lower())
+        if port:
+            ports.add(port)
+    return sorted(ports)
+
+
+def _sandboxed(
+    args: list[str], env: dict[str, str], codex_home: Path, workdir: Path
+) -> list[str]:
+    """Run ``args`` under the Landlock launcher where the kernel supports it.
+
+    Codex may then read the system directories and its own binary's directory,
+    write only its per-user home and work directory, open the listed devices,
+    and connect only to :func:`_connect_ports`. Where Landlock is unavailable
+    the command runs as given, still with every tool off, and the worker logs
+    that once."""
+    if landlock_exec.abi_version() <= 0:
+        if not _landlock_unavailable_logged:
+            _landlock_unavailable_logged.append(True)
+            logger.warning(
+                "Landlock is not available on this kernel, so the Codex CLI "
+                "runs without its file and network restrictions. Its tools "
+                "are still switched off."
+            )
+        return args
+    read = list(_SANDBOX_READ_PATHS)
+    # A NOJOIN_CODEX_PATH outside /usr: open the binary's own directory, or the
+    # package around it when that directory is a bin/ (the npm wrapper finds
+    # the native binary beside it), never the root.
+    binary_dir = os.path.dirname(os.path.realpath(args[0]))
+    if os.path.basename(binary_dir) == "bin":
+        binary_dir = os.path.dirname(binary_dir)
+    if binary_dir not in ("", "/") and binary_dir not in read:
+        read.append(binary_dir)
+    command = [sys.executable, "-I", landlock_exec.__file__]
+    for path in read:
+        command += ["--read", path]
+    for path in _SANDBOX_DEVICES:
+        command += ["--device", path]
+    command += ["--write", str(codex_home), "--write", str(workdir)]
+    for port in _connect_ports(env):
+        command += ["--connect-port", str(port)]
+    return [*command, "--", *args]
 
 
 # ---- tolerant JSONL parsing (see module docstring) ----

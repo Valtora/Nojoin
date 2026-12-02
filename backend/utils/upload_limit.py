@@ -3,7 +3,7 @@ import os
 import uuid
 
 import aiofiles
-from fastapi import HTTPException, UploadFile
+from fastapi import HTTPException, Request, UploadFile
 
 logger = logging.getLogger(__name__)
 
@@ -32,17 +32,28 @@ DOCUMENT_DISK_HEADROOM_BYTES = int(
 )
 
 
+def request_content_length(request: Request) -> int | None:
+    """The request's Content-Length, or None when it is absent or not a number."""
+    raw = request.headers.get("content-length")
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        return None
+
+
 def ensure_disk_headroom(
     destination_dir: str,
     incoming_size: int | None,
     *,
     headroom: int = DOCUMENT_DISK_HEADROOM_BYTES,
+    what: str = "document",
 ) -> None:
     """Refuse an upload that would not leave enough free disk behind it.
 
     Mirrors the pre-flight the restore path already performs. ``incoming_size``
     comes from Content-Length and may be absent; an unknown size still checks
     that the headroom exists today, which catches an already-full volume.
+    ``what`` names the upload in the refusal.
     """
     import shutil
 
@@ -56,7 +67,7 @@ def ensure_disk_headroom(
         raise HTTPException(
             status_code=507,
             detail=(
-                "Not enough free disk space to store this document. "
+                f"Not enough free disk space to store this {what}. "
                 f"{free // (1024 * 1024)} MB available."
             ),
         )

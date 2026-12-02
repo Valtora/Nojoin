@@ -6,12 +6,17 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Image from "next/image";
 import {
+  AlertTriangle,
+  CalendarDays,
   FileText,
+  Globe,
+  Info,
   Link2,
   ListTodo,
   Loader2,
   Lock,
   Mic,
+  Monitor,
   Pencil,
   Plug,
   RefreshCw,
@@ -30,19 +35,22 @@ import {
   submitOAuthDecision,
   type OAuthAuthorizeInfo,
   type OAuthAuthorizeParams,
+  type OAuthRedirectKind,
 } from "@/lib/api";
+import { VERIFIED_APPS } from "@/lib/connectedAppIdentity";
 import { getErrorMessage } from "@/lib/errors";
 import { passwordChangePath } from "@/lib/passwordChangeReturn";
 import { loadingButtonProps } from "@/components/ui/loadingButton";
 
-// Known connector clients get a real product mark on the consent screen;
-// anything else falls back to a neutral plug badge.
-function resolveClientLogo(clientName: string): string | null {
-  if (clientName.toLowerCase().includes("claude")) {
-    return "/assets/connectors/claude.png";
-  }
-  return null;
-}
+// The server names an app from the host its redirect URI sends the browser to
+// (VERIFIED_REDIRECT_HOSTS in backend/api/services/oauth_service.py). The name
+// a client registered with never picks a logo, since any client can register
+// under any name. VERIFIED_APPS is shared with Settings, which names
+// connected apps the same way.
+const HEADINGS: Record<Exclude<OAuthRedirectKind, "verified">, string> = {
+  local: "Connect an app on this computer to Nojoin",
+  unverified: "Connect an unverified app to Nojoin",
+};
 
 // Human-readable consent copy per scope; an unknown scope falls back to
 // its raw name so the user is never shown less than what is requested.
@@ -59,6 +67,7 @@ const SCOPE_CAPABILITIES: Record<
     { icon: Search, label: "Search across your meetings and documents" },
     { icon: Users, label: "See meeting speakers and your People library" },
     { icon: Tag, label: "See your tags" },
+    { icon: CalendarDays, label: "See your synced calendars and when you are free" },
   ],
   "mcp:write": [
     {
@@ -77,16 +86,13 @@ const SCOPE_CAPABILITIES: Record<
     },
     { icon: FileText, label: "Attach text documents and append to notes" },
     { icon: UserPlus, label: "Add or update people and name speakers" },
+    {
+      icon: CalendarDays,
+      label:
+        "Create, change and cancel events in calendars Nojoin can write to, answer invitations, and email the people on them once you approve it in Nojoin",
+    },
   ],
 };
-
-function redirectHost(redirectUri: string): string | null {
-  try {
-    return new URL(redirectUri).hostname;
-  } catch {
-    return null;
-  }
-}
 
 const inputClasses =
   "appearance-none block w-full pl-10 pr-3 py-3 border border-control-border rounded-lg bg-control-bg text-foreground placeholder:text-control-placeholder focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring sm:text-sm transition-colors";
@@ -188,8 +194,26 @@ function AuthorizeContent() {
     }
   };
 
-  const clientLogo = info ? resolveClientLogo(info.client_name) : null;
-  const returnHost = params ? redirectHost(params.redirect_uri) : null;
+  const verifiedApp =
+    info?.redirect_kind === "verified" && info.verified_app
+      ? (VERIFIED_APPS[info.verified_app] ?? null)
+      : null;
+  // A "verified" answer naming an app this build has no mark for reads as
+  // unverified rather than borrowing another app's name.
+  const redirectKind: OAuthRedirectKind | null = info
+    ? info.redirect_kind === "verified" && !verifiedApp
+      ? "unverified"
+      : info.redirect_kind
+    : null;
+  const appLabel = verifiedApp?.name ?? "This app";
+  const destination = info ? (
+    <>
+      <span className="font-semibold text-foreground break-words">
+        {info.redirect_host}
+      </span>
+      {redirectKind === "local" ? " on this computer" : ""}
+    </>
+  ) : null;
   const isReadOnly = Boolean(
     info && info.scope_items.every((scope) => scope === "mcp:read"),
   );
@@ -229,16 +253,18 @@ function AuthorizeContent() {
                 {/* App-to-app connection header */}
                 <div className="flex items-center justify-center gap-4">
                   <div className="flex h-16 w-16 items-center justify-center rounded-surface-panel bg-surface-inset overflow-hidden">
-                    {clientLogo ? (
+                    {verifiedApp ? (
                       <Image
-                        src={clientLogo}
-                        alt={`${info.client_name} logo`}
+                        src={verifiedApp.logo}
+                        alt={`${verifiedApp.name} logo`}
                         width={64}
                         height={64}
                         className="object-cover"
                       />
+                    ) : redirectKind === "local" ? (
+                      <Monitor aria-hidden="true" className="h-7 w-7 text-contrast-icon-muted" />
                     ) : (
-                      <Plug className="h-7 w-7 text-contrast-icon-muted" />
+                      <Plug aria-hidden="true" className="h-7 w-7 text-contrast-icon-muted" />
                     )}
                   </div>
                   <Link2 className="h-4 w-4 text-contrast-icon-muted" />
@@ -255,15 +281,65 @@ function AuthorizeContent() {
 
                 <div className="mt-6 text-center">
                   <h1 className="text-xl font-semibold text-foreground">
-                    Connect {info.client_name} to Nojoin
+                    {verifiedApp
+                      ? `Connect ${verifiedApp.name} to Nojoin`
+                      : HEADINGS[redirectKind === "local" ? "local" : "unverified"]}
                   </h1>
-                  <p className="mt-1.5 text-sm text-contrast-helper">
-                    {info.client_name} will be able to:
+                  {!verifiedApp && (
+                    <p className="mt-1.5 text-sm text-contrast-helper">
+                      It gave its name as{" "}
+                      <span className="font-medium text-foreground break-words">
+                        &ldquo;{info.client_name}&rdquo;
+                      </span>
+                      , which any app can choose.
+                    </p>
+                  )}
+                  <p className="mt-3 text-sm text-contrast-muted">
+                    {verifiedApp ? (
+                      <ShieldCheck aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-3px] text-status-success-fg" />
+                    ) : redirectKind === "local" ? (
+                      <Monitor aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-3px] text-contrast-icon-muted" />
+                    ) : (
+                      <Globe aria-hidden="true" className="mr-1.5 inline h-4 w-4 align-[-3px] text-contrast-icon-muted" />
+                    )}
+                    Sends you to {destination}
+                    {verifiedApp ? `, ${verifiedApp.name}'s own address` : ""}
                   </p>
                 </div>
 
+                {redirectKind === "unverified" && (
+                  <div className="mt-4 flex gap-3 rounded-lg border border-status-warning-border bg-status-warning-bg p-4">
+                    <AlertTriangle aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-status-warning-fg" />
+                    <p className="text-sm text-status-warning-fg">
+                      Nojoin can&apos;t confirm who this app is. Only allow it
+                      if you started this connection yourself and you
+                      recognise{" "}
+                      <span className="font-semibold break-words">
+                        {info.redirect_host}
+                      </span>
+                      .
+                    </p>
+                  </div>
+                )}
+
+                {redirectKind === "local" && (
+                  <div className="mt-4 flex gap-3 rounded-lg border border-status-info-border bg-status-info-bg p-4">
+                    <Info aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-status-info-fg" />
+                    <p className="text-sm text-status-info-fg">
+                      Any program on this computer can ask to connect, and
+                      Nojoin can&apos;t confirm which one this is. Only allow
+                      it if you just started this connection from an app
+                      here.
+                    </p>
+                  </div>
+                )}
+
+                <p className="mt-5 text-center text-sm text-contrast-helper">
+                  {appLabel} will be able to:
+                </p>
+
                 {/* Capability list */}
-                <ul className="relative mt-5 max-h-[45dvh] overflow-y-auto divide-y divide-surface-divider rounded-surface-panel border border-surface-border bg-surface-inset">
+                <ul className="relative mt-3 max-h-[45dvh] overflow-y-auto divide-y divide-surface-divider rounded-surface-panel border border-surface-border bg-surface-inset">
                   {capabilities.map(({ icon: Icon, label }) => (
                     <li
                       key={label}
@@ -279,15 +355,18 @@ function AuthorizeContent() {
                   <ShieldCheck className="h-3.5 w-3.5 mt-0.5 shrink-0 text-status-success-fg" />
                   {isReadOnly ? (
                     <>
-                      Read-only access. {info.client_name} cannot change or
-                      delete anything in Nojoin.
+                      Read-only access. {appLabel} cannot change or delete
+                      anything in Nojoin.
                     </>
                   ) : (
                     <>
-                      Everything {info.client_name} changes with this access
-                      stays recoverable: archived and binned items can be
-                      restored, and transcript edits are tracked. It cannot
-                      permanently delete anything.
+                      In your library, archived and binned items can be
+                      restored and transcript edits are tracked. Calendar
+                      changes happen at your calendar provider: a cancelled
+                      event is removed there. Invitations, updates and
+                      cancellations wait for your approval in Nojoin before
+                      anyone is emailed. {appLabel} can answer an invitation
+                      without it, and the reply goes to the organiser.
                     </>
                   )}
                 </p>
@@ -369,6 +448,9 @@ function AuthorizeContent() {
                         </span>
                       </span>
                     </div>
+                    <p className="text-center text-sm text-contrast-muted">
+                      Whichever you choose, Nojoin sends you to {destination}.
+                    </p>
                     <div className="flex gap-3">
                       <ButtonBase
                         data-ui-hover="inset"
@@ -399,16 +481,7 @@ function AuthorizeContent() {
           </div>
 
           {!loading && info && (
-            <div className="border-t border-surface-divider bg-surface-inset px-8 py-4 space-y-1 text-center">
-              {returnHost && (
-                <p className="text-xs text-contrast-helper">
-                  You will be returned to{" "}
-                  <span className="font-medium text-contrast-muted">
-                    {returnHost}
-                  </span>
-                  .
-                </p>
-              )}
+            <div className="border-t border-surface-divider bg-surface-inset px-8 py-4 text-center">
               <p className="text-xs text-contrast-icon-muted">
                 You can revoke this connection at any time in Settings &rsaquo;
                 Connected Apps.

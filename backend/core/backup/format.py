@@ -102,10 +102,19 @@ def _enrich(column: str, target_table: str) -> _ForeignKeySpec:
 
 RESTORE_FOREIGN_KEYS: Dict[str, Tuple[_ForeignKeySpec, ...]] = {
     "users": (_enrich("invitation_id", "invitations"),),
+    "user_identities": (_own("user_id", "users"),),
     "calendar_provider_configs": (),
     "calendar_connections": (_own("user_id", "users"),),
     "calendar_sources": (_own("connection_id", "calendar_connections"),),
     "calendar_events": (_own("calendar_id", "calendar_sources"),),
+    "calendar_attendee_invites": (_own("calendar_source_id", "calendar_sources"),),
+    # The row snapshots its calendar and event, so losing either link keeps it.
+    "mcp_write_audit": (
+        _own("user_id", "users"),
+        _enrich("connection_id", "calendar_connections"),
+        _enrich("calendar_source_id", "calendar_sources"),
+        _enrich("calendar_event_id", "calendar_events"),
+    ),
     "user_tasks": (_own("user_id", "users"),),
     "p_tags": (_own("user_id", "users"), _enrich("parent_id", "p_tags")),
     "global_speakers": (_own("user_id", "users"),),
@@ -119,9 +128,22 @@ RESTORE_FOREIGN_KEYS: Dict[str, Tuple[_ForeignKeySpec, ...]] = {
         _own("user_id", "users"),
         _enrich("calendar_event_id", "calendar_events"),
     ),
+    # user_id is enrichment because a group share has none by design. A direct
+    # share whose user was not restored comes out with neither grantee and is
+    # dropped by its resolver (restore/identity.py).
+    "recording_shares": (
+        _own("recording_id", "recordings"),
+        _enrich("user_id", "users"),
+        _enrich("created_by_id", "users"),
+    ),
     "user_task_recordings": (
         _own("task_id", "user_tasks"),
         _own("recording_id", "recordings"),
+    ),
+    "recording_restore_requests": (
+        _own("recording_id", "recordings"),
+        _own("task_id", "user_tasks"),
+        _enrich("requested_by_id", "users"),
     ),
     "recording_speakers": (
         _own("recording_id", "recordings"),
@@ -170,6 +192,11 @@ UNARCHIVED_TABLES: Dict[str, str] = {
     "calendar_push_channels": (
         "Provider webhook subscriptions bound to this installation's public URL; they "
         "would point at the wrong host after a restore."
+    ),
+    "calendar_send_approvals": (
+        "Assistants' calendar sends waiting for the user's approval, which expire in "
+        "24 hours and name the connection that asked, which a restore does not carry. "
+        "An approved send's change is in mcp_write_audit."
     ),
     "cli_oauth_credentials": "Machine-bound CLI OAuth credentials; re-authenticate on the target.",
     "cli_usage_daily": "Per-installation CLI usage counters.",

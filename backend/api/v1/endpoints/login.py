@@ -10,9 +10,11 @@ from sqlmodel import select
 from backend.api.deps import (
     enforce_trusted_browser_origin,
     get_db,
+    resolve_token_user,
 )
 from backend.core import security
-from backend.models.user import User, needs_legal_acceptance
+from backend.core.oidc_config import PasswordLoginPolicy, get_password_login_policy
+from backend.models.user import User, UserRole, needs_legal_acceptance
 from backend.services.jwt_revocation_service import revoke_jwt_by_payload
 from backend.utils.rate_limit import enforce_rate_limit
 
@@ -36,25 +38,82 @@ def _build_login_metadata(user: User) -> dict[str, Any]:
     }
 
 
+PASSWORD_LOGIN_DISABLED_DETAIL = "password_login_disabled"
+
+
+def password_login_refusal() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=PASSWORD_LOGIN_DISABLED_DETAIL,
+    )
+
+
+def password_login_allowed_for(user: User) -> bool:
+    """Whether NOJOIN_PASSWORD_LOGIN lets ``user`` sign in with a password."""
+    policy = get_password_login_policy()
+    if policy is PasswordLoginPolicy.DISABLED:
+        return False
+    if policy is PasswordLoginPolicy.OWNER_ONLY:
+        return user.role == UserRole.OWNER
+    return True
+
+
 async def _authenticate_user_credentials(
     db: AsyncSession,
     form_data: OAuth2PasswordRequestForm,
 ) -> User:
+    if get_password_login_policy() is PasswordLoginPolicy.DISABLED:
+        raise password_login_refusal()
+
     query = select(User).where(User.username == form_data.username)
     result = await db.execute(query)
     user = result.scalar_one_or_none()
 
-    if not user or not security.verify_password(
-        form_data.password, user.hashed_password
-    ):
+    # An unknown username costs a password check too, so the answer's timing
+    # does not tell which accounts exist.
+    password_matches = security.verify_sign_in_password(
+        form_data.password, user.hashed_password if user else None
+    )
+    if user is None or not password_matches:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Incorrect username or password",
         )
     if not user.is_active:
         raise HTTPException(status_code=400, detail="Inactive user")
+    # Checked after the password, so the refusal tells nobody without the
+    # password which accounts exist or what role they have.
+    if not password_login_allowed_for(user):
+        raise password_login_refusal()
 
     return user
+
+
+def issue_browser_session(response: Response, user: User) -> dict[str, Any]:
+    """Set the HttpOnly session cookie for ``user`` and return UI metadata.
+
+    Shared by password and SSO sign-in so both produce the same session.
+    """
+    session_expires = timedelta(minutes=security.SESSION_TOKEN_EXPIRE_MINUTES)
+    token = security.create_access_token(
+        user.username,
+        token_type=security.SESSION_TOKEN_TYPE,
+        scopes=[security.WEB_SESSION_SCOPE],
+        expires_delta=session_expires,
+        token_version=user.token_version,
+        user_id=user.id,
+    )
+
+    response.set_cookie(
+        key="access_token",
+        value=token,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        max_age=security.SESSION_TOKEN_EXPIRE_MINUTES * 60,
+        path="/",
+    )
+    return _build_login_metadata(user)
 
 
 @router.post("/login/access-token")
@@ -83,6 +142,7 @@ async def login_access_token(
         scopes=[security.API_ACCESS_SCOPE],
         expires_delta=access_token_expires,
         token_version=user.token_version,
+        user_id=user.id,
     )
 
     return {
@@ -114,27 +174,7 @@ async def login_session(
     )
 
     user = await _authenticate_user_credentials(db, form_data)
-
-    session_expires = timedelta(minutes=security.SESSION_TOKEN_EXPIRE_MINUTES)
-    token = security.create_access_token(
-        user.username,
-        token_type=security.SESSION_TOKEN_TYPE,
-        scopes=[security.WEB_SESSION_SCOPE],
-        expires_delta=session_expires,
-        token_version=user.token_version,
-    )
-
-    response.set_cookie(
-        key="access_token",
-        value=token,
-        httponly=True,
-        secure=True,
-        samesite="lax",
-        max_age=security.SESSION_TOKEN_EXPIRE_MINUTES * 60,
-        path="/",
-    )
-
-    return _build_login_metadata(user)
+    return issue_browser_session(response, user)
 
 
 @router.post("/login/logout")
@@ -158,19 +198,14 @@ async def logout_user(
         except jwt.PyJWTError:
             payload = None
         if payload and payload.get("token_type") == security.SESSION_TOKEN_TYPE:
-            username = payload.get("sub")
-            if isinstance(username, str) and username:
-                user_result = await db.execute(
-                    select(User).where(User.username == username)
+            user = await resolve_token_user(db, payload)
+            if user is not None:
+                await revoke_jwt_by_payload(
+                    db,
+                    payload,
+                    user,
+                    reason="logout",
                 )
-                user = user_result.scalar_one_or_none()
-                if user is not None:
-                    await revoke_jwt_by_payload(
-                        db,
-                        payload,
-                        user,
-                        reason="logout",
-                    )
 
     response.delete_cookie(
         key="access_token",

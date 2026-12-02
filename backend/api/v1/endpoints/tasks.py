@@ -7,6 +7,7 @@ from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
 from backend.api.params import RowId, RowIdsQuery
+from backend.models.recording import Recording
 from backend.models.tag import Tag, TagRead
 from backend.models.task import (
     UserTask,
@@ -18,10 +19,13 @@ from backend.models.task import (
     UserTaskUpdate,
 )
 from backend.models.user import User
-from backend.services.recording_identity_service import (
-    get_recording_by_public_id,
-    get_recordings_by_public_ids,
+from backend.services.recording_access import (
+    Access,
+    access_levels_for,
+    accessible_recordings_filter,
+    get_recording_for,
 )
+from backend.services.user_identities import groups_of
 from backend.utils.time import utc_now
 from backend.utils.timezones import (
     convert_datetime_to_utc_naive,
@@ -41,27 +45,59 @@ def _normalise_task_title(title: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid task title.") from error
 
 
-def _serialise_task(task: UserTask) -> UserTaskRead:
+async def _openable_recording_ids(
+    db: AsyncSession, tasks: list[UserTask], current_user: User
+) -> set[int]:
+    """The linked meetings the tasks' user can still open, in one query."""
+    recordings = {
+        link.recording.id: link.recording
+        for task in tasks
+        for link in task.recording_links
+        if link.recording is not None and link.recording.id is not None
+    }
+    levels = await access_levels_for(db, list(recordings.values()), current_user)
+    return {
+        recording_id for recording_id, level in levels.items() if level >= Access.VIEW
+    }
+
+
+def _serialise_link(link: UserTaskRecording, can_open: bool) -> UserTaskRecordingRead:
+    recording = link.recording
+    if can_open:
+        return UserTaskRecordingRead(
+            id=recording.public_id,
+            name=recording.name,
+            created_at=utc_naive_to_aware(recording.created_at),
+            duration_seconds=recording.duration_seconds,
+            status=recording.status,
+            is_archived=recording.is_archived,
+            is_deleted=recording.is_deleted,
+        )
+    # A meeting no longer shared with the task's user: the name it had when
+    # their access ended, and nothing of what its owner has done with it since
+    # (issue #1093). Only a link restored from an archive older than the
+    # remembered name lacks one, and it falls back to the meeting's name.
+    return UserTaskRecordingRead(
+        id=recording.public_id,
+        name=link.recording_name or recording.name,
+        created_at=utc_naive_to_aware(recording.created_at),
+        duration_seconds=recording.duration_seconds,
+        status=recording.status,
+        can_open=False,
+    )
+
+
+def _serialise_task(task: UserTask, openable: set[int]) -> UserTaskRead:
     tags: list[TagRead] = []
     for link in task.tag_links:
         if link.tag:
             tags.append(TagRead.model_validate(link.tag))
 
-    linked_recordings: list[UserTaskRecordingRead] = []
-    for link in task.recording_links:
-        recording = link.recording
-        if recording:
-            linked_recordings.append(
-                UserTaskRecordingRead(
-                    id=recording.public_id,
-                    name=recording.name,
-                    created_at=utc_naive_to_aware(recording.created_at),
-                    duration_seconds=recording.duration_seconds,
-                    status=recording.status,
-                    is_archived=recording.is_archived,
-                    is_deleted=recording.is_deleted,
-                )
-            )
+    linked_recordings = [
+        _serialise_link(link, link.recording_id in openable)
+        for link in task.recording_links
+        if link.recording
+    ]
 
     return UserTaskRead(
         id=task.id,
@@ -75,6 +111,13 @@ def _serialise_task(task: UserTask) -> UserTaskRead:
         tags=tags,
         linked_recordings=linked_recordings,
     )
+
+
+async def _serialise_tasks(
+    db: AsyncSession, tasks: list[UserTask], current_user: User
+) -> list[UserTaskRead]:
+    openable = await _openable_recording_ids(db, tasks, current_user)
+    return [_serialise_task(task, openable) for task in tasks]
 
 
 async def _get_owned_task(
@@ -149,10 +192,27 @@ async def _replace_task_recordings(
         task.recording_links = []
         return
 
-    recordings = await get_recordings_by_public_ids(
-        db,
-        unique_public_ids,
-        user_id=current_user.id,
+    # A task is its user's own, so it may point at any meeting they can open,
+    # their own or one shared with them. A meeting it already links stays
+    # linked once it is no longer shared with them, but cannot be linked anew.
+    already_linked = {
+        link.recording.public_id: link.recording_id
+        for link in task.recording_links
+        if link.recording is not None
+    }
+    recordings = (
+        (
+            await db.execute(
+                select(Recording).where(
+                    Recording.public_id.in_(unique_public_ids),
+                    accessible_recordings_filter(
+                        current_user, await groups_of(db, current_user)
+                    ),
+                )
+            )
+        )
+        .scalars()
+        .all()
     )
     recordings_by_public_id = {
         recording.public_id: recording for recording in recordings
@@ -160,12 +220,16 @@ async def _replace_task_recordings(
     missing_public_ids = [
         public_id
         for public_id in unique_public_ids
-        if public_id not in recordings_by_public_id
+        if public_id not in recordings_by_public_id and public_id not in already_linked
     ]
     if missing_public_ids:
         raise HTTPException(status_code=404, detail="Task recording not found")
 
-    recording_ids = {recording.id for recording in recordings}
+    recording_ids = {recording.id for recording in recordings} | {
+        recording_id
+        for public_id, recording_id in already_linked.items()
+        if public_id in unique_public_ids
+    }
     existing_links_by_recording_id = {
         link.recording_id: link for link in task.recording_links
     }
@@ -175,7 +239,13 @@ async def _replace_task_recordings(
 
     for recording in recordings:
         if recording.id not in existing_links_by_recording_id:
-            db.add(UserTaskRecording(task_id=task.id, recording_id=recording.id))
+            db.add(
+                UserTaskRecording(
+                    task_id=task.id,
+                    recording_id=recording.id,
+                    recording_name=recording.name,
+                )
+            )
 
 
 @router.get("", response_model=List[UserTaskRead])
@@ -215,11 +285,11 @@ async def read_tasks(
     )
 
     if recording_id is not None:
-        recording = await get_recording_by_public_id(
-            db, recording_id, user_id=current_user.id
+        # Only the caller's own tasks are listed, so any meeting they can open
+        # will do, shared ones included.
+        recording, _ = await get_recording_for(
+            db, recording_id, current_user, Access.VIEW
         )
-        if recording is None:
-            raise HTTPException(status_code=404, detail="Recording not found")
         statement = statement.where(
             UserTask.recording_links.any(UserTaskRecording.recording_id == recording.id)
         )
@@ -248,7 +318,9 @@ async def read_tasks(
 
     result = await db.execute(statement)
     tasks = result.scalars().all()
-    return [_serialise_task(task) for task in sort_tasks_for_dashboard(list(tasks))]
+    return await _serialise_tasks(
+        db, sort_tasks_for_dashboard(list(tasks)), current_user
+    )
 
 
 @router.post("/", response_model=UserTaskRead)
@@ -279,7 +351,8 @@ async def create_task(
     )
     await db.commit()
     task = await _get_owned_task(task.id, db=db, current_user=current_user)
-    return _serialise_task(task)
+    [read] = await _serialise_tasks(db, [task], current_user)
+    return read
 
 
 @router.patch("/{task_id}", response_model=UserTaskRead)
@@ -338,7 +411,8 @@ async def update_task(
 
     await db.commit()
     task = await _get_owned_task(task.id, db=db, current_user=current_user)
-    return _serialise_task(task)
+    [read] = await _serialise_tasks(db, [task], current_user)
+    return read
 
 
 @router.delete("/{task_id}")

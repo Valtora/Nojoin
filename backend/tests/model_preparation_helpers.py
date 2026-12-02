@@ -40,6 +40,7 @@ async def settings_client() -> AsyncIterator[AsyncClient]:
                 token_type=API_TOKEN_TYPE,
                 scopes=[API_ACCESS_SCOPE],
                 token_version=owner.token_version,
+                user_id=owner.id,
             )
         app = FastAPI()
         app.include_router(system.router, prefix="/system")

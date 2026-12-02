@@ -11,14 +11,14 @@ Nullable with no backfill: no run is in progress across an upgrade that
 restarts the workers, and None reads as "no step to show".
 
 Revision ID: e3c9a7b15d42
-Revises: ed5d42732014
+Revises: 9be1af9ef3f5
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "e3c9a7b15d42"
-down_revision = "ed5d42732014"
+down_revision = "9be1af9ef3f5"
 branch_labels = None
 depends_on = None
 

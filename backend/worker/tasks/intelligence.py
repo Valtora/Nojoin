@@ -34,6 +34,7 @@ def generate_notes_task(
     self,
     recording_id: int,
     notes_template_id: int | None = None,
+    requested_by_user_id: int | None = None,
     notes_run_id: str | UUID | None = None,
 ):
     """
@@ -41,7 +42,14 @@ def generate_notes_task(
 
     ``notes_template_id`` is the template picked for this run (Regenerate Notes).
     ``None`` falls back through the user's default, the install default and then
-    the built-in structure. Legacy tokenless queued tasks exit without claiming.
+    the built-in structure.
+
+    ``requested_by_user_id`` is who asked: an editor of a shared meeting runs
+    the notes on their own AI settings and templates, never on the owner's.
+    ``None`` (automatic runs after processing) is the owner.
+
+    ``notes_run_id`` is the token the API minted with the claim. Legacy
+    tokenless queued tasks exit without claiming.
     """
     session = self.session
     recording = None
@@ -72,15 +80,14 @@ def generate_notes_task(
         # Adopt the API's immutable token; a queued worker never claims anew.
         session.commit()
 
+        ai_user_id = requested_by_user_id or recording.user_id
         user_settings = {}
-        if recording.user_id:
-            user = session.get(User, recording.user_id)
+        if ai_user_id:
+            user = session.get(User, ai_user_id)
             if user and user.settings:
                 user_settings = user.settings
 
-        llm_config = resolve_llm_config(
-            session, user_settings, user_id=recording.user_id
-        )
+        llm_config = resolve_llm_config(session, user_settings, user_id=ai_user_id)
         missing_llm_config = llm_config.missing_configuration_message()
         if missing_llm_config:
             logger.warning("Cannot generate notes: %s", missing_llm_config)
@@ -136,7 +143,7 @@ def generate_notes_task(
             recording=recording,
             speakers=speakers,
             settings=llm_config.merged_config,
-            user_id=recording.user_id,
+            user_id=ai_user_id,
             explicit_template_id=notes_template_id,
         )
         notes_arguments = {

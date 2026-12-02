@@ -1,3 +1,4 @@
+import copy
 import logging
 import re
 from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
@@ -99,6 +100,12 @@ NOTES_MAX_OUTPUT_TOKENS = NOTES_MAX_OUTPUT_TOKEN_LADDER[0]
 # would truncate a rewrite of any real length.
 CHAT_MAX_OUTPUT_TOKEN_LADDER = NOTES_MAX_OUTPUT_TOKEN_LADDER
 
+# Chat's reply when its notes tool wrote from notes someone has since changed.
+NOTES_CHANGED_DURING_CHAT = (
+    "The meeting notes changed while I was answering, so I left them as they "
+    "are. Ask me again to change the current notes."
+)
+
 
 def is_output_ceiling_error(exc: Exception) -> bool:
     """Whether a provider error is "max_tokens is larger than this model allows"."""
@@ -196,6 +203,8 @@ def build_eligible_speaker_labels_prompt_section(
 class LLMBackend:
     # Set on the copy for_live_calls returns.
     _live_calls: bool = False
+    # Set on the copy for_notes_editor returns.
+    _notes_editor: bool = False
     # The provider this backend calls, as model_probe.PROVIDER_LABELS keys it.
     provider_id: str = ""
     model: Optional[str] = None
@@ -226,6 +235,18 @@ class LLMBackend:
         subscription's timeout bounds its whole turn.
         """
         return self
+
+    def for_notes_editor(self) -> "LLMBackend":
+        """This backend for a chat whose asker may edit the meeting notes.
+
+        Only such a chat offers ``update_meeting_notes`` and saves what it
+        writes. The caller decides with the level ``PUT /notes`` needs, so a
+        viewer, or an editor of a meeting its owner put away, is never offered
+        the tool.
+        """
+        editor = copy.copy(self)
+        editor._notes_editor = True
+        return editor
 
     def infer_speaker_suggestions(
         self,
@@ -505,14 +526,16 @@ class LLMBackend:
             user_question, meeting_notes, diarized_transcript, notes_tool=notes_tool
         )
 
-    @staticmethod
-    def _offers_notes_tool(diarized_transcript: ChatTranscript) -> bool:
+    def _offers_notes_tool(self, diarized_transcript: ChatTranscript) -> bool:
         """Whether a chat request may carry ``update_meeting_notes``.
 
-        Not while the recording is in flight: the pass still running writes
-        the notes when it finishes, over anything the tool saved.
+        Only for someone who may edit the notes (``for_notes_editor``). Not
+        while the recording is in flight: the pass still running writes the
+        notes when it finishes, over anything the tool saved.
         """
-        return not isinstance(diarized_transcript, LiveChatTranscript)
+        return self._notes_editor and not isinstance(
+            diarized_transcript, LiveChatTranscript
+        )
 
     def _chat_transcript(
         self,
@@ -880,30 +903,47 @@ Preserve the same schema and do not invent facts not supported by the original t
         with get_sync_session() as session:
             return render_transcript_for_llm(session, recording_id, live=live)
 
-    def _update_notes_in_db(self, recording_id: int, new_notes: str):
-        """
-        Updates the meeting notes in the database.
-        """
-        from sqlmodel import select
+    def _save_chat_notes(
+        self, recording_id: int, new_notes: str, meeting_notes: str
+    ) -> Generator[Any, None, None]:
+        """Save what the notes tool wrote, and yield what the chat shows.
 
+        The save is ``PUT /notes``'s (``save_notes``), from the revision of
+        ``meeting_notes``, the notes this chat was given, so notes someone
+        saved since are kept and the reply says so. Nothing is saved unless
+        the backend was set up with ``for_notes_editor``.
+        """
         from backend.core.db import get_sync_session
-        from backend.models.transcript import Transcript
-        from backend.utils.transcript_change import change_sequence_bump
+        from backend.utils.notes_revision import (
+            NotesConflict,
+            notes_revision,
+            save_notes,
+        )
 
-        with get_sync_session() as session:
-            transcript_obj = session.exec(
-                select(Transcript).where(Transcript.recording_id == recording_id)
-            ).first()
-            if transcript_obj:
-                transcript_obj.notes = new_notes
-                session.add(transcript_obj)
-                session.execute(change_sequence_bump(recording_id))
-                session.commit()
-                logger.info(f"Updated notes for recording {recording_id}")
-            else:
-                logger.error(
-                    f"Could not find transcript for recording {recording_id} to update notes"
+        if not self._notes_editor:
+            logger.warning(
+                "Ignored a notes tool call on recording %s from a chat that may "
+                "not edit the notes",
+                recording_id,
+            )
+            return
+        try:
+            with get_sync_session() as session:
+                saved = save_notes(
+                    session, recording_id, new_notes, notes_revision(meeting_notes)
                 )
+                session.commit()
+        except NotesConflict:
+            yield NOTES_CHANGED_DURING_CHAT
+            return
+        if saved is None:
+            logger.error(
+                f"Could not find transcript for recording {recording_id} to update notes"
+            )
+            return
+        logger.info(f"Updated notes for recording {recording_id}")
+        yield {"type": "notes_update"}
+        yield "I have updated the meeting notes."
 
 
 def live_call_backend(backend: Any) -> Any:
@@ -913,4 +953,15 @@ def live_call_backend(backend: Any) -> Any:
     """
     if isinstance(backend, LLMBackend):
         return backend.for_live_calls()
+    return backend
+
+
+def notes_editor_backend(backend: Any) -> Any:
+    """``backend`` for a chat whose asker may edit the notes
+    (``LLMBackend.for_notes_editor``).
+
+    Anything outside the LLMBackend family is used as it is.
+    """
+    if isinstance(backend, LLMBackend):
+        return backend.for_notes_editor()
     return backend

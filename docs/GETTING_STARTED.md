@@ -21,7 +21,13 @@ The shortest path from a fresh checkout to your first processed meeting. [DEPLOY
 
 2. In `.env`, replace the example values of `FIRST_RUN_PASSWORD`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD`, and set a long random `DATA_ENCRYPTION_KEY`. Setup refuses the example `FIRST_RUN_PASSWORD`. Set the database password now, because PostgreSQL keeps the one it first started with, and keep the encryption key unchanged from then on: it encrypts stored calendar and AI subscription credentials.
 3. Without a compatible NVIDIA GPU, remove the `deploy` section under `worker-gpu` in `docker-compose.yml` ([CPU-Only Deployment](DEPLOYMENT.md#cpu-only-deployment)).
-4. Start Nojoin.
+4. Create the data directory and give it to uid 10001, the user the api and workers run as. Nothing in the stack runs as root, so no container can take ownership of it ([Data Directory Ownership](DEPLOYMENT.md#data-directory-ownership)).
+
+   ```bash
+   mkdir -p data && sudo chown 10001:10001 data
+   ```
+
+5. Start Nojoin.
 
    ```bash
    docker compose up -d

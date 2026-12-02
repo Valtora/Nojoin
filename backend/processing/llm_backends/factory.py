@@ -115,6 +115,13 @@ class SecondaryLLMBackend(LLMBackend):
         live._secondary = self._secondary.for_live_calls()
         return live
 
+    def for_notes_editor(self) -> "SecondaryLLMBackend":
+        """The same chain, each provider in it set up for a notes editor."""
+        editor = copy.copy(self)
+        editor._primary = self._primary.for_notes_editor()
+        editor._secondary = self._secondary.for_notes_editor()
+        return editor
+
     def _call_with_secondary(self, method_name: str, *args, **kwargs):
         try:
             check_notes_run()

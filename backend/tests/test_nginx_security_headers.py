@@ -72,7 +72,8 @@ def _https_server() -> Block:
     servers = [
         s
         for s in http.children
-        if s.name == "server" and any(d.startswith("listen 443") for d in s.directives)
+        if s.name == "server"
+        and any(d.startswith("listen 8443 ssl") for d in s.directives)
     ]
     assert len(servers) == 1, "expected one HTTPS server block"
     return servers[0]

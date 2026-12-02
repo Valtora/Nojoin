@@ -1,6 +1,7 @@
 "use client";
 
 import { ButtonBase } from "@/components/ui/nativeBases";
+import { canEditRecording } from "@/lib/sharing/access";
 import { SurfaceBase } from "@/components/ui/SurfaceBase";
 import { ArrowLeft, MessageSquare } from "lucide-react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
@@ -175,8 +176,8 @@ export default function RecordingPage({ params }: PageProps) {
     onSpeakerRenamed={handleSpeakerRenamed}
     onPeopleChanged={refreshPeople}
     onShowTranscript={showTranscript}
-    readOnly={!isLiveCaptureInProgress(recording) && (showCaptureSlot ||
-      (hasRetainedPublication && (!transcriptIsAuthoritative || deferredTranscriptUtteranceIds.length > 0)))}
+    readOnly={!canEditRecording(recording) || (!isLiveCaptureInProgress(recording) && (showCaptureSlot ||
+      (hasRetainedPublication && (!transcriptIsAuthoritative || deferredTranscriptUtteranceIds.length > 0))))}
   />;
   const myNotesContent = <RecordingMyNotes
     recording={recording}
@@ -224,8 +225,8 @@ export default function RecordingPage({ params }: PageProps) {
       tasksLoading={tasksLoading}
       playerSlot={showCaptureSlot ? <RecordingCaptureSlot recording={recording}
         audioClock={audioClock} onDiscarded={navigateToRecordings} liveTextMark={liveTextMark} /> : undefined}
-      inFlightContent={<RecordingNoteComposer recording={recording} segments={transcriptSegments}
-        audioClock={audioClock} boxRef={liveNoteBoxRef} />}
+      inFlightContent={canEditRecording(recording) ? <RecordingNoteComposer recording={recording}
+        segments={transcriptSegments} audioClock={audioClock} boxRef={liveNoteBoxRef} /> : undefined}
       timelineNotes={timelineNotes}
       noteEdits={noteEdits}
       isMobile={isMobile}

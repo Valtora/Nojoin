@@ -40,6 +40,14 @@ export interface User {
   legal_accepted_at?: string | null;
   /** Whether the user must accept the terms of use before recording. */
   legal_acceptance_required?: boolean;
+  /** `oidc` accounts were made by the identity provider and have no password. */
+  auth_source?: "local" | "oidc";
+  /** Whether the account is linked to an identity at the provider. */
+  oidc_linked?: boolean;
+  display_name?: string | null;
+  email?: string | null;
+  /** The provider's groups as of the user's last single sign-on. */
+  oidc_groups?: string[];
 }
 
 export interface Invitation {
@@ -608,6 +616,8 @@ export interface Transcript extends BaseDBModel {
   text?: string;
   segments: TranscriptSegment[];
   notes?: string;
+  /** Token for the notes' content; a save sends it back to detect a concurrent edit. */
+  notes_revision?: string;
   meeting_edge_focus?: string | null;
   meeting_edge_payload?: MeetingEdgePayload | null;
   meeting_edge_status?: string;
@@ -664,6 +674,11 @@ export interface UserTaskRecordingLink {
   status: RecordingStatus;
   is_archived: boolean;
   is_deleted: boolean;
+  /**
+   * False once the meeting is no longer shared with you: `name` is then the
+   * name it had when your access ended (issue #1093). Absent means true.
+   */
+  can_open?: boolean;
 }
 
 export interface CalendarEventLink {
@@ -691,8 +706,17 @@ export interface LanguageNotice {
   reprocess_language: string;
 }
 
+/** The caller's level on a meeting. The server enforces it; the UI hides what it does not allow. */
+export type RecordingAccess = "owner" | "edit" | "view";
+
 export interface Recording extends Omit<BaseDBModel, "id"> {
   id: RecordingId;
+  /** Absent from servers without sharing, which means the caller owns it. */
+  access?: RecordingAccess;
+  /** Who owns a meeting shared with the caller; null for their own. */
+  owner?: { username: string; display_name?: string | null } | null;
+  /** Shared with the caller by name, so they can leave it; a group share cannot be left. */
+  can_leave?: boolean;
   name: string;
   meeting_uid: string;
   audio_path: string;
@@ -1047,7 +1071,11 @@ export interface LanguageRegistry {
   >;
 }
 
-export type CalendarProvider = "google" | "microsoft";
+/** The providers connected by an OAuth redirect with installation app credentials. */
+export type CalendarOAuthProvider = "google" | "microsoft";
+
+/** Proton signs in with the user's own Proton credentials instead. */
+export type CalendarProvider = CalendarOAuthProvider | "proton";
 
 export type CalendarSyncStatus =
   | "idle"
@@ -1065,7 +1093,7 @@ export type CalendarDashboardState =
   | "no_events";
 
 export interface CalendarProviderStatus {
-  provider: CalendarProvider;
+  provider: CalendarOAuthProvider;
   display_name: string;
   configured: boolean;
   source: string;
@@ -1110,6 +1138,9 @@ export interface CalendarConnection {
   last_sync_completed_at?: string | null;
   last_synced_at?: string | null;
   selected_calendar_count: number;
+  /** How far a sync under way has got; null when none is reporting progress. */
+  sync_progress_done?: number | null;
+  sync_progress_total?: number | null;
   push_active: boolean;
   calendars: CalendarSource[];
 }
@@ -1117,6 +1148,162 @@ export interface CalendarConnection {
 export interface CalendarOverview {
   providers: CalendarProviderAvailability[];
   connections: CalendarConnection[];
+}
+
+/** What the Proton connect modal shows next. */
+export type ProtonConnectStepName = "two_factor" | "mailbox_password" | "done";
+
+export interface ProtonConnectStep {
+  step: ProtonConnectStepName;
+  flow_id?: string | null;
+  connection?: CalendarConnection | null;
+  warnings: string[];
+}
+
+/** A refused Proton sign-in step, as the API's error detail carries it. */
+export interface ProtonConnectRefusal {
+  code: string;
+  message: string;
+  verify_url?: string | null;
+  token?: string | null;
+  methods?: string[];
+}
+
+export interface ProtonCredentials {
+  username: string;
+  password: string;
+}
+
+/**
+ * How the server classed a connected app's redirect host: an app it can name
+ * from that host alone, an app on the user's own computer (a loopback
+ * redirect), or neither.
+ */
+export type OAuthRedirectKind = "verified" | "local" | "unverified";
+
+/** Products the server can name from their redirect host. */
+export type OAuthVerifiedApp = "claude";
+
+/**
+ * Who a connected app is, as the consent page would name it: from the redirect
+ * URIs its client registered, never from the name it chose
+ * (backend/services/oauth_client_identity.py). `lib/connectedAppIdentity.ts`
+ * turns it into words.
+ */
+export interface ConnectedAppIdentity {
+  /** The name the app registered with, which any app can choose. */
+  client_name?: string | null;
+  redirect_kind: OAuthRedirectKind;
+  /** Set only when `redirect_kind` is "verified". */
+  verified_app?: OAuthVerifiedApp | null;
+  /** The host the label came from; null when unknown. */
+  redirect_host?: string | null;
+}
+
+export interface AssistantChangeEmail {
+  email: string;
+  kind: "invitation" | "update" | "cancellation" | "reply";
+}
+
+/** One row of the change log of what assistants did to the user's calendars. */
+export interface AssistantChange extends ConnectedAppIdentity {
+  id: number;
+  created_at: string;
+  completed_at?: string | null;
+  tool: string;
+  action: "create" | "update" | "cancel" | "respond";
+  scope?: "single" | "occurrence" | "series" | null;
+  connection_id?: number | null;
+  provider?: CalendarProvider | null;
+  calendar_name?: string | null;
+  event_title?: string | null;
+  event_start?: string | null;
+  outcome: "pending" | "succeeded" | "failed" | "refused" | "uncertain";
+  error_code?: string | null;
+  emailed: AssistantChangeEmail[];
+  notifications_summary?: string | null;
+}
+
+export interface AssistantChangePage {
+  items: AssistantChange[];
+  total: number;
+  skip: number;
+  limit: number;
+}
+
+export type CalendarSendApprovalStatus =
+  | "pending_approval"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "declined"
+  | "expired";
+
+export interface CalendarSendApprovalRecipient {
+  email: string;
+  name?: string | null;
+  kind: "invitation" | "update" | "cancellation";
+}
+
+/** A time in the calendar tools' event shape: a date-time with its zone, or a date. */
+export interface CalendarSendApprovalTime {
+  date_time?: string | null;
+  time_zone?: string | null;
+  date?: string | null;
+}
+
+/** The event as the held write would leave it; a cancel's is its last state. */
+export interface CalendarSendApprovalEvent {
+  id?: number | null;
+  title: string;
+  is_all_day: boolean;
+  start: CalendarSendApprovalTime;
+  end: CalendarSendApprovalTime;
+  last_date?: string | null;
+  time_zone?: string | null;
+  location?: string | null;
+  meeting_url?: string | null;
+  description?: string | null;
+  is_hold?: boolean;
+  recurrence?: { rule?: string | null } | null;
+}
+
+export interface CalendarSendApprovalChange {
+  field: string;
+  before?: unknown;
+  after?: unknown;
+}
+
+/** A calendar send an assistant asked for, waiting for or past the user's decision. */
+export interface CalendarSendApproval extends ConnectedAppIdentity {
+  id: number;
+  created_at: string;
+  expires_at: string;
+  decided_at?: string | null;
+  completed_at?: string | null;
+  status: CalendarSendApprovalStatus;
+  tool: string;
+  action: "create" | "update" | "cancel";
+  scope?: "single" | "occurrence" | "series" | null;
+  provider?: CalendarProvider | null;
+  calendar_name?: string | null;
+  sends_from?: string | null;
+  title?: string | null;
+  event?: CalendarSendApprovalEvent | null;
+  recipients: CalendarSendApprovalRecipient[];
+  changes: CalendarSendApprovalChange[];
+  warnings: string[];
+  error_code?: string | null;
+  error_message?: string | null;
+  result_summary?: string | null;
+}
+
+export interface CalendarSendApprovalPage {
+  items: CalendarSendApproval[];
+  total: number;
+  pending: number;
+  skip: number;
+  limit: number;
 }
 
 export interface CalendarProviderConfigUpdate {

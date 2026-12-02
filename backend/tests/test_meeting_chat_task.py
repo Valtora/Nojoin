@@ -8,6 +8,9 @@ publisher are faked, so no Claude Agent SDK / redis is required.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
 from sqlalchemy import text
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine, select
@@ -269,3 +272,53 @@ def test_no_text_response_persists_nothing(monkeypatch):
     pub = _FakePublisher.instances[0]
     assert ("done", None) in pub.events
     assert _chat_rows(engine) == []
+
+
+@pytest.mark.parametrize(
+    ("task_args", "offered"),
+    [
+        ((1,), False),  # an older API's task: no say on the notes
+        ((1, False), False),  # a viewer, or an editor of a meeting put away
+        ((1, True), True),
+    ],
+    ids=["older-caller", "may-not-edit", "may-edit"],
+)
+def test_notes_tool_is_offered_only_when_the_api_says_the_asker_may_edit(
+    monkeypatch, task_args, offered
+):
+    """A subscription chat that falls back to a provider with the notes tool
+    offers it only to someone the API found may edit the notes."""
+    from backend.processing.llm_backends.base import LLMBackend
+    from backend.processing.llm_services import AnthropicLLMBackend
+
+    sent: dict = {}
+
+    class FakeStream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def __iter__(self):
+            return iter(())
+
+    class FakeMessages:
+        def stream(self, **kwargs):
+            sent.update(kwargs)
+            return FakeStream()
+
+    backend = object.__new__(AnthropicLLMBackend)
+    backend.model = "claude-test"
+    backend.client = SimpleNamespace(messages=FakeMessages())
+    monkeypatch.setattr(
+        LLMBackend,
+        "get_mapped_transcript_for_llm",
+        staticmethod(lambda *a, **k: "[00:01] Alice Example: May it is."),
+    )
+    _wire(monkeypatch, _engine(), backend)
+
+    tasks_module.meeting_chat_task.run(1, "Edit the notes", None, *task_args)
+
+    tools = {tool["name"] for tool in sent.get("tools") or []}
+    assert ("update_meeting_notes" in tools) is offered

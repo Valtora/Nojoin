@@ -250,7 +250,7 @@ def worker(engine: Engine, token: str | None, automatic: bool = False) -> None:
             if automatic:
                 task.run(1, token)
             else:
-                task.run(1, None, token)
+                task.run(1, None, None, token)
         finally:
             task._session = None
 
@@ -441,7 +441,7 @@ async def test_two_generate_requests_acquire_once_under_a_postgres_row_lock(
     winner = next(
         response for response in responses if response.status_code == 200
     ).json()
-    assert stub_celery_dispatch[0][1][2] == winner["notes_run_id"]
+    assert stub_celery_dispatch[0][1][3] == winner["notes_run_id"]
 
 
 async def test_cancel_respects_the_owned_recording_boundary(

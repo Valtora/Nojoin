@@ -251,7 +251,7 @@ async def test_notes_generation_still_runs_on_a_finished_meeting(
     assert response.status_code == 200, response.text
     assert response.json()["notes_status"] == "generating"
     assert stub_celery_dispatch == [
-        (NOTES_TASK, [1, None, response.json()["notes_run_id"]], None)
+        (NOTES_TASK, [1, None, 1, response.json()["notes_run_id"]], None)
     ]
 
 
@@ -292,7 +292,7 @@ async def test_mcp_regenerate_notes_still_runs_on_a_finished_meeting(
     async with session_maker() as session:
         token = await session.scalar(select(Transcript.notes_run_id))
     assert token is not None
-    assert stub_celery_dispatch == [(NOTES_TASK, [1, None, str(token)], None)]
+    assert stub_celery_dispatch == [(NOTES_TASK, [1, None, 1, str(token)], None)]
 
 
 @pytest.mark.parametrize("client_status", ["PAUSED", None])

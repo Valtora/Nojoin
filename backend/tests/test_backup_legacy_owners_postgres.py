@@ -64,8 +64,37 @@ COLUMNS_ADDED_AFTER_BEFORE = {
     ("recordings", "first_processed_at"): "TIMESTAMP",
     ("recordings", "title_user_edited"): "BOOLEAN NOT NULL DEFAULT false",
     ("users", "legal_accepted_at"): "TIMESTAMP",
+    ("calendar_connections", "provider_secrets_encrypted"): "TEXT",
+    ("calendar_connections", "sync_progress_done"): "INTEGER",
+    ("calendar_connections", "sync_progress_total"): "INTEGER",
+    ("calendar_sources", "sender_email"): "VARCHAR(320)",
+    ("user_task_recordings", "recording_name"): "VARCHAR",
+    ("calendar_events", "start_time_zone"): "VARCHAR(64)",
+    ("calendar_events", "end_time_zone"): "VARCHAR(64)",
+    ("calendar_events", "range_start"): "TIMESTAMP",
+    ("calendar_events", "range_end"): "TIMESTAMP",
+    ("calendar_events", "show_as"): "VARCHAR(16) NOT NULL DEFAULT 'busy'",
+    ("calendar_events", "organiser"): "JSON",
+    ("calendar_events", "is_organiser"): "BOOLEAN",
+    ("calendar_events", "my_response"): "VARCHAR(16)",
+    ("calendar_events", "series_key"): "VARCHAR(512)",
+    ("calendar_events", "original_start"): "TIMESTAMP",
+    ("calendar_events", "original_start_date"): "DATE",
+    ("calendar_events", "occurrence_type"): "VARCHAR(16) NOT NULL DEFAULT 'single'",
+    ("calendar_events", "recurrence_rule"): "TEXT",
+    ("calendar_events", "provider_revision"): "VARCHAR(255)",
+    ("calendar_events", "provider_data"): "JSON",
     ("transcripts", "notes_progress"): "VARCHAR(255)",
     ("transcripts", "notes_run_id"): "UUID",
+}
+# Backed-up tables a later revision creates. An archive made at BEFORE has no
+# member for them, so the old archive is made without them.
+TABLES_ADDED_AFTER_BEFORE = {
+    "user_identities",
+    "recording_shares",
+    "recording_restore_requests",
+    "calendar_attendee_invites",
+    "mcp_write_audit",
 }
 
 
@@ -235,6 +264,15 @@ def _add_columns_added_after_before(conn: psycopg.Connection) -> None:
         "List each column a revision after BEFORE adds in COLUMNS_ADDED_AFTER_BEFORE: "
         f"{sorted(missing)}"
     )
+    missing_tables = {
+        model.__tablename__
+        for _, model in runtime.MODELS
+        if model.__tablename__ not in tables
+    }
+    assert missing_tables == TABLES_ADDED_AFTER_BEFORE, (
+        "List each backed-up table a revision after BEFORE creates in "
+        f"TABLES_ADDED_AFTER_BEFORE: {sorted(missing_tables)}"
+    )
     for (table, column), ddl in COLUMNS_ADDED_AFTER_BEFORE.items():
         conn.execute(f'ALTER TABLE "{table}" ADD COLUMN "{column}" {ddl}')
 
@@ -317,7 +355,17 @@ def test_an_old_archive_restores_as_the_upgraded_install_would(
     with psycopg.connect(databases.src) as conn:
         _seed_before(conn)
         _add_columns_added_after_before(conn)
-    old_archive = _back_up(databases.src, monkeypatch)
+    with monkeypatch.context() as before:
+        before.setattr(
+            runtime,
+            "MODELS",
+            [
+                (name, model)
+                for name, model in runtime.MODELS
+                if model.__tablename__ not in TABLES_ADDED_AFTER_BEFORE
+            ],
+        )
+        old_archive = _back_up(databases.src, before)
     with psycopg.connect(databases.src) as conn:
         _drop_columns_added_after_before(conn)
     _alembic(databases.src, "upgrade", "head")

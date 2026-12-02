@@ -34,12 +34,12 @@ from backend.mcp_server.server import (
     list_recordings,
     list_tags,
 )
+from backend.mcp_server.tools_calendar import list_calendar_events
 from backend.mcp_server.tools_manage import (
     archive_recording,
     attach_document,
     correct_utterance_text,
     link_calendar_event,
-    list_calendar_events,
     rename_recording,
     restore_recording,
     tag_recording,
@@ -72,6 +72,7 @@ from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.tests.sqlite_schemas import (
     RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
+    SHARING_SCHEMAS,
     SPEAKER_NAME_EVENTS_SCHEMA,
     TIMELINE_NOTES_SCHEMA,
 )
@@ -397,6 +398,7 @@ SCHEMA_STATEMENTS = [
         updated_at DATETIME NOT NULL,
         task_id INTEGER NOT NULL,
         recording_id INTEGER NOT NULL,
+        recording_name VARCHAR,
         UNIQUE(task_id, recording_id)
     )
     """,
@@ -418,7 +420,10 @@ SCHEMA_STATEMENTS = [
         sync_error VARCHAR(512),
         last_sync_started_at DATETIME,
         last_sync_completed_at DATETIME,
-        last_synced_at DATETIME
+        last_synced_at DATETIME,
+        provider_secrets_encrypted TEXT,
+        sync_progress_done INTEGER,
+        sync_progress_total INTEGER
     )
     """,
     """
@@ -439,7 +444,8 @@ SCHEMA_STATEMENTS = [
         sync_cursor TEXT,
         last_synced_at DATETIME,
         sync_window_start DATETIME,
-        sync_window_end DATETIME
+        sync_window_end DATETIME,
+        sender_email VARCHAR(320)
     )
     """,
     """
@@ -462,6 +468,21 @@ SCHEMA_STATEMENTS = [
         meeting_url VARCHAR(2048),
         source_url VARCHAR(2048),
         external_updated_at DATETIME,
+        start_time_zone VARCHAR(64),
+        end_time_zone VARCHAR(64),
+        range_start DATETIME,
+        range_end DATETIME,
+        show_as VARCHAR(16) NOT NULL DEFAULT 'busy',
+        organiser JSON,
+        is_organiser BOOLEAN,
+        my_response VARCHAR(16),
+        series_key VARCHAR(512),
+        original_start DATETIME,
+        original_start_date DATE,
+        occurrence_type VARCHAR(16) NOT NULL DEFAULT 'single',
+        recurrence_rule TEXT,
+        provider_revision VARCHAR(255),
+        provider_data JSON,
         UNIQUE(calendar_id, provider_event_id)
     )
     """,
@@ -493,6 +514,8 @@ async def session_maker():
     )
     async with engine.begin() as conn:
         for stmt in SCHEMA_STATEMENTS:
+            await conn.execute(text(stmt))
+        for stmt in SHARING_SCHEMAS:
             await conn.execute(text(stmt))
         await conn.execute(text(RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA))
         await conn.execute(text(SPEAKER_NAME_EVENTS_SCHEMA))
@@ -2157,6 +2180,7 @@ async def seed_calendar_event(
             connection_id=connection.id,
             provider_calendar_id=f"cal-{event_id}",
             name="Work",
+            is_selected=True,
         )
         session.add(source)
         await session.flush()
@@ -2243,7 +2267,7 @@ async def test_searchable_recording_ids_scopes_to_owner(
     )
 
     async with session_maker() as session:
-        result = await session.execute(searchable_recording_ids(test_user.id))
+        result = await session.execute(searchable_recording_ids(test_user))
         assert result.scalars().all() == [1]
 
 
@@ -2290,7 +2314,7 @@ async def test_search_context_resolves_speakers_and_provenance(
     )
 
     async def fake_search(db, **kwargs):
-        assert kwargs["user_id"] == test_user.id
+        assert kwargs["user"].id == test_user.id
         return [
             (transcript_chunk, 0.12),
             (document_chunk, 0.31),
@@ -3019,3 +3043,65 @@ async def test_both_transcript_tools_show_the_name_a_live_label_was_given(
     assert "LIVE_PROVISIONAL" not in json.dumps(utterances, default=str)
     assert "Alex:" in transcript["transcript"]
     assert "Speaker 4" not in transcript["transcript"]
+
+
+async def _share_with(
+    session_maker, recording_id: int, user_id: int, level: str
+) -> None:
+    from backend.models.recording_share import RecordingShare
+
+    async with session_maker() as session:
+        session.add(
+            RecordingShare(recording_id=recording_id, user_id=user_id, level=level)
+        )
+        await session.commit()
+
+
+async def _another_user(session_maker, username: str) -> User:
+    async with session_maker() as session:
+        user = User(
+            username=username, hashed_password="hashed", role="user", is_active=True
+        )
+        session.add(user)
+        await session.commit()
+        await session.refresh(user)
+        return user
+
+
+@pytest.mark.anyio
+async def test_mcp_tools_reach_meetings_shared_with_the_user(
+    session_maker, test_user: User, mcp_context
+):
+    """An assistant gets the user's access: shared meetings are listed and
+    readable, an edit share can be changed, a view share cannot, and a
+    stranger's meeting stays not found."""
+    bind_mcp_identity(test_user)
+    owner = await _another_user(session_maker, "bob")
+    for recording_id, public_id in (
+        (1, "rec-view"),
+        (2, "rec-edit"),
+        (3, "rec-stranger"),
+    ):
+        await seed_bare_recording(
+            session_maker,
+            recording_id=recording_id,
+            public_id=public_id,
+            user_id=owner.id,
+            state="active",
+        )
+    await _share_with(session_maker, 1, test_user.id, "view")
+    await _share_with(session_maker, 2, test_user.id, "edit")
+
+    listed = {r["id"]: r for r in await list_recordings()}
+    assert set(listed) == {"rec-view", "rec-edit"}
+    assert listed["rec-view"]["access"] == "view"
+    assert listed["rec-edit"]["access"] == "edit"
+    assert listed["rec-edit"]["owner"] == "bob"
+
+    assert (await get_meeting_notes("rec-view"))["name"] == "Recording 1"
+    with pytest.raises(ToolError, match="view only"):
+        await rename_recording("rec-view", "Renamed")
+    renamed = await rename_recording("rec-edit", "Renamed by an editor")
+    assert renamed["name"] == "Renamed by an editor"
+    with pytest.raises(ToolError, match="Recording not found"):
+        await get_meeting_notes("rec-stranger")

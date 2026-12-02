@@ -166,6 +166,29 @@ describe("linking recordings to a task (issue #906)", () => {
     );
   });
 
+  it("shows a meeting no longer shared with you by its last name, with no link (#1093)", async () => {
+    const former = {
+      id: "rec-former",
+      name: "Budget review, draft",
+      created_at: oldest.created_at,
+      status: RecordingStatus.PROCESSED,
+      is_archived: false,
+      is_deleted: false,
+      can_open: false,
+    };
+    const open = { ...former, id: "rec-open", name: "Weekly sync 1", can_open: true };
+    api.getUserTasks.mockResolvedValue([task({ linked_recordings: [former, open] })]);
+    render(<TasksWorkspace />);
+
+    const chip = (await screen.findByText("Budget review, draft")).closest("span");
+    expect(chip).toHaveTextContent("No longer shared with you");
+    expect(chip?.closest("a")).toBeNull();
+    expect(screen.getByRole("link", { name: /Weekly sync 1/ })).toHaveAttribute(
+      "href",
+      "/recordings/rec-open",
+    );
+  });
+
   it("keeps the create and edit forms within a phone's width (#1001)", async () => {
     api.getUserTasks.mockResolvedValue([task()]);
     render(<TasksWorkspace />);
