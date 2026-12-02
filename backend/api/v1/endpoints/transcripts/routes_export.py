@@ -1,6 +1,7 @@
 import logging
 from dataclasses import replace
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import Depends, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
@@ -10,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
+from backend.api.params import RowId
 from backend.models.recording import Recording
 from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
@@ -27,16 +29,23 @@ from backend.services.exports.speaker_colors import (
     parse_client_colors,
     resolve_label_colors,
 )
+from backend.services.recording_access import (
+    Access,
+    RecordingGrant,
+    require_recording,
+    resolve_grant,
+)
 from backend.services.timeline_note_service import (
     RecordingTimelineNotes,
     load_recording_timeline_notes_async,
 )
 from backend.utils.canonical_pipeline import build_transcript_segments_for_read
-from backend.utils.config_manager import EXPORT_BRANDING_KEY, config_manager
+from backend.utils.config_defaults import EXPORT_BRANDING_KEY
+from backend.utils.config_manager import config_manager
 from backend.utils.note_attachments import is_image, render_for_export
 from backend.utils.speaker_names.live import with_live_speaker_names
 from backend.utils.stored_paths import confined_document_path
-from backend.utils.timezones import get_user_timezone_name
+from backend.utils.timezones import get_user_timezone_name, utc_naive_to_timezone
 
 from .helpers import (
     _build_speaker_map,
@@ -74,7 +83,7 @@ class ExportQuery(BaseModel):
     # Notes`` section that ends the generated notes. Off for a file shared
     # without them.
     include_notes: bool = True
-    notes_output_id: int | None = None
+    notes_output_id: RowId | None = None
 
     def requested_sections(self) -> tuple[str, ...]:
         if self.sections:
@@ -95,22 +104,32 @@ def _filename(
     recording: Recording,
     sections: tuple[str, ...],
     export_format: str,
+    timezone_name: str,
     output_name: str | None = None,
 ) -> str:
-    timestamp = (
-        recording.created_at.strftime("%Y%m%d") if recording.created_at else "export"
+    # The meeting's day in the reader's zone, as the file's own header gives it.
+    created = utc_naive_to_timezone(recording.created_at, timezone_name)
+    timestamp = created.strftime("%Y%m%d") if created else "export"
+    # Only all three sections are a full export; fewer are named for what
+    # they hold, in the order the file lists them.
+    label = (
+        "FullExport"
+        if len(sections) == len(FILE_LABELS)
+        else "And".join(FILE_LABELS[section] for section in sections)
     )
-    label = FILE_LABELS[sections[0]] if len(sections) == 1 else "FullExport"
     if output_name and _sanitize_filename(output_name):
         label = f"{label}_{_sanitize_filename(output_name)}"
     return f"{timestamp}_{_sanitize_filename(recording.name)}_{label}.{export_format}"
 
 
-async def _load_recording(db: AsyncSession, recording_id: str, user: User) -> Recording:
-    recording = await _get_owned_recording(
+async def _load_recording(
+    db: AsyncSession, grant: RecordingGrant, recording_id: str, user: User
+) -> Recording:
+    grant = await resolve_grant(
+        grant, db, recording_id, user, owned=_get_owned_recording
+    )
+    recording = await grant.load(
         db,
-        recording_id,
-        user.id,
         options=(
             selectinload(Recording.speakers).options(
                 selectinload(RecordingSpeaker.global_speaker)
@@ -202,6 +221,7 @@ async def export_content(
     query: Annotated[ExportQuery, Query()],
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ):
     """Export any of the notes, analytics and transcript as one file.
 
@@ -217,7 +237,7 @@ async def export_content(
         query.export_format,
         current_user.id,
     )
-    recording = await _load_recording(db, recording_id, current_user)
+    recording = await _load_recording(db, grant, recording_id, current_user)
 
     result = await db.execute(
         select(Transcript).where(Transcript.recording_id == recording.id)
@@ -258,10 +278,16 @@ async def export_content(
         recording,
         sections,
         query.export_format,
+        parts.timezone_name,
         output.name if output is not None else None,
     )
     return Response(
         content=content,
         media_type=MEDIA_TYPES[query.export_format],
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{filename.encode("ascii", "ignore").decode()}"; '
+                f"filename*=UTF-8''{quote(filename, safe='')}"
+            )
+        },
     )

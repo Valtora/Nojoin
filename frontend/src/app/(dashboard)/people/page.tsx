@@ -37,6 +37,8 @@ export default function PeoplePage() {
 
   // Mobile tag-filter drawer (inline pane on desktop)
   const [isTagDrawerOpen, setIsTagDrawerOpen] = useState(false);
+  // Tells the tag sidebar to reload after a tag is made in the person dialog.
+  const [tagsRevision, setTagsRevision] = useState(0);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingPerson, setEditingPerson] = useState<GlobalSpeaker | null>(
@@ -291,12 +293,13 @@ export default function PeoplePage() {
         selectedTagIds={selectedTagIds}
         onToggleTag={handleToggleTag}
         onClearFilters={() => setSelectedTagIds([])}
+        tagsRevision={tagsRevision}
         mobileOpen={isTagDrawerOpen}
         onMobileClose={() => setIsTagDrawerOpen(false)}
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
+        <main className="relative flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
           {/* The people table is a dense surface: extra width shows more of it
               rather than lengthening a line of prose. */}
           <div className="mx-auto w-full max-w-[var(--workspace-max-width-dense)] space-y-6">
@@ -406,6 +409,7 @@ export default function PeoplePage() {
         onDelete={handleOptimisticDelete}
         onVoiceprintDeleted={handleVoiceprintDeleted}
         onVoiceprintLockChanged={handleVoiceprintLockChanged}
+        onTagCreated={() => setTagsRevision((revision) => revision + 1)}
       />
 
       {personToRecalibrate && (

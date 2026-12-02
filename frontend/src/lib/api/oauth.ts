@@ -1,3 +1,5 @@
+import type { ConnectedAppIdentity, OAuthRedirectKind, OAuthVerifiedApp } from "@/types";
+
 import api from "./client";
 
 // OAuth 2.1 consent flow for the MCP connector (docs/MCP.md). The consent
@@ -15,18 +17,27 @@ export interface OAuthAuthorizeParams {
   resource?: string;
 }
 
+export type { OAuthRedirectKind, OAuthVerifiedApp } from "@/types";
+
 export interface OAuthAuthorizeInfo {
+  /** The name the client registered with, which anyone can choose. */
   client_name: string;
   scope: string;
   scope_items: string[];
   redirect_uri: string;
+  /** The host Allow and Deny send the browser to. */
+  redirect_host: string;
+  redirect_kind: OAuthRedirectKind;
+  /** Set only when `redirect_kind` is "verified". */
+  verified_app: OAuthVerifiedApp | null;
 }
 
 export interface OAuthDecisionResult {
   redirect_to: string;
 }
 
-export interface ConnectedApp {
+/** One connection under Settings > Integrations > Connected apps. */
+export interface ConnectedApp extends ConnectedAppIdentity {
   grant_id: string;
   client_name: string;
   scope: string;

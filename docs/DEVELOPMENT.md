@@ -33,8 +33,8 @@ On Windows, install FFmpeg on `PATH` and the Microsoft Visual C++ Build Tools.
 
 For manual capture checks:
 
-- Chrome or another supported desktop Chromium browser on Windows, Linux or macOS, for shared-audio capture
-- Chrome on Android or iOS, for microphone-only capture
+- Chrome or another supported desktop Chromium browser on Windows, Linux or macOS, for shared-audio or microphone-only capture
+- Firefox or Safari on desktop, or Chrome on Android or iOS, for microphone-only capture
 - Microphone permission in the browser
 - PipeWire screen capture, for shared-screen or system audio on Linux
 
@@ -45,14 +45,13 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements/dev.txt
-python -m pip install --no-deps -r requirements/worker-no-deps.txt
 pre-commit install   # optional: Ruff, whitespace and the doc and Alembic validators on commit
 
 cd frontend
 npm install
 ```
 
-`requirements/dev.txt` is the test stack (with PyPI's torch, which runs on the CPU) plus the lint, format and type tooling. On a GPU host that runs the live processing stack, install `requirements/local.txt` instead. `requirements/backend.txt` and `requirements/worker.txt` are the API and worker runtime sets. Whichever of these includes `worker.txt`, follow it with the `--no-deps` line, which installs fastembed without the dependencies it declares ([fastembed's Pillow cap](#fastembeds-pillow-cap)).
+`requirements/dev.txt` is the test stack (with PyPI's torch, which runs on the CPU) plus the lint, format and type tooling. On a GPU host that runs the live processing stack, install `requirements/local.txt` instead. `requirements/backend.txt` and `requirements/worker.txt` are the API and worker runtime sets.
 
 ## Required Pull Request Checks
 
@@ -60,15 +59,16 @@ The `CI` workflow in [ci.yml](../.github/workflows/ci.yml) runs on pull requests
 
 | Check | Runs when these changed |
 | --- | --- |
-| `Backend tests` | `backend/**`, `requirements/**`, `pyproject.toml`, `frontend/src/lib/processingTuning.json`, `scripts/dev/**` |
-| `Migrations (Postgres)` | `backend/alembic/**`, `backend/models/**`, `scripts/check_migrations.py` |
-| `Python quality` (Ruff lint and format check, file-size and blind-except gates, mypy) | the `Backend tests` paths, or `scripts/**` |
+| `Backend tests` | `backend/**`, `requirements/**`, `pyproject.toml`, `frontend/src/lib/processingTuning.json`, `scripts/**` |
+| `Migrations (Postgres)` | `backend/alembic/**`, `backend/alembic.ini`, `backend/models/**`, `scripts/check_migrations.py` |
+| `Python quality` (Ruff lint and format check, file-size and blind-except gates, mypy) | the `Backend tests` paths |
 | `Frontend lint` (ESLint and the contrast gate) | `frontend/**` |
 | `Frontend unit tests` | `frontend/**` |
 | `Frontend build` | `frontend/**` |
 | `Site build` (Astro build and the contrast gate) | `site/**`, `frontend/src/app/tokens.css`, `frontend/scripts/check-contrast.mjs` |
 | `Telemetry worker` (tsc and Vitest) | `telemetry/**` |
 | `Demo server` (pytest) | `demo/**` |
+| `Proton helper` (gofmt, go vet, go test, a static build and a `version` call) | `proton/**`, and the deployment paths |
 | `Docs validation`, `Alembic validation`, `Whitespace check`, `Held pin drift check` | always run |
 | `Dependency vulnerability scan` (Trivy) | always runs, never fails |
 
@@ -98,6 +98,29 @@ npm test
 ```
 
 The check names are `lint`, `format`, `whitespace`, `filesize`, `blindexcept`, `heldpins`, `typecheck`, `docs`, `alembic` and `tests`. The demo server's tests are in [demo/README.md](../demo/README.md#tests).
+
+### The Proton Helper
+
+Proton Calendar runs through `nojoin-proton`, a Go program in [proton/](../proton/) that the `api` and `worker-io` images build in a `proton-helper` stage and copy to `/usr/local/bin/nojoin-proton`. Python runs it once per operation with JSON on stdin and stdout; [proton/PROTOCOL.md](../proton/PROTOCOL.md) is the contract, and any change to a request or result changes that file in the same commit. `NOJOIN_PROTON_HELPER` points Nojoin at another binary and `NOJOIN_PROTON_API_BASE_URL` at another API, for tests only: the session's secrets go to whatever host it names.
+
+```bash
+cd proton
+gofmt -l .                 # must print nothing
+go vet ./...
+go test ./...              # the fake Proton server (internal/fakeproton) does real SRP and card checks
+go build -trimpath -o /tmp/nojoin-proton ./cmd/nojoin-proton
+go build -trimpath -o /tmp/nojoin-proton-fake ./cmd/nojoin-proton-fake
+printf '{"v":1,"op":"version"}' | /tmp/nojoin-proton
+```
+
+The backend's Python tests use a fake helper script and need no Go. The end-to-end test, [test_proton_end_to_end.py](../backend/tests/test_proton_end_to_end.py), runs the real helper against `nojoin-proton-fake` on loopback when both are named:
+
+```bash
+NOJOIN_TEST_PROTON_HELPER=/tmp/nojoin-proton NOJOIN_TEST_PROTON_FAKE=/tmp/nojoin-proton-fake \
+  pytest backend/tests/test_proton_end_to_end.py
+```
+
+`nojoin-proton-fake -listen 0.0.0.0:8080` also serves a throwaway stack: set `NOJOIN_PROTON_API_BASE_URL` on its `api` and `worker-io` to that address, and sign in with the made-up account it prints. Nothing in CI or a sandbox ever contacts Proton's servers.
 
 ### Branch Protection
 
@@ -131,7 +154,7 @@ JSON
 
 None of these settings can lock out a sole maintainer. GitHub never lets an author approve their own pull request, so `required_approving_review_count` stays `0` and `require_code_owner_reviews` stays `false` while there is one maintainer; [CODEOWNERS](../.github/CODEOWNERS) still requests a review on every pull request. `enforce_admins` holds the owner to `CI gate` too, and the owner can still change protection under **Settings > Branches**. When a second maintainer joins, set `require_code_owner_reviews` to `true` and `required_approving_review_count` to `1`.
 
-Require `CI gate` and nothing else. The individual CI jobs are skipped when their paths are untouched, and the jobs in [release.yml](../.github/workflows/release.yml) run only on a tag push or `workflow_dispatch`, so requiring any of them would leave every pull request waiting on a check that never reports. Branch protection does not govern tags in any case: the release gates itself, as [Gated Tag Publication](#gated-tag-publication) describes.
+Require `CI gate` and nothing else. The individual CI jobs are skipped when their paths are untouched, and the jobs in [release.yml](../.github/workflows/release.yml) run only on a tag push, so requiring any of them would leave every pull request waiting on a check that never reports. Branch protection does not govern tags in any case: the release gates itself, as [Gated Tag Publication](#gated-tag-publication) describes.
 
 ## Verification By Change Scope
 
@@ -149,18 +172,19 @@ Require `CI gate` and nothing else. The individual CI jobs are skipped when thei
 
 ## Containerised Source Stack
 
-The repository ships no development compose override. To run the whole stack from source, put the [Localhost Dev Compose Template](#localhost-dev-compose-template) at the end of this document in your ignored `docker-compose.yml`. It builds the application images locally, names every container `nojoin-dev-*`, keeps PostgreSQL, Redis, Nginx and the socket proxy on their upstream images, and serves `https://localhost:14443` from the `frontend` container through the `nginx-dev` proxy.
+The repository ships no development compose override. To run the whole stack from source, put the [Localhost Dev Compose Template](#localhost-dev-compose-template) at the end of this document in your ignored `docker-compose.yml`. Building the images needs Docker Engine 28 or later (BuildKit 0.20). It builds the application images locally, names every container `nojoin-dev-*`, keeps PostgreSQL, Redis and Nginx on their upstream images, and serves `https://localhost:14443` from the `frontend` container through the `nginx-dev` proxy.
 
 1. Run `cp .env.example .env` and set `FIRST_RUN_PASSWORD` in `.env`. To use the template's `nojoin_dev` database name, also set `POSTGRES_DB=nojoin_dev` there. Leave `.env.example` unchanged.
 2. Copy the template into `docker-compose.yml`. Its `nginx-dev` service also joins an external `proxy_net` network for an edge proxy, so either create that network once with `docker network create proxy_net`, or remove `proxy_net` from `nginx-dev` and from the top-level `networks`.
 3. Without an NVIDIA GPU, remove the `deploy` block from `worker-gpu` ([CPU-Only Deployment](DEPLOYMENT.md#cpu-only-deployment)).
-4. Start the stack:
+4. Give `data/` to uid 10001, the user the images run as: `mkdir -p data && sudo chown 10001:10001 data` ([Data Directory Ownership](DEPLOYMENT.md#data-directory-ownership)).
+5. Start the stack:
 
    ```bash
    docker compose up -d --build
    ```
 
-5. Open `https://localhost:14443`.
+6. Open `https://localhost:14443`.
 
 ### Incremental Rebuild Loop
 
@@ -192,7 +216,7 @@ docker compose up -d --force-recreate
 
 ### Optional Backend Source-Mount Patch
 
-To run Python changes without rebuilding the API and worker images, patch your `docker-compose.yml` as below. The source mount goes once into the shared `x-worker-runtime` anchor, so every lane picks it up, and each lane's command is wrapped in `watchmedo`, which restarts the worker when a `.py` file under `backend/` changes. The API loads a change on `docker compose restart api`.
+To run Python changes without rebuilding the API and worker images, patch your `docker-compose.yml` as below. The source mount goes once into the shared `x-worker-runtime` anchor, so every lane picks it up, and each lane's command is wrapped in `watchmedo`, which restarts the worker when a `.py` file under `backend/` changes. The pattern is `**/*.py` because watchdog 7 matches it against the whole path: `*.py` matches no file under `backend/`, so the worker would never restart. The API loads a change on `docker compose restart api`.
 
 ```yaml
 x-worker-runtime: &worker-runtime
@@ -211,19 +235,19 @@ services:
       - model_cache:/shared_model_cache:ro
 
   worker-gpu:
-    command: watchmedo auto-restart --directory=./backend --pattern=*.py --recursive -- celery -A backend.celery_app.celery_app worker -Q gpu --pool=solo --concurrency=1 --loglevel=info
+    command: watchmedo auto-restart --directory=./backend --patterns='**/*.py' --recursive -- celery -A backend.celery_app.celery_app worker -Q gpu --pool=solo --concurrency=1 --loglevel=info
 
   worker-cpu:
-    command: watchmedo auto-restart --directory=./backend --pattern=*.py --recursive -- celery -A backend.celery_app.celery_app worker -Q cpu --pool=prefork --concurrency=3 --loglevel=info
+    command: watchmedo auto-restart --directory=./backend --patterns='**/*.py' --recursive -- celery -A backend.celery_app.celery_app worker -Q cpu --pool=prefork --autoscale=3,1 --max-memory-per-child=400000 --loglevel=info
 
   worker-io:
-    command: watchmedo auto-restart --directory=./backend --pattern=*.py --recursive -- celery -A backend.celery_app.celery_app worker -Q io -B -s /app/data/celerybeat-schedule --pool=prefork --concurrency=4 --loglevel=info
+    command: watchmedo auto-restart --directory=./backend --patterns='**/*.py' --recursive -- celery -A backend.celery_app.celery_app worker -Q io -B -s /app/data/celerybeat-schedule --pool=prefork --autoscale=4,1 --max-memory-per-child=400000 --loglevel=info
 
   worker-parse:
-    command: watchmedo auto-restart --directory=./backend --pattern=*.py --recursive -- celery -A backend.celery_app.celery_app worker -Q parse --max-tasks-per-child=25 --pool=prefork --concurrency=2 --loglevel=info
+    command: watchmedo auto-restart --directory=./backend --patterns='**/*.py' --recursive -- celery -A backend.celery_app.celery_app worker -Q parse --max-tasks-per-child=25 --pool=prefork --autoscale=2,1 --max-memory-per-child=400000 --loglevel=info
 ```
 
-Keep each lane's `-Q`, `--pool`, `--concurrency` and `--max-tasks-per-child` as the template has them, and `-B` on `worker-io` alone. A lane without `-Q` drains the GPU queue, where unrouted tasks land, and a second `-B` fires every periodic job twice. The pool is part of the dispatch model, and the parse lane's recycle limit overrides a global default of 500. See [Worker Concurrency Lanes](DEPLOYMENT.md#worker-concurrency-lanes) and [Worker Child Recycling](DEPLOYMENT.md#worker-child-recycling).
+Keep each lane's `-Q`, `--pool`, `--concurrency` or `--autoscale`, `--max-memory-per-child` and `--max-tasks-per-child` as the template has them, and `-B` on `worker-io` alone. A lane without `-Q` drains the GPU queue, where unrouted tasks land, and a second `-B` fires every periodic job twice. The pool is part of the dispatch model, and the parse lane's recycle limit overrides a global default of 500; `backend/tests/test_dev_compose_template.py` fails if a copy drifts. `worker-gpu` restarts itself in place when idle, and `watchmedo` keeps watching it, since the process ID does not change. See [Worker Concurrency Lanes](DEPLOYMENT.md#worker-concurrency-lanes), [Worker Child Recycling](DEPLOYMENT.md#worker-child-recycling) and [Idle Worker Restart](DEPLOYMENT.md#idle-worker-restart).
 
 The patch changes nothing for the frontend: rebuilding `frontend` is still how `https://localhost:14443` updates.
 
@@ -245,7 +269,7 @@ To run other code on the host against containerised services, start only the ser
 
 A stack started for a browser or end-to-end test puts every container on one internal Docker network: Postgres, Redis, the API, the workers, Nginx and the browser that drives it. An internal network reaches its own containers and nothing else. Publish no port, and never use `--network host`, which reaches every service on the host and on its LAN. Give the stack its own data directory, and name each container with one prefix and its role (`agent-e2e-pg`, `agent-e2e-api`, `agent-e2e-fakellm`), so that one filter finds the whole stack when it comes down.
 
-Notes, Meeting Chat, Meeting Edge, AI analytics and document image parsing call [scripts/dev/fake_llm_server.py](../scripts/dev/fake_llm_server.py) on that network in place of a model. It answers the Ollama API calls Nojoin makes (`GET /api/tags`, `POST /api/show` and `POST /api/chat`, streamed or not) with canned answers that are the same on every run, and logs each request's task and size but never its text. It lists two models: `fake-llm` accepts images and `fake-text` refuses them, which exercises the downgrade to a structural parse. Its context window behaves as Ollama's does, at four bytes a token, so `OLLAMA_CONTEXT_WINDOW=4096` sends a long meeting through the notes-in-parts path.
+Notes, Meeting Chat, Meeting Edge, AI analytics, document image parsing and **Test connection** call [scripts/dev/fake_llm_server.py](../scripts/dev/fake_llm_server.py) on that network in place of a model. It answers the Ollama API calls Nojoin makes (`GET /api/tags`, `POST /api/show` and `POST /api/chat`, streamed or not) with canned answers that are the same on every run, and logs each request's task and size but never its text. It lists six models. `fake-llm` accepts images and `fake-text` refuses them, which exercises the downgrade to a structural parse; **Test connection** passes on both, and reads a model the server does not list as one it does not know. Four fail on every chat, for the live calls' backoff: `fake-401` refuses the credential, `fake-429` rate limits with a `Retry-After` of `--retry-after` seconds (60 unless set), `fake-500` answers a server error, and `fake-slow` answers only after `--slow-seconds` (120 unless set, past the 90 s live timeout). Run two servers, one as the primary and one as the fallback, to watch a failing primary back off while the fallback answers. Its context window behaves as Ollama's does, at four bytes a token, so `OLLAMA_CONTEXT_WINDOW=4096` sends a long meeting through the notes-in-parts path.
 
 The server needs only Python's standard library, so it runs in the worker image that `docker compose build worker-gpu` produces, `nojoin-worker:local`:
 
@@ -270,11 +294,12 @@ A URL set in the environment is the install's configured Ollama URL, which the U
 ## Backend Development Notes
 
 ```bash
-alembic upgrade head                            # apply migrations
-alembic revision --autogenerate -m "message"    # create a revision
-python -m backend.startup_canonical_cutover     # run the legacy recording sweep alone
+alembic -c backend/alembic.ini upgrade head                           # apply migrations
+alembic -c backend/alembic.ini revision --autogenerate -m "message"   # create a revision
+python -m backend.startup_canonical_cutover                           # run the legacy recording sweep alone
 ```
 
+- The Alembic config is `backend/alembic.ini`, and it resolves its paths from its own directory, so `-c` works from any working directory. The API image sets `ALEMBIC_CONFIG` to it, so `docker compose exec api alembic ...` needs no `-c`.
 - Never delete or rename a committed Alembic revision.
 - The API image's entrypoint runs Alembic (`backend.startup_migrations`), then the canonical cutover sweep for pending legacy recordings, then the server. `NOJOIN_SKIP_STARTUP_CANONICAL_CUTOVER=1` skips the sweep for local debugging, and `NOJOIN_STARTUP_CANONICAL_CUTOVER_BATCH_SIZE` sets its batch size (default `100`).
 - The dev template sets `NOJOIN_AUTO_REPAIR_MISSING_ALEMBIC_REVISIONS=true` on `api`. A database stamped with a revision that is missing from your checkout is then restamped to the current head before `alembic upgrade head`. Use it only on disposable databases; on a persistent one, repair the graph or the stamp by hand.
@@ -320,6 +345,7 @@ NOJOIN_TEST_POSTGRES_URL=postgresql://postgres:postgres@localhost:55432/nojoin_t
 - **No outside network.** `conftest.py` fails any test that resolves or connects to a host other than loopback, a Unix socket or the host in `NOJOIN_TEST_POSTGRES_URL`, printing `Test reached outside the suite's network`, the host and the call site. A lookup counts as much as a connection, so a URL check that resolves `ollama.example.com` trips it too. Stub the client, or `socket.getaddrinfo` for a URL check as [test_ollama_ssrf_policy.py](../backend/tests/test_ollama_ssrf_policy.py) does. The guard sees Python's socket calls only: a connection made from C (libpq, behind psycopg) shows at its name lookup, and a subprocess not at all. Run the suite on a network with no way out, `--network none` or an internal Docker network beside a Postgres container, to cover those. A test that needs a model talks to the [fake LLM server](#throwaway-stacks-and-the-fake-llm-server) on loopback, as [test_fake_llm_server.py](../backend/tests/test_fake_llm_server.py) does.
 - **No model downloads.** `conftest.py` sets `HF_HUB_OFFLINE=1`, so huggingface_hub, and fastembed through it, fail at once instead of downloading a model, and the suite passes the same with or without network. It also fails any test that loads the real text embedding model, printing `Test loaded the real text embedding model` and the call site, because every caller of the embedding service swallows the error. Take the `stub_text_embedding` fixture, which returns one fixed vector per text. A test that means to use the real model from the model cache takes `@pytest.mark.real_text_embedding`.
 - **No writes to the checkout.** The backend fixes its data paths on import, so `conftest.py` points `NOJOIN_DATA_DIR` at a temporary directory before it imports anything, and removes the directory after the run. `config.json`, the JWT keyring, the data encryption key, logs, documents and recordings land there, in a test's subprocesses too, and the suite passes on a read-only checkout. pytest's own cache, `.cache/pytest`, is the one write left, and a read-only checkout only warns about it (`-p no:cacheprovider` turns it off). A test that needs a data directory of its own patches `path_manager` onto `tmp_path`, as [test_telemetry.py](../backend/tests/test_telemetry.py) does. `NOJOIN_DATA_DIR` moves a source checkout's `data/` as it does a container's.
+- **No checkout `.env`.** `backend.core.db`, `backend.core.redis` and `config_manager` load `.env` when they are imported, and find the checkout's copy from any working directory. `conftest.py` sets `PYTHON_DOTENV_DISABLED=1` before it imports anything, so the suite and a test's subprocesses never read it, as in CI. It also removes `LLM_PROVIDER` and every `GEMINI_`, `OPENAI_`, `ANTHROPIC_` and `OLLAMA_` variable, with their `SECONDARY_` forms, so a provider exported in your shell does not choose one for the tests either. A test that needs one sets it with `monkeypatch.setenv`. Pass `NOJOIN_TEST_POSTGRES_URL` and any other test setting on the command line, not in `.env`.
 - **Model registry.** `conftest.py` imports `backend.models.registry`, so a test module behaves the same alone as in the full suite. `test_api_mapper_configuration.py` checks that each real entry point registers every model.
 - **Postgres setup.** A test that needs the models' tables on Postgres calls `fresh_schema` from [postgres_setup.py](../backend/tests/postgres_setup.py) in a schema of its own. The schema is built once per session and emptied for each test after that, and built again if a test changed its objects. A migration test brings its empty scratch database to the revision before the one it tests with `migrate_empty_database`, which runs Alembic once per revision in a session and copies the result.
 - **Image boundaries.** CI installs the API and worker requirements together, so a test passes on an import that one of the images cannot make. `test_api_torch_boundary.py` imports API modules with torch blocked, and `test_worker_import_boundary.py` imports worker modules with FastAPI and the API's other packages blocked ([Worker imports](#audio-processing--ml-operations)).
@@ -341,9 +367,9 @@ python scripts/check_held_pins.py --offline
 python scripts/evaluate_nemotron.py --recorded-only
 ```
 
-The real inference regression skips unless `NOJOIN_RUN_NEMOTRON_INFERENCE=1`, CUDA is available and `NOJOIN_NEMOTRON_MODEL_DIR` names the exact verified local snapshot. That path is a test-only asset selection, not a production repository/revision override. Run it in a throwaway GPU container with network disabled after preparing the three assets; it never downloads from pytest. It checks the production loader, independent CPU/CUDA frontend equivalence, recorded probabilities and cache checkpoints. Frontend tolerances are separate from posterior/cache tolerances. Regeneration is an explicit developer operation described in the fixture README, never part of pytest.
+The real inference regression skips unless `NOJOIN_RUN_NEMOTRON_INFERENCE=1`, CUDA is available and `NOJOIN_NEMOTRON_MODEL_DIR` names the exact verified local snapshot. That path is a test-only asset selection, not a production repository/revision override. Run it in a throwaway GPU container with network disabled after preparing the three assets; it never downloads from pytest. It checks the production loader, independent CPU/CUDA frontend equivalence, recorded probabilities and cache checkpoints against the same checkpoint revision, whatever Transformers and Torch versions are installed. Frontend tolerances are separate from posterior/cache tolerances. Regeneration is an explicit developer operation described in the fixture README, never part of pytest.
 
-The canonical Transformers pin in `requirements/worker.txt` is inherited by CI and local requirements. Its compatibility check binds that version and the canonical asset-manifest digest to both fixture and evaluation records. A dependency/checkpoint change requires new golden and comparison evidence. This policy is separate from security-advisory holds. The worker image constructs the native model and processor without weights or network to catch missing dependencies during the build. API and CPU-worker import tests guard the lazy ML boundary.
+The Transformers pin in `requirements/worker.txt` is inherited by CI and local requirements and moves with ordinary Dependabot updates. Nothing refuses another installed version: the loaders check classes, configuration, geometry, weight keys and shapes, and the asset manifest names only the checkpoint revision and file digests, so a bump does not re-prepare unchanged model files. Run the real inference regression above on a Transformers bump; it compares outputs, not versions. The installed version is part of Nemotron's runtime fingerprint, so a capture whose saved live cache predates a bump is not resumed with Nemotron; its labels continue with clustering. A checkpoint change still needs new golden and comparison evidence. The worker image constructs the native model and processor without weights or network to catch missing dependencies during the build. API and CPU-worker import tests guard the lazy ML boundary.
 
 Run the backend suite once with ffmpeg and ffprobe absent from `PATH` as well as the normal checks. No test may contact Redis; take `stub_celery_dispatch` when exercising preparation dispatch.
 
@@ -353,30 +379,38 @@ Capture code lives in `frontend/src/lib/capture/`. After a capture change, check
 
 - Shared recording layout: follow recording → paused → resumed → uploading after Stop → queued → processing → processed, then a processing failure → error. The title editor, tags, calendar link, mobile back button and tabs stay in the same shell. The header swaps waveform/transport for upload stages, queue/progress/ETA/discard, then the existing player; the transcript remains visible throughout.
 - Delay Stop's metadata responses while the local uploader drains a backlog: finalising guards and upload stage/backlog remain accurate. Reopen queued and processing recordings, including a file import: each reads the in-flight transcript without showing browser transport or a waveform for the import. Block the first settled full transcript read, then allow a retry; the feed stays until success. Repeat with an authoritative empty result and check old feed/metadata text disappears.
-- While recording A, browse recording B and back: B's header has no transport for A, and the global badge still controls A. Open A on a second device: server status, transcript, notes and documents remain available, with no local transport; interrupted-capture recovery stays in the global dialog.
+- While recording A, browse recording B and back: B's header has no transport for A, and the recording bar above it still controls A without covering B's title or tags. Open A on a second device: server status, transcript, notes and documents remain available, with no local transport; interrupted-capture recovery stays in the global dialog.
 - Change desktop/mobile tabs and reopen remembered tabs during capture and processing. Generated Notes, Analytics and Chat must not start finished-recording work. Transcript/group/menu, speaker, note and file playback and all export paths stay unavailable until settled; repeat by starting reprocessing with an export dialog already open. Finished missing-audio/error behaviour remains intact.
-- Shared side panels: in recording, paused, uploading, queued, processing, processed and error states, open **Speakers**, **My notes**, **Captures** and **Meeting Edge** on desktop and mobile. Check remembered selection after reload, Left/Right wrapping and Home/End, collapse to the desktop rail and reopen each panel. Resize mobile to desktop while a mobile-only panel is selected, then back; selection/focus stays usable and capture continues.
-- Leave a note draft with a file attached, navigate between tabs, then Stop and wait for the finished transcript. Keep text, file and displayed typing-start, send, Before/After, chosen-line and selected-text placements; only deliberately changing placement retargets them. A carried send-mode draft uses the stopped audio clock or recording end. A new blank finished draft defaults to Before, and an explicit After choice survives sending another note. Keep one composer and one draft recovery owner, including with an empty transcript; failed notes/uploads retain Retry/Discard and pending point/selection notes stay by their lines. Attach a document from the header with Documents already open and check parsing status refreshes there.
+- Shared side panels: in recording, paused, uploading, queued, processing, processed and error states, open **Speakers**, **Your notes**, **Captures** and **Meeting Edge** on desktop and mobile. **Your notes** shows once per layout: in the side column on desktop and as a tab after **Meeting notes** on a phone, never both. Check remembered selection after reload, Left/Right wrapping and Home/End, collapse to the desktop rail and reopen each panel. Resize mobile to desktop while a mobile-only panel is selected, then back; selection/focus stays usable and capture continues.
+- Leave a note draft with a file attached, navigate between tabs, then Stop and wait for the finished transcript. Keep text, file and the typing-start time, Before/After, chosen-line and selected-text placements, each shown above the box; only its **✕** or another choice from the composer's **⋯** retargets them. A draft kept by an older build in the removed "at send" mode restores as typing start. A new blank finished draft goes before the transcript, and an After choice from **⋯** survives sending another note; during capture a Before/After choice applies to one note. Keep one composer and one draft recovery owner, including with an empty transcript; failed notes/uploads retain Retry/Discard and pending point/selection notes stay by their lines. Attach a document from the header with Documents already open and check parsing status refreshes there.
 - Meeting Edge: preserve stored summary, questions, history and focus through Stop, processed/error, reload, reprocessing and disabling the installation setting. Its focus/context controls are read-only after capture ends; type just before the transition and check the pending debounce never writes afterwards. Delay both a successful update and a failed update past Stop; neither may replace the retained result or show an error after capture. Error toasts occur only during active/paused capture and appear once per recording/message. A run already started may finish while paused; existing uploading/queued/processing eligibility stays intact.
-- Supported-browser gating for desktop Chromium on Windows, Linux and macOS, and the unsupported-browser message on Firefox, Safari and mobile browsers other than Chrome.
-- Mobile Chrome: microphone-only start, waveform, pause and resume, stop and finalise, and the notice that shared app, tab or system audio is not captured.
+- Supported-browser gating: system audio and the **Recording source** select in desktop Chromium on Windows, Linux and macOS; microphone-only Start, no dialog, and **Recording source** shown as **Microphone only** in desktop Firefox and desktop Safari.
+- Desktop Firefox and desktop Safari: Start records the selected microphone with no share picker, and the notice says audio from other tabs and apps is not recorded. Check the waveform, live transcript, pause and resume, **Resume recording** after a reload (no share picker), Stop and final processing.
+- Recording source (#958): no select beside any Start. With no saved choice, Start from the recordings list, collapsed rail and dashboard's Meet Now card opens the share picker. **Cancel** there asks **Record your microphone only?**; **Record microphone only** records with no picker, **Share system audio** opens it again, **Cancel** starts nothing. A tab or screen shared without its audio option says **Your share has no sound** before anything records. Set **Microphone only** in Settings > Recording: Start records with no picker, and the waveform, live transcription, pause/resume, Stop and final processing work. Set **Ask each time**: Start opens the chooser with **Microphone and system audio** focused, and **Cancel** in the picker comes back to it. Reload during a recording and choose **Resume recording**: a microphone-only meeting asks nothing, a system-audio one opens the picker, whatever the setting says now. Change the microphone in Settings > Recording and check Recording source remains.
+- Microphone-only Captures: no camera button, a short hint that a shared tab, window or screen is needed, and Alt+Shift+C takes no still. Notes and file attachments still work. Quiet-audio guidance asks about the microphone, without suggesting the share picker.
+- Mobile Chrome, and Safari on iOS: microphone-only start, waveform, pause and resume, stop and finalise, and the notice that shared app, tab or system audio is not captured.
 - The share picker for a tab, a window and a screen; shared-audio track detection and the missing-audio message.
 - Microphone permission, the selected device, and the per-source gain controls in **Settings > Recording**.
 - **Release the microphone while paused**, on desktop Chromium and real Chrome on Android and iOS. Off by default, and kept across a reload; with it off, Pause and Resume keep the tracks. With it on, the microphone indicator turns off after Pause and another application can use the mic, while desktop shared audio stays connected. Resume reopens the mic without a share picker, the waveform moves and the recording holds speech from both sides of the pause, with no repeated segment numbers.
 - Released-microphone Resume: unplug a chosen mic while paused (Resume warns and uses the default); deny permission or keep the mic busy (the recording stays paused and a second Resume retries). Stop or Discard while released, or during the permission prompt, leaves no microphone running. On a phone, take a call while paused: Resume afterwards records again, or stays paused with the reason.
 - Segment creation, sequential upload, FLAC decode on upload, live transcript dispatch, pause and resume, stop and finalise, and discard.
 - An upload backlog: block segment uploads in the browser's developer tools, close the tab, reopen it, and check that **Stop and process** uploads what the closed tab recorded before finalising.
-- The paused-recording lock after a refresh or a closed tab (a real unload, not in-app navigation).
-- A tab closed while signed out, or with the pause request blocked: the recording is offered as interrupted two minutes after its last upload, in a fresh tab and without a reload, and a capture still running in another tab is never offered.
+- Recovery on page entry: reload the recording's page, and open its link in a fresh tab. Each opens Resume, Stop and process, or Discard, on desktop and phones.
+- Two tabs of one browser: pause in A. B shows no badge or dialog for it, refuses **Start Meeting** before any picker, and keeps **Import Audio**. Close A: B's next check adds the badge without a dialog, and reopening the recording, **Start Meeting** or **Import Audio** offers recovery.
+- Two browsers or devices: pause in A. B's links gain **Paused, needs attention** after its next check, without a dialog; reopening the recording offers recovery with the other-device warning. Finish in A and B withdraws it.
+- A tab closed while signed out, or with its pause blocked: two minutes after its last upload it shows **Interrupted, needs attention**, and opening it in a fresh tab offers recovery. A capture still running in another tab is never offered.
+- Double-click **Start Meeting**, or click two Start buttons while the first check is pending: only one `/init` and picker run.
+- A browser that never starts audio: headless Firefox in a container with no sound server keeps its audio context suspended. **Start Meeting** reads **Starting meeting...** for 10 seconds, then says the browser did not start audio, releases the microphone, leaves no `UPLOADING` recording and returns to **Start Meeting**, and the next Start is not refused with a 409. A **Resume** after a reload leaves the recording paused with the same explanation, shown once. In **Settings > Recording**, **Start input test** gives up after 10 seconds with the microphone released; **Stop input test** or leaving the page before then releases it at once.
 - A pause that does not reach the server: block `/pause` in the developer tools and select **Pause**. The controls read **Paused** with a warning, the elapsed time stops, and once `/pause` is unblocked the pause reaches the server within 30 seconds. **Resume** then carries on with the same capture.
 - An outage longer than the upload retries: take the capturing tab offline for about 30 seconds. It settles in paused with **Start Meeting** unavailable, the pause reaches the server once the tab is back online, and **Resume** carries on with the same capture and no gap or repeat in the segment numbers.
 - A takeover: start a capture, block its uploads until the recording is offered as interrupted (two minutes), resume it in another browser, then unblock the first tab. The first tab stops with the message that the recording continued elsewhere and offers the audio it had not uploaded as a download, and the finished recording holds the first tab's uploaded audio followed by the second browser's, with no segment replaced.
+- A stale recovery dialog: let a capture be offered as interrupted in browser B, resume it in browser C, then choose **Stop and process** or **Discard recording** in B's dialog before B's next check withdraws it. B is refused with the message that the recording continued elsewhere, and C's capture carries on.
 - A discard elsewhere: pause a capture, choose **Discard recording** for it in another browser's resume-or-discard dialog, then select **Resume** in the first tab. It stops with the message that the recording was discarded and releases the microphone and shared tab. With a second account signed in from another tab of the first browser instead, the first tab keeps recording and asks for its owner's sign-in.
 - A stop elsewhere: pause a capture, choose **Stop and process** for it in another browser's resume-or-discard dialog, then select **Resume** in the first tab. It stops with the message that the recording was already stopped, releases the microphone and shared tab, and shows no recording controls. Any audio that tab had not uploaded is then gone from its IndexedDB queue (`nojoin-capture`) and offered as a download, and the downloaded FLAC plays back that stretch.
 - Focus moving to another tab, window or application, which must not pause capture.
 - With live speaker labels on: rename a label from its chip during capture, and again while paused (pause first, name, then resume), on desktop and on a phone. The name shows on every line of that label and in Meeting Edge; after **Stop** the processed transcript gives it to the speaker holding that speech, and a rename sent after **Stop** from a second device is refused with a notice.
 - In **Speakers**, name a live-label row, choose an existing person through Change identity, then explicitly Add to People for a new name. Ordinary naming creates no person; promotion creates one person and its anchored name together, with no live voiceprint. Check final identity review and genuine stored-speaker Confirm suggestions. Race promotion against Stop, a stale line revision and an unlocked anchor: each refuses without creating a person, and successful promotion refreshes People and the transcript feed.
-- With the default live word settling policy (Auto, 3 unchanged comparisons, 10 s window) on CUDA: check recent wording revisions and a speaker handover within one sentence, then pause/resume and Stop. Accepted words lock without another decode at closure. Repeat with speaker labels off and with a muted chunk. Block uploads briefly to create a backlog: the lane drops intermediate settling passes and final audio retains every uploaded chunk. Repeat on CPU to confirm ordinary whole-line transcription. Check that an installation without a stored mode inherits Auto and a stored Off stays off.
+- With the default live word settling policy (**Refine live words** On with a GPU, 3 matching checks, 10 s of audio checked again) on CUDA: check recent wording revisions and a speaker handover within one sentence, then pause/resume and Stop. Accepted words lock without another decode at closure. Repeat with speaker labels off and with a muted chunk. Block uploads briefly to create a backlog: the lane drops intermediate settling passes and final audio retains every uploaded chunk. Repeat on CPU to confirm ordinary whole-line transcription. Check that an installation without a stored mode inherits Auto and a stored Off stays off.
 - On that settled capture, check one growing line updates in place: locked words look normal and unlocked words dimmed/italic. Type a note while audio advances and check its time is when the empty box first gained content, then drag it onto an open line. Select only locked words in an open line, then include an unlocked word: **Add note** is available only for the first selection, while **Copy** always works. On a line still settling, **Note on this line** places the next note at the line's start with no quote, while **Edit text**, **Change speaker** and **Split line** wait for the line to lock. Once it has locked, correct text, assign and name a speaker, and split between timed words: each change survives later settling passes. Replacement text cannot split internally. Stop and reprocess with changed boundaries, an empty result and a failed pass: accepted work stays, ambiguous final wording appears once for review, and failure ends in Error. Export/restore format 3 and repeat; an interrupted capture asks for deliberate reprocessing. Repeat ordinary actions with settling off to check parity, including the existing quoted line note.
 - Shared transcript cards: verify source-channel labels only on changes, speaker colours and a name on every line, overlap details and accessible settling descriptions. Confirm the live note composer stays underneath. Follow a new line and growth within the same line, scroll away, then use **Jump to latest**. Keep a correction and a live-name draft open across Pause; refuse a stale revision and check the draft stays available, then accept a save and check it closes. Stop closes an open one. Timestamp play controls remain visible and disabled while in flight, line menus omit playback, and export stays separately disabled. Search works, ordinary live lines remain correction-read-only, and locked-line actions and locked-word selection notes keep their existing permissions. Repeat with **Line break pause** at its default 1 second and verify the 30-second line cap.
 - Captures: with a screen shared, the camera button beside the note box and Alt+Shift+C each add a **Screen capture** note holding a still, at the recording's time, and a file pasted or dropped into the note box goes with the note being typed; a microphone-only capture offers no button. Switch desktop/mobile tabs repeatedly and press the shortcut once: exactly one capture note is created. Ending the share still stops the recording, so taking a still must never stop the video track. A failed upload keeps **Retry** and **Discard** on its note, and after **Stop** in the unsaved notes list. **Remove** in the viewer asks first, takes a **Screen capture** note, or a note reading only its file's name, with its file and leaves a captioned note as text, and the line updates without a reload, in another tab too.
@@ -388,6 +422,16 @@ npm run build
 ```
 
 On the containerised stack, rebuild with `docker compose up -d --build frontend`. Read [CAPTURE.md](CAPTURE.md) before changing support copy, browser compatibility or troubleshooting guidance.
+
+### Checks At Real Size
+
+Some problems only show on an instance the size of a real one, so smoke UI and capture changes there too, not only with a handful of recordings:
+
+- Use a library of 150 or more recordings in the list, and a long meeting with thousands of transcript lines and hundreds of notes.
+- During a live capture, move between recordings and type in the note box, and watch for lag.
+- In the React DevTools profiler, or Chrome's Performance panel, check that a meter frame, a clock tick, a playback tick or a keystroke re-renders only what shows it, not every row.
+
+The rule behind these checks: a value that changes often (an animation frame, a clock, playback position, keystrokes, live or polled updates) does not go in shared state, such as a context value or a whole-store subscription, that one component per row reads. The cost is the update rate times the number of readers: a 60 Hz audio meter read once per recordings row froze navigation in #822. Readers select only what they show, and per-row components are memoised with stable props. Say in the PR what you tried.
 
 ### Spellcheck Dictionaries
 
@@ -423,6 +467,7 @@ These apply to all tracked source, frontend included.
 - **ORM**: SQLModel, with every model in [backend/models/](../backend/models/).
 - **Datetimes**: the schema stores naive UTC. Produce values with `backend.utils.time.utc_now`, and give every `datetime` field on a table model an explicit naive type, `sa_type=DateTime` or `sa_column=Column(DateTime, ...)`. From sqlmodel 0.0.45 a bare `datetime` maps to the timezone-aware `UTCDateTime`, which disagrees with the migrations and raises `ValueError` on the first naive value. [test_model_datetime_columns.py](../backend/tests/test_model_datetime_columns.py) fails on such a column.
 - **Dependency injection**: take the database session with `Depends(get_db)` and the user with `Depends(get_current_user)` from `backend.api.deps`, or `get_current_admin_user` (owner, admin or superuser) and `get_current_active_superuser` (superuser only) for privileged routes.
+- **Integer parameters and body fields**: type a row id in a query, a path or a request body as `RowId`, a repeated query list of them as `RowIdsQuery`, and paging as `PageOffset` and `PageLimit`, all from [backend/api/params.py](../backend/api/params.py). A request model under `backend/models/` imports `RowId` from [backend/models/int_bounds.py](../backend/models/int_bounds.py) instead, since the worker imports the models and has no FastAPI. Any other integer that reaches a column takes that column's range, `Field(ge=0, le=INTEGER_MAX)` for an INTEGER counter or `le=BIGINT_MAX` for a BIGINT one. Postgres binds ids as BIGINT and LIMIT and OFFSET as INTEGER, and refuses a larger value only when the query runs, which answers 500; these bounds refuse it in validation with the usual 422. [test_bounded_int_params.py](../backend/tests/test_bounded_int_params.py) fails on an integer query or path parameter without both a lower and an upper bound, and [test_bounded_int_bodies.py](../backend/tests/test_bounded_int_bodies.py) on such a field in a request body, unless it is listed with its reason. An MCP tool that hands a caller's value to a route function takes the same type in its own signature, because a direct call skips FastAPI's validation.
 
 ### System Configuration
 
@@ -436,7 +481,7 @@ These apply to all tracked source, frontend included.
 - **Task dispatch from async code**: never call `celery_app.send_task`, `.delay()` or `.apply_async()` inside an `async def`. Publishing is a blocking socket call, and an unreachable Redis would stall the event loop and every request on it. Use `dispatch_task` from [backend/core/task_dispatch.py](../backend/core/task_dispatch.py), or `dispatch_task_best_effort` where a dispatch failure must not fail the caller. A test fails on inline dispatch inside an `async def`, but it cannot see a synchronous helper that dispatches and is called from a coroutine, so check that case by reading. Worker code dispatches inline, which is safe only under the `solo` and `prefork` pools set in Compose ([Worker Concurrency Lanes](DEPLOYMENT.md#worker-concurrency-lanes)).
 - **ASR engines**: transcription dispatches to an engine under [backend/processing/engines/](../backend/processing/engines/) chosen by the `transcription_backend` setting (`whisper`, `parakeet` or `canary`). Every engine implements `TranscriptionEngine`; Parakeet and Canary share the `OnnxAsrEngine` base class.
 - **Window manifests**: read `RecordingAudioWindowManifest.asr_status` for live ASR coverage, not the legacy `status` projection, and never treat `live_processed` as diarisation-complete. Nothing writes the diarisation fields any more; [ARCHITECTURE.md](ARCHITECTURE.md) describes both lanes.
-- **Phantom speaker filter**: [phantom_filter.py](../backend/processing/phantom_filter.py) drops or reassigns segments caused by notification sounds or background noise. Its thresholds default from [processing_tuning.py](../backend/processing/processing_tuning.py), and a user's settings can override them.
+- **Phantom speaker filter** (**Speakers heard only briefly** on the settings page): [phantom_filter.py](../backend/processing/phantom_filter.py) drops or reassigns segments caused by notification sounds or background noise. Its thresholds default from [processing_tuning.py](../backend/processing/processing_tuning.py), and a user's settings can override them.
 - **Speaker matching thresholds**: import the named constants from [embedding.py](../backend/processing/embedding.py), such as `IDENTIFICATION_THRESHOLD`, `AUTO_UPDATE_THRESHOLD`, `MARGIN_OF_VICTORY`, `DRIFT_GUARD_THRESHOLD` and `SCAN_MATCH_THRESHOLD`. Never hardcode a threshold elsewhere.
 - **PyTorch safe globals**: `torch.load` defaults to `weights_only=True`, which refuses the pyannote classes in model checkpoints. Register them with `torch.serialization.add_safe_globals` before loading a model, as `embedding_core.py` and `diarize.py` do.
 
@@ -449,7 +494,11 @@ These apply to all tracked source, frontend included.
 - **Auth**: the browser uses HttpOnly session cookies from `/api/v1/login/session`. Bearer tokens from `/api/v1/login/access-token` are for non-browser clients; never put one in a URL or anywhere else the browser exposes.
 - **Framework**: the Next.js App Router ([frontend/src/app/](../frontend/src/app/)) and Tailwind CSS, with functional components in [frontend/src/components/](../frontend/src/components/).
 - **TypeScript**: avoid `any`. Update the interfaces in `frontend/src/types/index.ts` first when adding settings or model fields.
+- **External stores**: a `useSyncExternalStore` snapshot changes only when the store tells its subscribers it has. A `getSnapshot` that reads the clock, or anything else that moves by itself, can return a new value between two of React's reads, and React then re-renders until it stops with "Maximum update depth exceeded" (#831). Keep the time in the store and advance it from the store's own timer, as `useRecentSegmentKeys` does.
+- **Keys in text fields**: a key handler on an input, textarea or editable element that acts on Enter, Escape, Tab or the arrow keys returns first when `isImeComposing(event)` from [imeComposition.ts](../frontend/src/lib/imeComposition.ts) is true. Those keys choose or cancel an input method's candidate while someone types Chinese, Japanese or Korean, and must not also save, send, close or move anything. ProseMirror already ignores them in Tiptap editors, and `Modal` keeps such an Escape from closing its dialog.
+- **Terms of use**: the setup step and the notice every other account accepts render [legalTerms.json](../frontend/src/lib/legalTerms.json) through `LegalTerms.tsx`. Change the text there and in [LEGAL.md](LEGAL.md) together: `python3 scripts/validate_docs.py`, which CI runs on every pull request, fails when they differ.
 - **Rich text**: create every Tiptap editor with `injectCSS: false`. The CSP's nonce-based `style-src` refuses the `<style>` tag Tiptap would otherwise inject, so ProseMirror's base rules are in `globals.css`. `tiptapStyles.test.ts` fails on an editor without the option, or when a Tiptap upgrade changes those rules.
+- **Links in rich text**: give every Tiptap editor `StarterKit.configure({ link: false })` and register [SafeLink](../frontend/src/lib/SafeLink.ts) instead. StarterKit's own link keeps the `rel`, `target` and `class` a parsed `<a>` brings, and raw HTML in notes and chat is parsed ([SECURITY.md](SECURITY.md#links-in-notes-and-chat)). `SafeLink.test.ts` fails on an editor that keeps StarterKit's link.
 - **Test environment**: Vitest runs each test file under jsdom unless the file's first line is `// @vitest-environment node`, which skips about half a second of jsdom setup per file. Add it only when neither the test nor anything it imports reads a browser global such as `window`, `document`, `navigator` or `Blob`.
 
 ### Charts
@@ -466,7 +515,7 @@ PDF and Word exports draw the same charts on the server in `backend/services/exp
 
 ### UI Duplication Rules
 
-- **Recording actions**: rename, reprocess, archive, discard and the rest are defined once, in [useRecordingActions.ts](../frontend/src/components/recordings/_hooks/useRecordingActions.ts). The recordings rail ([Sidebar.tsx](../frontend/src/components/Sidebar.tsx)) and the header's capture/progress slot ([RecordingCaptureSlot.tsx](../frontend/src/components/RecordingCaptureSlot.tsx)) consume that hook, the recording page takes its audio export from it, and [sharedRecordingActions.test.tsx](../frontend/src/components/recordings/_hooks/sharedRecordingActions.test.tsx) fails if a surface defines its own.
+- **Recording actions**: rename, reprocess, archive, discard and the rest are defined once, in [useRecordingActions.ts](../frontend/src/components/recordings/_hooks/useRecordingActions.ts). The recordings rail ([Sidebar.tsx](../frontend/src/components/Sidebar.tsx)) and the header's capture/progress slot ([RecordingCaptureSlot.tsx](../frontend/src/components/RecordingCaptureSlot.tsx)) consume that hook, the recording page takes its audio export and title rename from it, and [sharedRecordingActions.test.tsx](../frontend/src/components/recordings/_hooks/sharedRecordingActions.test.tsx) fails if a surface defines its own.
 - **Recording list selection**: the rail's archive, unarchive, bin, restore, permanent delete and tag actions take a list of ids and go through the `/recordings/batch/*` and `/tags/batch/*` routes for one row and for a selection alike, so both say the same thing and offer the same Undo. [recordingListActions.ts](../frontend/src/components/recordings/recordingListActions.ts) holds each view's actions, their labels and icons, and the notification text; [useRecordingSelection.ts](../frontend/src/components/recordings/_hooks/useRecordingSelection.ts) holds the selection, which keeps only the rows on screen. A batch route follows its single-recording route's rules and answers with what it changed (`count`, `skipped`, `recording_ids`), never with what it was sent.
 
 ## Release Workflow and Version Detection
@@ -478,7 +527,7 @@ One tag, `vX.Y.Z`, releases the API, worker, worker-io and frontend images toget
 **Maintainer steps:**
 
 1. Merge the release's work into `main`.
-2. In a pull request, bump [docs/VERSION](VERSION) and write the notes in [.github/release-notes-template.md](../.github/release-notes-template.md). Merge it.
+2. In a pull request, bump [docs/VERSION](VERSION), run `python3 scripts/cut_release_notes.py 0.6.0` to turn [docs/releases/next.md](releases/next.md) into the version's page, and write the release body in [.github/release-notes-template.md](../.github/release-notes-template.md) from that page ([Release Notes](#release-notes)). Merge it.
 3. On the release host, run the script with the new version:
 
    ```bash
@@ -486,7 +535,7 @@ One tag, `vX.Y.Z`, releases the API, worker, worker-io and frontend images toget
    ```
 
    It pushes the tag, watches the workflow run and prints the release URL. `--no-wait` pushes the tag without watching.
-4. Refine the notes in the GitHub Releases UI if the release needs specific guidance under Migration, Rollback, Known Issues or Browser-Capture Compatibility.
+4. Correct the notes after the release in `docs/releases/0.6.0.md` on `main`, which the index links. The body links the copy at the tag, so a correction an operator needs before upgrading also goes into the GitHub release's **Before you upgrade**, in the GitHub Releases UI.
 5. Check the public demo refreshed. `demo/refresh.sh` runs hourly on the release host, rebuilds `demo.nojoin.co.uk` for a new release and sends a notification either way. A failed refresh leaves the previous demo running. See [demo/README.md](../demo/README.md).
 
 **What the script does**, stopping at the first failure:
@@ -503,9 +552,9 @@ One tag, `vX.Y.Z`, releases the API, worker, worker-io and frontend images toget
 2. Checks every image is on GHCR under both immutable tags, carries provenance and an SBOM, and has a revision label naming the tag's commit. It checks all four before signing any.
 3. Signs each image by digest with cosign.
 4. Points the rolling `major.minor` and `latest` tags at the signed digests.
-5. Publishes the GitHub Release ([Automated Release Notes](#automated-release-notes)).
+5. Publishes the GitHub Release ([Release Notes](#release-notes)).
 
-A tag pushed by hand, without the script, fails at step 2 because its images are not on the registry. A manual `workflow_dispatch` run re-verifies and re-signs an existing tag's images and republishes its notes, for instance after a transient failure: set `release_ref` to the tag, and `publish_latest=true` if `latest` should move.
+A tag pushed by hand, without the script, fails at step 2 because its images are not on the registry. The workflow has no manual trigger, and every job checks it is running for a pushed `v*` tag: a run uses the workflow file of the ref it runs on, and the signatures name that ref, so a run from a branch could sign with a workflow nobody released. After a transient failure, re-run the failed jobs of the tag's own run (`gh run rerun <run id> --failed`), which keeps the tag's identity.
 
 **Rehearsing a release.** `--dry-run` runs the checks, the build and every gate, and pushes nothing. It reports the version, tag and CI checks instead of stopping on them, and `--ref` builds any commit, so a branch can be rehearsed before it merges:
 
@@ -553,6 +602,7 @@ Keep these controls intact when changing CI, the release workflow, the release s
 | pip | `/requirements` | `python-dependencies` |
 | npm | `/frontend` | `npm-production`, `npm-development` |
 | Docker | `/docker`, `/frontend` | `docker-base-images` |
+| Go modules | `/proton` | `go-dependencies`; go-proton-api's version tags are ignored, since they predate the API the helper needs and rank above its pinned master pseudo-version |
 
 Dependabot moves a pinned SHA or digest and its version comment in the same pull request. Never replace a pin with a floating tag to simplify an update. Each `ignore:` entry in the file holds a package below a version, with the reason beside it; remove the entry when its blocker clears.
 
@@ -570,22 +620,16 @@ Some versions are declared in several files that must agree, and a pin sometimes
 
 `torch` is declared in [requirements/test.txt](../requirements/test.txt) for CI, in [requirements/local.txt](../requirements/local.txt) for a GPU host, and through the `pytorch/pytorch` base image in [docker/Dockerfile.worker](../docker/Dockerfile.worker). `MATCHED_STACKS` records the version, and the drift check fails on any declaration that disagrees. The companions move by hand:
 
-- **torchvision** (local.txt only) pins torch exactly, so it moves with every torch bump.
-- **torchaudio** stays at 2.11.0. It is in maintenance mode, builds against torch's stable ABI, and supports every later torch.
+- **torchvision** (local.txt only) builds against torch's stable ABI from 0.29.2 and declares `torch>=2.14`, so it no longer moves with every torch bump. The PyTorch base ships the build that matches its torch.
+- **torchaudio** is pinned in worker.txt, which test.txt and local.txt include. The PyTorch base has shipped no torchaudio since 2.15.0, so the worker image installs that pin. It is in maintenance mode, builds against torch's stable ABI and declares `torch>=2.11`. 2.11.1 checks only the CUDA major against torch's, where 2.11.0 refused a torch built on another CUDA minor.
 - **torchcodec** wheels on PyPI target PyPI torch's CUDA, which cannot load on a base with another CUDA. Dockerfile.worker installs the CPU build of the version worker.txt resolved (it only decodes audio), and the build fails if it does not import.
-- **onnxruntime-gpu** is pinned in Dockerfile.worker and has to match the base image's CUDA major: its PyPI builds target CUDA 12 up to 1.26.0 and CUDA 13 from 1.27.0.
+- **onnxruntime-gpu** is pinned in Dockerfile.worker and has to match the base image's CUDA major: its PyPI builds target CUDA 12 up to 1.26.0 and CUDA 13 from 1.27.0. Its CUDA provider also links cuRAND, which torch stopped depending on in 2.15.0, so Dockerfile.worker installs the cuRAND wheel of the base's CUDA toolkit version. The build checks that `ldconfig` finds cuDNN, cuBLASLt and cuRAND, because a missing library drops every ONNX Runtime session to the CPU with nothing failing.
 
-The base image also fixes the worker's Python minor. The API image, CI, mypy and the Python prerequisite in this guide and in CONTRIBUTING.md must match it: `EXPECTED_PYTHON` and `PYTHON_DECLARATIONS` make the `--offline` run fail on drift, and a Dependabot `ignore:` entry keeps the API base on 3.12. The image tag names the torch version, not Python's, so run `python -V` in a new base before adopting it. The 2.14.1 image ships 3.12.
+The base image also fixes the worker's Python minor. The API image, CI, mypy and the Python prerequisite in this guide and in CONTRIBUTING.md must match it: `EXPECTED_PYTHON` and `PYTHON_DECLARATIONS` make the `--offline` run fail on drift, and a Dependabot `ignore:` entry keeps the API base on 3.12. The image tag names the torch version, not Python's, so run `python -V` in a new base before adopting it. The 2.15.0 image ships 3.12.
 
 The pre-commit hooks must run the release CI pins. `HOOKED_TOOLS` makes the `--offline` run fail when the Ruff hook's `rev` in `.pre-commit-config.yaml` differs from the `ruff` pin in `requirements/lint.txt`. Dependabot bumps the pin and not the hook, so move the `rev` in the same pull request.
 
-To move torch, change test.txt, local.txt, both `FROM` lines in Dockerfile.worker (tag and digest) and `MATCHED_STACKS` together, and move torchvision to its pair. Keep the base on the CUDA build PyPI's torch uses (CUDA 13.0 for 2.14.1), so that local.txt installs the same build without an index URL; pip ignores an `--index-url` written on a requirement line. Then run diarisation, Whisper, an ONNX engine and text embeddings on a GPU in the rebuilt worker image, because CI has no GPU and installs torch from PyPI. Dependabot raises the pip and Docker halves as separate pull requests, each of which fails the drift check alone, so combine them.
-
-#### fastembed's Pillow cap
-
-fastembed 0.9.0, the newest release, declares `pillow<13.0`. Pillow 13.0.0 is the first release with the fixes for 20 advisories, two of them critical (#526), and the cap serves fastembed's image models, which Nojoin never loads: it uses fastembed only for `TextEmbedding`. So fastembed is the one package in [requirements/worker-no-deps.txt](../requirements/worker-no-deps.txt), and every surface installs that file with `pip install --no-deps` after `worker.txt`: Dockerfile.worker, CI's `Backend tests` job and the [Fresh Checkout Setup](#fresh-checkout-setup). `worker.txt` pins everything else fastembed declares, the CPU `onnxruntime` included, which Dockerfile.worker then swaps for `onnxruntime-gpu`.
-
-pip no longer checks fastembed's requirements, so [backend/tests/test_no_deps_requirements.py](../backend/tests/test_no_deps_requirements.py) does. It fails when a requirement is not pinned in `worker.txt` or `base.txt`, or is pinned outside the range fastembed accepts. The `huggingface-hub` hold in [dependabot.yml](../.github/dependabot.yml) now rests on that check. The test also fails once fastembed accepts the pinned Pillow, normally on Dependabot's fastembed bump. Then move fastembed back into `worker.txt`, delete `worker-no-deps.txt` and its install lines (this guide, CONTRIBUTING.md, CI, Dockerfile.worker and the comments in the requirements files), and delete the test. The worker image build also imports fastembed, and the import loads every dependency it declares.
+To move torch, change test.txt, local.txt, both `FROM` lines in Dockerfile.worker (tag and digest) and `MATCHED_STACKS` together, and check that the torch ranges torchvision and torchaudio declare still include the new torch. Keep the base on the CUDA build PyPI's torch uses (CUDA 13.2 for 2.15.0), so that local.txt installs the same build without an index URL; pip ignores an `--index-url` written on a requirement line. The CUDA minor can move with torch: 2.15.0 has no 13.0 base. The driver floor follows the CUDA major, 580 for CUDA 13, so only a new major moves `MIN_DRIVER_MAJOR` in [gpu_preflight.py](../backend/processing/gpu_preflight.py) and the GPU requirements in [DEPLOYMENT.md](DEPLOYMENT.md#gpu-requirements). Then run diarisation, Whisper, an ONNX engine and text embeddings on a GPU in the rebuilt worker image, because CI has no GPU and installs torch from PyPI. Dependabot raises the pip and Docker halves as separate pull requests, each of which fails the drift check alone, so combine them.
 
 #### Holding a pin
 
@@ -615,7 +659,7 @@ If a held advisory ever rises above the risk the project accepts, drop the block
 
 ### Image Provenance, SBOM, and Signing
 
-`release.py` pushes every image with BuildKit provenance and SBOM attestations (`--provenance=mode=max --sbom=true`), stored in the image index rather than as cosign attestations. The `sign-images` job in [release.yml](../.github/workflows/release.yml) signs each image with cosign 3 keyless (OIDC) signing, which needs `id-token: write` and binds the signature to the workflow's identity; cosign 2 cannot find these signatures. Operator verification is in [DEPLOYMENT.md](DEPLOYMENT.md#verifying-an-image-before-deploying).
+`release.py` pushes every image with BuildKit provenance and SBOM attestations (`--provenance=mode=max --sbom=true`), stored in the image index rather than as cosign attestations. The `sign-images` job in [release.yml](../.github/workflows/release.yml) signs each image with cosign 3 keyless (OIDC) signing, which needs `id-token: write` and binds the signature to the workflow's identity: `release.yml` at `refs/tags/vX.Y.Z`, started by a `push`. Operators are told to require both, so keep the release tag-push only. cosign 2 cannot find these signatures. Operator verification is in [DEPLOYMENT.md](DEPLOYMENT.md#verifying-an-image-before-deploying).
 
 The provenance carries no GitHub builder ID, so the workflow checks each image's `org.opencontainers.image.revision` label against the tag's commit before signing. The script builds from a clean `git worktree`, so nothing untracked reaches an image, and sets `SOURCE_DATE_EPOCH` to the commit time, so every bake of the commit yields the same image config and each pushed config digest must equal the one scanned and smoke tested.
 
@@ -628,7 +672,8 @@ Nothing reaches the registry until every gate has passed on the host. In release
 [scripts/release.py](../scripts/release.py) runs these on the images it has just built, before it pushes anything.
 
 - **Vulnerability and secret scan.** Trivy scans each image's OCI layout with `--severity CRITICAL,HIGH --ignore-unfixed --exit-code 1`, the exceptions in [.github/trivyignore](../.github/trivyignore), and the secret-scanner allow rules in [.github/trivy-secret.yaml](../.github/trivy-secret.yaml).
-- **Health and non-root smoke.** The same images, loaded into Docker, boot from [docker-compose.example.yml](../docker-compose.example.yml) with Postgres, Redis and the socket proxy under their own Compose project, `nojoin-release-smoke`. `api` and `frontend` must reach `healthy`, and each long-running process must run as a non-root uid: the api's PID 1, the frontend, and `id -u` through the worker and worker-io entrypoints, which drop from root to `appuser` with `gosu`. The worker needs a GPU to boot, so it gets only the uid check.
+- **Health and privilege smoke.** The same images, loaded into Docker, boot every service of [docker-compose.example.yml](../docker-compose.example.yml) under their own Compose project, `nojoin-release-smoke`, with the data directory on a named volume, nginx publishing no port and `worker-gpu` without the GPU. First, uid 10001 must be able to read every file under `/app` in the api, worker and worker-io images. The volumes then start as an install from before 3.2.0 left them: PostgreSQL initialised by its root entrypoint, a `dump.rdb` written by Redis as root with mode 600, and a model cache owned by uid 1000. Redis and `worker-cpu` must each refuse them and name its command, the one-off commands in [Upgrading From Before 3.2.0](DEPLOYMENT.md#upgrading-from-before-320) run as written there, and once up Redis must still hold its seeded key. This adds about 15 seconds. `api`, `frontend` and `nginx` must reach `healthy` and each worker must log that it is ready. Then no process in any of the nine containers may run as uid 0, read from `docker top` on the host, and no container may mount a Docker socket. Last, every api and worker service must have written the log file the admin log viewer reads ([DEPLOYMENT.md](DEPLOYMENT.md#service-logs)).
+- **Codex CLI tools.** The Codex CLI in worker-io is unpinned, so a new release of it could stop honouring a switch the driver turns its tools off with. [scripts/check_codex_cli.py](../scripts/check_codex_cli.py) runs [backend/tests/codex_cli_check.py](../backend/tests/codex_cli_check.py) inside the image, with no network, as `appuser` and with no capabilities: the real driver drives the real CLI against a fake endpoint on the container's loopback, signed in as a made-up account, and the gate fails if any request offers a tool, for the default model or any model the CLI lists. It needs no OpenAI account. Run it on its own after rebuilding worker-io outside a release, for instance `python3 scripts/check_codex_cli.py nojoin-worker-io:local`.
 - **Subscription CLI advisories.** Trivy cannot see inside the Codex CLI, a stripped native binary. [docker/Dockerfile.worker-io](../docker/Dockerfile.worker-io) verifies both subscription CLIs with `npm audit signatures` and records their versions in `/usr/local/share/nojoin/cli-versions.json`, and the script looks each version up in the GitHub advisory database. The CLIs are unpinned, so a hit means rebuilding once the fixed release is on npm.
 
 Some findings need an image-level fix rather than a requirements bump:
@@ -642,9 +687,28 @@ Some findings need an image-level fix rather than a requirements bump:
 - **Secrets in the build context.** [.dockerignore](../.dockerignore) excludes key and certificate files, with a `**/` prefix so nested paths match. Release builds come from a clean worktree; a local build sees every untracked file the ignore list misses, so the secret scanner can flag a local build and not a release.
 - **Secret-scanner false positives.** Add a narrow path allow rule to [.github/trivy-secret.yaml](../.github/trivy-secret.yaml) with a comment saying why the match is not a credential. A rule id in `.github/trivyignore` would switch the rule off everywhere. Never quote the matched text in a file the images copy, which includes everything under `.github/`.
 
-### Automated Release Notes
+### Release Notes
 
-After the rolling tags move, `publish-release-notes` finds the previous tag with `git describe`, renders that range with `scripts/render_release_notes.py`, looks up the published digests, and fills [.github/release-notes-template.md](../.github/release-notes-template.md), replacing `{{VERSION}}`, `{{IMAGE_DIGESTS}}` and `{{CHANGELOG}}`. The changelog goes under **Changes**, after the hand-written sections (Highlights, Upgrade, Migration, Rollback, Known Issues and Browser-Capture Compatibility), with commits grouped by Conventional Commit type and the minor ones folded into a collapsed block. Rewrite the notes around the three placeholders, not over them: `scripts/validate_docs.py`, which the `Docs validation` job runs on every pull request, fails when one is missing. `make_latest` follows `publish_latest`.
+Each release has notes in two places:
+
+- **The GitHub release body**, written from [.github/release-notes-template.md](../.github/release-notes-template.md): what to do before upgrading, up to five highlights, the upgrade commands and a link to the full notes, with the image digests and the commit list collapsed at the end. **Settings > Updates** in the app shows the same body.
+- **The full notes**, one page per version under [docs/releases/](releases/README.md), listed in its index. Each page stays there after its release; the template is rewritten every time.
+
+**While a release collects.** A pull request that changes what a user, an operator or an API client would notice adds its line to [docs/releases/next.md](releases/next.md), under the heading that fits ([CONTRIBUTING.md](../.github/CONTRIBUTING.md#release-notes) has the style). The headings are fixed: Breaking changes; Changes, split into eight areas; Upgrade; Migration; Rollback; Known issues; Browser capture. Pull requests that merge side by side mostly append under different areas, so their conflicts stay small. Reviewers check for the line; no CI job does.
+
+**In the version-bump pull request.** `python3 scripts/cut_release_notes.py X.Y.Z` writes `docs/releases/X.Y.Z.md` from `next.md`, titled with the version and dated today unless `--date YYYY-MM-DD` gives another day. It leaves out the guidance comments and every section still empty, resets `next.md` to its skeleton and lists the version first in the index. It leaves `docs/VERSION` alone, refuses a version that already has a page, and runs on the release host's system Python. `--skeleton` prints the empty `next.md`. Then rewrite the hand-written parts of the template from the new page: **Before you upgrade**, one line for each breaking change and manual step; **What's new**, at most five bullets of one sentence each, with no issue numbers; and **Upgrade**.
+
+**What Docs validation checks.** [scripts/validate_docs.py](../scripts/validate_docs.py) runs in the `Docs validation` job on every pull request and fails when:
+
+- the template has lost `{{VERSION}}`, `{{IMAGE_DIGESTS}}`, `{{CHANGELOG}}` or the link to the full notes at the release's tag. A body without a placeholder publishes without that part, as 2.10.0 shipped with no changelog (#480).
+- the template's hand-written part runs past 350 words, or **What's new** past five bullets or 40 words in a bullet. A word is a run of characters with a letter or digit in it, and HTML comments, the placeholders, code blocks and the collapsed blocks are not counted. A release with unusually many breaking changes raises the limits at the top of the script, deliberately, in its own pull request.
+- `docs/releases/<docs/VERSION>.md` is missing or not in the index, or `next.md` has lost, added or reordered a heading. The skeleton and its headings are defined once, in [scripts/cut_release_notes.py](../scripts/cut_release_notes.py).
+
+**When the release publishes.** After the rolling tags move, `publish-release-notes` finds the previous tag with `git describe`, renders that range with `scripts/render_release_notes.py`, looks up the published digests and fills the template, all from the tag's own checkout. A re-run therefore uses the tag's own template. The commit list is grouped by Conventional Commit type, with the minor commits folded into a block of their own. `make_latest` follows `publish_latest`.
+
+**In the app.** **Settings > Updates** shows a body from 3.2.0 on with its summary open and the digests and commits closed under **Container images** and **Commits**. It shows older bodies as before. An installation on 3.1.0 or earlier shows a 3.2.0 body with the digests and commits open at its end.
+
+Keep two things as they are. The body is written by hand, not derived from the page when the release publishes: a parsing failure at that point would publish the release without notes, as 2.10.0 did. And `next.md` takes no `merge=union` in `.gitattributes`: once a cut has reset the file, a union merge of an older branch can bring released lines back without a conflict.
 
 ## Related Docs
 
@@ -693,9 +757,10 @@ x-shared-app-environment: &shared-app-environment
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   OLLAMA_API_URL: ${OLLAMA_API_URL:-http://host.docker.internal:11434}
-  # No default here on purpose. config_manager owns the application default and
-  # skips an empty value, so an unset variable falls through to it; repeating a
-  # number here would create a second default to keep in step.
+  # No default here on purpose. config_defaults holds the application default
+  # and config_manager skips an empty value, so an unset variable falls
+  # through to it; repeating a number here would create a second default to
+  # keep in step.
   OLLAMA_CONTEXT_WINDOW: ${OLLAMA_CONTEXT_WINDOW:-}
   SECONDARY_LLM_PROVIDER: ${SECONDARY_LLM_PROVIDER:-}
   SECONDARY_GEMINI_API_KEY: ${SECONDARY_GEMINI_API_KEY:-}
@@ -719,6 +784,8 @@ x-worker-runtime: &worker-runtime
     - ./data:/app/data
     - model_cache:/home/appuser/.cache
     - /sys/class/drm:/sys/class/drm:ro
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
   depends_on:
     db:
       condition: service_healthy
@@ -758,6 +825,11 @@ services:
   db:
     container_name: nojoin-dev-db
     image: pgvector/pgvector:pg18-trixie
+    user: postgres
+    read_only: true
+    tmpfs: [/tmp, "/var/run/postgresql:uid=999,gid=999"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     volumes:
       - postgres_data:/var/lib/postgresql
     environment:
@@ -781,7 +853,28 @@ services:
   redis:
     container_name: nojoin-dev-redis
     image: redis:alpine
-    command: /bin/sh -ec 'printf "requirepass %s\n" "$$REDIS_PASSWORD" > /tmp/redis.conf && exec redis-server /tmp/redis.conf'
+    user: redis
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # Stops with the command that gives a volume Redis wrote as root, before
+    # 3.2.0, back to its user (docker-compose.example.yml).
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        for path in /data /data/* /data/appendonlydir/*; do
+          [ -e "$$path" ] || continue
+          [ -r "$$path" ] && [ -w "$$path" ] && { [ ! -d "$$path" ] || [ -x "$$path" ]; } && continue
+          echo "nojoin: $$path is not readable and writable by uid $$(id -u), the user Redis runs as." >&2
+          echo "nojoin: From the directory that holds docker-compose.yml, run this once. It runs as root, for this one command only:" >&2
+          echo "nojoin:   docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown redis -R redis:redis /data" >&2
+          echo "nojoin: then start Nojoin again; see \"Data Directory Ownership\" in docs/DEPLOYMENT.md." >&2
+          exit 1
+        done
+        printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:-change_to_secure_string}
       REDISCLI_AUTH: ${REDIS_PASSWORD:-change_to_secure_string}
@@ -797,19 +890,6 @@ services:
       - nojoin_net
     logging: *default-logging
 
-  socket-proxy:
-    container_name: nojoin-dev-socket-proxy
-    image: tecnativa/docker-socket-proxy
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    environment:
-      CONTAINERS: "1"
-      POST: "0"
-    restart: unless-stopped
-    networks:
-      - nojoin_net
-    logging: *default-logging
-
   api:
     container_name: nojoin-dev-api
     build:
@@ -820,11 +900,12 @@ services:
     volumes:
       - ./data:/app/data
       - model_cache:/shared_model_cache:ro
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     environment:
       <<: *shared-app-environment
-      DOCKER_HOST: tcp://socket-proxy:2375
       MCP_ENABLED: ${MCP_ENABLED:-true}
-      MCP_ANONYMOUS_DISCOVERY: ${MCP_ANONYMOUS_DISCOVERY:-true}
+      MCP_ANONYMOUS_DISCOVERY: ${MCP_ANONYMOUS_DISCOVERY:-false}
       NOJOIN_AUTO_REPAIR_MISSING_ALEMBIC_REVISIONS: ${NOJOIN_AUTO_REPAIR_MISSING_ALEMBIC_REVISIONS:-true}
       FIRST_RUN_PASSWORD: ${FIRST_RUN_PASSWORD:?Set FIRST_RUN_PASSWORD in .env}
       XDG_CACHE_HOME: /shared_model_cache
@@ -834,6 +915,17 @@ services:
       # resolves these entries at startup and drops any name it cannot resolve,
       # logging only a count, so every external client shares one rate-limit bucket.
       NOJOIN_TRUSTED_PROXIES: ${NOJOIN_TRUSTED_PROXIES:-127.0.0.1,::1,nginx}
+      NOJOIN_OIDC_ISSUER: ${NOJOIN_OIDC_ISSUER:-}
+      NOJOIN_OIDC_CLIENT_ID: ${NOJOIN_OIDC_CLIENT_ID:-}
+      NOJOIN_OIDC_CLIENT_SECRET: ${NOJOIN_OIDC_CLIENT_SECRET:-}
+      NOJOIN_OIDC_DISPLAY_NAME: ${NOJOIN_OIDC_DISPLAY_NAME:-}
+      NOJOIN_OIDC_SCOPES: ${NOJOIN_OIDC_SCOPES:-}
+      NOJOIN_OIDC_USERNAME_CLAIM: ${NOJOIN_OIDC_USERNAME_CLAIM:-}
+      NOJOIN_OIDC_GROUPS_CLAIM: ${NOJOIN_OIDC_GROUPS_CLAIM:-}
+      NOJOIN_OIDC_ALLOWED_GROUPS: ${NOJOIN_OIDC_ALLOWED_GROUPS:-}
+      NOJOIN_OIDC_ADMIN_GROUPS: ${NOJOIN_OIDC_ADMIN_GROUPS:-}
+      NOJOIN_OIDC_AUTO_CREATE: ${NOJOIN_OIDC_AUTO_CREATE:-}
+      NOJOIN_PASSWORD_LOGIN: ${NOJOIN_PASSWORD_LOGIN:-}
       NOJOIN_STALL_WATCHDOG_ENABLED: ${NOJOIN_STALL_WATCHDOG_ENABLED:-}
       NOJOIN_STALL_WATCHDOG_INTERVAL_SECONDS: ${NOJOIN_STALL_WATCHDOG_INTERVAL_SECONDS:-}
       NOJOIN_STALL_WATCHDOG_LAG_THRESHOLD_SECONDS: ${NOJOIN_STALL_WATCHDOG_LAG_THRESHOLD_SECONDS:-}
@@ -843,8 +935,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      socket-proxy:
-        condition: service_started
     healthcheck:
       test:
         [
@@ -877,6 +967,7 @@ services:
       NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
       NVIDIA_DRIVER_CAPABILITIES: ${NVIDIA_DRIVER_CAPABILITIES:-compute,utility}
       WHISPER_ENABLE_WORD_TIMESTAMPS: ${WHISPER_ENABLE_WORD_TIMESTAMPS:-true}
+      NOJOIN_WORKER_IDLE_RECYCLE_MINUTES: ${NOJOIN_WORKER_IDLE_RECYCLE_MINUTES:-}
     deploy:
       resources:
         reservations:
@@ -891,7 +982,8 @@ services:
       ]
 
   # CPU lane: proxy generation, backups, and the ffmpeg transcode of segments
-  # from clients older than FLAC capture. No GPU.
+  # from clients older than FLAC capture. No GPU. The prefork lanes autoscale
+  # from one child and replace a child that has used more than 400,000 KiB.
   worker-cpu:
     <<: *worker-base
     container_name: nojoin-dev-worker-cpu
@@ -899,7 +991,8 @@ services:
     command:
       [
         "celery", "-A", "backend.celery_app.celery_app", "worker",
-        "-Q", "cpu", "--pool=prefork", "--concurrency=3", "--loglevel=info",
+        "-Q", "cpu", "--pool=prefork", "--autoscale=3,1",
+        "--max-memory-per-child=400000", "--loglevel=info",
       ]
 
   # IO/LLM lane: Meeting Edge, notes, chat embeddings, calendar sync, cleanup.
@@ -926,7 +1019,8 @@ services:
       [
         "celery", "-A", "backend.celery_app.celery_app", "worker",
         "-Q", "io", "-B", "-s", "/app/data/celerybeat-schedule",
-        "--pool=prefork", "--concurrency=4", "--loglevel=info",
+        "--pool=prefork", "--autoscale=4,1", "--max-memory-per-child=400000",
+        "--loglevel=info",
       ]
 
   # Document parsing, isolated from every other lane. A parse has no page cap,
@@ -950,7 +1044,8 @@ services:
       [
         "celery", "-A", "backend.celery_app.celery_app", "worker",
         "-Q", "parse", "--max-tasks-per-child=25",
-        "--pool=prefork", "--concurrency=2", "--loglevel=info",
+        "--pool=prefork", "--autoscale=2,1", "--max-memory-per-child=400000",
+        "--loglevel=info",
       ]
 
   frontend:
@@ -964,6 +1059,10 @@ services:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-/api}
     image: nojoin-dev-frontend:local
     pull_policy: never
+    read_only: true
+    tmpfs: [/tmp, "/app/.next/cache:uid=1001,gid=1001,mode=0700"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     depends_on:
       api:
         condition: service_healthy
@@ -980,14 +1079,20 @@ services:
 
   nginx-dev:
     container_name: nojoin-dev-nginx
-    image: nginx:alpine
+    image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    user: "10001:10001"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     ports:
-      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14141:80"
-      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14443:443"
+      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14141:8080"
+      - "${NOJOIN_BIND_ADDRESS:-127.0.0.1}:14443:8443"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./nginx:/etc/nginx/certs
-      - ./docker/init-ssl.sh:/docker-entrypoint.d/99-init-ssl.sh
+      - ./nginx:/etc/nginx/certs:ro
+      - ./data/tls:/etc/nginx/tls:ro
+      - ./docker/init-ssl.sh:/docker-entrypoint.d/99-init-ssl.sh:ro
     depends_on:
       frontend:
         condition: service_healthy
@@ -997,7 +1102,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "curl -k -f -s -o /dev/null https://127.0.0.1/api/health && curl -k -f -s -o /dev/null https://127.0.0.1/",
+          "curl -k -f -s -o /dev/null https://127.0.0.1:8443/api/health && curl -k -f -s -o /dev/null https://127.0.0.1:8443/",
         ]
       interval: 10s
       timeout: 5s

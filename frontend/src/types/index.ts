@@ -31,6 +31,23 @@ export interface User {
   force_password_change: boolean;
   /** Per-user cap on AI analysis runs per UTC day. Null inherits the install default; 0 is no cap. */
   ai_analysis_daily_limit?: number | null;
+  /**
+   * When the user accepted the terms of use, in UTC with no offset, as the
+   * API gives every time (read it with `parseServerTimestamp`). Null until
+   * they do, and for the setup account of an install set up before the time
+   * was recorded.
+   */
+  legal_accepted_at?: string | null;
+  /** Whether the user must accept the terms of use before recording. */
+  legal_acceptance_required?: boolean;
+  /** `oidc` accounts were made by the identity provider and have no password. */
+  auth_source?: "local" | "oidc";
+  /** Whether the account is linked to an identity at the provider. */
+  oidc_linked?: boolean;
+  display_name?: string | null;
+  email?: string | null;
+  /** The provider's groups as of the user's last single sign-on. */
+  oidc_groups?: string[];
 }
 
 export interface Invitation {
@@ -77,6 +94,30 @@ export interface GlobalSpeaker extends BaseDBModel {
   phone_number?: string | null;
   notes?: string | null;
   tags?: PeopleTag[];
+}
+
+export interface PersonMeetingRead {
+  recording_id: RecordingId;
+  title: string;
+  date: string;
+  duration_seconds: number | null;
+  talk_time_seconds: number;
+}
+
+export interface PersonTalkMonthRead {
+  /** Calendar month in the user's time-zone setting, formatted YYYY-MM. */
+  month: string;
+  talk_time_seconds: number;
+}
+
+/** Full-history figures alongside the newest 50 owned, linked meetings. */
+export interface PersonMeetingsRead {
+  meetings: PersonMeetingRead[];
+  meeting_count: number;
+  total_talk_time_seconds: number;
+  first_seen: string | null;
+  last_seen: string | null;
+  talk_time_by_month: PersonTalkMonthRead[];
 }
 
 /**
@@ -133,7 +174,7 @@ export interface RecordingSpeaker extends BaseDBModel {
   /**
    * The name was suggested (by a self-introduction, the AI or a voiceprint)
    * and nobody has confirmed it yet. Strong voice matches are not pending.
-   * Worked out by the backend; the views show it with a "?" and offer
+   * Worked out by the backend; the transcript marks it Suggested and offers
    * Confirm and Not {name}.
    */
   name_pending?: boolean;
@@ -266,6 +307,8 @@ export interface LiveTranscriptWord {
 
 /** Live settling evidence, or timed final words on a recording that used settling. */
 export interface LiveTranscriptSettling {
+  /** Capture interval between resume cuts; absent means the initial interval. */
+  capture_interval?: number;
   /** Live diarisation has not covered these words yet; UNKNOWN remains unassigned. */
   diarisation_pending?: boolean;
   /** Sticky recording policy, copied onto local segments by the delta reader. */
@@ -337,11 +380,32 @@ export interface TranscriptUtteranceList {
    * capture. Whole on every read, delta or not: naming changes no utterance.
    */
   live_speaker_names?: Record<string, string>;
+  /**
+   * Live label -> the live label the user merged it into during capture, so
+   * its lines read as that speaker's. Whole on every read, like the names.
+   */
+  live_speaker_merges?: Record<string, string>;
+  /** The live lane is behind a running capture's uploads. */
+  live_behind?: boolean;
+  /** Pending names heard in this meeting, kept separate from accepted names. Whole on every read. */
+  live_speaker_suggestions?: Record<string, string>;
+  /** Where each pending name came from: "heuristic" (a self-introduction) or "llm". */
+  live_speaker_suggestion_sources?: Record<string, SpeakerNameSource>;
+  /**
+   * Where each pending name's evidence starts, in seconds: the introduction's
+   * line. Left out for a name with no single timed span (most AI names).
+   */
+  live_speaker_suggestion_starts?: Record<string, number>;
 }
 
-/** The answer to naming a live speaker: every live name, as the live read gives it. */
+/** The answer to naming or merging a live speaker, as the live read gives it. */
 export interface LiveSpeakerNames {
   live_speaker_names: Record<string, string>;
+  live_speaker_merges?: Record<string, string>;
+}
+
+export interface LiveSpeakerSuggestionReview extends LiveSpeakerNames {
+  live_speaker_suggestions: Record<string, string>;
 }
 
 export interface TranscriptSegment extends LiveTranscriptSettling {
@@ -519,14 +583,46 @@ export interface TimelineNoteConflictDetail extends TimelineNoteErrorDetail {
   note: TimelineNote;
 }
 
+export interface NotesLifecycle {
+  notes_status: string;
+  notes_run_id: string | null;
+  notes_progress: string | null;
+  error_message: string | null;
+  notes: string | null;
+  /** Revision of `notes`, the base the page's next notes save is checked against. */
+  notes_revision?: string | null;
+}
+
+export interface GenerateNotesRequest {
+  notes_template_id?: number | null;
+  create_output?: boolean;
+  output_id?: number;
+}
+
+export interface CancelNotesRequest {
+  notes_run_id: string;
+}
+
+export interface NotesRunPublicRead extends NotesLifecycle {
+  status: string;
+}
+
+export interface GenerateNotesResponse extends NotesRunPublicRead {
+  message: string;
+  output?: NotesOutput | null;
+}
+
 export interface NotesOutput extends BaseDBModel {
-  /** "notes" for a set generated from a notes template. */
+  recording_id: number;
   kind: string;
   name: string;
   notes: string | null;
+  notes_revision: string;
   notes_template_id: number | null;
   notes_template_sections: string | null;
   notes_status: string;
+  notes_run_id: string | null;
+  notes_progress: string | null;
   error_message: string | null;
 }
 
@@ -539,19 +635,30 @@ export interface Transcript extends BaseDBModel {
   text?: string;
   segments: TranscriptSegment[];
   notes?: string;
+  /** Token for the notes' content; a save sends it back to detect a concurrent edit. */
+  notes_revision?: string;
   meeting_edge_focus?: string | null;
   meeting_edge_payload?: MeetingEdgePayload | null;
   meeting_edge_status?: string;
   meeting_edge_error_message?: string | null;
   speaker_name_suggestions?: SpeakerNameSuggestion[];
   notes_status?: string; // pending, generating, completed, error
+  /** The step a long meeting's notes are on while they generate, such as "Drafting notes, part 2 of 5". */
+  notes_progress?: string | null;
+  /** Identity of the current generation; null unless notes_status is generating. */
+  notes_run_id?: string | null;
   /**
    * A document finished parsing after these notes were generated, so they no
    * longer reflect everything attached to the meeting. Prompts a regenerate;
    * never triggers one, since that spends provider quota and overwrites edits.
    */
   notes_stale_documents?: boolean;
-  transcript_status?: string; // pending, processing, completed, error
+  /**
+   * pending, processing, completed or error. Only a capture's transcript is
+   * "processing", from its start until its run publishes; an import's and a
+   * reprocess's stay "pending" until then.
+   */
+  transcript_status?: string;
   error_message?: string;
 }
 
@@ -560,6 +667,12 @@ export interface Tag extends BaseDBModel {
   color?: string;
   parent_id?: number;
   children?: Tag[];
+}
+
+export interface UserTaskListParams {
+  status?: "active" | "open" | "completed" | "archived" | "all";
+  recording_id?: RecordingId;
+  tag_ids?: number[];
 }
 
 export interface UserTask extends BaseDBModel {
@@ -580,6 +693,11 @@ export interface UserTaskRecordingLink {
   status: RecordingStatus;
   is_archived: boolean;
   is_deleted: boolean;
+  /**
+   * False once the meeting is no longer shared with you: `name` is then the
+   * name it had when your access ended (issue #1093). Absent means true.
+   */
+  can_open?: boolean;
 }
 
 export interface CalendarEventLink {
@@ -607,8 +725,17 @@ export interface LanguageNotice {
   reprocess_language: string;
 }
 
+/** The caller's level on a meeting. The server enforces it; the UI hides what it does not allow. */
+export type RecordingAccess = "owner" | "edit" | "view";
+
 export interface Recording extends Omit<BaseDBModel, "id"> {
   id: RecordingId;
+  /** Absent from servers without sharing, which means the caller owns it. */
+  access?: RecordingAccess;
+  /** Who owns a meeting shared with the caller; null for their own. */
+  owner?: { username: string; display_name?: string | null } | null;
+  /** Shared with the caller by name, so they can leave it; a group share cannot be left. */
+  can_leave?: boolean;
   name: string;
   meeting_uid: string;
   audio_path: string;
@@ -669,11 +796,23 @@ export interface Recording extends Omit<BaseDBModel, "id"> {
    */
   capture_stalled?: boolean;
   /**
+   * The capture's current epoch. A reloaded tab offers its capture at once only
+   * while this is still the epoch it held (issue #778).
+   */
+  capture_epoch?: number;
+  /**
    * A file import that has received no part for 15 minutes, so the page
    * sending it went away. Judged by the server. It cannot be resumed, only
    * imported again or discarded.
    */
   import_stalled?: boolean;
+  /**
+   * Whether Discard would delete it: a capture, an import or a first pass that
+   * has not finished. False for a finished meeting while its notes regenerate,
+   * its speakers are inferred or it is reprocessed, which also show as queued
+   * or processing (issue #833). Judged by the server.
+   */
+  discardable?: boolean;
   /** Detail read only; null when there is nothing to ask. */
   language_notice?: LanguageNotice | null;
   is_archived: boolean;
@@ -682,6 +821,29 @@ export interface Recording extends Omit<BaseDBModel, "id"> {
   speakers?: RecordingSpeaker[];
   tags?: Tag[];
   calendar_event?: CalendarEventLink | null;
+  /** Detail read of a capture in progress only; absent otherwise. */
+  live_ai_notices?: LiveAiNotice[];
+}
+
+/**
+ * A live AI provider failing during this capture (#994): waiting out a backoff
+ * ("retrying") or stopped until the AI settings change. The message is worded
+ * for the viewer from the classified reason, never from the provider's text.
+ */
+export interface LiveAiNotice {
+  /** Stable for one provider's kind of failure; shown once. */
+  id: string;
+  purposes: string[];
+  provider: string;
+  model: string;
+  kind: string;
+  action: "retrying" | "stopped";
+  retry_at: string | null;
+  /** "you" when the viewer can fix it in Settings, else "admin". */
+  fixable_by: "you" | "admin";
+  /** The Settings page that fixes it, when the viewer can open it. */
+  settings: "ai-providers" | "your-ai" | null;
+  message: string;
 }
 
 export interface RecordingInitResponse {
@@ -717,7 +879,7 @@ export interface ActiveRecordingConflictDetail {
   status: RecordingStatus;
 }
 
-/** Off; Auto: GPU only; always: GPU and CPU. */
+/** "Refine live words": off; auto, on with a GPU (the default); always, also without one. */
 export type LiveTextSettlingMode = "off" | "auto" | "always";
 
 export interface Settings {
@@ -731,6 +893,8 @@ export interface Settings {
   enable_live_transcription?: boolean;
   /** Install-wide, admin-only: provisional labels require CUDA. */
   live_speaker_labels?: "off" | "auto";
+  /** Install-wide, admin-only: a reply's first words go to the person replying, live and final. */
+  sentence_start_correction?: boolean;
   /** Install-wide: rolling word agreement; "auto" (the default) on CUDA, "always" on CPU too. */
   live_text_settling?: LiveTextSettlingMode;
   live_text_settling_k?: number;
@@ -745,6 +909,8 @@ export interface Settings {
   auto_analyse_meetings?: boolean;
   /** Take suggested speaker names as given when processing finishes, rather than asking to confirm each. */
   confirm_suggested_names?: boolean;
+  /** Offer names for unnamed speakers while a meeting records (on unless false). */
+  suggest_live_speaker_names?: boolean;
   /**
    * "confirmed" (the default): a person's library voiceprint learns only from
    * names the user gave or confirmed. "automatic": also from voiceprint matches
@@ -782,6 +948,7 @@ export interface Settings {
   ollama_live_model?: string | null;
   ollama_api_url?: string;
   ollama_context_window?: number;
+  ollama_think?: boolean;
   secondary_llm_provider?: string | null;
   secondary_gemini_model?: string | null;
   secondary_gemini_live_model?: string | null;
@@ -793,6 +960,7 @@ export interface Settings {
   secondary_ollama_live_model?: string | null;
   secondary_ollama_api_url?: string;
   secondary_ollama_context_window?: number;
+  secondary_ollama_think?: boolean;
   secondary_gemini_api_key?: string;
   secondary_openai_api_key?: string;
   secondary_anthropic_api_key?: string;
@@ -807,9 +975,8 @@ export interface Settings {
   glossary_terms?: string;
   install_glossary_terms?: string;
   enable_vad?: boolean;
-  // With VAD on, whether transcription and speaker separation hear the muted
-  // audio. Transcription defaults true, speaker separation false.
-  vad_mute_transcription?: boolean;
+  // "Faster speaker separation": with VAD on, whether speaker separation hears
+  // the muted audio. Default false. Transcription always does (#961).
   vad_mute_diarization?: boolean;
   enable_diarization?: boolean;
   // Processing tuning (lib/processingTuning.ts). null means inherit the
@@ -820,6 +987,8 @@ export interface Settings {
   phantom_max_segments?: number | null;
   phantom_embedding_floor?: number | null;
   phantom_merge_threshold?: number | null;
+  // True skips the phantom filter; null or absent runs it.
+  phantom_filter_off?: boolean | null;
   word_flip_max_duration_s?: number | null;
   word_flip_max_gap_s?: number | null;
   line_break_pause_s?: number | null;
@@ -921,7 +1090,11 @@ export interface LanguageRegistry {
   >;
 }
 
-export type CalendarProvider = "google" | "microsoft";
+/** The providers connected by an OAuth redirect with installation app credentials. */
+export type CalendarOAuthProvider = "google" | "microsoft";
+
+/** Proton signs in with the user's own Proton credentials instead. */
+export type CalendarProvider = CalendarOAuthProvider | "proton";
 
 export type CalendarSyncStatus =
   | "idle"
@@ -939,7 +1112,7 @@ export type CalendarDashboardState =
   | "no_events";
 
 export interface CalendarProviderStatus {
-  provider: CalendarProvider;
+  provider: CalendarOAuthProvider;
   display_name: string;
   configured: boolean;
   source: string;
@@ -984,6 +1157,9 @@ export interface CalendarConnection {
   last_sync_completed_at?: string | null;
   last_synced_at?: string | null;
   selected_calendar_count: number;
+  /** How far a sync under way has got; null when none is reporting progress. */
+  sync_progress_done?: number | null;
+  sync_progress_total?: number | null;
   push_active: boolean;
   calendars: CalendarSource[];
 }
@@ -991,6 +1167,162 @@ export interface CalendarConnection {
 export interface CalendarOverview {
   providers: CalendarProviderAvailability[];
   connections: CalendarConnection[];
+}
+
+/** What the Proton connect modal shows next. */
+export type ProtonConnectStepName = "two_factor" | "mailbox_password" | "done";
+
+export interface ProtonConnectStep {
+  step: ProtonConnectStepName;
+  flow_id?: string | null;
+  connection?: CalendarConnection | null;
+  warnings: string[];
+}
+
+/** A refused Proton sign-in step, as the API's error detail carries it. */
+export interface ProtonConnectRefusal {
+  code: string;
+  message: string;
+  verify_url?: string | null;
+  token?: string | null;
+  methods?: string[];
+}
+
+export interface ProtonCredentials {
+  username: string;
+  password: string;
+}
+
+/**
+ * How the server classed a connected app's redirect host: an app it can name
+ * from that host alone, an app on the user's own computer (a loopback
+ * redirect), or neither.
+ */
+export type OAuthRedirectKind = "verified" | "local" | "unverified";
+
+/** Products the server can name from their redirect host. */
+export type OAuthVerifiedApp = "claude";
+
+/**
+ * Who a connected app is, as the consent page would name it: from the redirect
+ * URIs its client registered, never from the name it chose
+ * (backend/services/oauth_client_identity.py). `lib/connectedAppIdentity.ts`
+ * turns it into words.
+ */
+export interface ConnectedAppIdentity {
+  /** The name the app registered with, which any app can choose. */
+  client_name?: string | null;
+  redirect_kind: OAuthRedirectKind;
+  /** Set only when `redirect_kind` is "verified". */
+  verified_app?: OAuthVerifiedApp | null;
+  /** The host the label came from; null when unknown. */
+  redirect_host?: string | null;
+}
+
+export interface AssistantChangeEmail {
+  email: string;
+  kind: "invitation" | "update" | "cancellation" | "reply";
+}
+
+/** One row of the change log of what assistants did to the user's calendars. */
+export interface AssistantChange extends ConnectedAppIdentity {
+  id: number;
+  created_at: string;
+  completed_at?: string | null;
+  tool: string;
+  action: "create" | "update" | "cancel" | "respond";
+  scope?: "single" | "occurrence" | "series" | null;
+  connection_id?: number | null;
+  provider?: CalendarProvider | null;
+  calendar_name?: string | null;
+  event_title?: string | null;
+  event_start?: string | null;
+  outcome: "pending" | "succeeded" | "failed" | "refused" | "uncertain";
+  error_code?: string | null;
+  emailed: AssistantChangeEmail[];
+  notifications_summary?: string | null;
+}
+
+export interface AssistantChangePage {
+  items: AssistantChange[];
+  total: number;
+  skip: number;
+  limit: number;
+}
+
+export type CalendarSendApprovalStatus =
+  | "pending_approval"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "declined"
+  | "expired";
+
+export interface CalendarSendApprovalRecipient {
+  email: string;
+  name?: string | null;
+  kind: "invitation" | "update" | "cancellation";
+}
+
+/** A time in the calendar tools' event shape: a date-time with its zone, or a date. */
+export interface CalendarSendApprovalTime {
+  date_time?: string | null;
+  time_zone?: string | null;
+  date?: string | null;
+}
+
+/** The event as the held write would leave it; a cancel's is its last state. */
+export interface CalendarSendApprovalEvent {
+  id?: number | null;
+  title: string;
+  is_all_day: boolean;
+  start: CalendarSendApprovalTime;
+  end: CalendarSendApprovalTime;
+  last_date?: string | null;
+  time_zone?: string | null;
+  location?: string | null;
+  meeting_url?: string | null;
+  description?: string | null;
+  is_hold?: boolean;
+  recurrence?: { rule?: string | null } | null;
+}
+
+export interface CalendarSendApprovalChange {
+  field: string;
+  before?: unknown;
+  after?: unknown;
+}
+
+/** A calendar send an assistant asked for, waiting for or past the user's decision. */
+export interface CalendarSendApproval extends ConnectedAppIdentity {
+  id: number;
+  created_at: string;
+  expires_at: string;
+  decided_at?: string | null;
+  completed_at?: string | null;
+  status: CalendarSendApprovalStatus;
+  tool: string;
+  action: "create" | "update" | "cancel";
+  scope?: "single" | "occurrence" | "series" | null;
+  provider?: CalendarProvider | null;
+  calendar_name?: string | null;
+  sends_from?: string | null;
+  title?: string | null;
+  event?: CalendarSendApprovalEvent | null;
+  recipients: CalendarSendApprovalRecipient[];
+  changes: CalendarSendApprovalChange[];
+  warnings: string[];
+  error_code?: string | null;
+  error_message?: string | null;
+  result_summary?: string | null;
+}
+
+export interface CalendarSendApprovalPage {
+  items: CalendarSendApproval[];
+  total: number;
+  pending: number;
+  skip: number;
+  limit: number;
 }
 
 export interface CalendarProviderConfigUpdate {
@@ -1020,6 +1352,8 @@ export interface CalendarDashboardRecording {
   ends_at?: string | null;
   duration_seconds?: number | null;
   status: RecordingStatus;
+  /** Tells a capture in progress, which is UPLOADING too, from a finishing upload. */
+  client_status?: ClientStatus | null;
   speaker_names: string[];
   tags: CalendarDashboardTag[];
 }
@@ -1134,7 +1468,7 @@ export interface ModelStatusInfo {
   path: string | null;
   checked_paths: string[];
   /** Optional assets report their preparation lifecycle separately from presence. */
-  state?: "absent" | "downloading" | "ready" | "failed" | null;
+  state?: "absent" | "downloading" | "ready" | "failed" | "retry_wait" | null;
   /** Total expected download size from the model's asset manifest. */
   size_bytes?: number | null;
   unused_reason?: string | null;

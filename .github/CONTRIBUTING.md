@@ -15,7 +15,7 @@ No contributor agreement is required. By opening a pull request you agree that y
 Help is especially welcome with:
 
 - **Bug reports** with reproduction steps (see [Reporting Issues](#reporting-issues)).
-- **Platform testing:** shared-audio capture in Chrome on Windows, Linux and macOS and in other Chromium-family browsers, microphone-only capture in Chrome on Android and iOS, and the unsupported-browser message in Firefox, Safari and other mobile browsers.
+- **Platform testing:** shared-audio and microphone-only capture in Chrome on Windows, Linux and macOS and in other Chromium-family browsers, and microphone-only capture in Firefox and Safari on desktop and in browsers on Android and iOS.
 - **Code and documentation** fixes and improvements.
 
 ## Development Setup
@@ -30,7 +30,7 @@ Install only what your change needs:
 
 - **Documentation:** nothing. `python3 scripts/validate_docs.py` uses only the standard library.
 - **Frontend:** Node and `npm install` in `frontend/`. No Python or GPU.
-- **Backend without a GPU:** a virtual environment with `requirements/dev.txt`, the test stack plus Ruff, mypy and pre-commit, followed by `requirements/worker-no-deps.txt` installed with `--no-deps` ([Fresh Checkout Setup](../docs/DEVELOPMENT.md#fresh-checkout-setup)). `requirements/local.txt` adds pyannote.audio for running the processing pipeline on a GPU host.
+- **Backend without a GPU:** a virtual environment with `requirements/dev.txt`, the test stack plus Ruff, mypy and pre-commit. `requirements/local.txt` adds pyannote.audio for running the processing pipeline on a GPU host.
 
 Before opening a pull request, run the checks for every area you touched, as listed in [Verification By Change Scope](../docs/DEVELOPMENT.md#verification-by-change-scope). `python scripts/check.py` runs every Python-side check, pytest included. CI runs the same checks and the aggregate `CI gate` must pass to merge ([Required Pull Request Checks](../docs/DEVELOPMENT.md#required-pull-request-checks)).
 
@@ -53,6 +53,18 @@ A change to behaviour, setup, deployment or support updates the guide that owns 
 - Support or supported versions: `.github/SUPPORT.md` and `docs/SECURITY.md`.
 
 Reviewers treat a behaviour or operational change with no documentation update as incomplete.
+
+## Release Notes
+
+A pull request that changes what a user, an operator or an API client would notice adds its line to [docs/releases/next.md](../docs/releases/next.md), the notes for the next release, under the heading that fits. Keep every heading in that file, even an empty one.
+
+- Write one or two sentences on what they would notice, not how the code does it.
+- Put UI labels in bold as the guides do, such as **Settings > AI providers**, and end with the issue or pull request number in brackets, such as (#1009).
+- Write British English, with no em dashes and no emojis.
+- Name no real people, companies or meeting titles. Use made-up names such as Alice Example.
+- Give a dependency bump a line only when an operator would notice it.
+
+Reviewers check for the line; no CI job does. The maintainer turns `next.md` into the version's page when cutting a release ([Release Notes](../docs/DEVELOPMENT.md#release-notes)).
 
 ## Reporting Issues
 

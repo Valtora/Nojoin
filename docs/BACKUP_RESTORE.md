@@ -7,8 +7,9 @@
 - Recordings with their transcripts, notes, speakers, tags, chat history and attached documents (records and files), the files on notes among them, each restored on its note with its **Use in notes** switch.
 - Tasks, with their tags and recording links.
 - People records and voiceprints.
-- User accounts with their password hashes and settings, and the shared notes structures.
-- Calendar sign-in credentials, each connected calendar's tokens, selected calendars, colours and cached events, and each meeting's link to its event.
+- User accounts with their password hashes, settings and the time each accepted the terms of use, and the shared notes structures.
+- Calendar sign-in credentials, each connected Google or Outlook calendar's tokens, selected calendars, colours and cached events, each meeting's link to its event, Nojoin's record of whom it invited to events, and the change log of what assistants changed in calendars.
+- Proton connections, with their calendars and events but not their sign-in: the Proton session and the key passphrase are never archived, because the passphrase could decrypt the user's Proton Mail. A restored Proton connection shows **Reconnect required**; reconnecting it keeps its calendars, events and links. A Proton connection already signed in on the target is kept as it is.
 - The system configuration, with keys, tokens and passwords redacted.
 - Optionally, each recording's audio.
 
@@ -17,9 +18,9 @@ Additional notes sets are included with their saved structures. A set still gene
 ## What Is Not Included
 
 - **Set again on the target:** LLM provider API keys and the Hugging Face token, which live in `.env`, and each person's own Claude or ChatGPT subscription, which they reconnect in **Settings > Your AI**.
-- **Tied to the source installation:** MCP connector registrations and tokens (reconnect each assistant), calendar push channels, outstanding invitations, and the session revocation list. Subscription usage figures and the day's AI analysis counts start again from zero.
+- **Tied to the source installation:** MCP connector registrations and tokens (reconnect each assistant), calendar sends waiting for your approval, calendar push channels, outstanding invitations, and the session revocation list. Subscription usage figures and the day's AI analysis counts start again from zero.
 - **Live capture data:** audio that paused or in-progress browser recordings have not yet finalised. Finish, resume or discard paused recordings before backing up.
-- **Rebuilt after a restore:** playback files, the meeting chat search index, and the transcript pipeline's per-line records. Restored recordings may show as processing while this runs. Manual transcript and speaker corrections survive, along with the locks that stop a reprocess overwriting them. Recordings that used word settling also retain protected replacement text, word identities, split boundaries, names and their time anchors; selection notes retain their original quote and time span. Their edit history (who changed what and when), per-window speaker separation results and confidence scores do not, so an archive is not audit evidence. On recordings without word settling, a suggested name you removed from a speaker (**Not Alice**) is forgotten, so **Retry Speaker Inference**, or **Scan Library for Matches** after recalibrating a voiceprint, may suggest it again.
+- **Rebuilt after a restore:** playback files, the meeting chat search index, and the transcript pipeline's per-line records. Restored recordings may show as processing while this runs. Manual transcript and speaker corrections survive, along with the locks that stop a reprocess overwriting them. So does a meeting name you chose, which a reprocess keeps; an archive made before Nojoin recorded that counts every name as chosen except a default one such as **Sunday 1st Nov, Morning Meeting**, as the upgrade did. Recordings that used word settling also retain protected replacement text, word identities, split boundaries, names and their time anchors; selection notes retain their original quote and time span. Their edit history (who changed what and when), per-window speaker separation results and confidence scores do not, so an archive is not audit evidence. On recordings without word settling, a suggested name you removed from a speaker (**Not Alice**) is forgotten, so **Retry Speaker Inference**, or **Scan Library for Matches** after recalibrating a voiceprint, may suggest it again.
 
 ## Sensitive Contents
 
@@ -74,6 +75,8 @@ Archives made before 2.6.0 left out the audio of WebM browser recordings and of 
 2. Choose what happens to meetings that are already here (**Skip** or **Overwrite**), or turn on **Clear all existing data**, then select **Start restore**.
 3. Keep the tab open until the upload finishes. The server then restores the archive and you can leave: a notification reports the result, and the page lists any records that could not be restored until you dismiss them. Reload Nojoin afterwards to see the restored data.
 
+A restore takes the archive on trust: the accounts it adds keep their archived roles and password hashes, and with **Clear all existing data** the system configuration comes from it as well, so restore only archives made by your own installations.
+
 Before changing anything, the restore checks the archive's format version, that every record file is readable, that no recording or document names its file by a path leading out of its folder, and that there is enough free disk space, and refuses an archive that fails any of them. Only files unpacked from the archive move into the recordings and documents directories. The database changes are a single transaction, and files move into place only after it commits, so a restore that fails at any point leaves the installation as it was, even with **Clear all existing data**.
 
 ### Conflict Modes
@@ -88,7 +91,7 @@ A meeting counts as already here when its `meeting_uid` or `public_id` matches, 
 
 ### What Else to Expect
 
-- A user whose username already exists here keeps their current account and password, and the archive's records for that username are given to them. Other users are created with their archived password hashes.
+- A user whose username already exists here keeps their current account and password, and the archive's records for that username are given to them. Other users are created with their archived password hashes and acceptance times. An archive made before 3.2.0 has no acceptance times, so the users it creates are asked to accept the terms of use at their next visit, as an upgrade asks them.
 - A tag or people tag whose owner already has one of that exact name, here or earlier in the archive, is not added again. Its sub-tags, meetings, tasks and people go to the tag already there, which keeps its colour and place. An archive made by 2.10.0 or earlier can hold a name twice for one user, and the copy nearest the top of the tag tree is the one kept.
 - Recordings that were still processing when the backup was taken are restored as processed if their transcript came across, and as errored otherwise. Reprocess an errored one to finish it.
 - A restore can finish while skipping some records, most often because their owner or parent could not be matched. The notification then says how many could not be restored, and the page lists which kinds of record were skipped and why under **Some records could not be restored**.

@@ -8,6 +8,7 @@ import {
 
 import {
   buildMonthAgendaItems,
+  getAgendaEventPresentation,
   getTimelineMetadataRowCapacity,
   getUrlHost,
   isAgendaItemPast,
@@ -158,6 +159,30 @@ describe("getUrlHost", () => {
     expect(getUrlHost("meet.google.com")).toBe("meet.google.com");
     expect(getUrlHost("Room 4, Main Office")).toBeNull();
     expect(getUrlHost(null)).toBeNull();
+  });
+});
+
+describe("getAgendaEventPresentation", () => {
+  it("keeps only a web address as the meeting link", () => {
+    for (const meetingUrl of [
+      "tel:+441632960000",
+      "javascript:void(0)",
+      "data:text/html,hello",
+      "/settings/profile",
+      "meet.example.com/abc",
+    ]) {
+      const presentation = getAgendaEventPresentation(
+        makeEvent({ meeting_url: meetingUrl, meeting_url_trusted: true }),
+      );
+      expect(presentation.meetingUrl).toBeNull();
+      expect(presentation.showMeetingUrl).toBe(false);
+    }
+
+    const web = getAgendaEventPresentation(
+      makeEvent({ meeting_url: " https://meet.example.com/abc ", meeting_url_trusted: false }),
+    );
+    expect(web.meetingUrl).toBe("https://meet.example.com/abc");
+    expect(web.showMeetingUrl).toBe(true);
   });
 });
 

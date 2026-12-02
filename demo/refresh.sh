@@ -30,7 +30,7 @@ STATE_FILE="${STATE_FILE:-$FIXTURES_DIR.release}"
 LOCK_FILE="${LOCK_FILE:-$FIXTURES_DIR.lock}"
 # The seed services a capture needs. Workers stay stopped, so a refresh never
 # touches the GPU.
-SEED_SERVICES="${SEED_SERVICES:-db redis socket-proxy api frontend nginx}"
+SEED_SERVICES="${SEED_SERVICES:-db redis api frontend nginx}"
 IMAGE_REGISTRY="${IMAGE_REGISTRY:-ghcr.io/valtora}"
 MIN_ENTRIES="${MIN_ENTRIES:-40}"
 PLAYWRIGHT_VERSION="${PLAYWRIGHT_VERSION:-1.62.1}"
@@ -59,6 +59,23 @@ set_seed_env() {
     else
         printf '%s=%s\n' "$key" "$value" >>"$file"
     fi
+}
+
+# From 3.2.0 the api image runs as uid 10001 from its first process, so it
+# cannot take the seed's data directory itself, and this script has no sudo.
+# While the directory belongs to anyone else, a one-off container gives it to
+# that uid: chown runs as root there, with no network and only the capabilities
+# it needs. The seed's own services never run as root for it.
+own_seed_data() {
+    local data="$SEED_DIR/data" image
+    mkdir -p "$data"
+    [ "$(stat -c %u "$data")" = 10001 ] && return 0
+    image=$(sed -n 's/^SEED_API_IMAGE=//p' "$SEED_DIR/.env" | tail -n 1)
+    log "giving the seed's data directory to uid 10001"
+    docker run --rm --name nojoin-demo-seed-data-owner --network none \
+        --user root --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE \
+        --security-opt no-new-privileges:true -v "$data:/data" \
+        --entrypoint chown "${image:-nojoin-api:local}" -R 10001:10001 /data
 }
 
 wait_for() {
@@ -118,6 +135,7 @@ main() {
         log "recapturing at $(git -C "$DEMO_REPO" describe --tags --always)"
     fi
 
+    own_seed_data || fail "could not give the seed's data directory to uid 10001"
     # shellcheck disable=SC2086
     seed up -d $SEED_SERVICES >/dev/null 2>&1 || fail "the seed instance did not start"
     wait_for "$SEED_URL/login" || fail "the seed instance did not answer"

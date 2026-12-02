@@ -1,14 +1,14 @@
 """Add extra notes outputs without moving the primary notes.
 
 Revision ID: a8d3e6b1c942
-Revises: f2a6e1d9c735
+Revises: f1a6c9d2e743
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "a8d3e6b1c942"
-down_revision = "f2a6e1d9c735"
+down_revision = "f1a6c9d2e743"
 branch_labels = None
 depends_on = None
 
@@ -36,6 +36,8 @@ def upgrade() -> None:
         ),
         sa.Column("notes_template_sections", sa.Text(), nullable=True),
         sa.Column("notes_status", sa.String(), nullable=False),
+        sa.Column("notes_run_id", sa.Uuid(), nullable=True),
+        sa.Column("notes_progress", sa.Text(), nullable=True),
         sa.Column("error_message", sa.Text(), nullable=True),
     )
     op.create_index("ix_notes_outputs_recording_id", "notes_outputs", ["recording_id"])

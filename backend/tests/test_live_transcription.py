@@ -21,8 +21,8 @@ from backend.api.v1.api import api_router
 from backend.processing import live_persistence
 from backend.processing.live_state import _STATE_FILENAME
 from backend.tests.sqlite_schemas import RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA
+from backend.utils.config_defaults import DEFAULT_SYSTEM_CONFIG
 from backend.utils.config_manager import (
-    DEFAULT_SYSTEM_CONFIG,
     ConfigManager,
     config_manager,
     get_default_user_settings,
@@ -112,6 +112,7 @@ CREATE TABLE recordings (
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     name VARCHAR(255) NOT NULL,
+    title_user_edited BOOLEAN NOT NULL DEFAULT 0,
     public_id VARCHAR(36) NOT NULL,
     meeting_uid VARCHAR(36) NOT NULL,
     audio_path VARCHAR(1024) NOT NULL,
@@ -126,6 +127,7 @@ CREATE TABLE recordings (
     processing_step VARCHAR(255),
     processing_started_at DATETIME,
     processing_completed_at DATETIME,
+    first_processed_at DATETIME,
     pipeline_generation VARCHAR(32) DEFAULT 'unified',
     is_archived BOOLEAN NOT NULL,
     is_deleted BOOLEAN NOT NULL,
@@ -158,6 +160,8 @@ CREATE TABLE transcripts (
     notes_template_id INTEGER,
     notes_template_sections TEXT,
     notes_status VARCHAR(32) NOT NULL,
+    notes_progress VARCHAR(255),
+    notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN DEFAULT 0,
     transcript_status VARCHAR(32) NOT NULL,
     error_message TEXT,
@@ -231,6 +235,7 @@ CREATE TABLE recording_audio_window_manifests (
 def build_test_user(
     user_id: int = 1, username: str = "alice", settings: dict | None = None
 ):
+    from datetime import datetime
     from types import SimpleNamespace
 
     return SimpleNamespace(
@@ -238,6 +243,9 @@ def build_test_user(
         username=username,
         force_password_change=False,
         settings=settings or {},
+        is_superuser=False,
+        # Accepted the terms of use, so a capture may start (#1004).
+        legal_accepted_at=datetime(2026, 11, 1),
     )
 
 
@@ -1368,6 +1376,94 @@ def test_live_out_of_order_arrival(monkeypatch, tmp_path):
     assert state["sequence_outcomes"]["1"]["outcome"] == "consumed"
 
 
+def _gap_lane(monkeypatch, tmp_path, recording_id, sequences):
+    """A live lane whose upload directory already holds ``sequences``."""
+    from backend.models.recording import RecordingStatus
+    from backend.processing import live_transcribe as lt
+
+    temp_dir = tmp_path / str(recording_id)
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        lt, "recording_upload_temp_dir", lambda rid, create=False: temp_dir
+    )
+    audio_store = _patch_live_deps(
+        monkeypatch, speech_map=lambda audio: [{"start": 0.0, "end": 1.0}]
+    )
+    for sequence in sequences:
+        _make_segment_wav(temp_dir, sequence, 2.0, audio_store)
+    transcript = _FakeTranscript()
+    session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, transcript))
+    return temp_dir, audio_store, transcript, session
+
+
+def test_live_later_task_drains_a_head_whose_task_was_lost(monkeypatch, tmp_path):
+    """A lost task's chunk on disk is drained by the next task, not waited for."""
+    from backend.processing import live_transcribe as lt
+
+    _, _, transcript, session = _gap_lane(monkeypatch, tmp_path, 31, (0, 1, 2))
+
+    # Tasks 0 and 1 were lost with a worker; only task 2 runs.
+    _run_live_task(monkeypatch, 31, 2, session)
+
+    assert len(transcript.segments) == 1
+    state = lt.read_live_state(tmp_path / "31" / "live")
+    assert state["next_expected"] == 3
+    assert state["sequence_outcomes"]["0"]["outcome"] == "consumed"
+
+    # If the lost task is redelivered, it finds its chunk already drained.
+    _run_live_task(monkeypatch, 31, 0, session)
+    assert len(transcript.segments) == 1
+    state = lt.read_live_state(tmp_path / "31" / "live")
+    assert state["sequence_outcomes"]["0"]["reason"] == "already_consumed"
+
+
+def test_live_missing_head_waits_while_few_later_chunks_arrived(monkeypatch, tmp_path):
+    """Four later chunks (8 s) are not enough to give up on a missing one."""
+    from backend.processing import live_transcribe as lt
+
+    _, _, transcript, session = _gap_lane(monkeypatch, tmp_path, 32, (1, 2, 3, 4))
+
+    _run_live_task(monkeypatch, 32, 4, session)
+
+    assert transcript.segments == []
+    state = lt.read_live_state(tmp_path / "32" / "live")
+    assert state["next_expected"] == 0
+    assert state["sequence_outcomes"]["4"]["reason"] == "waiting_for_gap"
+
+
+def test_live_missing_head_is_skipped_once_five_later_chunks_wait(
+    monkeypatch, tmp_path
+):
+    """Five later chunks skip the missing one; its late arrival is ignored."""
+    from backend.processing import live_transcribe as lt
+
+    temp_dir, audio_store, transcript, session = _gap_lane(
+        monkeypatch, tmp_path, 33, (1, 2, 3, 4, 5)
+    )
+
+    _run_live_task(monkeypatch, 33, 5, session)
+
+    assert len(transcript.segments) == 1
+    state = lt.read_live_state(temp_dir / "live")
+    # The skipped chunk takes no time on the live timeline.
+    assert transcript.segments[0]["start"] == 0.0
+    assert state["buffer_abs_start"] + state["buffer_len_s"] == pytest.approx(10.0)
+    assert state["next_expected"] == 6
+    assert state["sequence_outcomes"]["0"] == {
+        "outcome": "skipped",
+        "reason": "gap_skipped",
+    }
+    assert state["sequence_outcomes"]["1"]["run"] == [1, 2, 3, 4, 5]
+
+    _make_segment_wav(temp_dir, 0, 2.0, audio_store)
+    _run_live_task(monkeypatch, 33, 0, session)
+
+    assert len(transcript.segments) == 1
+    state = lt.read_live_state(temp_dir / "live")
+    assert state["next_expected"] == 6
+    assert state["sequence_outcomes"]["0"]["reason"] == "already_consumed"
+
+
 def test_live_carry_over_across_seam(monkeypatch, tmp_path):
     """A region touching the buffer end is carried and completed by a later run."""
     from backend.models.recording import RecordingStatus
@@ -1407,6 +1503,47 @@ def test_live_carry_over_across_seam(monkeypatch, tmp_path):
     # Run 2 completes exactly one provisional segment.
     assert len(transcript.segments) == 1
     assert transcript.segments[0]["provisional"] is True
+
+
+def test_a_speech_region_ends_on_the_sample_the_buffer_is_cut_at(monkeypatch, tmp_path):
+    """No sample falls in neither the region sent to the engine nor the carry.
+
+    Speech runs for 32,001 samples of a 3 s buffer. Truncating the region's end
+    (``int(32001 / 16000 * 16000)`` is 32000) dropped the 32,001st sample from
+    the region while the carry started after it.
+    """
+    import silero_vad
+    import torch
+
+    from backend.models.recording import RecordingStatus
+    from backend.processing import live_transcribe as lt
+
+    temp_dir = tmp_path / "13"
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        lt, "recording_upload_temp_dir", lambda rid, create=False: temp_dir
+    )
+    speech_samples = 32001
+    audio_store = _patch_live_deps(
+        monkeypatch,
+        speech_map=lambda audio: [{"start": 0.0, "end": speech_samples / 16000}],
+    )
+    saved_lengths: dict[str, int] = {}
+    save_audio = audio_store.save_audio
+
+    def recording_save_audio(path, tensor, sampling_rate=16000):
+        saved_lengths[Path(path).name] = tensor.shape[-1]
+        save_audio(path, tensor, sampling_rate=sampling_rate)
+
+    monkeypatch.setattr(silero_vad, "save_audio", recording_save_audio)
+    audio_store.save_audio(str(temp_dir / "0.wav"), torch.zeros(3 * 16000))
+    session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, _FakeTranscript()))
+
+    _run_live_task(monkeypatch, 13, 0, session)
+
+    clip = next(n for n in saved_lengths if n.startswith("nojoin-live-"))
+    assert saved_lengths[clip] == speech_samples
+    assert saved_lengths["buffer.wav"] == 3 * 16000 - speech_samples
 
 
 def test_live_forced_cut(monkeypatch, tmp_path):

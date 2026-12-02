@@ -2,7 +2,9 @@ import type {
   GlobalSpeaker,
   GlobalSpeakerUpdate,
   LiveSpeakerNames,
+  LiveSpeakerSuggestionReview,
   MergedRecordingSpeaker,
+  PersonMeetingsRead,
   RecalibrateResult,
   Recording,
   RecordingId,
@@ -31,6 +33,12 @@ export const getGlobalSpeakers = async (
   const response = await api.get<GlobalSpeaker[]>(
     `/speakers/?${params.toString()}`,
   );
+  return response.data;
+};
+
+/** Read full-history figures and the newest 50 meetings linked to a person. */
+export const getPersonMeetings = async (speakerId: number): Promise<PersonMeetingsRead> => {
+  const response = await api.get<PersonMeetingsRead>(`/speakers/${speakerId}/meetings`);
   return response.data;
 };
 
@@ -123,6 +131,35 @@ export const nameLiveSpeaker = async (
     { name, ...(createPerson ? { create_person: true } : {}) },
   );
   return response.data.live_speaker_names;
+};
+
+/**
+ * Merges live speaker `label` ("Speaker 3") into live speaker `intoLabel`
+ * while the meeting is recorded or paused: its lines then read as that
+ * speaker's, and processing makes the two one speaker. Answers with every live
+ * name and merge.
+ */
+export const mergeLiveSpeaker = async (
+  recordingId: RecordingId,
+  label: string,
+  intoLabel: string,
+): Promise<LiveSpeakerNames> => {
+  const response = await api.post<LiveSpeakerNames>(
+    `/speakers/recordings/${recordingId}/live/${encodeURIComponent(label)}/merge`,
+    { into_label: intoLabel },
+  );
+  return response.data;
+};
+
+/** Dismisses a name heard during capture without naming or linking its speaker. */
+export const dismissLiveSpeakerSuggestion = async (
+  recordingId: RecordingId,
+  label: string,
+): Promise<LiveSpeakerSuggestionReview> => {
+  const response = await api.post<LiveSpeakerSuggestionReview>(
+    `/speakers/recordings/${recordingId}/live/${encodeURIComponent(label)}/suggestions/reject`,
+  );
+  return response.data;
 };
 
 export const updateSpeakerColor = async (
@@ -251,4 +288,24 @@ export const scanMatches = async (
 ): Promise<{ matches_found: number; recordings_updated: number }> => {
   const response = await api.post(`/speakers/${speakerId}/scan-matches`);
   return response.data;
+};
+
+/**
+ * The people the caller may pick for a meeting's speakers. For the owner that
+ * is the whole People library; for someone the meeting is shared with, only
+ * the owner's people already in the meeting, without their contact details.
+ */
+export const getSpeakerCandidates = async (
+  recordingId: RecordingId,
+): Promise<GlobalSpeaker[]> => {
+  const response = await api.get<{ id: number; name: string; color?: string | null }[]>(
+    `/speakers/recordings/${recordingId}/speaker-candidates`,
+  );
+  return response.data.map((person) => ({
+    id: person.id,
+    name: person.name,
+    color: person.color ?? undefined,
+    created_at: "",
+    updated_at: "",
+  }));
 };

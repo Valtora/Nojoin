@@ -33,6 +33,10 @@ import ConnectedAppsSettings from "./ConnectedAppsSettings";
 import InvitesTab from "./InvitesTab";
 import DocumentsView from "../DocumentsView";
 
+// A day reads "27 Oct 2026" whatever the browser's locale, as the recordings list shows it.
+const day = (instant: Date, timeZone: string) =>
+  instant.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone });
+
 // The browser's zone and the Nojoin setting differ, and every instant shown
 // must be in the setting's zone.
 describe.each([
@@ -64,7 +68,8 @@ describe.each([
       mocks.getInvitations.mockResolvedValue([invitation]);
       render(<InvitesTab />);
 
-      const expectedDay = new Date(`${expiresAt}Z`).toLocaleDateString(undefined, { timeZone: settingZone });
+      const expectedDay = day(new Date(`${expiresAt}Z`), settingZone);
+      expect(expectedDay).toMatch(/^2[678] Oct 2026$/);
       expect(await screen.findByText(`Used 0 of 1. Expires ${expectedDay}.`)).toBeVisible();
     },
   );
@@ -81,7 +86,8 @@ describe.each([
       render(<DocumentsView recordingId="rec-1" />);
 
       const row = (await screen.findByText("Agenda.pdf")).closest("tr")!;
-      const expectedDay = new Date(`${createdAt}Z`).toLocaleDateString(undefined, { timeZone: settingZone });
+      const expectedDay = day(new Date(`${createdAt}Z`), settingZone);
+      expect(expectedDay).toMatch(/^2[678] Oct 2026$/);
       expect(within(row).getByText(expectedDay)).toBeVisible();
     },
   );
@@ -108,6 +114,7 @@ describe.each([
   it("preserves both explicit offsets in connected-app connection and last-use clocks", async () => {
     const app: ConnectedApp = {
       grant_id: "grant", client_name: "Assistant", scope: "mcp:read",
+      redirect_kind: "verified", verified_app: "claude", redirect_host: "claude.ai",
       created_at: "2026-10-27T14:30:00+02:00", last_used_at: "2026-10-27T08:00:00-04:00",
     };
     mocks.getConnectedApps.mockResolvedValue([app]);
@@ -121,6 +128,7 @@ describe.each([
   it("keeps the connected-app missing and invalid timestamp fallbacks", async () => {
     mocks.getConnectedApps.mockResolvedValue([{
       grant_id: "grant", client_name: "Assistant", scope: "mcp:read",
+      redirect_kind: "verified", verified_app: "claude", redirect_host: "claude.ai",
       created_at: "not-a-timestamp", last_used_at: null,
     } satisfies ConnectedApp]);
     render(<ConnectedAppsSettings />);
@@ -164,8 +172,7 @@ describe.each([
       expect(await screen.findByText(`Limited until ${expectedTime}`)).toBeVisible();
       // The rollup is the civil date 27 October, whatever the browser's zone
       // and the setting.
-      const lastUsed = new Date(2026, 9, 27).toLocaleDateString();
-      expect(screen.getByText(`Last used ${lastUsed}`)).toBeVisible();
+      expect(screen.getByText("Last used 27 Oct 2026")).toBeVisible();
     },
   );
 });

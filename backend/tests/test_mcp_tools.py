@@ -34,12 +34,12 @@ from backend.mcp_server.server import (
     list_recordings,
     list_tags,
 )
+from backend.mcp_server.tools_calendar import list_calendar_events
 from backend.mcp_server.tools_manage import (
     archive_recording,
     attach_document,
     correct_utterance_text,
     link_calendar_event,
-    list_calendar_events,
     rename_recording,
     restore_recording,
     tag_recording,
@@ -72,6 +72,7 @@ from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.tests.sqlite_schemas import (
     RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
+    SHARING_SCHEMAS,
     SPEAKER_NAME_EVENTS_SCHEMA,
     TIMELINE_NOTES_SCHEMA,
 )
@@ -94,7 +95,8 @@ SCHEMA_STATEMENTS = [
         settings JSON,
         has_seen_demo_recording BOOLEAN NOT NULL DEFAULT 0,
         invitation_id INTEGER,
-    ai_analysis_daily_limit INTEGER
+    ai_analysis_daily_limit INTEGER,
+    legal_accepted_at DATETIME
     )
     """,
     """
@@ -143,6 +145,7 @@ SCHEMA_STATEMENTS = [
         created_at DATETIME NOT NULL,
         updated_at DATETIME NOT NULL,
         name VARCHAR(255) NOT NULL,
+        title_user_edited BOOLEAN NOT NULL DEFAULT 0,
         public_id VARCHAR(36) NOT NULL,
         meeting_uid VARCHAR(36),
         audio_path VARCHAR(1024) NOT NULL,
@@ -157,6 +160,7 @@ SCHEMA_STATEMENTS = [
         processing_step VARCHAR(255),
         processing_started_at DATETIME,
         processing_completed_at DATETIME,
+        first_processed_at DATETIME,
         pipeline_generation VARCHAR(32) DEFAULT 'unified',
         is_archived BOOLEAN NOT NULL,
         is_deleted BOOLEAN NOT NULL,
@@ -222,6 +226,8 @@ SCHEMA_STATEMENTS = [
         notes_template_id INTEGER,
         notes_template_sections TEXT,
         notes_status VARCHAR,
+        notes_progress VARCHAR(255),
+        notes_run_id CHAR(32),
         notes_stale_documents BOOLEAN DEFAULT 0,
         transcript_status VARCHAR,
         error_message TEXT,
@@ -392,6 +398,7 @@ SCHEMA_STATEMENTS = [
         updated_at DATETIME NOT NULL,
         task_id INTEGER NOT NULL,
         recording_id INTEGER NOT NULL,
+        recording_name VARCHAR,
         UNIQUE(task_id, recording_id)
     )
     """,
@@ -413,7 +420,10 @@ SCHEMA_STATEMENTS = [
         sync_error VARCHAR(512),
         last_sync_started_at DATETIME,
         last_sync_completed_at DATETIME,
-        last_synced_at DATETIME
+        last_synced_at DATETIME,
+        provider_secrets_encrypted TEXT,
+        sync_progress_done INTEGER,
+        sync_progress_total INTEGER
     )
     """,
     """
@@ -434,7 +444,8 @@ SCHEMA_STATEMENTS = [
         sync_cursor TEXT,
         last_synced_at DATETIME,
         sync_window_start DATETIME,
-        sync_window_end DATETIME
+        sync_window_end DATETIME,
+        sender_email VARCHAR(320)
     )
     """,
     """
@@ -457,6 +468,21 @@ SCHEMA_STATEMENTS = [
         meeting_url VARCHAR(2048),
         source_url VARCHAR(2048),
         external_updated_at DATETIME,
+        start_time_zone VARCHAR(64),
+        end_time_zone VARCHAR(64),
+        range_start DATETIME,
+        range_end DATETIME,
+        show_as VARCHAR(16) NOT NULL DEFAULT 'busy',
+        organiser JSON,
+        is_organiser BOOLEAN,
+        my_response VARCHAR(16),
+        series_key VARCHAR(512),
+        original_start DATETIME,
+        original_start_date DATE,
+        occurrence_type VARCHAR(16) NOT NULL DEFAULT 'single',
+        recurrence_rule TEXT,
+        provider_revision VARCHAR(255),
+        provider_data JSON,
         UNIQUE(calendar_id, provider_event_id)
     )
     """,
@@ -488,6 +514,8 @@ async def session_maker():
     )
     async with engine.begin() as conn:
         for stmt in SCHEMA_STATEMENTS:
+            await conn.execute(text(stmt))
+        for stmt in SHARING_SCHEMAS:
             await conn.execute(text(stmt))
         await conn.execute(text(RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA))
         await conn.execute(text(SPEAKER_NAME_EVENTS_SCHEMA))
@@ -1032,9 +1060,8 @@ async def test_get_transcript_utterances_rejects_bad_cursor_and_foreign_recordin
     with pytest.raises(ToolError):
         await get_transcript_utterances(public_id, after_revision=-1)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ToolError, match="^Recording not found$"):
         await get_transcript_utterances(public_id)
-    assert exc_info.value.status_code == 404
 
 
 @pytest.mark.anyio
@@ -1100,9 +1127,8 @@ async def test_get_speakers_rejects_other_users_recording(
     await seed_person(session_maker, person_id=11, name="Dana", user_id=999)
     public_id = await seed_recording_with_speakers(session_maker, user_id=999)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ToolError, match="^Recording not found$"):
         await get_speakers(public_id)
-    assert exc_info.value.status_code == 404
 
 
 @pytest.mark.anyio
@@ -1409,9 +1435,8 @@ async def test_get_documents_rejects_other_users_recording(
     bind_mcp_identity(test_user)
     public_id = await seed_recording_with_speakers(session_maker, user_id=999)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ToolError, match="^Recording not found$"):
         await get_documents(public_id)
-    assert exc_info.value.status_code == 404
 
 
 # --- get_person ------------------------------------------------------------
@@ -1802,6 +1827,93 @@ async def test_tool_logging_warns_on_rejection(
     )
 
 
+@pytest.mark.anyio
+async def test_a_route_refusal_reaches_the_assistant_with_its_reason(
+    session_maker, test_user: User, mcp_context, caplog
+):
+    """Called through the server, as a client's request is (issue #853). A
+    route's HTTPException used to reach the assistant as "Error executing tool
+    get_speakers" alone, and was logged as a crash with a traceback."""
+    from mcp.server.mcpserver.exceptions import UnexpectedToolError
+
+    bind_mcp_identity(test_user)
+    public_id = await seed_recording_with_speakers(session_maker, user_id=999)
+
+    with caplog.at_level(logging.INFO, logger=MCP_LOGGER):
+        with pytest.raises(ToolError) as refused:
+            await mcp_server.mcp.call_tool("get_speakers", {"recording_id": public_id})
+
+    assert not isinstance(refused.value, UnexpectedToolError)
+    assert (
+        str(refused.value) == "Error executing tool get_speakers: Recording not found"
+    )
+    records = [r for r in caplog.records if r.name == MCP_LOGGER]
+    assert [(r.levelno, r.exc_info) for r in records] == [(logging.WARNING, None)]
+    assert "get_speakers rejected" in records[0].getMessage()
+    assert "404 Recording not found" in records[0].getMessage()
+
+
+def _refusing_tool(error: Exception):
+    from backend.mcp_server.tool_logging import logged_tool
+
+    async def refuse(recording_id: str) -> None:
+        raise error
+
+    return logged_tool(refuse)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("detail", "reason"),
+    [
+        ("Recording not found", "Recording not found"),
+        ({"code": "past_end", "message": "Past the end."}, "Past the end."),
+        # Structure built for another client never reaches the assistant.
+        ({"code": "conflict", "field": "anchor_ms"}, "Conflict"),
+        ([{"loc": ["body"], "msg": "bad"}], "Conflict"),
+    ],
+    ids=["text", "message", "dict-without-message", "list"],
+)
+async def test_logged_tool_gives_only_the_routes_detail(
+    test_user: User, detail, reason: str
+):
+    bind_mcp_identity(test_user)
+    tool = _refusing_tool(HTTPException(status_code=409, detail=detail))
+
+    with pytest.raises(ToolError) as refused:
+        await tool("rec-1")
+
+    assert str(refused.value) == reason
+    assert isinstance(refused.value.__cause__, HTTPException)
+
+
+@pytest.mark.anyio
+async def test_logged_tool_logs_a_server_fault_but_hands_on_only_its_detail(
+    test_user: User, caplog
+):
+    """A 5xx is a fault, so it keeps its traceback in the log. The assistant
+    gets the detail the route wrote for its client and nothing behind it."""
+    bind_mcp_identity(test_user)
+    try:
+        raise RuntimeError("broker at redis://internal:6379 refused")
+    except RuntimeError as cause:
+        error = HTTPException(
+            status_code=503, detail="Analysis could not be queued right now"
+        )
+        error.__cause__ = cause
+    tool = _refusing_tool(error)
+
+    with caplog.at_level(logging.INFO, logger=MCP_LOGGER):
+        with pytest.raises(ToolError) as refused:
+            await tool("rec-1")
+
+    assert str(refused.value) == "Analysis could not be queued right now"
+    records = [r for r in caplog.records if r.name == MCP_LOGGER]
+    assert [r.levelno for r in records] == [logging.ERROR]
+    assert records[0].exc_info is not None
+    assert "refuse failed" in records[0].getMessage()
+
+
 # --- Agentic surface: management, tasks, calendar, search ---
 
 
@@ -1827,6 +1939,15 @@ async def test_recording_lifecycle_tools_roundtrip(
     # transcript cursor does not.
     assert renamed["updated_at"]
     assert renamed["transcript_revision"] == 0
+    # A rename through the connector is the user's choice too, so the AI
+    # title will not replace it (#837).
+    async with session_maker() as session:
+        chosen = (
+            await session.execute(
+                text("SELECT title_user_edited FROM recordings WHERE id = 1")
+            )
+        ).scalar_one()
+    assert bool(chosen) is True
 
     tagged = await tag_recording("rec-1", "Planning")
     assert tagged["tag"]["name"] == "Planning"
@@ -2059,6 +2180,7 @@ async def seed_calendar_event(
             connection_id=connection.id,
             provider_calendar_id=f"cal-{event_id}",
             name="Work",
+            is_selected=True,
         )
         session.add(source)
         await session.flush()
@@ -2107,9 +2229,8 @@ async def test_calendar_event_tools_scope_to_owner(
         assert stored.scalar() == 1
 
     # Another user's event id must be invisible, not linkable.
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ToolError, match="^Calendar event not found$"):
         await link_calendar_event("rec-1", 2)
-    assert exc_info.value.status_code == 404
 
     unlinked = await link_calendar_event("rec-1")
     assert unlinked["linked"] is False
@@ -2146,7 +2267,7 @@ async def test_searchable_recording_ids_scopes_to_owner(
     )
 
     async with session_maker() as session:
-        result = await session.execute(searchable_recording_ids(test_user.id))
+        result = await session.execute(searchable_recording_ids(test_user))
         assert result.scalars().all() == [1]
 
 
@@ -2174,13 +2295,16 @@ async def test_search_context_resolves_speakers_and_provenance(
 
     transcript_chunk = ContextChunk(
         recording_id=1,
-        content="SPEAKER_00: we agreed to ship the context layer in Q3.",
+        content=(
+            "SPEAKER_00: we agreed to ship the context layer in Q3.\n"
+            "UNKNOWN: The literal UNKNOWN: stays in the spoken text."
+        ),
         meta={"source": "transcript", "start": 61.0, "end": 74.5},
     )
     document_chunk = ContextChunk(
         recording_id=1,
         document_id=5,
-        content="Q3 roadmap: context layer, evaluation harness.",
+        content="UNKNOWN: Q3 roadmap: context layer, evaluation harness.",
         meta={"document_title": "Roadmap", "page_number": 2, "page_title": "Q3"},
     )
     notes_chunk = ContextChunk(
@@ -2190,7 +2314,7 @@ async def test_search_context_resolves_speakers_and_provenance(
     )
 
     async def fake_search(db, **kwargs):
-        assert kwargs["user_id"] == test_user.id
+        assert kwargs["user"].id == test_user.id
         return [
             (transcript_chunk, 0.12),
             (document_chunk, 0.31),
@@ -2205,10 +2329,17 @@ async def test_search_context_resolves_speakers_and_provenance(
     first, second, third = result["results"]
     assert first["source"] == "transcript"
     assert first["content"].startswith("Dana: we agreed")
+    assert (
+        "\nUnidentified speaker: The literal UNKNOWN: stays in the spoken text."
+        in first["content"]
+    )
     assert first["start"] == 61.0
     assert first["recording_id"] == "11111111-2222-3333-4444-555555555555"
     assert first["distance"] == 0.12
     assert second["source"] == "document"
+    assert (
+        second["content"] == "UNKNOWN: Q3 roadmap: context layer, evaluation harness."
+    )
     assert second["document_title"] == "Roadmap"
     assert second["page_number"] == 2
     # Notes chunks are labelled honestly, never passed off as transcript
@@ -2294,7 +2425,7 @@ async def test_list_recordings_match_field_hint(
         await session.commit()
 
     by_query = {}
-    for query in ("Weekly", "Dealflow", "Guest", "quarterly"):
+    for query in ("Weekly", "Dealflow", "Guest", "quarterly", " weekly\t sync\n"):
         results = await list_recordings(query=query)
         assert [r["id"] for r in results] == [public_id], query
         by_query[query] = results[0]["match_field"]
@@ -2304,10 +2435,15 @@ async def test_list_recordings_match_field_hint(
         "Dealflow": "tag",
         "Guest": "speaker",  # display name carries the searched value
         "quarterly": "content",  # only the transcript text contains it
+        # The search collapses whitespace runs, and the hint tests that term.
+        " weekly\t sync\n": "name",
     }
 
     unqueried = await list_recordings()
     assert "match_field" not in unqueried[0]
+    # A blank query searches nothing, so there is nothing to hint at.
+    blank = await list_recordings(query="  \t ")
+    assert "match_field" not in blank[0]
 
 
 @pytest.mark.anyio
@@ -2584,9 +2720,8 @@ async def test_get_meeting_analytics_rejects_other_users_recording(
     public_id = await seed_recording_with_speakers(session_maker, user_id=999)
     await seed_analytics_transcript(session_maker)
 
-    with pytest.raises(HTTPException) as exc_info:
+    with pytest.raises(ToolError, match="^Recording not found$"):
         await get_meeting_analytics(public_id)
-    assert exc_info.value.status_code == 404
 
 
 @pytest.mark.anyio
@@ -2908,3 +3043,65 @@ async def test_both_transcript_tools_show_the_name_a_live_label_was_given(
     assert "LIVE_PROVISIONAL" not in json.dumps(utterances, default=str)
     assert "Alex:" in transcript["transcript"]
     assert "Speaker 4" not in transcript["transcript"]
+
+
+async def _share_with(
+    session_maker, recording_id: int, user_id: int, level: str
+) -> None:
+    from backend.models.recording_share import RecordingShare
+
+    async with session_maker() as session:
+        session.add(
+            RecordingShare(recording_id=recording_id, user_id=user_id, level=level)
+        )
+        await session.commit()
+
+
+async def _another_user(session_maker, username: str) -> User:
+    async with session_maker() as session:
+        user = User(
+            username=username, hashed_password="hashed", role="user", is_active=True
+        )
+        session.add(user)
+        await session.commit()
+        await session.refresh(user)
+        return user
+
+
+@pytest.mark.anyio
+async def test_mcp_tools_reach_meetings_shared_with_the_user(
+    session_maker, test_user: User, mcp_context
+):
+    """An assistant gets the user's access: shared meetings are listed and
+    readable, an edit share can be changed, a view share cannot, and a
+    stranger's meeting stays not found."""
+    bind_mcp_identity(test_user)
+    owner = await _another_user(session_maker, "bob")
+    for recording_id, public_id in (
+        (1, "rec-view"),
+        (2, "rec-edit"),
+        (3, "rec-stranger"),
+    ):
+        await seed_bare_recording(
+            session_maker,
+            recording_id=recording_id,
+            public_id=public_id,
+            user_id=owner.id,
+            state="active",
+        )
+    await _share_with(session_maker, 1, test_user.id, "view")
+    await _share_with(session_maker, 2, test_user.id, "edit")
+
+    listed = {r["id"]: r for r in await list_recordings()}
+    assert set(listed) == {"rec-view", "rec-edit"}
+    assert listed["rec-view"]["access"] == "view"
+    assert listed["rec-edit"]["access"] == "edit"
+    assert listed["rec-edit"]["owner"] == "bob"
+
+    assert (await get_meeting_notes("rec-view"))["name"] == "Recording 1"
+    with pytest.raises(ToolError, match="view only"):
+        await rename_recording("rec-view", "Renamed")
+    renamed = await rename_recording("rec-edit", "Renamed by an editor")
+    assert renamed["name"] == "Renamed by an editor"
+    with pytest.raises(ToolError, match="Recording not found"):
+        await get_meeting_notes("rec-stranger")

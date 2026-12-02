@@ -20,6 +20,7 @@ import {
   getErrorStatus,
   isRecord,
 } from "@/lib/errors";
+import type { ModelProbeResult } from "@/lib/api";
 import type { CliOAuthStatus, CliProvider } from "@/types";
 
 // Shown for every other unlock failure. The backend deliberately returns one
@@ -189,7 +190,8 @@ export function useSetupWizard() {
   });
   const [includeDemoRecording, setIncludeDemoRecording] = useState(true);
   // Opt-out: ticked by default, and the tick is this install's telemetry
-  // consent, so a first-run install never sees the later admin notice.
+  // consent, so a first-run install never sees the later admin notice. Unused
+  // while the server's environment pins telemetry (telemetryPinned below).
   const [enableTelemetry, setEnableTelemetry] = useState(true);
 
   // AI step
@@ -201,6 +203,16 @@ export function useSetupWizard() {
   } | null>(null);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [modelsFetched, setModelsFetched] = useState(false);
+  // Test connection on the chosen model (#991). Run only from its button.
+  // The model a running test was started on, or null when none is running.
+  const [modelUnderTest, setModelUnderTest] = useState<string | null>(null);
+  const testingModelRef = useRef(false);
+  const [modelTest, setModelTest] = useState<{
+    model: string;
+    valid: boolean;
+    msg: string;
+    results: ModelProbeResult[];
+  } | null>(null);
   const [cliStatus, setCliStatus] = useState<CliOAuthStatus | null>(null);
 
   const [error, setError] = useState("");
@@ -222,6 +234,10 @@ export function useSetupWizard() {
   // The AI line of a Finish step restored after a reload, when the AI step's
   // choices that produced it are gone.
   const [resumedAiSummary, setResumedAiSummary] = useState<string | null>(null);
+
+  // NOJOIN_TELEMETRY_ENABLED outranks the box in both directions, so a pinned
+  // value is shown read-only and no choice is sent with the account.
+  const telemetryPinned = serverConfig?.telemetry_pinned ?? null;
 
   const applyInitialConfig = useCallback((initialConfig: InitialSetupConfig) => {
     setServerConfig(initialConfig);
@@ -407,7 +423,7 @@ export function useSetupWizard() {
           password: formData.password,
           whisper_model_size: formData.whisper_model_size,
           include_demo_recording: includeDemoRecording,
-          enable_telemetry: enableTelemetry,
+          ...(telemetryPinned === null ? { enable_telemetry: enableTelemetry } : {}),
         },
         getBootstrapPassword(),
       );
@@ -539,6 +555,45 @@ export function useSetupWizard() {
       setValidatingLLM(false);
     }
   }, [serverProvider, serverConfig?.ollama_api_url, setupCredential]);
+
+  const testSelectedModel = useCallback(async () => {
+    const model = formData.selected_model;
+    if (!model || testingModelRef.current) return;
+    testingModelRef.current = true;
+    setModelUnderTest(model);
+    setModelTest(null);
+    try {
+      const res = await validateLLM(
+        serverProvider,
+        "",
+        serverProvider === "ollama" ? serverConfig?.ollama_api_url : undefined,
+        undefined,
+        setupCredential(),
+        { providerRole: "primary", probeModels: [{ model, role: "main" }] },
+      );
+      setModelTest({
+        model,
+        valid: res.valid,
+        msg: res.message || "",
+        results: res.results ?? [],
+      });
+    } catch (err: unknown) {
+      setModelTest({
+        model,
+        valid: false,
+        msg: getErrorMessage(err, "Validation failed"),
+        results: [],
+      });
+    } finally {
+      testingModelRef.current = false;
+      setModelUnderTest(null);
+    }
+  }, [
+    formData.selected_model,
+    serverProvider,
+    serverConfig?.ollama_api_url,
+    setupCredential,
+  ]);
 
   useEffect(() => {
     if (step !== STEP_AI) return;
@@ -728,6 +783,7 @@ export function useSetupWizard() {
     setIncludeDemoRecording,
     enableTelemetry,
     setEnableTelemetry,
+    telemetryPinned,
     ffmpegMissing,
     // AI step
     aiRoute,
@@ -735,6 +791,13 @@ export function useSetupWizard() {
     validatingLLM,
     llmValidationMsg,
     availableModels,
+    testingModel: modelUnderTest !== null,
+    modelUnderTest,
+    // A result for a model no longer selected would mislead, so it is shown
+    // only while its model is the chosen one.
+    modelTest:
+      modelTest && modelTest.model === formData.selected_model ? modelTest : null,
+    testSelectedModel,
     serverProvider,
     serverProviderSelected,
     serverCredentialPresent,

@@ -35,6 +35,7 @@ import {
 } from "@dnd-kit/core";
 import { useNavigationStore, ViewType } from "@/lib/store";
 import { DESKTOP_BREAKPOINT } from "@/lib/viewportDensity";
+import { isImeComposing } from "@/lib/imeComposition";
 import { logout } from "@/lib/api";
 
 import ConfirmationModal from "./ConfirmationModal";
@@ -279,7 +280,7 @@ export default function MainNav() {
       <SurfaceBase
         data-ui-fill="rail" as="aside" kind={isDesktop ? "pane" : "float"}
         id="main-nav"
-        className={`shrink-0 border-r border-rail-border bg-rail flex h-[calc(100dvh-1rem)] flex-col overflow-hidden z-[var(--z-modal)] ${railTransition} lg:sticky lg:top-0 lg:h-[calc(100dvh_-_var(--demo-banner-h,0px))] ${
+        className={`shrink-0 border-r border-rail-border bg-rail flex h-[calc(100dvh-1rem)] flex-col overflow-hidden z-[var(--z-modal)] ${railTransition} lg:sticky lg:top-0 lg:h-[calc(100dvh_-_var(--demo-banner-h,0px)_-_var(--capture-bar-h,0px))] ${
           isMobileNavOpen
             ? "fixed inset-y-2 left-2 translate-x-0 rounded-surface-subtle shadow-float lg:inset-auto lg:left-0 lg:rounded-none lg:shadow-none"
             : "fixed inset-y-2 left-2 -translate-x-[calc(100%+1rem)] rounded-surface-subtle lg:relative lg:inset-auto lg:left-0 lg:translate-x-0 lg:rounded-none lg:shadow-none"
@@ -397,7 +398,7 @@ export default function MainNav() {
         >
           <div
             ref={setRootNodeRef}
-            className={`min-h-0 flex-1 overflow-y-auto p-2 border-2 border-transparent rounded-lg transition-all ${isOverRoot ? "border-action-border bg-action-tint" : ""}`}
+            className={`relative min-h-0 flex-1 overflow-y-auto p-2 border-2 border-transparent rounded-lg transition-all ${isOverRoot ? "border-action-border bg-action-tint" : ""}`}
           >
             {!collapsed && (
               <div className="flex items-center justify-between px-3 py-2">
@@ -456,6 +457,7 @@ export default function MainNav() {
                   value={newTagName}
                   onChange={(e) => setNewTagName(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isImeComposing(e)) return;
                     if (e.key === "Enter") handleAddTag();
                     if (e.key === "Escape") {
                       setIsAddingTag(false);

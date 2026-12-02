@@ -13,10 +13,11 @@ export type ActivePanel =
   | "my-notes"
   | "captures"
   | "meeting-edge"
+  | "tasks"
   | "speakers";
 
 /** The tab open in the top of the recording page's desktop side column. */
-export type SideTab = "speakers" | "my-notes" | "captures" | "meeting-edge";
+export type SideTab = "speakers" | "my-notes" | "captures" | "meeting-edge" | "tasks";
 
 interface NavigationState {
   // View State
@@ -81,6 +82,12 @@ interface NavigationState {
   setChatPanelCollapsed: (collapsed: boolean) => void;
   sideTab: SideTab;
   setSideTab: (tab: SideTab) => void;
+  /**
+   * Analytics' Review speakers asked for the speaker list: the panel takes
+   * focus once it is shown, and clears this. Not persisted.
+   */
+  speakerReviewPending: boolean;
+  setSpeakerReviewPending: (pending: boolean) => void;
 
   // Log Settings
   logShowTimestamps: boolean;
@@ -208,6 +215,8 @@ export const useNavigationStore = create<NavigationState>()(
         set({ isChatPanelCollapsed: collapsed }),
       sideTab: "speakers",
       setSideTab: (tab) => set({ sideTab: tab }),
+      speakerReviewPending: false,
+      setSpeakerReviewPending: (pending) => set({ speakerReviewPending: pending }),
 
       // Log Settings
       logShowTimestamps: true,

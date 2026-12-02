@@ -6,7 +6,7 @@ The shortest path from a fresh checkout to your first processed meeting. [DEPLOY
 
 - Docker with Compose.
 - An NVIDIA GPU is strongly recommended for transcription and speaker separation: GTX 16 or RTX 20 series or newer, on driver 580 or newer ([GPU requirements](DEPLOYMENT.md#gpu-requirements)). CPU-only works, more slowly.
-- A browser that can record: Chrome on Windows, Linux or macOS, or another Chromium-family browser on Windows or Linux, for shared audio; Chrome on Android or iOS for the microphone only. [CAPTURE.md](CAPTURE.md#supported-environments) has the full list. Other browsers can review recordings but cannot record.
+- A browser that can record: Chrome on Windows, Linux or macOS, or another Chromium-family browser on Windows or Linux, for shared audio; Firefox, Safari or a mobile browser for the microphone only. [CAPTURE.md](CAPTURE.md#supported-environments) has the full list. Other browsers can review recordings but cannot record.
 
 ## 1. Start the Stack
 
@@ -21,7 +21,13 @@ The shortest path from a fresh checkout to your first processed meeting. [DEPLOY
 
 2. In `.env`, replace the example values of `FIRST_RUN_PASSWORD`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD`, and set a long random `DATA_ENCRYPTION_KEY`. Setup refuses the example `FIRST_RUN_PASSWORD`. Set the database password now, because PostgreSQL keeps the one it first started with, and keep the encryption key unchanged from then on: it encrypts stored calendar and AI subscription credentials.
 3. Without a compatible NVIDIA GPU, remove the `deploy` section under `worker-gpu` in `docker-compose.yml` ([CPU-Only Deployment](DEPLOYMENT.md#cpu-only-deployment)).
-4. Start Nojoin.
+4. Create the data directory and give it to uid 10001, the user the api and workers run as. Nothing in the stack runs as root, so no container can take ownership of it ([Data Directory Ownership](DEPLOYMENT.md#data-directory-ownership)).
+
+   ```bash
+   mkdir -p data && sudo chown 10001:10001 data
+   ```
+
+5. Start Nojoin.
 
    ```bash
    docker compose up -d
@@ -41,7 +47,7 @@ Enter your `FIRST_RUN_PASSWORD` to open the wizard. The example value from `.env
 
 The wizard then has five steps:
 
-1. **Terms.** Accept the legal disclaimer. **Share anonymous usage diagnostics** is ticked by default: it sends counts and settings every six hours, never your recordings, transcripts, notes, names or keys. Separately, Nojoin sends a daily heartbeat with a random install ID and the version, which has no switch in the app; `NOJOIN_TELEMETRY_ENABLED=false` in `.env` stops both. You can change diagnostics later in **Settings > Privacy**; [TELEMETRY.md](TELEMETRY.md) has the details.
+1. **Terms.** Accept the legal disclaimer. As the owner you are also responsible for the people you give accounts to, and each of them accepts it the first time they sign in. **Share anonymous usage diagnostics** is ticked by default: it sends counts and settings every six hours, never your recordings, transcripts, notes, names or keys. Separately, Nojoin sends a daily heartbeat with a random install ID and the version, which has no switch in the app; `NOJOIN_TELEMETRY_ENABLED=false` in `.env` stops both. With `NOJOIN_TELEMETRY_ENABLED` set, the box shows its value and cannot be changed. You can change diagnostics later in **Settings > Privacy**; [TELEMETRY.md](TELEMETRY.md) has the details.
 2. **Transcription.** Choose the transcription model. Turbo, the default, suits a server with an NVIDIA GPU; Small or Base is far faster on CPU only. You can change it later in **Settings > Transcription**. The step also reports whether speaker separation can run, which needs either an `HF_TOKEN` or Pyannote assets already on the server.
 3. **Account.** Create the Owner account, and choose whether to include a sample meeting. Submitting signs you in and starts downloading the transcription and speaker models in the background; nothing is downloaded before this. You cannot step back past this point, and reloading the page from here on returns you to the step you were on.
 4. **AI.** Choose how AI runs (below).
@@ -49,7 +55,7 @@ The wizard then has five steps:
 
 ### Choosing an AI route
 
-- **This server's AI provider** uses the provider credential in the server's `.env` (`LLM_PROVIDER` and its key, or `OLLAMA_API_URL` for Ollama). With `LLM_PROVIDER` empty, a single key in `.env` selects its own provider. The wizard validates it and lets you pick the default model. Every account on the server shares it.
+- **This server's AI provider** uses the provider credential in the server's `.env` (`LLM_PROVIDER` and its key, or `OLLAMA_API_URL` for Ollama). With `LLM_PROVIDER` empty, a single key in `.env` selects its own provider. The wizard validates it and lets you pick the default model. **Test connection** runs one short request on the chosen model and says whether it answered; you can finish setup either way. Every account on the server shares it.
 - **My own Claude or ChatGPT subscription** connects your Claude Pro or Max, or ChatGPT Plus or Pro, plan with no API key. This is per user: each account chooses its own. See [Your own subscription (CLI OAuth)](USAGE.md#your-own-subscription-cli-oauth).
 - **Decide later.** Recording, transcription, speaker separation, the speaker library, search, tags, tasks, documents, calendar sync and the sample meeting all work without AI. Generated notes and titles, meeting chat, automatic speaker naming and Meeting Edge wait until you set AI up, and can then run on meetings recorded before that.
 
@@ -62,7 +68,7 @@ Open Nojoin in a browser that can record. To use a microphone other than the sys
 ## 5. Make Your First Recording
 
 1. On the dashboard, select **Start Meeting** in the **Meet Now** card.
-2. On desktop, pick the meeting tab, window or screen in the browser's share picker, turn on its audio option if offered, and allow microphone access. On a phone, allow microphone access and keep the phone awake. Nojoin then opens the recording's page.
+2. In desktop Chromium, pick the meeting tab, window or screen in the browser's share picker, turn on its audio option if offered, and allow microphone access. In Firefox, Safari or on a phone, allow microphone access, and keep a phone awake. Nojoin then opens the recording's page.
 3. Speak briefly and check that the live waveform moves.
 4. Stop the recording. The page shows processing progress until transcription and speaker separation finish.
 

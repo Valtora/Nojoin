@@ -1,3 +1,4 @@
+import copy
 import logging
 from typing import Any, Dict, Generator, List, Optional, Sequence
 
@@ -18,6 +19,10 @@ from backend.utils.meeting_notes import (
     MeetingEventContext,
     NotesPromptContext,
 )
+from backend.utils.notes_cancellation import (
+    NotesRunCancelled,
+    check_notes_run,
+)
 from backend.utils.speaker_name_suggestions import (
     SpeakerInferenceResult,
 )
@@ -28,13 +33,21 @@ logger = logging.getLogger(__name__)
 from backend.processing.llm_backends.base import (
     LLMBackend,
     TruncatedNotesError,
-    _get_default_model_for_provider,
     is_vision_unsupported_error,
     raise_if_output_truncated,
 )
 
+# The Gemini API version every request names. This backend was written against
+# v1beta, which serves the -latest model aliases (gemini-flash-latest and the
+# rest) and the features it uses. google-genai 3.0.0 moved the default for an
+# API-key client to v1, where those aliases answer 404 (#990). A per-call
+# HttpOptions, such as a timeout, keeps the client's version.
+GEMINI_API_VERSION = "v1beta"
+
 
 class GeminiLLMBackend(LLMBackend):
+    provider_id = "gemini"
+
     def __init__(self, api_key=None, model=None):
         # Lazy import to avoid errors when google-genai isn't installed
         try:
@@ -52,9 +65,29 @@ class GeminiLLMBackend(LLMBackend):
                 "Google Gemini API key is not set. Please provide it in settings."
             )
         self.api_key = api_key
-        self.model = model or _get_default_model_for_provider("gemini")
+        self.model = model or None
         self.genai = genai
-        self.client = genai.Client(api_key=self.api_key)
+        self.client = genai.Client(
+            api_key=self.api_key,
+            http_options=genai.types.HttpOptions(api_version=GEMINI_API_VERSION),
+        )
+
+    def for_live_calls(self) -> "GeminiLLMBackend":
+        """A copy that sends each live call once, within its timeout."""
+        live = copy.copy(self)
+        live._live_calls = True
+        return live
+
+    def _http_options(self, timeout: int) -> Any:
+        """A call's HttpOptions: its timeout, and for a live call one attempt.
+
+        google-genai makes one attempt when no retry options are given; a live
+        call says so, so a change of that default cannot bring retries back.
+        """
+        options: dict[str, Any] = {"timeout": int(timeout * 1000)}
+        if self._live_calls:
+            options["retry_options"] = self.genai.types.HttpRetryOptions(attempts=1)
+        return self.genai.types.HttpOptions(**options)
 
     @staticmethod
     def _raise_if_truncated(response) -> None:
@@ -110,6 +143,8 @@ class GeminiLLMBackend(LLMBackend):
                         model_list.append(name)
 
             return sorted(model_list)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable provider lists nothing
             logger.error(f"Gemini API error (list models): {e}")
             return []
@@ -138,13 +173,28 @@ class GeminiLLMBackend(LLMBackend):
             raise ValueError(
                 "No Gemini model configured. Please select a model in Settings."
             )
+        # Only a live ask is held to its timeout; the suggestions made after
+        # processing keep the client's own.
+        live_config = (
+            {
+                "config": self.genai.types.GenerateContentConfig(
+                    http_options=self._http_options(timeout)
+                )
+            }
+            if self._live_calls
+            else {}
+        )
         try:
+            check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt,
+                **live_config,
             )
             text = self._extract_text_from_response(response)
             return self.parse_speaker_inference_result(text, eligible_labels)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Gemini API error (speaker suggestions): {e}")
             raise RuntimeError(f"Gemini API error (speaker suggestions): {e}")
@@ -195,6 +245,7 @@ class GeminiLLMBackend(LLMBackend):
                 "No Gemini model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt,
@@ -204,6 +255,8 @@ class GeminiLLMBackend(LLMBackend):
             notes = self.finalise_meeting_notes(self.parse_notes(text))
             return notes
         except TruncatedNotesError:
+            raise
+        except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Gemini API error (meeting notes): {e}")
@@ -224,6 +277,7 @@ class GeminiLLMBackend(LLMBackend):
                 "No Gemini model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt,
@@ -232,6 +286,8 @@ class GeminiLLMBackend(LLMBackend):
             text = self._extract_text_from_response(response)
             return self.parse_automatic_meeting_intelligence_result(text, request)
         except TruncatedNotesError:
+            raise
+        except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Gemini API error (meeting intelligence): {e}")
@@ -248,11 +304,14 @@ class GeminiLLMBackend(LLMBackend):
                 "No Gemini model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt,
             )
             return self._extract_text_from_response(response)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Gemini API error (text generation): {e}")
             raise RuntimeError(f"Gemini API error (text generation): {e}")
@@ -276,11 +335,14 @@ class GeminiLLMBackend(LLMBackend):
         ]
         parts.append(genai_types.Part.from_text(text=prompt))
         try:
+            check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=parts,
             )
             return self._extract_text_from_response(response)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; vision refusals are told apart, the rest become one RuntimeError
             if is_vision_unsupported_error(e):
                 raise VisionUnsupportedError(
@@ -301,19 +363,20 @@ class GeminiLLMBackend(LLMBackend):
                 "No Gemini model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt,
                 config=self.genai.types.GenerateContentConfig(
                     response_mime_type="application/json",
                     temperature=0.2,
-                    http_options=self.genai.types.HttpOptions(
-                        timeout=int(timeout * 1000),
-                    ),
+                    http_options=self._http_options(timeout),
                 ),
             )
             text = self._extract_text_from_response(response)
             return self.parse_meeting_edge_result(text, request)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Gemini API error (Meeting Edge): {e}")
             raise RuntimeError(f"Gemini API error (Meeting Edge): {e}")
@@ -330,6 +393,7 @@ class GeminiLLMBackend(LLMBackend):
                 "No Gemini model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt,
@@ -347,6 +411,8 @@ class GeminiLLMBackend(LLMBackend):
             )
             text = self._extract_text_from_response(response)
             return self.parse_meeting_analysis_result(text, request)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Gemini API error (meeting analysis): {e}")
             raise RuntimeError(f"Gemini API error (meeting analysis): {e}")
@@ -377,11 +443,14 @@ class GeminiLLMBackend(LLMBackend):
                 "No Gemini model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=contents,
             )
             return self._extract_text_from_response(response)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Gemini API error (chat): {e}")
             raise RuntimeError(f"Gemini API error (chat): {e}")
@@ -396,9 +465,10 @@ class GeminiLLMBackend(LLMBackend):
         recording_id: str = None,
     ) -> Generator[Any, None, None]:
         diarized_transcript = self._chat_transcript(diarized_transcript, recording_id)
+        notes_tool = self._offers_notes_tool(diarized_transcript)
 
         prompt = self._build_chat_prompt(
-            user_question, meeting_notes, diarized_transcript, notes_tool=True
+            user_question, meeting_notes, diarized_transcript, notes_tool=notes_tool
         )
 
         contents = []
@@ -415,10 +485,11 @@ class GeminiLLMBackend(LLMBackend):
             """Overwrites the current meeting notes with new content. Use this whenever the user asks to modify, edit, add to, or delete parts of the meeting notes. The input should be the fully updated Markdown content of the notes."""
             pass
 
-        tools = [update_meeting_notes]
+        tools = [update_meeting_notes] if notes_tool else None
 
         try:
             # Automatic function calling is disabled to allow manual handling and event streaming.
+            check_notes_run()
             response_stream = self.client.models.generate_content_stream(
                 model=self.model,
                 contents=contents,
@@ -435,10 +506,9 @@ class GeminiLLMBackend(LLMBackend):
                         if fc.name == "update_meeting_notes":
                             new_notes = fc.args.get("content")
                             if new_notes and recording_id:
-                                self._update_notes_in_db(recording_id, new_notes)
-                                yield {"type": "notes_update"}
-                                # Send a confirmation message back to the user since we are not doing a full round-trip
-                                yield "I have updated the meeting notes."
+                                yield from self._save_chat_notes(
+                                    recording_id, new_notes, meeting_notes
+                                )
 
                 # Safely extract text to avoid warnings about non-text parts
                 try:
@@ -457,8 +527,12 @@ class GeminiLLMBackend(LLMBackend):
 
                     if has_text and chunk.text:
                         yield chunk.text
+                except NotesRunCancelled:
+                    raise
                 except Exception:  # noqa: BLE001 -- boundary: an empty or blocked chunk raises differently across SDK versions and carries no text either way
                     pass
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a blocked candidate ends the stream, the rest become one RuntimeError
             logger.error(f"Gemini API error (streaming chat): {e}")
             # If it's just a property access error because of no text, ignore it
@@ -488,6 +562,7 @@ class GeminiLLMBackend(LLMBackend):
                 "No Gemini model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt,
@@ -495,9 +570,29 @@ class GeminiLLMBackend(LLMBackend):
             text = self._extract_text_from_response(response)
             title = self.parse_title(text)
             return title
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Gemini API error (meeting title): {e}")
             raise RuntimeError(f"Gemini API error (meeting title): {e}")
+
+    def probe_model(self, prompt: str, *, timeout: int, max_output_tokens: int) -> str:
+        # The Meeting Edge request. No output cap, as real calls send none: a
+        # thinking model that spent a cap on thought would read as a bad reply.
+        if not self.model:
+            raise ValueError("No Gemini model configured.")
+        response = self.client.models.generate_content(
+            model=self.model,
+            contents=prompt,
+            config=self.genai.types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.2,
+                http_options=self.genai.types.HttpOptions(
+                    timeout=int(timeout * 1000),
+                ),
+            ),
+        )
+        return self._extract_text_from_response(response)
 
     def validate_api_key(self) -> bool:
         """
@@ -508,6 +603,8 @@ class GeminiLLMBackend(LLMBackend):
             # Simple call to list models to verify key
             self.client.models.list()
             return True
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the key did not validate
             logger.error(f"Gemini API validation failed: {e}")
             raise ValueError(f"Gemini API validation failed: {e}")

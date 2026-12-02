@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   fireEvent,
+  act,
   renderWithProviders,
   screen,
   waitFor,
 } from "@/test/renderWithProviders";
+import { pressWhileComposing } from "@/test/composition";
 import type { UserTask } from "@/types";
 
 const addNotification = vi.fn();
@@ -123,6 +125,66 @@ describe("DashboardTasksPanel", () => {
     expect(titles).toEqual(["Overdue", "Later"]);
   });
 
+  it.each([null, "2026-06-02T00:00:00Z"])(
+    "caps task tags in the open and completed sections (completed_at=%s)",
+    async (completed_at) => {
+      const tags = ["Planning", "Product", "Research", "Review"].map((name, id) => ({
+        id, name, created_at: "2026-06-01T00:00:00Z", updated_at: "2026-06-01T00:00:00Z",
+      }));
+      getUserTasks.mockResolvedValue([makeTask({ tags, completed_at })]);
+
+      renderWithProviders(<DashboardTasksPanel />);
+
+      expect(await screen.findByText("Planning")).toBeInTheDocument();
+      expect(screen.getByText("Product")).toBeInTheDocument();
+      expect(screen.queryByText("Research")).not.toBeInTheDocument();
+      expect(screen.queryByText("Review")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("2 more tags: Research, Review")).toHaveTextContent("+2");
+    },
+  );
+
+  it("shows all tags at the two-chip boundary without an overflow count", async () => {
+    getUserTasks.mockResolvedValue([makeTask({
+      tags: ["Planning", "Product"].map((name, id) => ({
+        id, name, created_at: "2026-06-01T00:00:00Z", updated_at: "2026-06-01T00:00:00Z",
+      })),
+    })]);
+
+    renderWithProviders(<DashboardTasksPanel />);
+
+    expect(await screen.findByText("Planning")).toBeInTheDocument();
+    expect(screen.getByText("Product")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/more tags?:/)).not.toBeInTheDocument();
+  });
+
+  it("names a single hidden tag in the singular", async () => {
+    getUserTasks.mockResolvedValue([makeTask({
+      tags: ["Planning", "Product", "Research"].map((name, id) => ({
+        id, name, created_at: "2026-06-01T00:00:00Z", updated_at: "2026-06-01T00:00:00Z",
+      })),
+    })]);
+
+    renderWithProviders(<DashboardTasksPanel />);
+
+    expect(await screen.findByLabelText("1 more tag: Research")).toHaveTextContent("+1");
+  });
+
+  it("refreshes task chips after a tag is renamed or deleted", async () => {
+    const tag = { id: 1, name: "Planning", created_at: "2026-06-01T00:00:00Z", updated_at: "2026-06-01T00:00:00Z" };
+    getUserTasks.mockResolvedValue([makeTask({ tags: [tag] })]);
+    renderWithProviders(<DashboardTasksPanel />);
+    await screen.findByText("Planning");
+
+    getUserTasks.mockResolvedValue([makeTask({ tags: [{ ...tag, name: "Research" }] })]);
+    act(() => { window.dispatchEvent(new Event("tags-updated")); });
+    expect(await screen.findByText("Research")).toBeInTheDocument();
+    expect(screen.queryByText("Planning")).not.toBeInTheDocument();
+
+    getUserTasks.mockResolvedValue([makeTask({ tags: [] })]);
+    act(() => { window.dispatchEvent(new Event("tags-updated")); });
+    await waitFor(() => expect(screen.queryByText("Research")).not.toBeInTheDocument());
+  });
+
   it("creates a task through the composer and notifies success", async () => {
     getUserTasks.mockResolvedValue([]);
     createUserTask.mockResolvedValue(makeTask({ id: 5, title: "Fresh task" }));
@@ -150,6 +212,38 @@ describe("DashboardTasksPanel", () => {
     expect(addNotification).toHaveBeenCalledWith({
       message: "Task added.",
       type: "success",
+    });
+  });
+
+  it("leaves the Enter and Escape of an input method's composition to it", async () => {
+    getUserTasks.mockResolvedValue([makeTask({ id: 1, title: "Task one" })]);
+    updateUserTask.mockResolvedValue(makeTask({ id: 1, title: "かいぎ" }));
+
+    renderWithProviders(<DashboardTasksPanel />);
+    await waitFor(() => {
+      expect(screen.getByText("1 open")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("Add a task..."));
+    const composer = await screen.findByPlaceholderText("Add a task and press Enter");
+    fireEvent.change(composer, { target: { value: "かいぎ" } });
+    pressWhileComposing(composer, "Escape");
+    expect(composer).toBeInTheDocument();
+    expect(composer).toHaveValue("かいぎ");
+    fireEvent.keyDown(composer, { key: "Escape" });
+    expect(screen.queryByPlaceholderText("Add a task and press Enter")).not.toBeInTheDocument();
+
+    fireEvent.doubleClick(screen.getByText("Task one"));
+    const title = await screen.findByDisplayValue("Task one");
+    fireEvent.change(title, { target: { value: "かいぎ" } });
+    pressWhileComposing(title, "Enter");
+    pressWhileComposing(title, "Escape");
+    expect(updateUserTask).not.toHaveBeenCalled();
+    expect(title).toHaveValue("かいぎ");
+
+    fireEvent.keyDown(title, { key: "Enter" });
+    await waitFor(() => {
+      expect(updateUserTask).toHaveBeenCalledWith(1, { title: "かいぎ" });
     });
   });
 

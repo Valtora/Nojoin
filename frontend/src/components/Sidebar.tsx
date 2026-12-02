@@ -2,16 +2,11 @@
 
 import { ButtonBase, InputBase } from '@/components/ui/nativeBases';
 import { SurfaceBase } from '@/components/ui/SurfaceBase';
-import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Recording, RecordingId, RecordingStatus, Tag } from "@/types";
 
 import {
   Loader2,
-  AlertCircle,
-  HelpCircle,
-  Pause,
-  UploadCloud,
   Search,
   Filter,
   X,
@@ -19,25 +14,24 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Trash2,
-  NotebookPen,
-  MoreHorizontal,
 } from "lucide-react";
-import { cn } from "@/lib/cn";
 import IconButton from "./ui/IconButton";
-import { TOUCH_TARGET_SQUARE } from "./ui/touchTarget";
 import ImportAudioButton from "./importAudio/ImportAudioButton";
 import RecordingInfoModal from "./RecordingInfoModal";
 import MeetingControls from "./MeetingControls";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useHydrated } from "@/lib/useHydrated";
+import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from "@/lib/useDebouncedValue";
 import {
-  getRecordings,
   getGlobalSpeakers,
   RecordingFilters,
   getTags,
   getRecordingsCalendar,
+  leaveShare,
   type BatchRecordingResult,
 } from "@/lib/api";
+import { getErrorMessage } from "@/lib/errors";
+import { useNotificationStore } from "@/lib/notificationStore";
 import { useRecordingActions } from "./recordings/_hooks/useRecordingActions";
 import {
   useRecordingSelection,
@@ -45,30 +39,46 @@ import {
 } from "./recordings/_hooks/useRecordingSelection";
 import {
   LIST_ACTIONS,
+  leftOutOfSelection,
   permanentDeleteConfirmation,
   type ListActionId,
 } from "./recordings/recordingListActions";
-import { subscribeRecordingRemoved } from "@/lib/recordingEvents";
+import {
+  RECORDING_UPDATED_EVENT,
+  dispatchRecordingRenamed,
+  recordingRenameOf,
+  subscribeRecordingRemoved,
+  withRecordingName,
+} from "@/lib/recordingEvents";
 import MonthCalendar from "./MonthCalendar";
-import { formatTimeZoneLocale, localDayRangeToUtc } from "@/lib/timezone";
+import { localDayRangeToUtc } from "@/lib/timezone";
 import { useUserTimeZone } from "@/lib/useUserTimeZone";
-import { parseServerTimestamp } from "@/lib/serverTimestamp";
 import { format, startOfMonth } from "date-fns";
+import { canEditRecording, ownsRecording } from "@/lib/sharing/access";
 import ContextMenu from "./ContextMenu";
 import ConfirmationModal from "./ConfirmationModal";
+import { DISCARD_RECORDING_MESSAGE, DISCARD_RECORDING_TITLE } from "./recordings/DiscardRecordingDialog";
 import BatchActionBar from "./BatchActionBar";
 import ReprocessDialog from "./ReprocessDialog";
 import { GlobalSpeaker } from "@/types";
 import { useNavigationStore } from "@/lib/store";
-import { useNotificationStore } from "@/lib/notificationStore";
-import { createFuse } from "@/lib/searchUtils";
-import { getColorByKey } from "@/lib/constants";
+import ActiveTagFilters from "./ActiveTagFilters";
 import { useViewportDensity } from "./ViewportDensityProvider";
-import { Badge } from "./ui/Badge";
 import { useForgetNotesOfDeletedRecordings } from "@/lib/notes/deletedRecordingNotes";
 import { useUnsentRecordings } from "@/lib/notes/useNoteOutbox";
 import { useRecordingStatusNotifications } from "./recordings/_hooks/useRecordingStatusNotifications";
+import { useRecordingListPages } from "./recordings/_hooks/useRecordingListPages";
 import { useSidebarResize } from "./recordings/_hooks/useSidebarResize";
+import { useRecordingListScroll } from "./recordings/_hooks/useRecordingListScroll";
+import RecordingListRow, {
+  rowMenuLabel,
+  type RecordingListRowActions,
+} from "./recordings/RecordingListRow";
+import { useStableCallback } from "./transcript/_hooks/useStableCallback";
+import RecordingListFooter from "./recordings/RecordingListFooter";
+import { RECORDINGS_PAGE_SIZE } from "./recordings/recordingListPages";
+import { useCapture } from "@/lib/capture/CaptureProvider";
+import { isImeComposing } from "@/lib/imeComposition";
 
 interface RowMenuItem {
   label: string;
@@ -76,82 +86,10 @@ interface RowMenuItem {
   className?: string;
 }
 
-const formatDurationString = (seconds?: number) => {
-  if (!seconds) return "0s";
-  if (seconds < 60) return `${Math.floor(seconds)}s`;
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-
-  if (hours > 0) {
-    return `${hours}hr ${minutes}${minutes === 1 ? "min" : "mins"}`;
-  }
-  return `${minutes}${minutes === 1 ? "min" : "mins"}`;
-};
-
-const formatDate = (dateString: string, timeZone: string) => {
-  const date = parseServerTimestamp(dateString);
-  if (!date) return "Unknown date";
-  return formatTimeZoneLocale(
-    date,
-    timeZone,
-    "date",
-    { day: "numeric", month: "short", year: "numeric" },
-    "en-GB",
-  );
-};
-
-const formatTime = (date: Date, timeZone: string) => {
-  return formatTimeZoneLocale(date, timeZone, "time", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-};
-
-const StatusIcon = ({ recording }: { recording: Recording }) => {
-  if (recording.import_stalled) {
-    return (
-      <span className="cursor-help" title="This import did not finish uploading.">
-        <AlertCircle className="w-3 h-3 text-status-warning-fg" />
-      </span>
-    );
-  }
-  switch (recording.status) {
-    case RecordingStatus.PROCESSED:
-      return null;
-    case RecordingStatus.QUEUED:
-      return (
-        <span
-          className="cursor-help"
-          title="Meeting is in queue to be processed..."
-        >
-          <Loader2 className="w-3 h-3 text-status-info-fg animate-spin" />
-        </span>
-      );
-    case RecordingStatus.PROCESSING:
-      return (
-        <span
-          className="cursor-help"
-          title="Processing: transcription, diarization, voiceprints."
-        >
-          <Loader2 className="w-3 h-3 text-status-info-fg animate-spin" />
-        </span>
-      );
-    case RecordingStatus.UPLOADING:
-      return <UploadCloud className="w-3 h-3 text-action-text animate-pulse" />;
-    case RecordingStatus.PAUSED:
-      return <Pause className="w-3 h-3 text-status-warning-fg" />;
-    case RecordingStatus.ERROR:
-      return <AlertCircle className="w-3 h-3 text-danger-text" />;
-    default:
-      return <HelpCircle className="w-3 h-3 text-rail-fg-muted" />;
-  }
-};
-
 export default function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const { addNotification } = useNotificationStore();
+  const { refreshPausedRecording } = useCapture();
   const actions = useRecordingActions();
   const unsentRecordings = useUnsentRecordings();
   const { isCompact, isDesktop: isDesktopLayout } = useViewportDensity();
@@ -168,10 +106,9 @@ export default function Sidebar() {
   } = useNavigationStore();
 
   const mounted = useHydrated();
-  const [recordings, setRecordings] = useState<Recording[]>([]);
-  const [hasLoadedRecordings, setHasLoadedRecordings] = useState(false);
   // The menu's items are built when it opens, as they act on the list. A
   // right-click opens it at the pointer; a row's actions button anchors it.
+  const { addNotification } = useNotificationStore();
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -208,7 +145,7 @@ export default function Sidebar() {
 
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState("");
-  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, SEARCH_DEBOUNCE_MS);
   const [showFilters, setShowFilters] = useState(false);
   const [globalSpeakers, setGlobalSpeakers] = useState<GlobalSpeaker[]>([]);
   const [selectedSpeakers, setSelectedSpeakers] = useState<number[]>([]);
@@ -280,37 +217,58 @@ export default function Sidebar() {
     return () => window.removeEventListener("tags-updated", handleTagsUpdated);
   }, []);
 
+  // Search, the filters and the view all go to the server, which pages the
+  // list newest first (issues #900 and #901).
+  const listFilters = useMemo(() => {
+    const filters: RecordingFilters = {};
+    const query = debouncedSearchQuery.trim();
+    if (query) filters.q = query;
+    if ((dateMode === "range" || dateMode === "after") && dateRange.start) {
+      filters.start_date = localDayRangeToUtc(dateRange.start, userTimeZone).startISO;
+    }
+    if ((dateMode === "range" || dateMode === "before") && dateRange.end) {
+      filters.end_date = localDayRangeToUtc(dateRange.end, userTimeZone).endISO;
+    }
+    if (selectedSpeakers.length > 0) filters.speaker_ids = selectedSpeakers;
+    if (selectedTagIds.length > 0) filters.tag_ids = selectedTagIds;
+    if (currentView === "archived") filters.only_archived = true;
+    if (currentView === "deleted") filters.only_deleted = true;
+    return filters;
+  }, [
+    debouncedSearchQuery,
+    dateMode,
+    dateRange,
+    userTimeZone,
+    selectedSpeakers,
+    selectedTagIds,
+    currentView,
+  ]);
+
+  // A hidden tab's badges can wait for the first refresh after it shows.
+  const refreshBadges = useCallback(() => {
+    if (document.visibilityState !== "hidden") {
+      void refreshPausedRecording().catch(() => {});
+    }
+  }, [refreshPausedRecording]);
+
+  const list = useRecordingListPages(listFilters, refreshBadges);
+  const {
+    recordings,
+    hasLoaded: hasLoadedRecordings,
+    refresh: refreshList,
+    update: updateRows,
+  } = list;
+  const fetchRecordings = useCallback(() => refreshList("all"), [refreshList]);
+
   useRecordingStatusNotifications(recordings);
   useForgetNotesOfDeletedRecordings(hasLoadedRecordings ? recordings : null);
 
-  const filteredRecordings = useMemo(() => {
-    if (!debouncedSearchQuery) return recordings;
-
-    const fuse = createFuse(recordings, [
-      "name",
-      "status",
-      "tags.name",
-      "speakers.local_name",
-      "speakers.global_speaker.name",
-    ]);
-
-    return fuse.search(debouncedSearchQuery).map((result) => result.item);
-  }, [recordings, debouncedSearchQuery]);
-
   const shownIds = useMemo(
-    () => filteredRecordings.map((recording) => recording.id),
-    [filteredRecordings],
+    () => recordings.map((recording) => recording.id),
+    [recordings],
   );
-  const selection = useRecordingSelection(shownIds);
+  const selection = useRecordingSelection(shownIds, list.resultsKey);
   const longPress = useTouchLongPress(selection.toggle);
-
-  // Debounce search query
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearchQuery(searchQuery);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
 
   // Confirmation Modal State
   const [confirmModal, setConfirmModal] = useState<{
@@ -329,100 +287,47 @@ export default function Sidebar() {
   });
 
 
-  const fetchRecordings = useCallback(async () => {
-    try {
-      const filters: RecordingFilters = {};
-      // Uses client-side search; 'q' parameter omitted.
-
-      if (dateMode === "range") {
-        if (dateRange.start)
-          filters.start_date = localDayRangeToUtc(
-            dateRange.start,
-            userTimeZone,
-          ).startISO;
-        if (dateRange.end)
-          filters.end_date = localDayRangeToUtc(
-            dateRange.end,
-            userTimeZone,
-          ).endISO;
-      } else if (dateMode === "before") {
-        if (dateRange.end)
-          filters.end_date = localDayRangeToUtc(
-            dateRange.end,
-            userTimeZone,
-          ).endISO;
-      } else if (dateMode === "after") {
-        if (dateRange.start)
-          filters.start_date = localDayRangeToUtc(
-            dateRange.start,
-            userTimeZone,
-          ).startISO;
-      }
-
-      if (selectedSpeakers.length > 0) filters.speaker_ids = selectedSpeakers;
-      if (selectedTagIds.length > 0) filters.tag_ids = selectedTagIds;
-
-      // Apply view-based filters
-      if (currentView === "archived") {
-        filters.only_archived = true;
-      } else if (currentView === "deleted") {
-        filters.only_deleted = true;
-      }
-
-      const data = await getRecordings(filters);
-      setRecordings(data);
-      setHasLoadedRecordings(true);
-
-        } catch (error: unknown) {
-      console.error("Failed to fetch recordings:", error);
-    }
-  }, [
-    dateRange,
-    dateMode,
-    selectedSpeakers,
-    selectedTagIds,
-    currentView,
-    userTimeZone,
-  ]);
-
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetchRecordings only sets state once its request resolves; the rule cannot see past the await
-    fetchRecordings();
-    const interval = setInterval(fetchRecordings, 15000);
+    const interval = setInterval(() => refreshList("poll"), 15000);
     return () => clearInterval(interval);
-  }, [fetchRecordings]);
+  }, [refreshList]);
 
   useEffect(() => {
     getGlobalSpeakers().then(setGlobalSpeakers).catch(console.error);
   }, []);
 
-  // Listen for recording-updated events
+  // A rename is applied in place. Anything else, or a tag change, re-reads the list.
   useEffect(() => {
-    const handleUpdate = () => fetchRecordings();
-    window.addEventListener("recording-updated", handleUpdate);
+    const handleUpdate = (event: Event) => {
+      const rename = recordingRenameOf(event);
+      if (rename) {
+        updateRows((prev) => withRecordingName(prev, rename));
+        return;
+      }
+      fetchRecordings();
+    };
+    window.addEventListener(RECORDING_UPDATED_EVENT, handleUpdate);
     window.addEventListener("tags-updated", handleUpdate);
     return () => {
-      window.removeEventListener("recording-updated", handleUpdate);
+      window.removeEventListener(RECORDING_UPDATED_EVENT, handleUpdate);
       window.removeEventListener("tags-updated", handleUpdate);
     };
-  }, [fetchRecordings]);
+  }, [fetchRecordings, updateRows]);
 
   // A discard from any surface drops the row here immediately rather than
   // leaving it on screen until the 15s poll comes round.
   useEffect(
     () =>
       subscribeRecordingRemoved((id) => {
-        setRecordings((prev) => prev.filter((r) => r.id !== id));
+        updateRows((prev) => prev.filter((r) => r.id !== id));
       }),
-    [],
+    [updateRows],
   );
 
   // Clear selection when view changes
   useEffect(() => {
     clearSelection();
   }, [currentView, clearSelection]);
-
-  const rowMenuLabel = (recording: Recording) => `Actions for ${recording.name}`;
 
   const handleContextMenu = (e: React.MouseEvent<HTMLElement>, recording: Recording) => {
     e.preventDefault();
@@ -460,7 +365,15 @@ export default function Sidebar() {
   };
 
   const listRef = useRef<HTMLUListElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  // The list keeps its place while the rail is collapsed, and a new search,
+  // filter or view starts at the top. Keyed as the list hook keys its
+  // requests, so filters rebuilt with the same values leave the list alone.
+  const onListScroll = useRecordingListScroll(scrollRef, {
+    shown: !isCollapsed,
+    resetKey: JSON.stringify(listFilters),
+  });
   // Where focus goes once the rows an action took away have gone, or the
   // batch bar holding focus has closed: a row link by id, or the search box.
   const pendingFocusRef = useRef<RecordingId | "search" | null>(null);
@@ -504,7 +417,7 @@ export default function Sidebar() {
 
   const removeRows = (ids: RecordingId[]) => {
     const gone = new Set(ids);
-    setRecordings((prev) => prev.filter((r) => !gone.has(r.id)));
+    updateRows((prev) => prev.filter((r) => !gone.has(r.id)));
   };
 
   const leaveIfOpen = (ids: RecordingId[]) => {
@@ -605,6 +518,23 @@ export default function Sidebar() {
     selection.clear();
   };
 
+  const handleLeaveShared = async (id: RecordingId) => {
+    setContextMenu(null);
+    try {
+      await leaveShare(id);
+      updateRows((prev) => prev.filter((r) => r.id !== id));
+      leaveIfOpen([id]);
+    } catch (error: unknown) {
+      addNotification({
+        type: "error",
+        message: getErrorMessage(
+          error,
+          "This meeting was shared with a group you are in, so only its owner can remove you.",
+        ),
+      });
+    }
+  };
+
   const handleRenameStart = (id: RecordingId, currentName: string) => {
     setRenamingId(id);
     setRenameValue(currentName);
@@ -614,19 +544,19 @@ export default function Sidebar() {
   const handleRenameSubmit = async (id: RecordingId) => {
     if (!renameValue.trim()) return;
 
-    setRecordings((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, name: renameValue } : r)),
-    );
+    const previousName = recordings.find((r) => r.id === id)?.name;
     setRenamingId(null);
 
-    // Dispatch event for optimistic update elsewhere
-    window.dispatchEvent(
-      new CustomEvent("recording-updated", {
-        detail: { id, name: renameValue },
-      }),
-    );
+    // This list, the open recording and the dashboard take the name now, and
+    // a refusal puts the old one back in each.
+    dispatchRecordingRenamed(id, renameValue);
 
-    await actions.rename(id, renameValue, { onError: fetchRecordings });
+    await actions.rename(id, renameValue, {
+      onError: () => {
+        if (previousName !== undefined) dispatchRecordingRenamed(id, previousName);
+        void fetchRecordings();
+      },
+    });
   };
 
   const handleInferSpeakers = async (id: RecordingId) => {
@@ -645,13 +575,12 @@ export default function Sidebar() {
     confirmFocusRef.current = null;
     setConfirmModal({
       isOpen: true,
-      title: "Discard Recording",
-      message:
-        "Discard this recording? This permanently deletes the in-progress meeting and its audio, and cannot be undone.",
+      title: DISCARD_RECORDING_TITLE,
+      message: DISCARD_RECORDING_MESSAGE,
       isDangerous: true,
       confirmText: "Discard",
       onConfirm: async () => {
-        setRecordings((prev) => prev.filter((r) => r.id !== id));
+        updateRows((prev) => prev.filter((r) => r.id !== id));
         await actions.discard(id, {
           onSuccess: () => {
             if (pathname === `/recordings/${id}`) {
@@ -704,8 +633,44 @@ export default function Sidebar() {
     }
   };
 
+  /** Escape empties a search box that holds text; focus stays in the box. */
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Escape" || !searchQuery || isImeComposing(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setSearchQuery("");
+  };
+
   const getContextMenuItems = (recording: Recording) => {
     const items: RowMenuItem[] = [];
+
+    if (!ownsRecording(recording)) {
+      // A meeting someone shared with the caller: its lifecycle, processing
+      // and AI stay with the owner, so only what a sharee may do is offered.
+      if (canEditRecording(recording)) {
+        items.push({
+          label: "Rename",
+          onClick: () => handleRenameStart(recording.id, recording.name),
+        });
+      }
+      items.push(
+        {
+          label: "Show Recording Info",
+          onClick: () => {
+            setInfoModalRecording(recording);
+            setShowInfoModal(true);
+          },
+        },
+      );
+      // Shared through a group, it is the group's: only the owner removes it.
+      if (recording.can_leave) {
+        items.push({
+          label: "Leave Shared Meeting",
+          onClick: () => void handleLeaveShared(recording.id),
+        });
+      }
+      return items;
+    }
 
     if (view === "recordings") {
       items.push(
@@ -713,14 +678,19 @@ export default function Sidebar() {
           label: "Rename",
           onClick: () => handleRenameStart(recording.id, recording.name),
         },
-        {
-          label: "Retry Speaker Inference",
-          onClick: () => handleInferSpeakers(recording.id),
-        },
-        ...(recording.status === RecordingStatus.PROCESSING ||
-        recording.status === RecordingStatus.QUEUED ||
-        recording.status === RecordingStatus.UPLOADING ||
-        recording.status === RecordingStatus.PAUSED
+        // Only a finished meeting: the run holds the recording in processing
+        // and hands it back as processed, which would end a capture (#832).
+        ...(recording.status === RecordingStatus.PROCESSED
+          ? [
+              {
+                label: "Retry Speaker Inference",
+                onClick: () => handleInferSpeakers(recording.id),
+              },
+            ]
+          : []),
+        // A finished meeting regenerating notes, inferring speakers or being
+        // reprocessed shows as processing too, and goes to the bin (#833).
+        ...(recording.discardable
           ? [
               {
                 label: "Discard Recording",
@@ -812,6 +782,19 @@ export default function Sidebar() {
     selectedSpeakers.length > 0 ||
     selectedTagIds.length > 0;
 
+  // A new search or filter is on its way while the last one's rows stay up.
+  const isSearching = list.isLoadingQuery && hasLoadedRecordings;
+  const appliedSearch = listFilters.q ?? "";
+  const searchStatus = !appliedSearch
+    ? ""
+    : isSearching
+      ? "Searching..."
+      : recordings.length === 0
+        ? "No recordings match."
+        : list.hasMore
+          ? `${recordings.length} matches shown, more load as you scroll.`
+          : `${recordings.length} ${recordings.length === 1 ? "match" : "matches"}.`;
+
   // Prevent hydration mismatch
   const view = mounted ? currentView : "recordings";
   const currentViewLabel =
@@ -819,6 +802,52 @@ export default function Sidebar() {
 
   // Determine if we should hide the sidebar on mobile
   const isRecordingView = pathname?.startsWith("/recordings/");
+
+  // The cards' handlers, one object for the list's life, so a memoised card
+  // draws again only when its own props change (issue #907). Each one runs
+  // this render's handler, which reads the current selection, menu and name.
+  const onRowClick = useStableCallback(handleRecordingClick);
+  const onRowKeyDown = useStableCallback(handleRecordingKeyDown);
+  const onRowContextMenu = useStableCallback(handleContextMenu);
+  const onRowToggleMenu = useStableCallback(toggleRowMenu);
+  const onRowRenameStart = useStableCallback(handleRenameStart);
+  const onRowRenameSubmit = useStableCallback((id: RecordingId) => {
+    void handleRenameSubmit(id);
+  });
+  const onRowToggleSelect = useStableCallback((id: RecordingId, extend: boolean) => {
+    if (extend) {
+      selection.extendTo(id);
+    } else {
+      selection.toggle(id);
+    }
+  });
+  const onRowRenameCancel = useCallback(() => setRenamingId(null), []);
+  const bindLongPress = longPress.bind;
+  const rowActions = useMemo<RecordingListRowActions>(
+    () => ({
+      onClick: onRowClick,
+      onKeyDown: onRowKeyDown,
+      onContextMenu: onRowContextMenu,
+      onToggleSelect: onRowToggleSelect,
+      onToggleMenu: onRowToggleMenu,
+      onRenameStart: onRowRenameStart,
+      onRenameChange: setRenameValue,
+      onRenameSubmit: onRowRenameSubmit,
+      onRenameCancel: onRowRenameCancel,
+      bindLongPress,
+    }),
+    [
+      onRowClick,
+      onRowKeyDown,
+      onRowContextMenu,
+      onRowToggleSelect,
+      onRowToggleMenu,
+      onRowRenameStart,
+      onRowRenameSubmit,
+      onRowRenameCancel,
+      bindLongPress,
+    ],
+  );
 
   // Collapse and expand animate the width. A drag sets it on every pointer
   // move, so it goes without a transition and the edge stays on the pointer.
@@ -873,11 +902,11 @@ export default function Sidebar() {
         </div>
       )}
       {!isCollapsed && (
-      // `relative` keeps absolutely positioned descendants, such as the batch
-      // bar's sr-only status line, inside this scroller. Without it their
-      // containing block is the aside, and the full list's height leaks out
-      // as scrollable overflow on the app shell.
-      <div className="relative flex-1 overflow-y-auto">
+      <div className="flex min-h-0 flex-1 flex-col">
+      {/* The head (meeting controls, search, filters and Select all) stays
+          put while the cards scroll beneath it. It gives way, and scrolls on
+          its own, only when open filters would leave the cards too little room. */}
+      <div className="relative min-h-0 shrink overflow-y-auto">
       {view === "recordings" && (
         <div className="hidden lg:block">
           <MeetingControls
@@ -898,32 +927,51 @@ export default function Sidebar() {
               {currentViewLabel}
             </div>
           </div>
-          {/* Start Meeting is not in the list on a phone, so Import stands
-              alone here, beside the title rather than squeezing search. */}
           {view === "recordings" && (
-            <ImportAudioButton appearance="compact" className="ml-auto" />
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              <MeetingControls variant="compact" onMeetingEnd={fetchRecordings} />
+              <ImportAudioButton appearance="compact" />
+            </div>
           )}
         </div>
 
         <div className="space-y-2">
+          <p aria-live="polite" className="sr-only">
+            {searchStatus}
+          </p>
           <div className="flex items-center gap-1">
             <div className="relative min-w-0 flex-1">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-contrast-icon-muted" />
+              {isSearching ? (
+                <Loader2
+                  aria-hidden="true"
+                  className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-contrast-icon-muted"
+                />
+              ) : (
+                <Search
+                  aria-hidden="true"
+                  className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-contrast-icon-muted"
+                />
+              )}
               <InputBase
                 data-ui-fill="control"
                 data-ui-border="full"
                 ref={searchInputRef}
                 type="text"
                 placeholder="Search..."
+                aria-label="Search recordings"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
                 className="w-full pl-9 pr-9 py-2 text-sm bg-control-bg border border-control-border rounded-lg text-foreground placeholder:text-control-placeholder focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring"
               />
               <ButtonBase
                 onClick={() => setShowFilters(!showFilters)}
+                aria-label="Filter recordings"
+                title="Filter recordings"
+                aria-expanded={showFilters}
                 className={`absolute right-2 top-1/2 transform -translate-y-1/2 p-1 rounded-md hover:bg-rail-item-hover ${showFilters ? "text-action-text" : "text-contrast-icon-muted"}`}
               >
-                <Filter className="w-4 h-4" />
+                <Filter aria-hidden="true" className="w-4 h-4" />
               </ButtonBase>
             </div>
             <IconButton
@@ -939,44 +987,12 @@ export default function Sidebar() {
         </div>
 
         {/* Active Tag Filter Pills */}
-        {selectedTagIds.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 mt-2">
-            {selectedTagIds.map((tagId) => {
-              const tag = tags.find((t) => t.id === tagId);
-              if (!tag) return null;
-              const color = getColorByKey(tag.color);
-              return (
-                <div
-                  key={tagId}
-                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-pill bg-status-neutral-bg border border-status-neutral-border text-xs group hover:border-action-border transition-colors"
-                >
-                  <span
-                    className={`w-2 h-2 rounded-full ${color.dot} shrink-0`}
-                  />
-                  <span className="text-status-neutral-fg font-medium">
-                    {tag.name}
-                  </span>
-                  <ButtonBase
-                    onClick={() => toggleTagFilter(tagId)}
-                    className="ml-0.5 text-contrast-icon-muted hover:text-danger-text transition-colors"
-                    title={`Remove ${tag.name} filter`}
-                  >
-                    <X className="w-3 h-3" />
-                  </ButtonBase>
-                </div>
-              );
-            })}
-            <ButtonBase
-              data-ui-hover="status-danger"
-              data-ui-border="full" chrome="action"
-              onClick={clearTagFilters}
-              className="px-2.5 py-1 rounded-pill text-xs font-medium text-danger-text hover:bg-status-danger-bg border border-status-danger-border transition-colors"
-              title="Clear all tag filters"
-            >
-              Clear All
-            </ButtonBase>
-          </div>
-        )}
+        <ActiveTagFilters
+          tags={tags}
+          selectedTagIds={selectedTagIds}
+          toggleTagFilter={toggleTagFilter}
+          clearTagFilters={clearTagFilters}
+        />
 
         {showFilters && (
           <SurfaceBase data-ui-fill="card" data-ui-border="full" kind="card" className="p-3 bg-surface-card rounded-lg border border-surface-border space-y-3 text-sm mt-2">
@@ -1098,23 +1114,9 @@ export default function Sidebar() {
         )}
       </div>
 
-      {/* Recording List */}
-      {filteredRecordings.length === 0 && (
-        <div className="text-center p-4 m-2 text-rail-fg-muted text-sm">
-          <p>{getEmptyMessage().main}</p>
-          <p className="mt-1 text-xs">{getEmptyMessage().sub}</p>
-          {/* Only for a library that is really empty: not before the first
-              fetch lands, and not when a search or filter hides the rows. */}
-          {view === "recordings" && hasLoadedRecordings && !hasActiveFilters && (
-            <div className="mt-3">
-              <ImportAudioButton />
-            </div>
-          )}
-        </div>
-      )}
-      {filteredRecordings.length > 0 && (
-        // Escape anywhere in the list, header checkbox included, clears the selection.
-        <div onKeyDown={handleListKeyDown}>
+      {recordings.length > 0 && (
+        // Escape here, as in the list, clears the selection.
+        <div onKeyDown={handleListKeyDown} className="pb-2">
           <label className="flex w-fit cursor-pointer items-center gap-2 px-5 pt-2 text-xs text-rail-fg-muted pointer-coarse:min-h-[44px] pointer-coarse:pt-0">
             <InputBase
               type="checkbox"
@@ -1128,180 +1130,118 @@ export default function Sidebar() {
             />
             Select all
           </label>
+        </div>
+      )}
+      {/* Mounted while empty too, so the line is read out when it appears. */}
+      <p
+        aria-live="polite"
+        className={
+          selection.leftOut > 0
+            ? `px-5 pb-2 text-xs text-rail-fg-muted ${recordings.length > 0 ? "" : "pt-2"}`
+            : "sr-only"
+        }
+      >
+        {selection.leftOut > 0 ? leftOutOfSelection(selection.leftOut) : ""}
+      </p>
+      </div>
+
+      {/* Only the cards scroll. `relative` keeps absolutely positioned
+          descendants, such as the batch bar's sr-only status line, inside
+          this scroller. Without it their containing block is the aside, and
+          the full list's height leaks out as scrollable overflow on the app
+          shell. */}
+      <div
+        ref={scrollRef}
+        onScroll={onListScroll}
+        className="relative min-h-32 flex-1 basis-0 overflow-y-auto"
+      >
+      {/* Recording List */}
+      {recordings.length === 0 && (
+        <div className="text-center p-4 m-2 text-rail-fg-muted text-sm">
+          {list.loadFailed ? (
+            <>
+              <p role="alert">Could not load recordings.</p>
+              <ButtonBase
+                onClick={fetchRecordings}
+                className="mt-2 rounded px-2 py-1 text-xs font-medium text-action-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              >
+                Try again
+              </ButtonBase>
+            </>
+          ) : list.isLoadingQuery ? (
+            <p className="flex items-center justify-center gap-2">
+              <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
+              Loading recordings...
+            </p>
+          ) : hasActiveFilters ? (
+            <>
+              <p>No recordings match.</p>
+              <p className="mt-1 text-xs">Try other words, or clear the search and filters.</p>
+            </>
+          ) : (
+            <>
+              <p>{getEmptyMessage().main}</p>
+              <p className="mt-1 text-xs">{getEmptyMessage().sub}</p>
+              {/* Only for a library that is really empty, not when a search
+                  or filter hides the rows. */}
+              {view === "recordings" && (
+                <div className="mt-3">
+                  <ImportAudioButton />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {recordings.length > 0 && (
+        // Escape anywhere in the list clears the selection.
+        <div onKeyDown={handleListKeyDown}>
           <ul
             id="recordings-list"
             ref={listRef}
             aria-label={`${currentViewLabel} list`}
+            aria-busy={list.isLoadingQuery || undefined}
             className="@container p-2 space-y-2"
           >
-            {filteredRecordings.map((recording) => {
+            {recordings.map((recording) => {
               const isActive = pathname === `/recordings/${recording.id}`;
-              const startDate = parseServerTimestamp(recording.created_at);
-              const endDate = startDate
-                ? new Date(startDate.getTime() + (recording.duration_seconds || 0) * 1000)
-                : null;
               const isRenaming = renamingId === recording.id;
-              const isSelected = selection.isSelected(recording.id);
-              const isHighlighted = isSelected || (isActive && !selection.isSelecting);
-              const isMenuOpen = contextMenu?.buttonFor === recording.id;
-
               return (
-                <li key={recording.id} className="relative group">
-                  {isRenaming ? (
-                    <SurfaceBase data-ui-fill="card" data-ui-border="full" kind="card" className="p-3 rounded-lg border bg-surface-card border-action">
-                      <InputBase
-                        autoFocus
-                        type="text"
-                        value={renameValue}
-                        onChange={(e) => setRenameValue(e.target.value)}
-                        onBlur={() => handleRenameSubmit(recording.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") handleRenameSubmit(recording.id);
-                          if (e.key === "Escape") {
-                            e.stopPropagation();
-                            setRenamingId(null);
-                          }
-                        }}
-                        className="w-full text-sm font-semibold bg-transparent focus:outline-none"
-                      />
-                    </SurfaceBase>
-                  ) : (
-                    <>
-                      {/* Shown on hover or focus where there is a pointer that
-                          hovers, and on every row once anything is selected.
-                          On touch it stays hidden, but readable by a screen
-                          reader, until a long press starts a selection. */}
-                      <InputBase
-                        type="checkbox"
-                        aria-label={`Select ${recording.name}`}
-                        checked={isSelected}
-                        // Handled on click, which knows whether Shift is held.
-                        onChange={() => undefined}
-                        onClick={(e) => {
-                          if (e.shiftKey) {
-                            selection.extendTo(recording.id);
-                          } else {
-                            selection.toggle(recording.id);
-                          }
-                        }}
-                        className={`absolute left-3 top-3.5 z-10 h-4 w-4 cursor-pointer rounded border-control-border text-action-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring ${
-                          selection.isSelecting
-                            ? ""
-                            : "pointer-coarse:sr-only pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-within:opacity-100"
-                        }`}
-                      />
-                      <Link
-                        data-ui-fill={isHighlighted ? "action-tint" : "card"}
-                        data-ui-hover={isHighlighted ? undefined : "action-tint"}
-                        data-ui-border="full"
-                        data-ui="surface"
-                        data-ui-surface="card"
-                        data-recording-link={recording.id}
-                        href={`/recordings/${recording.id}`}
-                        id={
-                          recording.name === "Welcome to Nojoin"
-                            ? "demo-recording-card"
-                            : undefined
-                        }
-                        aria-current={isActive ? "page" : undefined}
-                        onClick={(e) => handleRecordingClick(e, recording.id)}
-                        onKeyDown={(e) => handleRecordingKeyDown(e, recording.id)}
-                        onMouseDown={(e) => {
-                          // Shift-click extends the selection, not a text selection.
-                          if (e.shiftKey) e.preventDefault();
-                        }}
-                        onContextMenu={(e) => handleContextMenu(e, recording)}
-                        {...longPress.bind(recording.id)}
-                        // The right padding keeps the text clear of the actions button.
-                        className={`block py-3 pr-9 pointer-coarse:pr-[52px] rounded-lg border transition-all [-webkit-touch-callout:none] pointer-coarse:select-none ${
-                          selection.isSelecting ? "pl-9" : "pl-3 pointer-fine:pl-9"
-                        } ${
-                          isHighlighted
-                            ? isSelected
-                              ? "bg-action-tint border-action-border"
-                              : "bg-action-tint border-action"
-                            : "bg-surface-card border-surface-border hover:border-action-border hover:bg-action-tint"
-                        }`}
-                      >
-                        <div className="flex justify-between items-start mb-1">
-                          <h3
-                            className={`min-w-0 text-sm font-semibold line-clamp-2 ${isActive && !selection.isSelecting ? "text-action-text" : "text-foreground"}`}
-                            title="Double-click to rename"
-                            onDoubleClick={(e) => {
-                              if (selection.isSelecting) return;
-                              e.preventDefault();
-                              e.stopPropagation();
-                              handleRenameStart(recording.id, recording.name);
-                            }}
-                          >
-                            {recording.name}
-                          </h3>
-                          <StatusIcon recording={recording} />
-                        </div>
-
-                        <div className="flex items-center overflow-hidden text-xs text-contrast-helper gap-2">
-                          <span className="whitespace-nowrap">
-                            {formatDate(recording.created_at, userTimeZone)}
-                          </span>
-                          {/* The time range yields first when the rail narrows; date and duration stay. */}
-                          <span className="hidden whitespace-nowrap text-contrast-icon-muted @min-[19rem]:inline">
-                            |
-                          </span>
-                          <span className="hidden whitespace-nowrap @min-[19rem]:inline">
-                            {startDate && endDate
-                              ? `${formatTime(startDate, userTimeZone)} - ${formatTime(endDate, userTimeZone)}`
-                              : "Time unavailable"}
-                          </span>
-                          <span className="whitespace-nowrap text-contrast-icon-muted">
-                            |
-                          </span>
-                          <span className="whitespace-nowrap">
-                            {formatDurationString(recording.duration_seconds)}
-                          </span>
-                        </div>
-                        {/* The open recording lists its own unsent notes. */}
-                        {!isActive && unsentRecordings.includes(recording.id) && (
-                          <Badge
-                            tone="warning"
-                            size="sm"
-                            icon={<NotebookPen aria-hidden="true" />}
-                            className="mt-2"
-                          >
-                            Unsent notes
-                          </Badge>
-                        )}
-                      </Link>
-                      {/* Beside the link, not in it, so a press here never
-                          opens, selects or long-presses the row. Shown on hover
-                          or focus where the pointer hovers, and always on touch. */}
-                      <IconButton
-                        size="sm"
-                        icon={<MoreHorizontal aria-hidden="true" />}
-                        aria-label={rowMenuLabel(recording)}
-                        title="Recording actions"
-                        aria-haspopup="menu"
-                        aria-expanded={isMenuOpen}
-                        onClick={(e) => toggleRowMenu(e.currentTarget, recording)}
-                        onKeyDown={(e) => {
-                          if (e.key === "ArrowDown" && !isMenuOpen) {
-                            e.preventDefault();
-                            toggleRowMenu(e.currentTarget, recording);
-                          }
-                        }}
-                        className={cn(
-                          "absolute right-1 top-1/2 z-10 h-7 w-7 -translate-y-1/2",
-                          TOUCH_TARGET_SQUARE,
-                          isMenuOpen
-                            ? "opacity-100"
-                            : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100",
-                        )}
-                      />
-                    </>
-                  )}
-                </li>
+                <RecordingListRow
+                  key={recording.id}
+                  recording={recording}
+                  timeZone={userTimeZone}
+                  isActive={isActive}
+                  isSelected={selection.isSelected(recording.id)}
+                  isSelecting={selection.isSelecting}
+                  isMenuOpen={contextMenu?.buttonFor === recording.id}
+                  isRenaming={isRenaming}
+                  // Only the card being renamed reads the name being typed.
+                  renameValue={isRenaming ? renameValue : ""}
+                  hasUnsentNotes={unsentRecordings.includes(recording.id)}
+                  renamesOnDoubleClick={isDesktopLayout && canEditRecording(recording)}
+                  actions={rowActions}
+                />
               );
             })}
           </ul>
+          <RecordingListFooter
+            rowCount={recordings.length}
+            hasMore={list.hasMore}
+            isLoadingMore={list.isLoadingMore}
+            loadMoreFailed={list.loadMoreFailed}
+            lastAdded={list.lastAdded}
+            onLoadMore={list.loadMore}
+            scrollRootRef={scrollRef}
+            listRef={listRef}
+            endMessage={
+              recordings.length > RECORDINGS_PAGE_SIZE
+                ? hasActiveFilters
+                  ? "No more matches."
+                  : "No older recordings."
+                : null
+            }
+          />
         </div>
       )}
 
@@ -1359,22 +1299,17 @@ export default function Sidebar() {
             recordings.find((r) => r.id === reprocessRecordingId)
               ?.transcription_language ?? null
           }
+          // The list does not say whether a failed recording kept a
+          // transcript, so the dialog reads the recording to find out.
+          failed={
+            recordings.find((r) => r.id === reprocessRecordingId)?.status ===
+            RecordingStatus.ERROR
+          }
           isOpen={!!reprocessRecordingId}
           onClose={() => setReprocessRecordingId(null)}
-          onReprocessed={(updatedRecording) => {
-            addNotification({
-              message: "Recording reprocessing started.",
-              type: "success",
-            });
-            window.dispatchEvent(
-              new CustomEvent("recording-updated", {
-                detail: { id: updatedRecording.id },
-              }),
-            );
-            fetchRecordings();
-          }}
         />
       )}
+      </div>
       </div>
       )}
 

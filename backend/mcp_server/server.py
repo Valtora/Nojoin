@@ -10,11 +10,13 @@ shows. All tools are scoped to the authenticated user resolved by
 :class:`backend.mcp_server.auth.MCPAuthMiddleware`.
 
 Two access tiers: ``mcp:read`` for every read tool and ``mcp:write`` for
-recoverable mutations (organising recordings, tasks, transcript
-corrections, notes regeneration, text documents, People maintenance).
-There is deliberately no destructive tier: the connector's strongest verb
-is moving a recording to the bin, and permanent deletion exists only in
-the web app. Grants keep the scopes they were issued with; tools beyond a
+mutations: recoverable changes to the library (organising recordings,
+tasks, transcript corrections, notes regeneration, text documents, People
+maintenance) and, on calendars list_calendars shows as writable, changes
+at the user's calendar provider, which cancel_calendar_event can remove
+and which can email other people when the call asks. Nothing in the
+library is deleted permanently: its strongest verb is moving a recording
+to the bin. Grants keep the scopes they were issued with; tools beyond a
 grant's scopes refuse with reconnect instructions.
 """
 
@@ -34,7 +36,9 @@ from sqlmodel import col, select
 from starlette.applications import Starlette
 from starlette.types import ASGIApp
 
+from backend.api.params import PageOffset, RevisionCursor
 from backend.core.security import MCP_READ_SCOPE, MCP_WRITE_SCOPE
+from backend.mcp_server.access import recording_for
 from backend.mcp_server.auth import (
     MCPAuthMiddleware,
     current_mcp_user,
@@ -42,10 +46,10 @@ from backend.mcp_server.auth import (
     get_current_mcp_user,
 )
 from backend.mcp_server.tool_logging import logged_tool
-from backend.utils.config_manager import (
-    get_trusted_web_origin,
-    is_mcp_anonymous_discovery_enabled,
-)
+from backend.services.recording_access import Access
+from backend.utils.config_manager import get_trusted_web_origin
+from backend.utils.generation_claim import reported_generation_status
+from backend.utils.mcp_flags import is_mcp_anonymous_discovery_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -54,13 +58,23 @@ MCP_SERVER_INSTRUCTIONS = (
     "transcripts, AI meeting notes, attached documents, tags, tasks, "
     "per-meeting speakers, and the People library. Read tools cover all of "
     "these, plus search_context for semantic search across every meeting "
-    "and document. Write tools (mcp:write) cover recoverable changes: "
-    "organising recordings (rename, tag, archive, bin, restore), managing "
-    "tasks, correcting transcripts, regenerating notes, attaching text "
-    "documents, appending user notes, and maintaining People records. "
-    "Nothing here deletes permanently: the strongest deletion verb is "
-    "moving a recording to the bin, which the user can restore or empty "
-    "in the web app. Recording identifiers are the string `id` values "
+    "and document. Write tools (mcp:write) cover organising recordings "
+    "(rename, tag, archive, bin, restore), managing tasks, correcting "
+    "transcripts, regenerating notes, attaching text documents, appending "
+    "user notes, and maintaining People records; nothing in the library is "
+    "deleted permanently, and the strongest deletion verb is moving a "
+    "recording to the bin, which the user can restore or empty in the web "
+    "app. Calendar tools read the user's synced calendars, and where "
+    "list_calendars shows a calendar as writable they create, change, "
+    "cancel and answer events at the user's real calendar provider; "
+    "cancel_calendar_event removes an event there. Calendar writes can "
+    "email other people when asked to, always from the calendar's "
+    "sends_from address in list_calendars, so to send from a particular "
+    "address use the calendar whose sends_from matches. Ask the user before "
+    "every calendar write. A create, change or cancel that would email "
+    "anyone waits for the user's approval in Nojoin: it returns a pending "
+    "request, and get_calendar_send_approval reads its outcome. Recording "
+    "identifiers are the string `id` values "
     "returned by list_recordings; person identifiers are the integer "
     "`id` values from list_people. Read "
     "transcripts with get_transcript for prose, or "
@@ -218,10 +232,14 @@ def _require_write_scope(capability: str) -> None:
         )
 
 
-def _compact_recording(
+def _compact_recording(  # noqa: PLR0913 - one keyword per optional field
     recording: Any,
     transcript_revision: int = 0,
     match_query: Optional[str] = None,
+    *,
+    viewer_id: Optional[int] = None,
+    access: Optional[str] = None,
+    owner: Optional[str] = None,
 ) -> dict[str, Any]:
     """Compact a Recording ORM row for the MCP client.
 
@@ -249,10 +267,12 @@ def _compact_recording(
             if not speaker.merged_into_id
         )
     )
+    # Tags are personal: on a meeting shared with the viewer, only their own.
     tags = [
         recording_tag.tag.name
         for recording_tag in recording.tags
         if recording_tag.tag is not None
+        and (viewer_id is None or recording_tag.tag.user_id == viewer_id)
     ]
     transcript = recording.transcript
     match_field: Optional[str] = None
@@ -276,12 +296,18 @@ def _compact_recording(
         if hasattr(recording.status, "value")
         else str(recording.status),
         "transcript_status": transcript.transcript_status if transcript else None,
-        "notes_status": transcript.notes_status if transcript else None,
+        "notes_status": (
+            reported_generation_status(transcript.notes_status, transcript.updated_at)
+            if transcript
+            else None
+        ),
         "transcript_revision": transcript_revision,
         "tags": tags,
         "speakers": speakers,
         "is_archived": recording.is_archived,
         "is_deleted": recording.is_deleted,
+        **({"access": access} if access is not None else {}),
+        **({"owner": owner} if owner is not None else {}),
         **({"match_field": match_field} if match_field is not None else {}),
     }
 
@@ -289,12 +315,17 @@ def _compact_recording(
 @mcp_tool()
 async def list_recordings(
     limit: int = 20,
-    skip: int = 0,
+    skip: PageOffset = 0,
     query: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """List and search the user's meeting recordings, newest first.
+
+    Includes meetings other users shared with this user. Each result carries
+    `access`: "owner", "edit" (the transcript, speakers and notes can be
+    changed) or "view" (read only), and a shared meeting also carries `owner`,
+    who shared it.
 
     Search covers the whole library: archived and soft-deleted recordings are
     included, so a search can find a meeting the user has archived or removed.
@@ -337,15 +368,18 @@ async def list_recordings(
     from backend.models.recording import Recording
     from backend.models.speaker import RecordingSpeaker
     from backend.models.tag import RecordingTag
+    from backend.services.recording_search import search_term
 
     user = get_current_mcp_user()
     limit = max(1, min(int(limit), 100))
+    # The hint tests the term the search matched, not the query as typed.
+    match_query = search_term(query) if query else None
 
     async with async_session_maker() as db:
         # api_list_recordings owns the search/date/ownership filtering and
-        # ordering, but serializes without tags or speakers. Re-load the same
-        # rows as ORM objects with those relationships eager-loaded so the
-        # compact projection reports them instead of always-empty lists.
+        # ordering, but serializes without speakers or the transcript. Re-load
+        # the same rows as ORM objects with those relationships eager-loaded so
+        # the compact projection reports them instead of always-empty lists.
         results = await api_list_recordings(
             skip=max(0, int(skip)),
             limit=limit,
@@ -362,19 +396,21 @@ async def list_recordings(
             only_deleted=False,
             status_filters=None,
             user_filter=None,
+            # Owned and shared alike: a connected assistant sees what the user
+            # sees in the web app, and every tool checks the level it needs.
+            scope="all",
             db=db,
             current_user=user,
         )
         ordered_public_ids = [recording.id for recording in results]
         if not ordered_public_ids:
             return []
+        listed = {recording.id: recording for recording in results}
 
+        # Only rows api_list_recordings returned, so only rows the user may see.
         orm_result = await db.execute(
             select(Recording)
-            .where(
-                Recording.user_id == user.id,
-                Recording.public_id.in_(ordered_public_ids),
-            )
+            .where(Recording.public_id.in_(ordered_public_ids))
             .options(
                 selectinload(Recording.tags).selectinload(RecordingTag.tag),
                 selectinload(Recording.speakers).selectinload(
@@ -406,11 +442,20 @@ async def list_recordings(
         _compact_recording(
             by_public_id[public_id],
             transcript_revision=revisions.get(by_public_id[public_id].id, 0),
-            match_query=query,
+            match_query=match_query,
+            viewer_id=user.id,
+            access=listed[public_id].access,
+            owner=_owner_name(listed[public_id].owner),
         )
         for public_id in ordered_public_ids
         if public_id in by_public_id
     ]
+
+
+def _owner_name(owner: Any) -> Optional[str]:
+    if owner is None:
+        return None
+    return getattr(owner, "display_name", None) or getattr(owner, "username", None)
 
 
 @mcp_tool()
@@ -423,7 +468,6 @@ async def get_transcript(recording_id: str) -> dict[str, Any]:
     from backend.api.v1.endpoints.transcripts.helpers import (
         _build_speaker_map,
         _format_transcript_text,
-        _get_owned_recording,
     )
     from backend.core.db import async_session_maker
     from backend.models.recording import Recording
@@ -433,10 +477,11 @@ async def get_transcript(recording_id: str) -> dict[str, Any]:
 
     user = get_current_mcp_user()
     async with async_session_maker() as db:
-        recording = await _get_owned_recording(
+        recording = await recording_for(
             db,
             recording_id,
-            user.id,
+            user,
+            Access.VIEW,
             options=(
                 selectinload(Recording.speakers).options(
                     selectinload(RecordingSpeaker.global_speaker)
@@ -468,7 +513,7 @@ async def get_transcript(recording_id: str) -> dict[str, Any]:
 @mcp_tool()
 async def get_transcript_utterances(
     recording_id: str,
-    after_revision: Optional[int] = None,
+    after_revision: Optional[RevisionCursor] = None,
     limit: int = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -560,7 +605,6 @@ async def get_meeting_notes(recording_id: str) -> dict[str, Any]:
     Args:
         recording_id: The recording's string id from list_recordings.
     """
-    from backend.api.v1.endpoints.transcripts.helpers import _get_owned_recording
     from backend.core.db import async_session_maker
     from backend.models.transcript import Transcript
     from backend.services.timeline_note_service import (
@@ -570,7 +614,7 @@ async def get_meeting_notes(recording_id: str) -> dict[str, Any]:
 
     user = get_current_mcp_user()
     async with async_session_maker() as db:
-        recording = await _get_owned_recording(db, recording_id, user.id)
+        recording = await recording_for(db, recording_id, user, Access.VIEW)
         result = await db.execute(
             select(Transcript).where(Transcript.recording_id == recording.id)
         )
@@ -663,7 +707,6 @@ async def get_documents(recording_id: str) -> list[dict[str, Any]]:
     Args:
         recording_id: The recording's string id from list_recordings.
     """
-    from backend.api.v1.endpoints.transcripts.helpers import _get_owned_recording
     from backend.core.db import async_session_maker
     from backend.models.document import Document
     from backend.models.document_page import DocumentPage
@@ -672,7 +715,7 @@ async def get_documents(recording_id: str) -> list[dict[str, Any]]:
 
     user = get_current_mcp_user()
     async with async_session_maker() as db:
-        recording = await _get_owned_recording(db, recording_id, user.id)
+        recording = await recording_for(db, recording_id, user, Access.VIEW)
         docs_result = await db.execute(
             select(Document)
             .where(Document.recording_id == recording.id)
@@ -756,9 +799,8 @@ async def append_meeting_notes(
             stamp from get_transcript, converted to seconds), to place the
             note at. A time past the end of a finished recording is refused.
     """
-    from fastapi import HTTPException, Response
+    from fastapi import Response
 
-    from backend.api.v1.endpoints.transcripts.helpers import _get_owned_recording
     from backend.api.v1.endpoints.transcripts.routes_timeline_notes import (
         create_timeline_note,
     )
@@ -796,34 +838,27 @@ async def append_meeting_notes(
         )
 
     async with async_session_maker() as db:
-        try:
-            if at_seconds is not None:
-                # The length is known once the recording has finished; while
-                # it records there is no end to check against. Its last
-                # second counts in whole, so a time read off the last line
-                # is not refused over a fraction.
-                recording = await _get_owned_recording(db, recording_id, user.id)
-                duration = recording.duration_seconds
-                if duration and at_seconds > math.ceil(duration):
-                    raise ToolError(
-                        "at_seconds is past the end of the recording "
-                        f"({format_timeline_ms(round(duration * 1000))})."
-                    )
-            note = await create_timeline_note(
-                recording_id,
-                create,
-                Response(),
-                db=db,
-                current_user=user,
-            )
-        except HTTPException as error:
-            # The route refuses with {code, message}; the assistant gets the
-            # message, not the status and the dict.
-            detail = error.detail
-            message = detail.get("message") if isinstance(detail, dict) else None
-            raise ToolError(
-                message if isinstance(message, str) else str(detail)
-            ) from error
+        if at_seconds is not None:
+            # The length is known once the recording has finished; while it
+            # records there is no end to check against. Its last second counts
+            # in whole, so a time read off the last line is not refused over a
+            # fraction.
+            recording = await recording_for(db, recording_id, user, Access.EDIT)
+            duration = recording.duration_seconds
+            if duration and at_seconds > math.ceil(duration):
+                raise ToolError(
+                    "at_seconds is past the end of the recording "
+                    f"({format_timeline_ms(round(duration * 1000))})."
+                )
+        # The route refuses with {code, message}; logged_tool hands the
+        # assistant the message.
+        note = await create_timeline_note(
+            recording_id,
+            create,
+            Response(),
+            db=db,
+            current_user=user,
+        )
     return {
         "recording_id": recording_id,
         "note": {
@@ -918,6 +953,7 @@ async def mcp_session_manager_context():
 # and scope guards above must exist before the modules import them.
 from backend.mcp_server import (
     tools_analytics,  # noqa: E402,F401
+    tools_calendar,  # noqa: E402,F401
     tools_manage,  # noqa: E402,F401
     tools_people,  # noqa: E402,F401
     tools_search,  # noqa: E402,F401

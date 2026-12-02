@@ -1,12 +1,16 @@
 import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any, Literal
 from uuid import uuid4
 
 from kombu.exceptions import KombuError
 
 from backend.celery_app import CPU_QUEUE, celery_app
+from backend.core.single_flight import claim, release_claim
 from backend.core.task_dispatch import dispatch_task
+from backend.services.model_status import nemotron_unused_reason
 from backend.utils import forced_aligner_model_utils as aligner_assets
 from backend.utils.config_manager import config_manager
 from backend.utils.download_progress import set_download_progress
@@ -20,6 +24,9 @@ from backend.utils.nemotron_model_utils import (
 logger = logging.getLogger(__name__)
 
 MODEL_PREPARATION_TASK = "backend.worker.tasks.download_models_task"
+PREPARATION_REQUEST_CLAIM = "model-preparation-request"
+# Only a backstop: the request releases the claim as soon as it has queued.
+PREPARATION_REQUEST_TTL_S = 60
 # Pinned targets only download and hash, so they run on the CPU lane, which
 # mounts the same model cache, rather than holding live ASR's GPU queue.
 _PINNED_TASK_KWARGS: dict[str, dict[str, Any]] = {
@@ -74,6 +81,27 @@ async def enqueue_model_preparation(
     return str(task.id)
 
 
+@asynccontextmanager
+async def preparation_request() -> AsyncIterator[bool]:
+    """Yield True to the one request that may check for a preparation and queue one.
+
+    A preparation is running once its queued progress is written, which
+    ``enqueue_model_preparation`` does after publishing. Without the claim, two
+    quick requests both pass the in-progress check before either has written
+    it, and both queue. The claim fails open, as every single-flight claim does.
+    """
+    token = await asyncio.to_thread(
+        claim, PREPARATION_REQUEST_CLAIM, ttl_seconds=PREPARATION_REQUEST_TTL_S
+    )
+    if token is None:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        await asyncio.to_thread(release_claim, PREPARATION_REQUEST_CLAIM, token)
+
+
 def request_nemotron_preparation(*, recording_id: int | None) -> str | None:
     """Best-effort first-use enqueue of the native speaker model.
 
@@ -83,15 +111,41 @@ def request_nemotron_preparation(*, recording_id: int | None) -> str | None:
     return request_pinned_preparation("nemotron", recording_id=recording_id)
 
 
+def request_stale_nemotron_preparation() -> str | None:
+    """Re-prepare an installed Nemotron model that no longer verifies.
+
+    An upgrade that changes the asset manifest, such as a new checkpoint
+    revision, leaves the receipt naming the old identity, so live labels would cluster
+    until a final pass or Retry prepared it again. Engine preparation, which
+    the API queues at startup, calls this once the engine is ready. Nothing is
+    queued when the model was never prepared or the install leaves it unused.
+    Inspection reads the receipt and file metadata only; the queued task on
+    the CPU lane does the hashing.
+    """
+    if nemotron_unused_reason() is not None:
+        return None
+    try:
+        if inspect_nemotron_model().state != "invalid":
+            return None
+    except (OSError, NemotronModelError):
+        logger.warning("Could not inspect Nemotron; not re-preparing it")
+        return None
+    return request_pinned_preparation("nemotron", recording_id=None, repair_only=True)
+
+
 def request_pinned_preparation(
-    target: Literal["nemotron", "forced_aligner"], *, recording_id: int | None
+    target: Literal["nemotron", "forced_aligner"],
+    *,
+    recording_id: int | None,
+    repair_only: bool = False,
 ) -> str | None:
     """Best-effort first-use enqueue; never wait behind a transfer lock.
 
     Publishing has no retries and uses two-second connect/socket limits on a
     dedicated connection. It does not subscribe to the result backend. The
     pending marker keeps later requests from queueing a second transfer, and
-    a recent failure holds them off for FAILURE_BACKOFF.
+    a recent failure holds them off for FAILURE_BACKOFF. `repair_only` queues
+    only for a copy on disk that no longer verifies, never a first download.
     """
     if target == "nemotron":
         control, inspect = nemotron_control, inspect_nemotron_model
@@ -104,8 +158,10 @@ def request_pinned_preparation(
             if not acquired:
                 logger.info("%s preparation busy (recording=%s)", target, recording_id)
                 return None
+            state = inspect().state
             if (
-                inspect().state == "verified"
+                state == "verified"
+                or (repair_only and state != "invalid")
                 or control.pending_task()
                 or control.failed_recently()
             ):

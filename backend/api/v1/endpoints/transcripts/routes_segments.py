@@ -1,6 +1,7 @@
 import copy
 import logging
 import uuid
+from collections.abc import Collection
 from typing import Optional
 
 from fastapi import Depends, HTTPException
@@ -20,6 +21,13 @@ from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing.pipeline_metrics import record_pipeline_metric
+from backend.services.recording_access import (
+    Access,
+    RecordingGrant,
+    require_person_in_reach,
+    require_recording,
+    resolve_grant,
+)
 from backend.utils.canonical_pipeline import (
     apply_compatibility_segment_replace,
     ensure_canonical_backfill,
@@ -34,6 +42,7 @@ from backend.utils.canonical_pipeline import (
 from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.public_ids import SegmentIdConflictError
 from backend.utils.config_manager import is_meeting_edge_enabled
+from backend.utils.notes_revision import notes_revision, save_notes
 from backend.utils.speaker_assignment import (
     matches_speaker_name,
     reconcile_segment_assignment,
@@ -62,32 +71,55 @@ logger = logging.getLogger(__name__)
 
 
 async def _apply_segment_replace(
-    db: AsyncSession, *, recording_id: int, segments: list[dict]
+    db: AsyncSession,
+    *,
+    recording_id: int,
+    segments: list[dict],
+    text_edit_ids: Collection[str] = (),
 ) -> None:
     """Replace the canonical segments; reused utterance ids are a 409."""
     try:
         await db.run_sync(
             lambda sync_session: apply_compatibility_segment_replace(
-                sync_session, recording_id=recording_id, segments=segments
+                sync_session,
+                recording_id=recording_id,
+                segments=segments,
+                text_edit_ids=text_edit_ids,
             )
         )
     except SegmentIdConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+def _segment_learning_kwargs(grant: RecordingGrant) -> dict[str, bool] | None:
+    """A moved line teaches the person's voiceprint only when the owner moved it.
+
+    The meeting's speaker still learns from it. The owner's call stays as it
+    was, with no keyword, so a worker older than this API still accepts it.
+    """
+    return None if grant.is_owner else {"teach_person": False}
+
+
 @router.put("/{recording_id}/segments/{segment_index}")
-async def update_segment_speaker(
+async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are parameters
     recording_id: str,
     segment_index: int,
     update: TranscriptSegmentSpeakerUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
     """
     Update the speaker for a specific transcript segment.
     Also updates the speaker embedding associations using the audio from this segment.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
+    await require_person_in_reach(
+        db, recording, current_user.id, update.global_speaker_id
+    )
 
     stmt = (
         select(Transcript)
@@ -188,6 +220,7 @@ async def update_segment_speaker(
                     await dispatch_task(
                         "backend.worker.tasks.update_speaker_embedding_task",
                         args=[recording.id, start, end, target_speaker_id],
+                        kwargs=_segment_learning_kwargs(grant),
                     )
         except Exception as e:  # noqa: BLE001 -- boundary: the embedding update is a courtesy; the speaker change was saved
             logger.error(f"Failed to dispatch embedding update task: {e}")
@@ -272,7 +305,7 @@ async def update_segment_speaker(
     if target_label is None and update.global_speaker_id is not None:
         stmt = select(GlobalSpeaker).where(
             GlobalSpeaker.id == update.global_speaker_id,
-            GlobalSpeaker.user_id == current_user.id,
+            GlobalSpeaker.user_id == recording.user_id,
         )
         result = await db.execute(stmt)
         global_speaker = result.scalar_one_or_none()
@@ -437,6 +470,7 @@ async def update_segment_speaker(
                         end,
                         target_speaker_id,
                     ],
+                    kwargs=_segment_learning_kwargs(grant),
                 )
     except Exception as e:  # noqa: BLE001 -- boundary: the embedding update is a courtesy; the speaker change was saved
         logger.error(f"Failed to dispatch embedding update task: {e}")
@@ -447,17 +481,21 @@ async def update_segment_speaker(
 @router.put(
     "/{recording_id}/segments/{segment_index}/text", response_model=TranscriptPublicRead
 )
-async def update_transcript_segment_text(
+async def update_transcript_segment_text(  # noqa: PLR0913 - FastAPI dependencies are parameters
     recording_id: str,
     segment_index: int,
     update: TranscriptSegmentTextUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
     """
     Update the text content of a specific transcript segment.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
 
     stmt = (
         select(Transcript)
@@ -569,12 +607,16 @@ async def find_and_replace(
     replace_request: FindReplaceRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
     """
     Find and replace text across the entire transcript AND meeting notes.
     This ensures consistency between the diarized transcript and generated notes.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
 
     stmt = (
         select(Transcript)
@@ -600,20 +642,30 @@ async def find_and_replace(
     if not find_text:
         raise HTTPException(status_code=400, detail="Find text cannot be empty")
 
-    staged = transcript
-    if settling_required(transcript):
-        staged = Transcript(
-            segments=copy.deepcopy(transcript.segments), notes=transcript.notes
-        )
+    base_notes_revision = notes_revision(transcript.notes)
+    staged = Transcript(
+        segments=copy.deepcopy(transcript.segments),
+        notes=transcript.notes,
+        text=transcript.text,
+    )
+    before = [segment.get("text") for segment in staged.segments or []]
     _apply_find_replace(staged, find_text, replace_text, case_sensitive, use_regex)
+    # The lines this changed are the person's own edit, so they go through the
+    # lock an earlier edit or replace left on them (issue #842).
+    replaced_ids = {
+        str(segment["id"])
+        for segment, text in zip(staged.segments or [], before)
+        if segment.get("id") and segment.get("text") != text
+    }
 
-    if (
+    canonical_write = (
         settling_required(transcript)
         or _canonical_transcript_writes_enabled()
         and (
             live_projection or recording_ready_for_canonical_backfill(recording.status)
         )
-    ):
+    )
+    if canonical_write:
         await db.run_sync(
             lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
         )
@@ -621,10 +673,13 @@ async def find_and_replace(
             db,
             recording_id=recording.id,
             segments=[dict(segment) for segment in (staged.segments or [])],
+            text_edit_ids=replaced_ids,
         )
 
-    if staged is not transcript:
-        transcript.notes = staged.notes
+    else:
+        transcript.segments = staged.segments
+        transcript.text = staged.text
+    await db.run_sync(save_notes, recording.id, staged.notes or "", base_notes_revision)
     await _apply_find_replace_to_notes_outputs(db, recording.id, replace_request)
 
     db.add(transcript)
@@ -645,12 +700,16 @@ async def update_transcript_segments(
     update: TranscriptSegmentsUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
     """
     Bulk update all segments of a transcript.
     Useful for Undo/Redo operations involving multiple segments.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
 
     stmt = (
         select(Transcript)

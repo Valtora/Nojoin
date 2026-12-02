@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, List, Literal, Optional
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,6 +22,7 @@ from backend.models.recording import (
     RecordingStatus,
     capture_looks_stalled,
     import_looks_stalled,
+    recording_is_discardable,
 )
 from backend.models.speaker import GlobalSpeakerRead, RecordingSpeaker
 from backend.models.tag import Tag, TagRead
@@ -29,7 +32,13 @@ from backend.processing.embedding import (
     LibraryVoiceprintUpdate,
     VoiceprintStatus,
 )
+from backend.utils.generation_claim import (
+    GENERATING,
+    reported_generation_error,
+    reported_generation_status,
+)
 from backend.utils.language_notice import language_notice
+from backend.utils.notes_revision import notes_revision
 from backend.utils.reprocess_publication import (
     reprocess_publication_complete,
     reprocess_publication_pending,
@@ -39,6 +48,13 @@ from backend.utils.speaker_names.sources import name_is_pending
 
 class PublicModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+
+
+class LiveSpeakerSuggestionsRead(BaseModel):
+    """Live names and proposals after dismissing a live suggestion."""
+
+    live_speaker_names: dict[str, str]
+    live_speaker_suggestions: dict[str, str]
 
 
 class LibraryVoiceprintRead(PublicModel):
@@ -132,6 +148,10 @@ class TranscriptPublicRead(PublicModel):
     text: Optional[str] = None
     segments: list[dict[str, Any]] = Field(default_factory=list)
     notes: Optional[str] = None
+    # A token for the notes' content (backend/utils/notes_revision.py). A
+    # client editing them sends it back with its save, to be told about a
+    # concurrent edit instead of overwriting it.
+    notes_revision: Optional[str] = None
     meeting_edge_focus: Optional[str] = None
     meeting_edge_payload: Optional[dict[str, Any]] = None
     meeting_edge_status: str = "idle"
@@ -140,6 +160,10 @@ class TranscriptPublicRead(PublicModel):
         default_factory=list
     )
     notes_status: str = "pending"
+    # The step a long meeting's notes run is on, while notes_status is
+    # generating, such as "Drafting notes, part 2 of 5".
+    notes_progress: Optional[str] = None
+    notes_run_id: Optional[UUID] = None
     # True when a document finished parsing after these notes were written,
     # or a note's file was switched since, so they no longer reflect what
     # notes generation would read.
@@ -208,8 +232,52 @@ class LanguageNoticeRead(PublicModel):
     reprocess_language: str
 
 
+class LiveAINoticeRead(BaseModel):
+    """A live AI provider that is failing during this capture (#994).
+
+    One per provider in the chain that is waiting out a backoff or has
+    stopped. The message is built from the classified reason and worded for
+    the viewer; it never carries the provider's own error text.
+    """
+
+    # Stable for one provider's kind of failure and the features it names,
+    # until the AI settings change, so a client shows each notice once.
+    id: str
+    # The live features it holds up: "meeting_edge", "live_naming".
+    purposes: list[str]
+    provider: str
+    model: str
+    kind: str
+    # "retrying" until retry_at, or "stopped" until the AI settings change.
+    action: Literal["retrying", "stopped"]
+    retry_at: Optional[datetime] = None
+    # Who can fix it: "you" (an administrator, or a user's own subscription)
+    # or "admin".
+    fixable_by: Literal["you", "admin"]
+    # The Settings page that fixes it, when the viewer can open it.
+    settings: Optional[Literal["ai-providers", "your-ai"]] = None
+    message: str
+
+
+class RecordingOwnerRead(BaseModel):
+    """Who owns a recording, shown to the people it is shared with."""
+
+    username: str
+    display_name: Optional[str] = None
+
+
 class RecordingPublicRead(PublicModel):
     id: str
+    # The caller's level on this recording: "owner", "edit" or "view"
+    # (backend/services/recording_access.py). The client hides what the level
+    # does not allow; the server enforces it regardless.
+    access: str = "owner"
+    # Filled for a caller who is not the owner, so the UI can say whose meeting
+    # it is. None for the owner's own recordings.
+    owner: Optional[RecordingOwnerRead] = None
+    # Whether the caller can leave this shared meeting: shared with them by
+    # name. A group share applies to the group, so its members cannot.
+    can_leave: bool = False
     created_at: datetime
     updated_at: datetime
     name: str
@@ -272,9 +340,17 @@ class RecordingPublicRead(PublicModel):
     # Computed server-side, like Document.is_stalled, because last_activity_at
     # carries no timezone and the browser's clock may disagree with the server's.
     capture_stalled: bool = False
+    # The capture's current epoch (Recording.capture_epoch). A reloaded tab
+    # offers its capture at once only while this is still the epoch it held,
+    # so it never offers one taken over elsewhere since (issue #778).
+    capture_epoch: int = 0
     # A file import that has received no part for STALLED_IMPORT_AFTER: the page
     # sending it went away. The client offers to import it again or discard it.
     import_stalled: bool = False
+    # Whether Discard would delete it: a capture, an import or a first pass that
+    # has not finished. False for a finished meeting while its notes regenerate,
+    # its speakers are inferred or it is reprocessed (recording_is_discardable).
+    discardable: bool = False
     # Computed server-side when the detail read includes the transcript: shown
     # once processing is complete, until the recording has a language of its
     # own (backend/utils/language_notice.py).
@@ -283,12 +359,41 @@ class RecordingPublicRead(PublicModel):
     speakers: list[RecordingSpeakerPublicRead] = Field(default_factory=list)
     tags: list[TagRead] = Field(default_factory=list)
     calendar_event: Optional[CalendarEventLinkRead] = None
+    # Only on the detail read of a recording being captured (UPLOADING or
+    # PAUSED); absent otherwise, so a finished recording's payload does not
+    # grow. backend/processing/live_ai_backoff.py.
+    live_ai_notices: Optional[list[LiveAINoticeRead]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RecordingsCalendarRead(BaseModel):
     month: str
     timezone: str
     day_counts: List[CalendarDashboardDayCountRead] = Field(default_factory=list)
+
+
+# The fields an owner keeps about a person in their library. Left out for
+# anyone else a meeting is shared with (services/recording_access.py).
+_CONTACT_FIELDS: dict[str, object] = {
+    "title": None,
+    "company": None,
+    "email": None,
+    "phone_number": None,
+    "notes": None,
+    "tags": [],
+}
+
+
+def _global_speaker_read(speaker: RecordingSpeaker) -> Optional[GlobalSpeakerRead]:
+    from backend.services.recording_access import viewer_owns_library
+
+    if speaker.global_speaker is None:
+        return None
+    read = GlobalSpeakerRead.model_validate(speaker.global_speaker)
+    if viewer_owns_library.get():
+        return read
+    return read.model_copy(update=_CONTACT_FIELDS)
 
 
 def serialize_recording_speaker(
@@ -322,11 +427,7 @@ def serialize_recording_speaker(
         name_last_edit_source=speaker.name_last_edit_source,
         name_source=speaker.name_source,
         name_pending=name_is_pending(speaker),
-        global_speaker=(
-            GlobalSpeakerRead.model_validate(speaker.global_speaker)
-            if speaker.global_speaker is not None
-            else None
-        ),
+        global_speaker=_global_speaker_read(speaker),
         library_voiceprint=(
             LibraryVoiceprintRead.from_update(library_update)
             if library_update is not None
@@ -343,8 +444,12 @@ def serialize_transcript(
     text_override: Optional[str] = None,
 ) -> TranscriptPublicRead:
     from backend.utils.canonical_pipeline.guards import settling_required
+    from backend.utils.speaker_names.live_suggestions import shown_in_transcript_read
 
     assert transcript.id is not None
+    notes_status = reported_generation_status(
+        transcript.notes_status, transcript.updated_at
+    )
     return TranscriptPublicRead(
         id=transcript.id,
         created_at=transcript.created_at,
@@ -364,6 +469,7 @@ def serialize_transcript(
             )
         ],
         notes=transcript.notes,
+        notes_revision=notes_revision(transcript.notes),
         meeting_edge_focus=transcript.meeting_edge_focus,
         meeting_edge_payload=transcript.meeting_edge_payload,
         meeting_edge_status=transcript.meeting_edge_status,
@@ -371,12 +477,28 @@ def serialize_transcript(
         speaker_name_suggestions=[
             SpeakerNameSuggestionRead.model_validate(item)
             for item in (transcript.speaker_name_suggestions or [])
-            if isinstance(item, dict)
+            if isinstance(item, dict) and shown_in_transcript_read(item)
         ],
-        notes_status=transcript.notes_status,
+        # A claim lost with its worker reads as failed, and says so, so the
+        # page offers generation again (issue #828). A failed transcription's
+        # message stays its own.
+        notes_status=notes_status,
+        # A lost run's last step goes with its claim.
+        notes_progress=(
+            transcript.notes_progress if notes_status == GENERATING else None
+        ),
+        notes_run_id=transcript.notes_run_id if notes_status == GENERATING else None,
         notes_stale_documents=bool(getattr(transcript, "notes_stale_documents", False)),
         transcript_status=transcript.transcript_status,
-        error_message=transcript.error_message,
+        error_message=(
+            transcript.error_message
+            if transcript.transcript_status == "error"
+            else reported_generation_error(
+                transcript.notes_status,
+                transcript.updated_at,
+                transcript.error_message,
+            )
+        ),
     )
 
 
@@ -439,9 +561,13 @@ def serialize_recording(
     transcript_segments_override: Optional[list[dict]] = None,
     transcript_text_override: Optional[str] = None,
     speakers_override: Optional[list[RecordingSpeaker]] = None,
+    tags_override: Optional[Sequence[TagRead]] = None,
     captured_audio_seconds: Optional[float] = None,
     live_audio_ms: Optional[int] = None,
     timeline_notes_list_signature: Optional[str] = None,
+    access: str = "owner",
+    owner: Optional[RecordingOwnerRead] = None,
+    can_leave: bool = False,
 ) -> RecordingPublicRead:
     transcript = None
     notice = None
@@ -475,7 +601,11 @@ def serialize_recording(
         ]
 
     tags: list[TagRead] = []
-    if include_tags and getattr(recording, "tags", None):
+    if tags_override is not None:
+        # A list reads its whole page's tags in one query
+        # (backend/services/recording_tag_reads.py) rather than per row.
+        tags = list(tags_override)
+    elif include_tags and getattr(recording, "tags", None):
         for recording_tag in recording.tags:
             tag = getattr(recording_tag, "tag", recording_tag)
             if isinstance(tag, Tag):
@@ -487,6 +617,9 @@ def serialize_recording(
 
     return RecordingPublicRead(
         id=recording.public_id,
+        access=access,
+        owner=owner,
+        can_leave=can_leave,
         created_at=recording.created_at,
         updated_at=recording.updated_at,
         name=recording.name,
@@ -519,7 +652,9 @@ def serialize_recording(
         is_deleted=recording.is_deleted,
         last_activity_at=recording.last_activity_at,
         capture_stalled=capture_looks_stalled(recording),
+        capture_epoch=getattr(recording, "capture_epoch", 0) or 0,
         import_stalled=import_looks_stalled(recording),
+        discardable=recording_is_discardable(recording),
         language_notice=LanguageNoticeRead(**notice) if notice else None,
         transcript=transcript,
         speakers=speakers,

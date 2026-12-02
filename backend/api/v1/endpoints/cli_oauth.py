@@ -21,8 +21,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from backend.api.deps import get_current_admin_user, get_current_user, get_db
+from backend.api.params import PageLimit, PageOffset
 from backend.core.task_dispatch import dispatch_task
 from backend.models.cli_oauth import (
     CliOAuthCredential,
@@ -31,6 +33,7 @@ from backend.models.cli_oauth import (
     CliUsageDaily,
 )
 from backend.models.user import User
+from backend.processing.live_ai_backoff import bump_epoch
 from backend.services.cli_oauth import codex_oauth, oauth
 from backend.services.cli_oauth.persistence import (
     CliTokenBundle,
@@ -406,8 +409,8 @@ async def refresh_codex_models(
 
 @router.get("/admin/usage", response_model=CliUsageOverviewRead)
 async def get_cli_usage_overview(
-    skip: int = 0,
-    limit: int = 25,
+    skip: PageOffset = 0,
+    limit: PageLimit = 25,
     search: str = "",
     current_user: User = Depends(get_current_admin_user),
     db: AsyncSession = Depends(get_db),
@@ -420,7 +423,6 @@ async def get_cli_usage_overview(
     connected shows a single row (usage is summed across providers; the displayed
     rate-limit reading is whichever credential row is iterated last)."""
     limit = max(1, min(limit, 100))
-    skip = max(0, skip)
 
     usage = await _usage_by_user(db)
     credentials = (await db.execute(select(CliOAuthCredential))).scalars().all()
@@ -551,6 +553,8 @@ async def complete_cli_oauth(
         status=CliOAuthCredentialStatus.ACTIVE.value,
     )
     logger.info("Completed CLI OAuth connect for user %s.", current_user.id)
+    # A subscription stopped for a lost credential is tried again.
+    await run_in_threadpool(bump_epoch)
     return await _full_status(db, current_user.id)
 
 
@@ -605,4 +609,5 @@ async def disconnect_cli_oauth(
     # it while another provider stays connected is harmless.
     wipe_user_cli_dir(current_user.id)
     logger.info("Disconnected CLI OAuth (%s) for user %s.", provider, current_user.id)
+    await run_in_threadpool(bump_epoch)
     return await _full_status(db, current_user.id)

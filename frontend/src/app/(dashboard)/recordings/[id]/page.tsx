@@ -1,6 +1,7 @@
 "use client";
 
 import { ButtonBase } from "@/components/ui/nativeBases";
+import { canEditRecording } from "@/lib/sharing/access";
 import { SurfaceBase } from "@/components/ui/SurfaceBase";
 import { ArrowLeft, MessageSquare } from "lucide-react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
@@ -14,18 +15,21 @@ import RecordingNoteComposer from "@/components/notes/RecordingNoteComposer";
 import { NoteFilesProvider } from "@/components/notes/NoteFiles";
 import MeetingEdgePanel from "@/components/MeetingEdgePanel";
 import RecordingCaptureSlot from "@/components/RecordingCaptureSlot";
+import { liveTextActivityMark } from "@/components/transcript/liveTranscriptPresentation";
 import ExportModal from "@/components/ExportModal";
 import { RecordingTranscriptTour } from "@/components/TourGuide";
 import { RecordingStatus } from "@/types";
-import { useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useNavigationStore } from "@/lib/store";
 import { useCapture } from "@/lib/capture/CaptureProvider";
 import { isLiveCaptureInProgress } from "@/lib/liveCapture";
 
 import { useRecordingDetail } from "./_hooks/useRecordingDetail";
-import { getAutoSpeakerReplacementName } from "./_hooks/recordingDetailUtils";
+import { sideColumnOpeningSize } from "./_hooks/recordingDetailUtils";
 import RecordingMainContent from "./_components/RecordingMainContent";
 import RecordingSideColumn, { RecordingSideRail } from "./_components/RecordingSideColumn";
+import RecordingTasks from "./_components/RecordingTasks";
+import { useRecordingTasks } from "./_hooks/useRecordingTasks";
 
 export const dynamic = "force-dynamic";
 
@@ -37,12 +41,19 @@ export default function RecordingPage({ params }: PageProps) {
   const liveNoteBoxRef = useRef<HTMLTextAreaElement>(null);
   const capture = useCapture();
   const detail = useRecordingDetail({ params, capture });
+  const { tasks, loading: tasksLoading, busyTaskId, toggleTask } = useRecordingTasks(detail.recording?.id);
   const isSpeakerPanelCollapsed = useNavigationStore(
     (state) => state.isSpeakerPanelCollapsed,
   );
   const isChatPanelCollapsed = useNavigationStore(
     (state) => state.isChatPanelCollapsed,
   );
+  // The desktop columns' width, read once they mount and before they paint,
+  // so the side column opens at a width that suits the page.
+  const [columnsWidth, setColumnsWidth] = useState<number | null>(null);
+  const measureColumns = useCallback((node: HTMLDivElement | null) => {
+    if (node) setColumnsWidth(node.getBoundingClientRect().width);
+  }, []);
 
   const {
     recording,
@@ -95,6 +106,7 @@ export default function RecordingPage({ params }: PageProps) {
     navigateToRecordings,
     fetchRecording,
     refreshRecordingView,
+    refreshRecordingMetadata,
     refreshPeople,
     handleTimeUpdate,
     handlePlaySegment,
@@ -106,9 +118,11 @@ export default function RecordingPage({ params }: PageProps) {
     handleUpdateSegmentSpeaker,
     handleUpdateSegmentText,
     handleGlobalFindAndReplace,
+    handleSpeakerRenamed,
     handleTitleSubmit,
     handleColorChange,
     handleGenerateNotes,
+    handleCancelNotes,
     handleNotesChange,
     handleNotesUndo,
     handleNotesRedo,
@@ -131,23 +145,18 @@ export default function RecordingPage({ params }: PageProps) {
   }
 
   const showCaptureSlot = isInFlightRecording || localCaptureActive;
+  const tasksContent = tasks.length > 0
+    ? <RecordingTasks tasks={tasks} busyTaskId={busyTaskId} onToggle={toggleTask} /> : undefined;
   // Chat answers from the transcript so far only while it is still being
   // produced, not while a finished one's notes or speakers are regenerated.
   const transcriptInProgress = showCaptureSlot && recording.transcript?.transcript_status !== "completed";
   const sideColumnCollapsed = isSpeakerPanelCollapsed && isChatPanelCollapsed;
+  const sideColumnSize = sideColumnOpeningSize(columnsWidth ?? 0, isCompact);
 
-  // Renaming a speaker propagates into the generated notes (shared by the
-  // desktop side panel and the mobile Speakers tab).
-  const handleSpeakerRenamed = async (oldName: string, newName: string) => {
-    if (recording?.transcript?.notes) {
-      await handleGlobalFindAndReplace(
-        oldName,
-        getAutoSpeakerReplacementName(newName),
-        { caseSensitive: true },
-      );
-    }
+  const showTranscript = () => {
+    setActivePanel("transcript");
+    requestAnimationFrame(() => document.getElementById("panel-transcript")?.focus({ preventScroll: true }));
   };
-
   const speakersContent = <RecordingSpeakers
     recording={recording}
     liveTranscript={usesInFlightTranscript ? liveTranscript : undefined}
@@ -166,13 +175,10 @@ export default function RecordingPage({ params }: PageProps) {
     globalSpeakers={globalSpeakers}
     onSpeakerRenamed={handleSpeakerRenamed}
     onPeopleChanged={refreshPeople}
-    readOnly={!isLiveCaptureInProgress(recording) && (showCaptureSlot ||
-      (hasRetainedPublication && (!transcriptIsAuthoritative || deferredTranscriptUtteranceIds.length > 0)))}
+    onShowTranscript={showTranscript}
+    readOnly={!canEditRecording(recording) || (!isLiveCaptureInProgress(recording) && (showCaptureSlot ||
+      (hasRetainedPublication && (!transcriptIsAuthoritative || deferredTranscriptUtteranceIds.length > 0))))}
   />;
-  const showTranscript = () => {
-    setActivePanel("transcript");
-    requestAnimationFrame(() => document.getElementById("panel-transcript")?.focus({ preventScroll: true }));
-  };
   const myNotesContent = <RecordingMyNotes
     recording={recording}
     timelineNotes={timelineNotes}
@@ -184,12 +190,18 @@ export default function RecordingPage({ params }: PageProps) {
     className="bg-surface-inset"
   />;
   const capturing = isLiveCaptureInProgress(recording);
+  const liveTextMark = usesInFlightTranscript ? liveTextActivityMark(liveTranscript.segments) : null;
   const meetingEdgeContent = showMeetingEdge ? <MeetingEdgePanel
     readOnly={!capturing}
     payload={recording.transcript?.meeting_edge_payload}
     focusText={recording.transcript?.meeting_edge_focus}
     // After capture the panel keeps its last guidance, not the state of its last run.
     status={capturing ? recording.transcript?.meeting_edge_status : null}
+    notice={
+      capturing && recording.transcript?.meeting_edge_status === "error"
+        ? recording.transcript.meeting_edge_error_message
+        : null
+    }
     onSaveFocus={handleMeetingEdgeFocusChange}
     contextLevel={meetingEdgeContextLevel}
     onSaveContextLevel={handleMeetingEdgeContextLevelChange}
@@ -209,9 +221,12 @@ export default function RecordingPage({ params }: PageProps) {
       speakersContent={speakersContent}
       myNotesContent={myNotesContent}
       meetingEdgeContent={meetingEdgeContent}
-      playerSlot={showCaptureSlot ? <RecordingCaptureSlot recording={recording} onDiscarded={navigateToRecordings} /> : undefined}
-      inFlightContent={<RecordingNoteComposer recording={recording} segments={transcriptSegments}
-        audioClock={audioClock} boxRef={liveNoteBoxRef} />}
+      tasksContent={tasksContent}
+      tasksLoading={tasksLoading}
+      playerSlot={showCaptureSlot ? <RecordingCaptureSlot recording={recording}
+        audioClock={audioClock} onDiscarded={navigateToRecordings} liveTextMark={liveTextMark} /> : undefined}
+      inFlightContent={canEditRecording(recording) ? <RecordingNoteComposer recording={recording}
+        segments={transcriptSegments} audioClock={audioClock} boxRef={liveNoteBoxRef} /> : undefined}
       timelineNotes={timelineNotes}
       noteEdits={noteEdits}
       isMobile={isMobile}
@@ -243,6 +258,7 @@ export default function RecordingPage({ params }: PageProps) {
       onRenameSpeaker={handleRenameSpeaker}
       onColorChange={handleColorChange}
       onRefresh={refreshRecordingView}
+      onRefreshMetadata={refreshRecordingMetadata}
       onSpeakerRenamed={handleSpeakerRenamed}
       onUpdateSegmentSpeaker={handleUpdateSegmentSpeaker}
       onUpdateSegmentText={handleUpdateSegmentText}
@@ -258,6 +274,7 @@ export default function RecordingPage({ params }: PageProps) {
       notesCanRedo={notesFuture.length > 0}
       onNotesChange={handleNotesChange}
       onGenerateNotes={handleGenerateNotes}
+      onCancelNotes={handleCancelNotes}
       onNotesUndo={handleNotesUndo}
       onNotesRedo={handleNotesRedo}
     />
@@ -281,8 +298,10 @@ export default function RecordingPage({ params }: PageProps) {
           // The chat button below floats over whichever tab is open, so the
           // tabs' scroll regions (pb-clear-floating-*) end with this much
           // room: the button's 3.5rem, its 1rem offset, a 0.5rem gap and the
-          // safe area it also clears.
-          <SurfaceBase data-ui-fill="card" kind="pane" className="flex h-full flex-1 min-w-0 flex-col bg-surface-card [--floating-action-clearance:calc(env(safe-area-inset-bottom)+5rem)]">
+          // safe area it also clears. The note box under the transcript sits
+          // level with it, so it keeps the same room on its right
+          // (pr-clear-floating-*).
+          <SurfaceBase data-ui-fill="card" kind="pane" className="flex h-full flex-1 min-w-0 flex-col bg-surface-card [--floating-action-clearance:calc(env(safe-area-inset-bottom)+5rem)] [--floating-action-inline-clearance:5rem]">
             <div className="min-h-0 flex-1">{mainContent}</div>
 
             {!isMobileChatOpen && (
@@ -325,14 +344,14 @@ export default function RecordingPage({ params }: PageProps) {
             )}
           </SurfaceBase>
         ) : (
-          <div className="flex h-full flex-1 min-w-0">
-            <PanelGroup
+          <div ref={measureColumns} className="flex h-full flex-1 min-w-0">
+            {columnsWidth !== null && <PanelGroup
               data-ui-resize-group="horizontal"
               direction="horizontal"
               autoSaveId={`recording-layout-persistence-${isCompact ? "compact" : "comfortable"}`}
               className="h-full flex-1 min-w-0"
             >
-              <Panel id="recording-main" order={1} defaultSize={isCompact ? 78 : 75} minSize={30}>
+              <Panel id="recording-main" order={1} defaultSize={100 - sideColumnSize} minSize={30}>
                 {mainContent}
               </Panel>
 
@@ -350,7 +369,7 @@ export default function RecordingPage({ params }: PageProps) {
                   <Panel
                     id="recording-side"
                     order={2}
-                    defaultSize={isCompact ? 22 : 25}
+                    defaultSize={sideColumnSize}
                     minSize={18}
                   >
                     <RecordingSideColumn
@@ -362,6 +381,7 @@ export default function RecordingPage({ params }: PageProps) {
                         myNotesContent
                       }
                       meetingEdge={meetingEdgeContent}
+                      tasks={tasksContent}
                       captures={
                         <CapturesGallery
                           recordingId={recording.id}
@@ -380,9 +400,9 @@ export default function RecordingPage({ params }: PageProps) {
                   </Panel>
                 </>
               )}
-            </PanelGroup>
+            </PanelGroup>}
 
-            {sideColumnCollapsed && <RecordingSideRail showMeetingEdge={showMeetingEdge} />}
+            {sideColumnCollapsed && <RecordingSideRail showMeetingEdge={showMeetingEdge} showTasks={tasks.length > 0} />}
           </div>
         )}
       </div>

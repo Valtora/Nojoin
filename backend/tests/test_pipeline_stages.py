@@ -28,6 +28,7 @@ import inspect
 import sys
 import types
 from concurrent.futures import CancelledError
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -47,6 +48,7 @@ from backend.processing import transcribe as real_transcribe
 from backend.processing.engines.base import VAD_MUTED_INPUT
 from backend.services import model_preparation
 from backend.utils import nemotron_lock, nemotron_model_utils
+from backend.utils import transcript_utils as real_transcript_utils
 from backend.utils.status_manager import update_recording_status
 from backend.worker import tasks as tasks_module
 from backend.worker.tasks import vad_stage
@@ -90,6 +92,9 @@ class _FakeTranscript:
         self.notes = None
         self.transcript_status = "pending"
         self.notes_status = "pending"
+        self.notes_run_id = None
+        self.notes_progress = None
+        self.updated_at = tasks_module.utc_now()
         self.error_message = None
         self.meeting_edge_status = "idle"
         self.meeting_edge_error_message = None
@@ -123,6 +128,7 @@ class _FakeSession:
         self.committed = 0
         self.speaker_rows: list = []
         self._speaker_seq = 9000
+        self.no_autoflush = nullcontext()
 
     def get(self, model, ident):
         if getattr(model, "__name__", "") == "Recording":
@@ -154,6 +160,8 @@ class _FakeSession:
         if "transcript" in text and "utterance" not in text:
             return _ExecResult(first=self.transcript, all_=[])
         return _ExecResult(first=None, all_=[])
+
+    scalars = exec
 
 
 def _install_happy_path_modules(monkeypatch, *, diarization_result=None, segments=None):
@@ -1101,8 +1109,12 @@ def test_non_local_provider_defers_intelligence_to_io_lane(monkeypatch):
     assert result == {"status": "success", "recording_id": 710}
     assert inline_calls == []  # never ran inline on the GPU worker
     assert dispatched == [
-        ("backend.worker.tasks.generate_meeting_intelligence_task", [710])
+        (
+            "backend.worker.tasks.generate_meeting_intelligence_task",
+            [710, str(transcript.notes_run_id)],
+        )
     ]
+    assert transcript.notes_run_id is not None
     assert transcript.notes_status == "generating"
     assert recording.processing_step == "Completed"
     assert recording.processing_progress == 100
@@ -1211,6 +1223,39 @@ def test_combine_stage_receives_the_owners_merged_settings(monkeypatch):
     _run_task(monkeypatch, session, recording_id=721, llm_config=llm_config)
 
     assert seen["config"]["word_flip_max_duration_s"] == 0
+
+
+def test_the_merge_breaks_the_line_at_the_transcripts_resume_cut(monkeypatch):
+    """A resume cut stored on the transcript reaches the final line building."""
+    recording = _FakeRecording(739)
+    transcript = _FakeTranscript(739)
+    transcript.settling_state = {"resume_boundaries_ms": [1000]}
+    session = _FakeSession(recording, transcript)
+    _install_happy_path_modules(monkeypatch)
+    words = [
+        {"start": 0.2, "end": 0.8, "word": " Before"},
+        {"start": 1.2, "end": 1.8, "word": " after"},
+    ]
+    _install(
+        monkeypatch,
+        "backend.processing.transcribe",
+        transcribe_audio=lambda *a, **k: {
+            "text": " Before after",
+            "language": "en",
+            "segments": [
+                {"start": 0.2, "end": 1.8, "text": " Before after", "words": words}
+            ],
+        },
+        release_model_cache=lambda: None,
+    )
+    # The real combiner and consolidator: they are what must not rejoin the line.
+    monkeypatch.setitem(
+        sys.modules, "backend.utils.transcript_utils", real_transcript_utils
+    )
+
+    _run_task(monkeypatch, session, recording_id=739)
+
+    assert [segment["text"] for segment in transcript.segments] == ["Before", "after"]
 
 
 @pytest.mark.parametrize("enable_vad", [True, False])
@@ -1376,36 +1421,35 @@ def _capture_stage_audio(monkeypatch) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("mute_transcription", "mute_diarization"),
-    [(True, True), (True, False), (False, True), (False, False)],
+    ("stored_transcription", "mute_diarization"),
+    [(None, True), (None, False), (False, True), (False, False)],
 )
 def test_each_stage_reads_the_audio_its_own_switch_picks(
-    monkeypatch, mute_transcription, mute_diarization
+    monkeypatch, stored_transcription, mute_diarization
 ):
-    """Diarisation, the phantom filter and voiceprints follow their own switch,
-    whatever transcription's holds. Muted transcription reads the union of VAD
-    speech and the turns found on the unmuted file, or the VAD-muted file when
-    diarisation heard that file itself (#670). The engine is told its audio is
-    muted only when it is."""
+    """Diarisation, the phantom filter and voiceprints follow the "Faster
+    speaker separation" switch. Transcription is always muted: it reads the
+    union of VAD speech and the turns found on the unmuted file, or the
+    VAD-muted file when diarisation heard that file itself (#670). A retired
+    vad_mute_transcription still on a user's row changes nothing (#961)."""
     recording = _FakeRecording(724)
     session = _FakeSession(recording, _FakeTranscript(724))
     _install_happy_path_modules(monkeypatch)
     seen = _capture_stage_audio(monkeypatch)
+    retired = {} if stored_transcription is None else {"vad_mute_transcription": False}
     llm_config = _tuned_llm_config(
         enable_auto_voiceprints=True,
-        vad_mute_transcription=mute_transcription,
         vad_mute_diarization=mute_diarization,
+        **retired,
     )
 
     _run_task(monkeypatch, session, recording_id=724, llm_config=llm_config)
 
     speaker_side = _MUTED if mute_diarization else _UNMUTED
-    transcribed = _UNION if mute_transcription else _UNMUTED
-    if mute_transcription and mute_diarization:
-        transcribed = _MUTED
+    transcribed = _MUTED if mute_diarization else _UNION
     assert seen["asr"] == transcribed
     assert ("union" in seen) is (transcribed == _UNION)
-    assert seen["vad_muted_input"] is mute_transcription
+    assert seen["vad_muted_input"] is True
     assert seen["diarize"] == speaker_side
     assert seen["phantom"] == speaker_side
     assert seen["voiceprints"] == speaker_side
@@ -1430,7 +1474,7 @@ def test_a_user_with_neither_switch_stored_diarises_the_unmuted_file(monkeypatch
     assert seen["diarize"] == seen["phantom"] == seen["voiceprints"] == _UNMUTED
 
 
-def test_vad_off_unmutes_both_stages_whatever_the_switches_hold(monkeypatch):
+def test_vad_off_unmutes_both_stages_whatever_the_switch_holds(monkeypatch):
     recording = _FakeRecording(725)
     session = _FakeSession(recording, _FakeTranscript(725))
     _install_happy_path_modules(monkeypatch)
@@ -1443,7 +1487,6 @@ def test_vad_off_unmutes_both_stages_whatever_the_switches_hold(monkeypatch):
     llm_config = _tuned_llm_config(
         enable_vad=False,
         enable_auto_voiceprints=True,
-        vad_mute_transcription=True,
         vad_mute_diarization=True,
     )
 
@@ -1454,8 +1497,9 @@ def test_vad_off_unmutes_both_stages_whatever_the_switches_hold(monkeypatch):
     assert seen["vad_muted_input"] is False
 
 
-def test_no_speech_still_completes_empty_with_both_stages_unmuted(monkeypatch):
-    """VAD still runs with both switches off, so its short-circuit holds."""
+def test_no_speech_still_completes_empty_with_the_speaker_side_unmuted(monkeypatch):
+    """VAD runs whichever audio speaker separation hears, so its short-circuit
+    holds."""
     recording = _FakeRecording(726)
     transcript = _FakeTranscript(726)
     session = _FakeSession(recording, transcript)
@@ -1475,9 +1519,7 @@ def test_no_speech_still_completes_empty_with_both_stages_unmuted(monkeypatch):
         "backend.processing.vad",
         mute_non_speech_segments=lambda *a, **k: (True, 0.0),
     )
-    llm_config = _tuned_llm_config(
-        vad_mute_transcription=False, vad_mute_diarization=False
-    )
+    llm_config = _tuned_llm_config(vad_mute_diarization=False)
 
     result = _run_task(monkeypatch, session, recording_id=726, llm_config=llm_config)
 
@@ -1487,16 +1529,20 @@ def test_no_speech_still_completes_empty_with_both_stages_unmuted(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("mute_transcription", "expected_text"),
-    [(False, "Over here."), (True, "")],
+    ("settings", "expected_text"),
+    [
+        ({"enable_vad": False}, "Over here."),
+        ({}, ""),
+        ({"vad_mute_transcription": False}, ""),
+    ],
 )
 def test_the_zero_run_drop_reads_the_file_transcription_heard(
-    monkeypatch, tmp_path, mute_transcription, expected_text
+    monkeypatch, tmp_path, settings, expected_text
 ):
-    """With transcription unmuted, the zero-run drop reads the unmuted file, so a
-    word where VAD heard no speech is kept: often it is speech VAD missed. With
-    it muted, the same word lies in exact zeros and goes, so both files were
-    read."""
+    """With VAD off, the zero-run drop reads the unmuted file, so a word where
+    VAD would have heard no speech is kept: often it is speech VAD missed. With
+    VAD on, the same word lies in exact zeros and goes, so both files were read,
+    whatever a retired vad_mute_transcription holds (#961)."""
     recording = _FakeRecording(727)
     transcript = _FakeTranscript(727)
     session = _FakeSession(recording, transcript)
@@ -1537,7 +1583,7 @@ def test_the_zero_run_drop_reads_the_file_transcription_heard(
         },
         release_model_cache=lambda: None,
     )
-    llm_config = _tuned_llm_config(vad_mute_transcription=mute_transcription)
+    llm_config = _tuned_llm_config(**settings)
 
     _run_task(monkeypatch, session, recording_id=727, llm_config=llm_config)
 
@@ -1626,7 +1672,8 @@ def _install_real_vad_files(
     [
         ({}, "union", "Morning. Over here."),
         ({"enable_diarization": False}, "muted", "Morning."),
-        ({"vad_mute_transcription": False}, "unmuted", "Morning. Over here."),
+        # Retired by #961: a stored value is not read.
+        ({"vad_mute_transcription": False}, "union", "Morning. Over here."),
         ({"enable_vad": False}, "unmuted", "Morning. Over here."),
         ({"vad_mute_diarization": True}, "muted", "Morning."),
     ],
@@ -1638,8 +1685,8 @@ def test_muted_transcription_hears_the_turns_diarisation_found(
     read the muted file opened inside every turn, so a word VAD muted but a turn
     covers is kept, and the engine is still told its audio is VAD-muted. With
     diarisation off, or diarisation that heard the muted file, it is the
-    VAD-muted file; with transcription unmuted or VAD off, the unmuted one, as
-    before. The union file is cleaned up."""
+    VAD-muted file; with VAD off, the unmuted one, as before. The union file is
+    cleaned up."""
     recording = _FakeRecording(730)
     transcript = _FakeTranscript(730)
     session = _FakeSession(recording, transcript)
@@ -1659,42 +1706,68 @@ def test_muted_transcription_hears_the_turns_diarisation_found(
     assert transcript.text.strip() == text
 
 
-def test_turns_the_phantom_filter_confirmed_as_non_speech_stay_muted(
+def test_a_speaker_the_phantom_filter_reassigns_keeps_their_words(
     monkeypatch, tmp_path
 ):
-    """The filter relabels a noise cluster rather than dropping it, so its
-    turns reach the union (#678). They open nothing: the word ASR places in one
-    goes with the zero-run drop, VAD speech inside one is still heard, and the
-    other speaker's turn still opens."""
+    """The real filter takes a brief cluster whose voice matches no main
+    speaker for noise and gives its turn to the nearest speaker. Its audio is
+    still heard (#813): "Over here.", which VAD muted but the turn covers,
+    survives the zero-run drop under the speaker the filter chose."""
+    from backend.processing.phantom_filter import filter_phantom_speakers
+
     recording = _FakeRecording(736)
     transcript = _FakeTranscript(736)
     session = _FakeSession(recording, transcript)
     _install_happy_path_modules(monkeypatch)
     diarization = _one_turn(13.0, 17.0)
-    diarization[Segment(1.2, 2.5)] = "SPEAKER_01"
     diarization[Segment(9.8, 11.0)] = "SPEAKER_01"
 
-    def _phantom(diarization, *a, non_speech_turns, **k):
-        non_speech_turns.extend(
-            (turn, track)
-            for turn, track, label in diarization.itertracks(yield_label=True)
-            if label == "SPEAKER_01"
-        )
-        return diarization
-
+    # The embedding model is the edge: the happy-path stubs score every pair
+    # of embeddings 0.0, below the filter's non-speech floor.
+    model = Mock()
+    model.crop.side_effect = lambda path, segment: np.ones(4)
+    _install(
+        monkeypatch,
+        "backend.processing.embedding_core",
+        DEFAULT_EMBEDDING_MODEL="model",
+        _embedding_model_cache={("model", "cpu"): model},
+        load_embedding_model=Mock(side_effect=AssertionError("model is cached")),
+        extract_embeddings=lambda *a, **k: {},
+        EMBEDDING_METHOD_VERSION=2,
+        release_embedding_model_cache=lambda: None,
+    )
     seen = _install_real_vad_files(
-        monkeypatch, tmp_path, diarization=diarization, phantom=_phantom
+        monkeypatch, tmp_path, diarization=diarization, phantom=filter_phantom_speakers
+    )
+    combined = []
+    real_combine = tasks_module.pipeline.combine_and_consolidate_segments
+
+    def _combine(transcription, diarization, **kwargs):
+        combined.append(diarization)
+        return real_combine(transcription, diarization, **kwargs)
+
+    monkeypatch.setattr(
+        tasks_module.pipeline, "combine_and_consolidate_segments", _combine
     )
 
-    _run_task(monkeypatch, session, recording_id=736)
+    _run_task(
+        monkeypatch,
+        session,
+        recording_id=736,
+        llm_config=_tuned_llm_config(processing_device="cpu"),
+    )
 
+    assert model.crop.call_count == 2
+    [filtered] = combined
+    assert {label for _, _, label in filtered.itertracks(yield_label=True)} == {
+        "SPEAKER_00"
+    }
+    assert transcript.text.strip() == "Morning. Over here."
     union = str(tmp_path / "recording_vad_union.wav")
     heard, rate = soundfile.read(union)
     assert seen["asr"] == union
-    assert heard[round(15.0 * rate)] != 0
-    assert heard[round(2.0 * rate)] != 0
-    assert not heard[round(3.0 * rate) : round(13.0 * rate)].any()
-    assert transcript.text.strip() == "Morning."
+    assert heard[round(10.0 * rate)] != 0
+    assert not heard[round(3.0 * rate) : round(9.8 * rate)].any()
 
 
 def test_diarisation_runs_before_asr_and_each_frees_the_card_after(

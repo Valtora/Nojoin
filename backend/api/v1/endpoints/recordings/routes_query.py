@@ -1,53 +1,76 @@
 import logging
 import os
 from datetime import UTC, datetime, timedelta, timezone
-from typing import Any, List, Optional
+from typing import Annotated, Any, List, Literal, Optional
 
 import aiofiles
 from fastapi import Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import case, func
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from sqlalchemy.sql.elements import ColumnElement
-from sqlmodel import col, or_, select
+from sqlmodel import col, select
+from starlette.concurrency import run_in_threadpool
 
 import backend.api.v1.endpoints.recordings as recordings_module
 from backend.api.deps import get_current_user, get_current_user_stream, get_db
+from backend.api.params import PageLimit, PageOffset, RowIdsQuery
 from backend.models.calendar import (
     CalendarConnection,
     CalendarDashboardDayCountRead,
     CalendarEvent,
     CalendarSource,
 )
-from backend.models.pipeline import RecordingAudioChunk, TranscriptUtterance
+from backend.models.pipeline import RecordingAudioChunk
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.recording_public import (
     CalendarEventLinkRead,
+    LiveAINoticeRead,
     RecordingPublicRead,
     RecordingsCalendarRead,
     serialize_recording,
 )
 from backend.models.speaker import RecordingSpeaker
-from backend.models.tag import RecordingTag, Tag
+from backend.models.tag import RecordingTag, TagRead
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.processing.live_ai_backoff import live_ai_notices
 from backend.services.calendar_link_service import (
     CANDIDATE_WINDOW_PADDING,
     score_event_match,
 )
+from backend.services.recording_access import (
+    Access,
+    RecordingGrant,
+    access_levels_for,
+    accessible_recordings_filter,
+    directly_shared,
+    owned_filter,
+    owner_reads,
+    require_recording,
+    resolve_grant,
+    shared_with_filter,
+)
+from backend.services.recording_search import (
+    has_any_speaker,
+    has_any_tag,
+    recording_search_condition,
+)
+from backend.services.recording_tag_reads import load_tags_by_recording
 from backend.services.timeline_note_service import (
     load_timeline_notes_list_signature_async,
 )
+from backend.services.user_identities import groups_of
 from backend.utils.canonical_pipeline import (
-    ACTIVE_UTTERANCE_STATES,
     build_transcript_segments_for_read,
     build_transcript_text_for_read,
 )
+from backend.utils.generation_claim import reported_generation_status
 from backend.utils.live_audio_clock import (
     capture_is_advancing,
     estimate_live_audio_ms,
 )
+from backend.utils.notes_templates import is_admin_role
 from backend.utils.processing_eta import estimate_processing_eta
 from backend.utils.stored_paths import confined_recording_path
 from backend.utils.time import utc_now
@@ -72,53 +95,30 @@ RECORDING_AUDIO_UNAVAILABLE_DETAIL = (
     "backup taken without audio."
 )
 
+RecordingScope = Literal["all", "mine", "shared"]
+
 # Capture is still open, so the live view is watching for audio going missing.
 # A paused recording counts: it can be resumed, and the shortfall accrued before
 # the pause is still what the user needs told.
 _CAPTURE_IN_PROGRESS_STATUSES = {RecordingStatus.UPLOADING, RecordingStatus.PAUSED}
 
 
-def _transcript_search_text() -> ColumnElement[str]:
-    """Search current live words without maintaining a growing JSON snapshot."""
-    ordered_text = (
-        select(TranscriptUtterance.text)
-        .where(TranscriptUtterance.recording_id == Recording.id)
-        .where(TranscriptUtterance.state.in_(ACTIVE_UTTERANCE_STATES))
-        .order_by(TranscriptUtterance.sort_key, TranscriptUtterance.id)
-        .correlate(Recording)
-        .subquery()
-    )
-    # Aggregate the ordered input so phrases spanning two lines still match.
-    # aggregate_strings emits string_agg on Postgres and group_concat on SQLite.
-    canonical_text = select(
-        func.aggregate_strings(ordered_text.c.text, " ")
-    ).scalar_subquery()
-    state = col(Transcript.settling_state)
-    return case(
-        (
-            state["eligible"].as_boolean().is_(True)
-            & state["policy"]["enabled"].as_boolean().is_(True),
-            func.coalesce(canonical_text, ""),
-        ),
-        else_=Transcript.text,
-    )
-
-
 @router.get("", response_model=List[RecordingPublicRead])
 async def list_recordings_root(
-    skip: int = 0,
-    limit: int = 100,
+    skip: PageOffset = 0,
+    limit: PageLimit = 100,
     q: Optional[str] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
-    speaker_ids: Optional[List[int]] = Query(None),
-    tag_ids: Optional[List[int]] = Query(None),
+    speaker_ids: RowIdsQuery = None,
+    tag_ids: RowIdsQuery = None,
     include_archived: bool = Query(False, description="Include archived recordings"),
     include_deleted: bool = Query(False, description="Include deleted recordings"),
     only_archived: bool = Query(False, description="Only show archived recordings"),
     only_deleted: bool = Query(False, description="Only show deleted recordings"),
     status_filters: Optional[List[RecordingStatus]] = Query(None, alias="status"),
     user_filter: Optional[str] = Query(None, alias="user"),
+    scope: Annotated[RecordingScope, Query(description="all, mine or shared")] = "all",
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -139,6 +139,7 @@ async def list_recordings_root(
         only_deleted=only_deleted,
         status_filters=status_filters,
         user_filter=user_filter,
+        scope=scope,
         db=db,
         current_user=current_user,
     )
@@ -146,30 +147,45 @@ async def list_recordings_root(
 
 @router.get("/", response_model=List[RecordingPublicRead])
 async def list_recordings(
-    skip: int = 0,
-    limit: int = 100,
+    skip: PageOffset = 0,
+    limit: PageLimit = 100,
     q: Optional[str] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
-    speaker_ids: Optional[List[int]] = Query(None),
-    tag_ids: Optional[List[int]] = Query(None),
+    speaker_ids: RowIdsQuery = None,
+    tag_ids: RowIdsQuery = None,
     include_archived: bool = Query(False, description="Include archived recordings"),
     include_deleted: bool = Query(False, description="Include deleted recordings"),
     only_archived: bool = Query(False, description="Only show archived recordings"),
     only_deleted: bool = Query(False, description="Only show deleted recordings"),
     status_filters: Optional[List[RecordingStatus]] = Query(None, alias="status"),
     user_filter: Optional[str] = Query(None, alias="user"),
+    scope: Annotated[RecordingScope, Query(description="all, mine or shared")] = "all",
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
     List all recordings with optional search and filtering.
     By default, excludes archived and deleted recordings.
+
+    ``scope`` picks the caller's own meetings (``mine``), the ones shared with
+    them (``shared``) or both (``all``, the default). ``user=me`` means mine.
     """
     if user_filter is not None and user_filter != "me":
         raise HTTPException(status_code=400, detail="Only user=me is supported")
+    if user_filter == "me":
+        scope = "mine"
 
-    query = select(Recording).where(Recording.user_id == current_user.id).distinct()
+    if scope == "mine":
+        visibility = owned_filter(current_user)
+    else:
+        groups = await groups_of(db, current_user)
+        visibility = (
+            accessible_recordings_filter(current_user, groups)
+            if scope == "all"
+            else shared_with_filter(current_user, groups)
+        )
+    query = select(Recording).where(visibility)
 
     if status_filters:
         query = query.where(Recording.status.in_(list(status_filters)))
@@ -186,20 +202,10 @@ async def list_recordings(
         if not include_archived:
             query = query.where(Recording.is_archived == False)
 
-    if q or speaker_ids or tag_ids:
-        query = query.join(Transcript, isouter=True)
-        query = query.join(RecordingSpeaker, isouter=True)
-        query = query.join(RecordingTag, isouter=True).join(Tag, isouter=True)
-
-    # 1. Text Search (OR condition across fields)
-    if q:
-        search_filter = or_(
-            col(Recording.name).ilike(f"%{q}%"),
-            _transcript_search_text().ilike(f"%{q}%"),
-            col(RecordingSpeaker.name).ilike(f"%{q}%"),
-            col(Tag.name).ilike(f"%{q}%"),
-        )
-        query = query.where(search_filter)
+    # 1. Text search across title, tags, speaker names and transcript.
+    search = recording_search_condition(q, current_user.id) if q else None
+    if search is not None:
+        query = query.where(search)
 
     # 2. Filters (AND conditions)
     if start_date:
@@ -212,20 +218,42 @@ async def list_recordings(
         query = query.where(Recording.created_at <= end_date)
 
     if speaker_ids:
-        query = query.where(RecordingSpeaker.global_speaker_id.in_(speaker_ids))
+        query = query.where(has_any_speaker(speaker_ids))
 
     if tag_ids:
-        query = query.where(Tag.id.in_(tag_ids))
+        query = query.where(has_any_tag(tag_ids))
 
-    query = query.order_by(Recording.created_at.desc()).offset(skip).limit(limit)
+    # The id breaks a tie in created_at, so offset pages never overlap or
+    # leave a meeting out between them.
+    query = (
+        query.order_by(col(Recording.created_at).desc(), col(Recording.id).desc())
+        .offset(skip)
+        .limit(limit)
+    )
 
     result = await db.execute(query)
     recordings = result.scalars().all()
+    # Every tag the caller put on the meeting, not only those a tag filter
+    # matched. Tags are personal, so a shared meeting shows the viewer's own.
+    tags_by_recording = await load_tags_by_recording(
+        db, [recording.id for recording in recordings], user_id=current_user.id
+    )
+    levels = await access_levels_for(db, recordings, current_user)
+    owners = await owner_reads(db, recordings, current_user)
+    leavable = await directly_shared(
+        db,
+        [r.id for r in recordings if r.id is not None and levels[r.id] < Access.OWNER],
+        current_user,
+    )
     return [
         serialize_recording(
             recording,
             has_proxy=_recording_has_proxy(recording),
             has_audio=_recording_has_audio(recording),
+            tags_override=tags_by_recording.get(recording.id, []),
+            access=levels[recording.id].label,
+            owner=owners.get(recording.user_id),
+            can_leave=recording.id in leavable,
         )
         for recording in recordings
     ]
@@ -321,7 +349,7 @@ async def get_recordings_calendar(
     month_end = month_end_local.astimezone(UTC).replace(tzinfo=None)
 
     query = select(Recording.created_at).where(
-        Recording.user_id == current_user.id,
+        accessible_recordings_filter(current_user, await groups_of(db, current_user)),
         Recording.is_deleted == False,
         Recording.is_archived == False,
         Recording.created_at >= month_start,
@@ -345,26 +373,48 @@ async def get_recordings_calendar(
     )
 
 
+# A capture in progress, when live AI runs; only then does the detail read
+# carry live_ai_notices.
+_LIVE_AI_STATUSES = frozenset({RecordingStatus.UPLOADING, RecordingStatus.PAUSED})
+
+
 def _recording_etag(
-    status: RecordingStatus, change_sequence: int | None, notes_status: str | None
+    status: RecordingStatus,
+    change_sequence: int | None,
+    notes_status: str | None,
+    notes_updated_at: datetime | None,
 ) -> str:
-    return f'W/"{status.value}-{change_sequence or 0}-{notes_status or ""}"'
+    # Carries the reported notes status, so a lost claim's expiry reaches pollers.
+    notes = (
+        reported_generation_status(notes_status, notes_updated_at)
+        if notes_status
+        else ""
+    )
+    return f'W/"{status.value}-{change_sequence or 0}-{notes}"'
 
 
 async def _unchanged_since(
-    db: AsyncSession, recording_id: str, user_id: int, if_none_match: str
+    db: AsyncSession, recording_id: str, user: User, if_none_match: str
 ) -> str | None:
     """The current ETag when the caller already holds it, read without the body."""
-    row = (
-        await db.execute(
-            select(
-                Recording.status, Transcript.change_sequence, Transcript.notes_status
-            )
-            .outerjoin(Transcript, col(Transcript.recording_id) == Recording.id)
-            .where(Recording.public_id == recording_id)
-            .where(Recording.user_id == user_id)
+    statement = (
+        select(
+            Recording.status,
+            Transcript.change_sequence,
+            Transcript.notes_status,
+            Transcript.updated_at,
         )
-    ).first()
+        .outerjoin(Transcript, col(Transcript.recording_id) == Recording.id)
+        .where(Recording.public_id == recording_id)
+    )
+    # The owner's own meeting first, as before sharing; shares only otherwise.
+    row = (await db.execute(statement.where(Recording.user_id == user.id))).first()
+    if row is None:
+        row = (
+            await db.execute(
+                statement.where(shared_with_filter(user, await groups_of(db, user)))
+            )
+        ).first()
     if row is None:
         return None
     etag = _recording_etag(*row)
@@ -379,6 +429,7 @@ async def get_recording(
     if_none_match: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ):
     """
     Get a specific recording by ID with all relationships loaded.
@@ -388,16 +439,18 @@ async def get_recording(
     and gets a 304 until one of them moves. no-store keeps browsers from revalidating ordinary
     reads with it.
     """
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
     if if_none_match is not None:
-        etag = await _unchanged_since(db, recording_id, current_user.id, if_none_match)
+        etag = await _unchanged_since(db, recording_id, current_user, if_none_match)
         if etag is not None:
             return Response(
                 status_code=304, headers={"ETag": etag, "Cache-Control": "no-store"}
             )
     statement = (
         select(Recording)
-        .where(Recording.public_id == recording_id)
-        .where(Recording.user_id == current_user.id)
+        .where(Recording.id == grant.recording.id)
         .options(
             selectinload(Recording.transcript),
             selectinload(Recording.speakers).options(
@@ -529,9 +582,10 @@ async def get_recording(
         recording.status,
         transcript.change_sequence if transcript else None,
         transcript.notes_status if transcript else None,
+        transcript.updated_at if transcript else None,
     )
     response.headers["Cache-Control"] = "no-store"
-    return serialize_recording(
+    read = serialize_recording(
         recording,
         has_proxy=_recording_has_proxy(recording),
         has_audio=_recording_has_audio(recording),
@@ -549,7 +603,25 @@ async def get_recording(
         captured_audio_seconds=captured_audio_seconds,
         live_audio_ms=live_audio_ms,
         timeline_notes_list_signature=timeline_notes_list_signature,
+        # Tags are personal: the viewer's own, on their own meetings too.
+        tags_override=[
+            TagRead.model_validate(link.tag)
+            for link in recording.tags
+            if link.tag is not None and link.tag.user_id == current_user.id
+        ],
+        access=grant.access.label,
+        owner=(await owner_reads(db, [recording], current_user)).get(recording.user_id),
+        can_leave=not grant.is_owner
+        and recording.id in await directly_shared(db, [recording.id], current_user),
     )
+    if recording.status in _LIVE_AI_STATUSES:
+        notices = await run_in_threadpool(
+            live_ai_notices,
+            recording.id,
+            viewer_is_admin=is_admin_role(current_user),
+        )
+        read.live_ai_notices = [LiveAINoticeRead(**notice) for notice in notices]
+    return read
 
 
 @router.get("/{recording_id}/info")
@@ -557,11 +629,15 @@ async def get_recording_info(
     recording_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ) -> Any:
     """
     Get detailed technical info about the recording audio file.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
 
     from backend.processing.audio_preprocessing import analyze_audio_file
 
@@ -584,11 +660,15 @@ async def stream_recording(
     request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user_stream),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ):
     """
     Stream the audio file for a recording.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
 
     file_path = confined_recording_path(recording.proxy_path)
     if not file_path or not os.path.exists(file_path):

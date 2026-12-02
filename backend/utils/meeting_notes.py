@@ -2,11 +2,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from backend.utils.live_speaker_labels import speaker_display_name
-
-PLACEHOLDER_SPEAKER_PATTERN = re.compile(
-    r"^(SPEAKER_\d+|Speaker \d+|Unknown|New Voice .*)$",
-    re.IGNORECASE,
+from backend.utils.live_speaker_labels import speaker_prompt_name
+from backend.utils.speaker_names.placeholder import (
+    is_placeholder_speaker_name as is_placeholder_speaker_name,
 )
 
 # The meeting-notes body is assembled from four parts, three of which are
@@ -132,13 +130,6 @@ def resolve_recording_speaker_name(speaker: Any) -> Optional[str]:
     return cleaned_name or None
 
 
-def is_placeholder_speaker_name(name: Optional[str]) -> bool:
-    cleaned_name = (name or "").strip()
-    if not cleaned_name:
-        return True
-    return bool(PLACEHOLDER_SPEAKER_PATTERN.match(cleaned_name))
-
-
 def build_recording_speaker_map(speakers: Iterable[Any]) -> Dict[str, str]:
     speaker_map: Dict[str, str] = {}
 
@@ -172,7 +163,7 @@ def format_segments_for_llm(
 
     for segment in segments:
         speaker_label = segment.get("speaker", "Unknown")
-        speaker_name = speaker_display_name(speaker_label, speaker_map)
+        speaker_name = speaker_prompt_name(speaker_label, speaker_map)
         start_seconds = float(segment.get("start", 0))
         timestamp = _format_prompt_timestamp(start_seconds)
         if with_end:
@@ -180,7 +171,7 @@ def format_segments_for_llm(
             timestamp = f"{timestamp} - {_format_prompt_timestamp(end_seconds)}"
         overlapping = segment.get("overlapping_speakers") or []
         overlapping_names = [
-            speaker_display_name(label, speaker_map) for label in overlapping
+            speaker_prompt_name(label, speaker_map) for label in overlapping
         ]
         overlapping_suffix = (
             f" (with {', '.join(overlapping_names)})" if overlapping_names else ""

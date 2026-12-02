@@ -6,6 +6,8 @@ import { Markdown } from 'tiptap-markdown';
 import { TableKit } from '@tiptap/extension-table';
 import { useEffect } from 'react';
 
+import { SafeLink } from '@/lib/SafeLink';
+
 interface MarkdownBubbleProps {
   content: string;
   /** Replaces the default prose classes on the rendered document. */
@@ -31,19 +33,13 @@ export default function MarkdownBubble({
     injectCSS: false,
     editable: false,
     extensions: [
-      // StarterKit already includes Link (and Underline), so Link is
-      // configured through it: registering it again ran two copies of its
-      // plugins (#621).
-      StarterKit.configure({
-        link: {
-          openOnClick: true,
-          autolink: true,
-          HTMLAttributes: {
-            class: linkClassName,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-          },
-        },
+      // StarterKit includes Link and Underline. Its Link is switched off for
+      // SafeLink, so a link mark is registered once: two copies ran their
+      // plugins twice (#621).
+      StarterKit.configure({ link: false }),
+      SafeLink.configure({
+        autolink: true,
+        HTMLAttributes: { class: linkClassName },
       }),
       // Read-only surface, so column resizing would only get in the way; the
       // nodes are here purely so a table in a chat answer renders as a table.

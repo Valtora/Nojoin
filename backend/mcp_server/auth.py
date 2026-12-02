@@ -10,14 +10,15 @@ An unauthenticated request receives the RFC 9728 challenge pointing at the
 protected-resource metadata, which is what lets MCP clients bootstrap the
 whole OAuth flow from a bare URL.
 
-Some clients (Codex Desktop) never start that flow from a 401, so when
-``MCP_ANONYMOUS_DISCOVERY`` is enabled the middleware lets a fixed
-allowlist of protocol-bootstrap JSON-RPC methods through anonymously —
-``tools/call`` included, but only so the tool gate in
-:mod:`backend.mcp_server.server` can answer it with an in-band
-authentication challenge instead of an HTTP error. Everything else, and
-every request the allowlist check cannot positively classify, still gets
-the strict 401.
+Some clients (Codex Desktop) never start that flow from a 401, so when an
+operator enables ``MCP_ANONYMOUS_DISCOVERY`` (off by default, because a
+client that sees the handshake succeed anonymously concludes the server
+needs no sign-in) the middleware lets a fixed allowlist of
+protocol-bootstrap JSON-RPC methods through anonymously — ``tools/call``
+included, but only so the tool gate in :mod:`backend.mcp_server.server`
+can answer it with an in-band authentication challenge instead of an HTTP
+error. Everything else, and every request the allowlist check cannot
+positively classify, still gets the strict 401.
 """
 
 import json
@@ -31,7 +32,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from backend.core.security import MCP_READ_SCOPE, MCP_TOKEN_TYPE
 from backend.models.user import User
-from backend.utils.config_manager import is_mcp_anonymous_discovery_enabled
+from backend.utils.mcp_flags import is_mcp_anonymous_discovery_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,13 @@ current_mcp_user: ContextVar[Optional[User]] = ContextVar(
 # issued before the write scope existed keep working for every read tool.
 current_mcp_scopes: ContextVar[frozenset[str]] = ContextVar(
     "current_mcp_scopes", default=frozenset()
+)
+
+
+# The token's grant_id claim, which names the OAuth client in the write change
+# log. Tokens issued before the claim existed carry none.
+current_mcp_grant_id: ContextVar[Optional[str]] = ContextVar(
+    "current_mcp_grant_id", default=None
 )
 
 
@@ -223,8 +231,8 @@ class MCPAuthMiddleware:
         if not token:
             # Anonymous compatibility path (Codex Desktop cannot start OAuth
             # from a 401): allow only the bootstrap allowlist through, and
-            # only when the operator has not switched the mode off. GET (the
-            # SSE stream) and everything unclassifiable stays a strict 401.
+            # only when the operator has switched the mode on. GET (the SSE
+            # stream) and everything unclassifiable stays a strict 401.
             if (
                 is_mcp_anonymous_discovery_enabled()
                 and scope.get("method") == "POST"
@@ -296,8 +304,12 @@ class MCPAuthMiddleware:
 
         context_token = current_mcp_user.set(user)
         scopes_token = current_mcp_scopes.set(granted_scopes)
+        grant_token = current_mcp_grant_id.set(
+            grant_id if isinstance(grant_id, str) and grant_id else None
+        )
         try:
             await self.app(scope, receive, send)
         finally:
+            current_mcp_grant_id.reset(grant_token)
             current_mcp_scopes.reset(scopes_token)
             current_mcp_user.reset(context_token)

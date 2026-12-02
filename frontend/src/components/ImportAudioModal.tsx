@@ -9,6 +9,8 @@ import Input from '@/components/ui/Input';
 import Modal from '@/components/ui/Modal';
 import ModernDatePicker from '@/components/ui/ModernDatePicker';
 import { importAudio, getSupportedAudioFormats } from '@/lib/api';
+import { getErrorDetail } from '@/lib/errors';
+import { isLegalAcceptanceRefusal, legalRefusalMessage } from '@/lib/legalAcceptance';
 import SpeakerCapField from '@/components/SpeakerCapField';
 import RecordingLanguageField from '@/components/RecordingLanguageField';
 import { useNotificationStore } from '@/lib/notificationStore';
@@ -40,6 +42,10 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
   const mounted = useHydrated();
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [meetingName, setMeetingName] = useState('');
+  // Whether the user typed the name. Only a typed name is sent, as the user's
+  // choice that the AI title must not replace (issue #837). The file's name,
+  // filled in until then, is what the server names the recording without one.
+  const [meetingNameTyped, setMeetingNameTyped] = useState(false);
   const [recordedAt, setRecordedAt] = useState<Date | null>(null);
   const timeZone = useUserTimeZone();
   // null means auto-detect, the default.
@@ -58,6 +64,7 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
   const resetState = useCallback(() => {
     setSelectedFile(null);
     setMeetingName('');
+    setMeetingNameTyped(false);
     setRecordedAt(null);
     setMaxSpeakers(null);
     setLanguage(null);
@@ -105,9 +112,9 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
     setSelectedFile(file);
     setUploadState('idle');
 
-    // Auto-fill meeting name from filename (without extension)
+    // Fill in the file's name (without extension) until the user types one.
     const nameWithoutExt = file.name.replace(/\.[^/.]+$/, '');
-    if (!meetingName) {
+    if (!meetingNameTyped) {
       setMeetingName(nameWithoutExt);
     }
   };
@@ -157,7 +164,7 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
 
     try {
       await importAudio(selectedFile, {
-        name: meetingName || undefined,
+        name: meetingNameTyped ? meetingName.trim() : undefined,
         recordedAt: recordedAt || undefined,
         maxSpeakers,
         transcriptionLanguage: language,
@@ -173,11 +180,24 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
       }, 1500);
     } catch (error: unknown) {
       setUploadState('idle');
+      if (isLegalAcceptanceRefusal(error)) {
+        // Refused until the terms of use are accepted (#1004): the notice
+        // takes the page, and the dialog is not there to come back to.
+        const message = legalRefusalMessage('import');
+        if (message) {
+          addNotification({ type: 'error', message });
+        }
+        // Not handleClose: this render's copy still sees the upload running.
+        resetState();
+        onClose();
+        return;
+      }
       if (error && typeof error === 'object' && 'response' in error) {
-        const axiosError = error as { response?: { data?: { detail?: string } } };
+        // The detail can be a list (a 422) or a coded object as well as text,
+        // and the toast renders only text (#1008).
         addNotification({
           type: 'error',
-          message: axiosError.response?.data?.detail || 'Upload failed. Please try again.',
+          message: getErrorDetail(error) ?? 'Upload failed. Please try again.',
         });
       } else {
         addNotification({
@@ -329,7 +349,11 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
                 </span>
               }
               value={meetingName}
-              onChange={(e) => setMeetingName(e.target.value)}
+              onChange={(e) => {
+                setMeetingName(e.target.value);
+                // Emptying the field hands the name back to the file.
+                setMeetingNameTyped(e.target.value.trim() !== '');
+              }}
               placeholder="Enter a custom name..."
               disabled={uploadState === 'uploading'}
             />

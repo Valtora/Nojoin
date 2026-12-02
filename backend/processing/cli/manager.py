@@ -38,6 +38,7 @@ from backend.models.cli_oauth import (
 from backend.processing.cli.env_scrub import scrubbed_environ, subscription_env_payload
 from backend.services.cli_oauth import codex_oauth, oauth
 from backend.services.cli_oauth.persistence import user_cli_dir
+from backend.utils.notes_cancellation import check_notes_run
 from backend.utils.time import utc_now
 from backend.utils.vision import VisionImage
 
@@ -91,6 +92,12 @@ class CliOAuthUnavailableError(RuntimeError):
     """CLI OAuth inference could not proceed (no active credential, a failed
     refresh, or an SDK/CLI error). ``SecondaryLLMBackend`` degrades to the user's
     configured fallback when one exists; otherwise it surfaces to the caller."""
+
+
+class CliCredentialUnavailableError(CliOAuthUnavailableError):
+    """The subscription has no usable credential: none connected, revoked, or
+    one that can no longer be refreshed. It does not clear until the user
+    reconnects, which is what the live calls' backoff reads it as."""
 
 
 # A rate-limit window label the SDK reports (``five_hour``, ``seven_day``). Only
@@ -225,16 +232,24 @@ class CliConversationManager:
         prompt: str,
         *,
         model: Optional[str] = None,
-        timeout: int = DEFAULT_TIMEOUT_SECONDS,
+        timeout: Optional[int] = None,
         images: Optional[Sequence[VisionImage]] = None,
     ) -> str:
         """Resolve a fresh token, run one non-streaming turn, return the text.
+
+        ``timeout`` bounds the whole turn, subprocess start included;
+        ``DEFAULT_TIMEOUT_SECONDS`` applies when it is None. A turn that runs
+        out of time stops its CLI process before this raises: Codex's is
+        killed, and the Claude SDK's query closes its own as the timeout
+        unwinds it.
 
         ``images`` attaches one or more images to the turn. Both providers
         support this without loosening the tools-off posture: Codex takes
         ``--image <FILE>`` arguments, and Claude takes inline content blocks.
         """
+        timeout = _turn_timeout(timeout)
         access_token = self._resolve_access_token(user_id)
+        check_notes_run()
         try:
             if self._is_codex():
                 text, usage = asyncio.run(
@@ -267,15 +282,19 @@ class CliConversationManager:
         prompt: str,
         *,
         model: Optional[str] = None,
-        timeout: int = DEFAULT_TIMEOUT_SECONDS,
+        timeout: Optional[int] = None,
     ) -> Iterator[str]:
         """Yield text chunks for one streaming turn (chat).
+
+        ``timeout`` bounds the whole turn, as in ``run_single_turn``.
 
         The SDK's async generator is driven on a background thread that pushes
         chunks onto a queue; this sync generator relays them. Token resolution
         runs on the calling thread first, so all DB work stays synchronous.
         """
+        timeout = _turn_timeout(timeout)
         access_token = self._resolve_access_token(user_id)
+        check_notes_run()
         chunk_queue: "queue.Queue[tuple[str, object]]" = queue.Queue()
         # Populated by the driver thread with the turn's usage on a clean drain;
         # persisted below on this (sync) thread once the stream completes.
@@ -329,7 +348,7 @@ class CliConversationManager:
             if credential is None or (
                 credential.status == CliOAuthCredentialStatus.REVOKED.value
             ):
-                raise CliOAuthUnavailableError(
+                raise CliCredentialUnavailableError(
                     "No active CLI OAuth credential. Connect your subscription "
                     "in Settings > AI."
                 )
@@ -343,14 +362,14 @@ class CliConversationManager:
                 # _finalize_codex_auth), so no httpx refresh here.
                 blob = decrypt_secret(credential.access_token_encrypted)
                 if not blob:
-                    raise CliOAuthUnavailableError(
+                    raise CliCredentialUnavailableError(
                         "ChatGPT credential is missing; reconnect in Settings > AI."
                     )
                 return blob
             if not self._needs_refresh(credential):
                 access_token = decrypt_secret(credential.access_token_encrypted)
                 if not access_token:
-                    raise CliOAuthUnavailableError(
+                    raise CliCredentialUnavailableError(
                         "CLI OAuth credential is missing its access token; "
                         "reconnect in Settings > AI."
                     )
@@ -365,7 +384,7 @@ class CliConversationManager:
             self._flip_status(
                 session, credential, CliOAuthCredentialStatus.NEEDS_REAUTH
             )
-            raise CliOAuthUnavailableError(
+            raise CliCredentialUnavailableError(
                 "CLI OAuth access token expired and no refresh token is stored. "
                 "Reconnect your subscription in Settings > AI."
             )
@@ -376,12 +395,21 @@ class CliConversationManager:
             tokens = asyncio.run(refresh_module.refresh_tokens(refresh_token))
         except oauth.CliOAuthExchangeError as exc:
             logger.warning("CLI OAuth refresh failed for user %s: %s", user_id, exc)
-            self._flip_status(
-                session, credential, CliOAuthCredentialStatus.NEEDS_REAUTH
-            )
+            if exc.grant_rejected:
+                # Only a rejected grant marks the subscription disconnected:
+                # Settings and the one-subscription guard read the status.
+                self._flip_status(
+                    session, credential, CliOAuthCredentialStatus.NEEDS_REAUTH
+                )
+                raise CliCredentialUnavailableError(
+                    "CLI OAuth token refresh failed. Reconnect your subscription "
+                    "in Settings > AI."
+                ) from exc
+            # The endpoint could not be reached, or failed on its side: the
+            # next request refreshes again, so this does not stop the tier.
             raise CliOAuthUnavailableError(
-                "CLI OAuth token refresh failed. Reconnect your subscription in "
-                "Settings > AI."
+                "CLI OAuth token refresh did not complete; it is tried again on "
+                "the next request."
             ) from exc
         credential.access_token_encrypted = encrypt_secret(tokens.access_token)
         if tokens.refresh_token is not None:  # rotating; keep the old one if absent
@@ -687,6 +715,11 @@ async def _image_prompt_stream(prompt: str, images: Sequence[VisionImage]):
         "parent_tool_use_id": None,
         "session_id": "default",
     }
+
+
+def _turn_timeout(timeout: Optional[int]) -> int:
+    """The caller's limit for a turn, or ``DEFAULT_TIMEOUT_SECONDS`` without one."""
+    return DEFAULT_TIMEOUT_SECONDS if timeout is None else timeout
 
 
 def _assistant_text(message, text_block_cls) -> list[str]:

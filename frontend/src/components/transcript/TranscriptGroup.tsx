@@ -33,7 +33,8 @@ import {
 import TranscriptLine from "./TranscriptLine";
 import { liveRenderIdentity, type LiveLinePresentation,
   type LiveTranscriptPresentation } from "./liveTranscriptPresentation";
-import { pendingTranscriptRuns } from "./pendingTranscriptGroups";
+import { isDiarisationPending, pendingTranscriptRuns } from "./pendingTranscriptGroups";
+import { NO_OVERLAPS, OverlapContext, sameOverlaps } from "./OverlapIndicator";
 
 /** What every line of the view shares; memoised by the view. */
 export interface TranscriptLineShared {
@@ -44,6 +45,7 @@ export interface TranscriptLineShared {
   allowProvisionalEdits: boolean;
   speakerMap: Record<string, string>;
   speakers: readonly RecordingSpeaker[];
+  liveSpeakerLabels?: Readonly<Record<string, string>>;
   globalSpeakers: GlobalSpeaker[];
   speakerColors: Record<string, string>;
   onUpdateSegmentSpeaker: (
@@ -68,6 +70,8 @@ const SPEAKER_LIST = new Intl.ListFormat("en", { type: "conjunction" });
 
 interface TranscriptGroupProps {
   group: TranscriptGroupData;
+  /** Every line's overlapping lines; compared only for this group's own lines. */
+  overlaps: ReadonlyMap<TranscriptSegment, readonly TranscriptSegment[]>;
   isGroupActive: boolean;
   /** Playback is running and inside this group: false for every other group. */
   isPlaying: boolean;
@@ -105,6 +109,7 @@ interface TranscriptGroupProps {
  */
 function TranscriptGroup({
   group,
+  overlaps,
   isGroupActive,
   isPlaying,
   onPlaySegment,
@@ -135,8 +140,11 @@ function TranscriptGroup({
     const isEditingSpeaker = editingSpeakerLineId === segmentId;
     const isEditingText = editingTextId === segmentId;
     return (
+      // The overlap marker reads its line's overlaps from its own provider, so
+      // a neighbour's change redraws the marker, not the memoised line.
+      <OverlapContext.Provider key={lineShared.preserveLiveIdentity ? liveRenderIdentity(segment, item.index) : segmentId}
+        value={overlaps.get(segment) ?? NO_OVERLAPS}>
       <TranscriptLine
-        key={lineShared.preserveLiveIdentity ? liveRenderIdentity(segment, item.index) : segmentId}
         segment={segment}
         index={item.index}
         segmentId={segmentId}
@@ -149,6 +157,7 @@ function TranscriptGroup({
         allowProvisionalEdits={lineShared.allowProvisionalEdits}
         speakerMap={speakerMap}
         speakers={lineShared.speakers}
+        liveSpeakerLabels={lineShared.liveSpeakerLabels}
         globalSpeakers={lineShared.globalSpeakers}
         speakerColors={speakerColors}
         onUpdateSegmentSpeaker={lineShared.onUpdateSegmentSpeaker}
@@ -172,10 +181,22 @@ function TranscriptGroup({
         live={lineShared.live}
         liveLine={lineShared.liveLines?.get(segmentId)}
       />
+      </OverlapContext.Provider>
     );
   };
 
-  const involvedSpeakers = Array.from(group.involved).sort((left, right) => {
+  // Only the speakers the lines show: a capture's line with no speaker yet
+  // reads as UNKNOWN underneath, which the play label must not name (#840).
+  const shownSpeakers = new Set<string>();
+  for (const { segment, segmentId } of group.items) {
+    const shown = !isDiarisationPending(segment) &&
+      (!lineShared.live || Boolean(lineShared.liveLines?.get(segmentId)?.speakerLabel));
+    if (shown) shownSpeakers.add(segment.speaker);
+    for (const other of segment.overlapping_speakers ?? []) {
+      if (other !== "UNKNOWN") shownSpeakers.add(other);
+    }
+  }
+  const involvedSpeakers = Array.from(group.involved).filter((speaker) => shownSpeakers.has(speaker)).sort((left, right) => {
     const leftOrder = speakerDisplayOrder.get(left) ?? Number.MAX_SAFE_INTEGER;
     const rightOrder = speakerDisplayOrder.get(right) ?? Number.MAX_SAFE_INTEGER;
 
@@ -202,11 +223,14 @@ function TranscriptGroup({
             data-ui-hover={(isGroupActive) ? "status-success" : "action"}
             size="sm"
             // Who and when, so two groups in the same second differ.
-            aria-label={`${pauses ? "Pause" : "Play"} ${SPEAKER_LIST.format(
-              involvedSpeakers.map((speaker) =>
-                segmentSpeakerDisplayName(speakerMap, speaker),
-              ),
-            )} at ${timeLabel}`}
+            aria-label={[
+              pauses ? "Pause" : "Play",
+              ...(involvedSpeakers.length > 0
+                ? [SPEAKER_LIST.format(involvedSpeakers.map((speaker) =>
+                    segmentSpeakerDisplayName(speakerMap, speaker)))]
+                : []),
+              `at ${timeLabel}`,
+            ].join(" ")}
             title={pauses ? "Pause segment" : "Play segment"}
             disabled={disableSegmentPlayback}
             onClick={() => {
@@ -250,7 +274,7 @@ function TranscriptGroup({
 function sameLiveLine(left: LiveLinePresentation | undefined, right: LiveLinePresentation | undefined): boolean {
   return left === right || !!left && !!right &&
     left.sourceLabel === right.sourceLabel && left.speakerLabel === right.speakerLabel &&
-    left.speakerLocked === right.speakerLocked;
+    left.speakerLocked === right.speakerLocked && left.offersSuggestion === right.offersSuggestion;
 }
 
 function sameLineShared(previous: TranscriptGroupProps, next: TranscriptGroupProps): boolean {
@@ -263,7 +287,17 @@ function sameLineShared(previous: TranscriptGroupProps, next: TranscriptGroupPro
     if (key === "live" && left.live && right.live) {
       const liveKeys = Object.keys(right.live) as (keyof LiveTranscriptPresentation)[];
       return liveKeys.length === Object.keys(left.live).length &&
-        liveKeys.every((liveKey) => Object.is(left.live![liveKey], right.live![liveKey]));
+        // Where a proposal was heard only places it, which `liveLines` carries.
+        liveKeys.every((liveKey) => liveKey === "liveSpeakerSuggestionStarts" || (
+          liveKey === "liveSpeakerSuggestions" || liveKey === "liveSpeakerSuggestionSources"
+            // Only one line per speaker offers a proposal, so a proposal
+            // redraws that line's group alone.
+            ? next.group.items.every(({ segmentId }) => {
+              const line = right.liveLines?.get(segmentId);
+              const label = line?.offersSuggestion ? line.speakerLabel : null;
+              return !label || left.live![liveKey]?.[label] === right.live![liveKey]?.[label];
+            })
+            : Object.is(left.live![liveKey], right.live![liveKey])));
     }
     return Object.is(left[key], right[key]);
   });
@@ -277,6 +311,10 @@ function sameGroupProps(previous: TranscriptGroupProps, next: TranscriptGroupPro
       switch (key) {
         case "group":
           return sameGroup(previous.group, next.group);
+        case "overlaps":
+          return next.group.items.every(({ segment }) => sameOverlaps(
+            previous.overlaps.get(segment) ?? NO_OVERLAPS, next.overlaps.get(segment) ?? NO_OVERLAPS,
+          ));
         case "lineShared":
           return sameLineShared(previous, next);
         case "speakerDisplayOrder":

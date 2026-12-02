@@ -33,16 +33,18 @@ CREATE TABLE users (
     is_superuser BOOLEAN NOT NULL, force_password_change BOOLEAN NOT NULL, role VARCHAR NOT NULL,
     token_version INTEGER NOT NULL, settings JSON, has_seen_demo_recording BOOLEAN NOT NULL,
     invitation_id INTEGER,
-    ai_analysis_daily_limit INTEGER
+    ai_analysis_daily_limit INTEGER,
+    legal_accepted_at DATETIME
 );
 CREATE TABLE recordings (
     max_speakers INTEGER,
     id INTEGER PRIMARY KEY, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
     name VARCHAR(255) NOT NULL, public_id VARCHAR(36) NOT NULL, meeting_uid VARCHAR(36) NOT NULL,
+    title_user_edited BOOLEAN NOT NULL DEFAULT 0,
     audio_path VARCHAR(1024) NOT NULL, proxy_path VARCHAR(1024), celery_task_id VARCHAR(255),
     duration_seconds FLOAT, file_size_bytes INTEGER, status VARCHAR(32) NOT NULL,
     client_status VARCHAR(32), upload_progress INTEGER NOT NULL, processing_progress INTEGER NOT NULL,
-    processing_step VARCHAR(255), processing_started_at TIMESTAMP, processing_completed_at TIMESTAMP,
+    processing_step VARCHAR(255), processing_started_at TIMESTAMP, processing_completed_at TIMESTAMP, first_processed_at TIMESTAMP,
     pipeline_generation VARCHAR(32) DEFAULT 'unified', is_archived BOOLEAN NOT NULL,
     is_deleted BOOLEAN NOT NULL, last_activity_at TIMESTAMP, capture_epoch INTEGER NOT NULL DEFAULT 0, transcription_language VARCHAR(16), user_id INTEGER, calendar_event_id INTEGER
 );
@@ -55,6 +57,8 @@ CREATE TABLE transcripts (
     meeting_edge_status VARCHAR NOT NULL DEFAULT 'idle', meeting_edge_error_message TEXT,
     meeting_edge_source_signature TEXT, speaker_name_suggestions JSON,
     notes_template_id INTEGER, notes_template_sections TEXT, notes_status VARCHAR NOT NULL,
+    notes_progress VARCHAR(255),
+    notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN NOT NULL DEFAULT 0,
     transcript_status VARCHAR NOT NULL, error_message TEXT,
     analytics_payload JSON,
@@ -184,9 +188,10 @@ def test_cli_provider_dispatches_and_relays_byte_identical(monkeypatch):
             frames = [chunk async for chunk in response.body_iterator]
 
         assert frames == ['data: {"token": "Hi"}\n\n', "data: [DONE]\n\n"]
-        # Dispatched exactly the chat task with (recording_id, augmented_message, history).
+        # Dispatched exactly the chat task with (recording_id, augmented_message,
+        # history, asker, whether the asker may edit the notes).
         assert dispatched == [
-            ("backend.worker.tasks.meeting_chat_task", [1, "Hello?", []])
+            ("backend.worker.tasks.meeting_chat_task", [1, "Hello?", [], 1, True])
         ]
         await engine.dispose()
 

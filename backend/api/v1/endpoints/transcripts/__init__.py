@@ -12,6 +12,7 @@ from . import (
     routes_line_split,
     routes_note_attachments,
     routes_notes,
+    routes_notes_outputs,
     routes_segments,
     routes_timeline_notes,
     routes_utterances,

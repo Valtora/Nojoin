@@ -15,6 +15,8 @@ from backend.tests.sqlite_schemas import (
     TIMELINE_NOTES_SCHEMA,
 )
 from backend.utils.context_window import ContextWindowExceededError
+from backend.utils.generation_claim import NOTES_RUN
+from backend.utils.generation_run import acquire_run
 
 # Generated notes are indexed for search, which embeds them (#689).
 pytestmark = pytest.mark.usefixtures("stub_text_embedding")
@@ -47,7 +49,8 @@ CREATE TABLE users (
     settings JSON,
     has_seen_demo_recording BOOLEAN NOT NULL,
     invitation_id INTEGER,
-    ai_analysis_daily_limit INTEGER
+    ai_analysis_daily_limit INTEGER,
+    legal_accepted_at DATETIME
 );
 
 CREATE TABLE recordings (
@@ -56,6 +59,7 @@ CREATE TABLE recordings (
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     name VARCHAR(255) NOT NULL,
+    title_user_edited BOOLEAN NOT NULL DEFAULT 0,
     public_id VARCHAR(36) NOT NULL,
     meeting_uid VARCHAR(36) NOT NULL,
     audio_path VARCHAR(1024) NOT NULL,
@@ -70,6 +74,7 @@ CREATE TABLE recordings (
     processing_step VARCHAR(255),
     processing_started_at DATETIME,
     processing_completed_at DATETIME,
+    first_processed_at DATETIME,
     pipeline_generation VARCHAR(32) DEFAULT 'unified',
     is_archived BOOLEAN NOT NULL,
     is_deleted BOOLEAN NOT NULL,
@@ -100,6 +105,8 @@ CREATE TABLE transcripts (
     notes_template_id INTEGER,
     notes_template_sections TEXT,
     notes_status VARCHAR NOT NULL,
+    notes_progress VARCHAR(255),
+    notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN DEFAULT 0,
     transcript_status VARCHAR NOT NULL,
     error_message TEXT,
@@ -255,10 +262,23 @@ def _create_notes_task_database(
     return engine
 
 
-def _run_generate_notes_task(engine: Any) -> None:
+def _run_generate_notes_task(
+    engine: Any,
+    notes_template_id: int | None = None,
+    requested_by_user_id: int | None = None,
+) -> None:
+    # Dispatch now carries the claim acquired by the API rather than allowing
+    # the worker to claim again. These worker tests supply that dispatch setup.
+    with Session(engine) as session:
+        transcript = acquire_run(session, 1, NOTES_RUN)
+        assert transcript is not None
+        token = str(transcript.notes_run_id)
+        session.commit()
     tasks_module.generate_notes_task._session = None
     try:
-        tasks_module.generate_notes_task.run(1)
+        tasks_module.generate_notes_task.run(
+            1, notes_template_id, requested_by_user_id, token
+        )
     finally:
         if tasks_module.generate_notes_task._session is not None:
             tasks_module.generate_notes_task._session.close()
@@ -696,3 +716,58 @@ def test_regenerated_notes_follow_the_recordings_language(
     _run_generate_notes_task(engine)
 
     assert "in French." in captured["instruction"]
+
+
+def test_notes_asked_for_by_an_editor_run_on_the_editors_ai_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stub_text_embedding,
+) -> None:
+    """A shared meeting's editor runs the notes on their own AI settings (and
+    their own subscription, when they connected one), not the owner's."""
+    import backend.worker.tasks.intelligence as intelligence
+
+    monkeypatch.setattr(tasks_module.config_manager, "get_all", lambda: {})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-valid")
+    engine = _create_notes_task_database(
+        tmp_path,
+        owner_settings={"llm_provider": "anthropic", "anthropic_model": "claude-test"},
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO users (
+                    id, created_at, updated_at, username, hashed_password,
+                    is_active, is_superuser, force_password_change, role,
+                    token_version, settings, has_seen_demo_recording,
+                    invitation_id
+                ) VALUES (
+                    2, :now, :now, 'editor', 'hash', 1, 0, 0, 'user',
+                    0, :settings, 0, NULL
+                )
+                """
+            ),
+            {"now": "2026-11-26 10:00:00", "settings": json.dumps({"tone": "editor"})},
+        )
+    asked_for: list[tuple[int | None, dict[str, Any]]] = []
+    real_resolve = intelligence.resolve_llm_config
+
+    def recording_resolve(session, user_settings=None, *args, user_id=None, **kwargs):
+        asked_for.append((user_id, dict(user_settings or {})))
+        return real_resolve(session, user_settings, *args, user_id=user_id, **kwargs)
+
+    class FakeLLM:
+        def generate_meeting_notes(self, *args, **kwargs) -> str:
+            return "# Notes\n\nWritten for the editor."
+
+    monkeypatch.setattr(intelligence, "resolve_llm_config", recording_resolve)
+    monkeypatch.setattr(tasks_module, "get_sync_session", lambda: Session(engine))
+    monkeypatch.setattr(
+        "backend.processing.llm_backends.factory.get_llm_backend",
+        lambda *args, **kwargs: FakeLLM(),
+    )
+
+    _run_generate_notes_task(engine, None, 2)
+
+    assert asked_for == [(2, {"tone": "editor"})]

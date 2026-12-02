@@ -12,6 +12,7 @@ import {
   Undo2,
 } from "lucide-react";
 
+import { isImeComposing } from "@/lib/imeComposition";
 import Button from "../ui/Button";
 import IconButton from "../ui/IconButton";
 import { TOUCH_TARGET_HEIGHT, TOUCH_TARGET_SQUARE } from "../ui/touchTarget";
@@ -154,7 +155,7 @@ export default function TranscriptToolbar({
       {/* Row 1: Header & Global Actions */}
       {/* The 40 px buttons sit in less padding, so the row keeps its height
           from sm up. */}
-      <div className="flex items-center justify-end overflow-x-auto px-2 py-1 sm:px-4 sm:py-1.5 md:px-5 md:py-2">
+      <div className="relative flex items-center justify-end overflow-x-auto px-2 py-1 sm:px-4 sm:py-1.5 md:px-5 md:py-2">
         <div className="flex items-center gap-0.5 sm:gap-1">
           <IconButton
             size="sm"
@@ -242,7 +243,7 @@ export default function TranscriptToolbar({
                 value={findText}
                 onChange={(e) => setFindText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
                     if (e.shiftKey) prevMatch();
                     else nextMatch();
                   }

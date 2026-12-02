@@ -51,6 +51,7 @@ def test_network_tasks_route_to_io_lane() -> None:
     for task in (
         "backend.worker.tasks.refresh_meeting_edge_task",
         "backend.worker.tasks.generate_notes_task",
+        "backend.worker.tasks.generate_notes_output_task",
         "backend.worker.tasks.generate_meeting_intelligence_task",
         "backend.worker.tasks.infer_speakers_task",
         "backend.worker.tasks.meeting_chat_task",
