@@ -209,3 +209,32 @@ def test_bad_response_can_retry_without_partial_title_write(
         recording = check.get(Recording, 1)
         assert recording.name == "Retried"
         assert recording.gist == "Valid gist."
+
+
+def test_the_live_title_holds_each_provider_to_one_request_in_its_timeout(
+    live_brief: Any, fake_single_flight: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.processing.llm_backends.factory import SecondaryLLMBackend
+    from backend.tests.test_llm_live_call_deadlines import (
+        _anthropic,
+        _gemini,
+        _read_timeout,
+    )
+
+    engine, session, calls = live_brief
+    primary, primary_sent = _anthropic("timeout")
+    secondary, secondary_sent = _gemini("timeout", monkeypatch)
+    monkeypatch.setattr(
+        live_title,
+        "_llm_backend_from_config",
+        lambda config: SecondaryLLMBackend(primary, secondary),
+    )
+
+    live_title.generate_live_title_task.run(1)
+
+    assert primary_sent.requests == 1 and secondary_sent.requests == 1
+    timeout = live_title.LIVE_TITLE_TIMEOUT_SECONDS
+    assert _read_timeout(primary_sent.timeouts[0]) == timeout
+    assert _read_timeout(secondary_sent.timeouts[0]) == timeout
+    with Session(engine) as check:
+        assert check.get(Recording, 1).gist is None

@@ -10,6 +10,7 @@ from backend.core.single_flight import single_flight
 from backend.models.recording import Recording, RecordingStatus, is_live_capture
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.processing.llm_backends.base import live_call_backend
 from backend.utils.canonical_pipeline import build_transcript_segments_for_read
 from backend.utils.languages import (
     apply_recording_language,
@@ -104,7 +105,9 @@ def _generate_live_title(task: Task, recording_id: int) -> None:
     epoch = recording.capture_epoch
     session.commit()
     title, gist = parse_meeting_brief_response(
-        _llm_backend_from_config(config).generate_text(
+        # One request per provider, held to the timeout, as for the other
+        # live calls (#1027): a retry is the next attempt's, not the SDK's.
+        live_call_backend(_llm_backend_from_config(config)).generate_text(
             prompt, timeout=LIVE_TITLE_TIMEOUT_SECONDS
         )
     )
