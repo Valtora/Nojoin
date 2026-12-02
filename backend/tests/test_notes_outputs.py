@@ -437,6 +437,7 @@ async def test_extra_set_generates_then_saves_an_edit(
         "kind": "notes",
         "name": "Task list",
         "notes": None,
+        "notes_coverage": None,
         "notes_template_id": template_id,
         "notes_template_sections": SECTIONS,
         "notes_status": "generating",
@@ -452,7 +453,13 @@ async def test_extra_set_generates_then_saves_an_edit(
         f"{PATH}/outputs/{output_id}", json={"notes": edited}
     )
     assert response.status_code == 200, response.text
-    saved = {**generating, "notes": edited, "notes_status": "completed"}
+    # Content provenance is published by the worker and survives a hand edit.
+    saved = {
+        **generating,
+        "notes": edited,
+        "notes_status": "completed",
+        "notes_coverage": {"event_watermark": 0, "generated_through_ms": 1000},
+    }
     assert without_timestamps(response.json()) == saved
     listed = (await reader_client.get(f"{PATH}/outputs")).json()
     assert [without_timestamps(output) for output in listed] == [saved]

@@ -2,7 +2,8 @@
 
 from uuid import UUID
 
-from sqlalchemy import BigInteger, Column, ForeignKey, String, Text, Uuid
+from sqlalchemy import JSON, BigInteger, Column, ForeignKey, String, Text, Uuid
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field
 
 from .base import BaseDBModel
@@ -31,6 +32,9 @@ class NotesOutput(BaseDBModel, table=True):
     )
     name: str
     notes: str | None = Field(default=None, sa_column=Column(Text))
+    notes_coverage: dict[str, int] | None = Field(
+        default=None, sa_column=Column(JSON().with_variant(JSONB(), "postgresql"))
+    )
     notes_template_id: int | None = Field(
         default=None,
         sa_column=Column(

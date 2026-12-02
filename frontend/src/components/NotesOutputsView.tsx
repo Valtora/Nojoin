@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import NotesView, { type NotesViewProps } from "./NotesView";
 import NotesTemplatePicker from "./NotesTemplatePicker";
 import ConfirmationModal from "./ConfirmationModal";
@@ -13,6 +13,15 @@ import { getErrorMessage } from "@/lib/errors";
 import type { NotesConflictChoice, NotesSaveOutcome } from "@/lib/notesSave";
 import type { NotesOutput } from "@/types";
 import { useStableCallback } from "./transcript/_hooks/useStableCallback";
+import GenerationCoverage from "./GenerationCoverage";
+
+interface NotesOutputsViewProps extends NotesViewProps {
+  onPrimarySelected?: (primary: boolean) => void;
+  /** The meeting's own capture state, while extra sets remain available. */
+  primaryContent?: ReactNode;
+  /** A transcript permits extra sets even without the meeting's own notes. */
+  allowCreateOutput?: boolean;
+}
 
 const OutputTab = memo(function OutputTab({ id, label, selected, onSelect }: {
   id: number | null; label: string; selected: boolean; onSelect: (id: number | null) => void;
@@ -36,7 +45,7 @@ interface SetSaveQueue {
 }
 
 /** Polls and editor state belong to this meeting, away from recording rows and transcript lines. */
-export default function NotesOutputsView(props: NotesViewProps & { onPrimarySelected?: (primary: boolean) => void }) {
+function NotesOutputsView(props: NotesOutputsViewProps) {
   const [outputs, setOutputs] = useState<NotesOutput[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -55,6 +64,7 @@ export default function NotesOutputsView(props: NotesViewProps & { onPrimarySele
   const registerFlush = useCallback((flush: (() => boolean | Promise<boolean>) | null) => { flushEditor.current = flush; }, []);
   const primarySelected = !selected;
   const hasPrimaryNotes = Boolean(primaryNotes);
+  const canAdd = canWrite && (hasPrimaryNotes || props.allowCreateOutput);
   useEffect(() => { onPrimarySelected?.(primarySelected); }, [onPrimarySelected, primarySelected]);
 
   const adoptOutput = useCallback((output: NotesOutput) => {
@@ -212,14 +222,14 @@ export default function NotesOutputsView(props: NotesViewProps & { onPrimarySele
   };
 
   return <div className="flex h-full min-h-0 flex-col">
-    {(hasOutputs || canWrite && primaryNotes) && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-control-border p-2">
+    {(hasOutputs || canAdd) && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-control-border p-2">
       {hasOutputs && <div role="tablist" aria-label="Notes sets" onKeyDown={onTabKeyDown} className="flex flex-wrap gap-1">
         <OutputTab id={null} label="Meeting notes" selected={!selected} onSelect={selectOutput} />
         {outputs.map((output) => <OutputTab key={output.id} id={output.id} label={labels.get(output.id)!}
           selected={selected?.id === output.id} onSelect={selectOutput} />)}
       </div>}
       {canWrite && <div className="flex gap-2">
-        {primaryNotes && <NotesTemplatePicker label="Add notes set" disabled={busy}
+        {canAdd && <NotesTemplatePicker label="Add notes set" disabled={busy}
           isTemplateUsed={isTemplateUsed} onSelect={(id) => void generate(id)} />}
         {selected && <Button size="sm" variant="ghost" disabled={busy || selected.notes_status === "generating"}
           onClick={() => setConfirmDelete(true)}>Delete set</Button>}
@@ -237,8 +247,10 @@ export default function NotesOutputsView(props: NotesViewProps & { onPrimarySele
         }}>Keep my edits</Button>
       </div>
     </div>}
-    <div className="min-h-0 flex-1" role={hasOutputs ? "tabpanel" : undefined} id="notes-output-panel"
+    <div className="flex min-h-0 flex-1 flex-col" role={hasOutputs ? "tabpanel" : undefined} id="notes-output-panel"
       aria-labelledby={hasOutputs ? `notes-output-${selected?.id ?? "primary"}` : undefined}>
+      {selected && <GenerationCoverage coverage={selected.notes_coverage} />}
+      <div className="flex min-h-0 flex-1 flex-col">
       {selected ? <NotesView {...props} key={selected.id} notes={selected.notes} notesRevision={selected.notes_revision}
         onFlushReady={registerFlush}
         localHistory fixedTemplate activeTemplateId={selected.notes_template_id}
@@ -251,10 +263,13 @@ export default function NotesOutputsView(props: NotesViewProps & { onPrimarySele
           await load();
         }}
         onExport={() => void run(() => exportContent(recordingId, ["notes"], "txt", {}, true, selected.id))} />
-        : <NotesView {...props} key="primary" onFlushReady={registerFlush} />}
+        : props.primaryContent ?? <NotesView {...props} key="primary" onFlushReady={registerFlush} />}
+      </div>
     </div>
     <ConfirmationModal isOpen={confirmDelete} onClose={() => setConfirmDelete(false)} onConfirm={() => void remove()}
       title="Delete notes set?" message={`Delete “${selected ? labels.get(selected.id) : "this set"}”? The meeting's first notes will be kept.`}
       confirmText="Delete set" isDangerous />
   </div>;
 }
+
+export default memo(NotesOutputsView);

@@ -25,6 +25,7 @@ class NotesOutputRead(BaseModel):
     kind: str
     name: str
     notes: str | None = None
+    notes_coverage: dict[str, int] | None = None
     notes_revision: str
     notes_template_id: RowId | None = None
     notes_template_sections: str | None = None

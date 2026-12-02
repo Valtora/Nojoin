@@ -4,19 +4,21 @@ import logging
 from dataclasses import replace
 from uuid import UUID
 
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from backend.celery_app import celery_app
 from backend.models.notes_output import NotesOutput
 from backend.models.recording import Recording
-from backend.models.speaker import RecordingSpeaker
-from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.services.timeline_note_service import load_recording_timeline_notes
-from backend.utils.canonical_pipeline.core import build_transcript_segments_for_read
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.generation_claim import NOTES_RUN
-from backend.utils.generation_run import lock_row, row_run_check, row_run_predicate
+from backend.utils.generation_run import (
+    lock_row,
+    lock_transcript,
+    row_run_check,
+    row_run_predicate,
+)
 from backend.utils.languages import (
     apply_recording_language,
     resolve_language_preferences,
@@ -25,7 +27,6 @@ from backend.utils.llm_config import resolve_llm_config
 from backend.utils.meeting_notes import (
     DEFAULT_NOTES_SECTIONS,
     append_user_notes_section,
-    build_recording_speaker_map,
     format_segments_for_llm,
 )
 from backend.utils.notes_cancellation import (
@@ -39,8 +40,8 @@ from backend.utils.notes_templates import (
     ResolvedNotesTemplate,
     build_notes_prompt_context,
 )
+from backend.utils.output_snapshot import OutputSnapshot, capture_output_snapshot
 from backend.utils.reprocess_publication import reprocess_replacement_running
-from backend.utils.speaker_names.live import with_live_speaker_names
 from backend.utils.time import utc_now
 from backend.utils.timeline_notes import render_timeline_for_llm
 
@@ -58,10 +59,10 @@ __all__ = ["generate_notes_output_task"]
 def _generate_output_text(
     session: Session,
     recording: Recording,
-    transcript: Transcript,
+    snapshot: OutputSnapshot,
     output: NotesOutput,
     requested_by_user_id: int | None,
-) -> str:
+) -> tuple[str, dict[str, int]]:
     assert recording.id is not None
     ai_user_id = requested_by_user_id or recording.user_id
     user = session.get(User, ai_user_id) if ai_user_id else None
@@ -71,17 +72,9 @@ def _generate_output_text(
     missing = config.missing_configuration_message()
     if missing:
         raise ValueError(missing)
-    segments = build_transcript_segments_for_read(
-        session, recording.id, transcript=transcript
-    )
-    if not segments:
+    if not snapshot.segments:
         raise ValueError("Transcript is empty")
-    speakers = session.exec(
-        select(RecordingSpeaker).where(RecordingSpeaker.recording_id == recording.id)
-    ).all()
-    speaker_map = with_live_speaker_names(
-        session, recording.id, build_recording_speaker_map(speakers)
-    )
+    segments, speaker_map = snapshot.segments, snapshot.speaker_map
     timeline_notes = load_recording_timeline_notes(session, recording.id)
     text = render_timeline_for_llm(
         segments,
@@ -92,7 +85,7 @@ def _generate_output_text(
     context, _ = build_notes_prompt_context(
         session,
         recording=recording,
-        speakers=speakers,
+        speakers=(),
         settings=config.merged_config,
         user_id=ai_user_id,
     )
@@ -101,7 +94,13 @@ def _generate_output_text(
         name=output.name,
     )
     context = replace(
-        context, notes_sections=template.sections if template.is_custom else None
+        context,
+        notes_sections=template.sections if template.is_custom else None,
+        metadata=(
+            replace(context.metadata, participants=list(snapshot.participants))
+            if context.metadata is not None
+            else None
+        ),
     )
     languages = resolve_language_preferences(
         apply_recording_language(config.merged_config, recording),
@@ -123,7 +122,7 @@ def _generate_output_text(
         notes = llm.generate_meeting_notes_in_parts(
             text, speaker_map, overflow=overflow, timeout=300, **arguments
         )
-    return append_user_notes_section(notes, appendix)
+    return append_user_notes_section(notes, appendix), snapshot.coverage
 
 
 def _finish_output(
@@ -131,7 +130,7 @@ def _finish_output(
     recording_id: int,
     output_id: int,
     run_id: str | UUID,
-    result: str | Exception,
+    result: tuple[str, dict[str, int]] | Exception,
 ) -> None:
     output = lock_row(
         session,
@@ -147,8 +146,8 @@ def _finish_output(
         return
     output.notes_run_id = None
     output.notes_progress = None
-    if isinstance(result, str):
-        output.notes = result
+    if not isinstance(result, Exception):
+        output.notes, output.notes_coverage = result
         output.notes_status = "completed"
         output.set_notes_error_message(None)
     else:
@@ -172,6 +171,7 @@ def generate_notes_output_task(
     """Adopt this set's dispatched claim; obsolete tasks cannot write."""
     session: Session = self.session
     try:
+        transcript = lock_transcript(session, recording_id)
         predicate = row_run_predicate(
             NotesOutput, recording_id, output_run_id, NOTES_RUN, row_id=output_id
         )
@@ -187,17 +187,15 @@ def generate_notes_output_task(
             return
         output.updated_at = utc_now()
         session.add(output)
-        session.commit()
         recording = session.get(Recording, recording_id)
-        transcript = session.exec(
-            select(Transcript).where(Transcript.recording_id == recording_id)
-        ).first()
         if recording is None or transcript is None:
             raise ValueError("Transcript not found")
         if transcript.transcription_failed() or reprocess_replacement_running(
             transcript
         ):
             raise ValueError("Transcript is being replaced or has failed.")
+        snapshot = capture_output_snapshot(session, recording_id)
+        session.commit()
         progress = output_progress_writer(
             session, recording_id, output_id, output_run_id
         )
@@ -207,7 +205,7 @@ def generate_notes_output_task(
             checking_notes_run(row_run_check(session, NotesOutput, predicate)),
         ):
             notes = _generate_output_text(
-                session, recording, transcript, output, requested_by_user_id
+                session, recording, snapshot, output, requested_by_user_id
             )
         _finish_output(session, recording_id, output_id, output_run_id, notes)
     except NotesRunCancelled:

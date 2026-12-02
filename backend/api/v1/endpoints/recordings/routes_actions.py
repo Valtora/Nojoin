@@ -37,7 +37,8 @@ from backend.utils.document_storage import (
     delete_document_files,
     recording_document_paths,
 )
-from backend.utils.generation_claim import generation_active
+from backend.utils.generation_claim import NOTES_RUN, generation_active
+from backend.utils.generation_run import retire_row
 from backend.utils.languages import validate_transcription_language
 from backend.utils.recording_storage import delete_recording_artifacts_after_commit
 from backend.utils.reprocess_publication import (
@@ -265,13 +266,27 @@ async def reprocess_recording(
         lambda session: _load_transcript(session, recording.id, lock=True)
     )
     _ensure_reprocessable(recording, transcript)
-    outputs = await db.execute(
-        select(NotesOutput.notes_status, NotesOutput.updated_at).where(
-            NotesOutput.recording_id == recording.id
+    outputs = (
+        (
+            await db.execute(
+                select(NotesOutput)
+                .where(NotesOutput.recording_id == recording.id)
+                .order_by(NotesOutput.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
         )
+        .scalars()
+        .all()
     )
-    if any(generation_active(status, updated_at) for status, updated_at in outputs):
+    if any(
+        generation_active(output.notes_status, output.updated_at) for output in outputs
+    ):
         raise HTTPException(status_code=409, detail=REPROCESS_NOTES_GENERATING_MESSAGE)
+    for output in outputs:
+        if output.notes_status == "generating":
+            retire_row(output, NOTES_RUN)
+            db.add(output)
 
     if body.transcription_backend not in TRANSCRIPTION_BACKENDS:
         raise HTTPException(

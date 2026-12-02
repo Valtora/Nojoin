@@ -102,6 +102,7 @@ async def test_notes_outputs_round_trip(
             archived = json.loads(archive.read("notes_outputs.json"))[0]
             assert archived["notes"] == "Edited tasks."
             assert archived["notes_template_sections"] == SECTIONS
+            assert archived["notes_coverage"] == output["notes_coverage"]
         result = BackupManager.restore_backup_blocking(
             "notes-outputs", archive_path, clear_existing=True
         )
@@ -115,6 +116,7 @@ async def test_notes_outputs_round_trip(
         assert restored["notes"] == "Edited tasks."
         assert restored["notes_template_id"] in {item["id"] for item in templates}
         assert restored["notes_template_sections"] == SECTIONS
+        assert restored["notes_coverage"] == output["notes_coverage"]
         assert restored["notes_status"] == (
             "completed" if status == "completed" else "error"
         )

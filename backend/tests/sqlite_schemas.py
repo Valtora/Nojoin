@@ -198,6 +198,7 @@ CREATE TABLE notes_outputs (
     kind VARCHAR NOT NULL DEFAULT 'notes',
     name VARCHAR NOT NULL,
     notes TEXT,
+    notes_coverage JSON,
     notes_template_id INTEGER,
     notes_template_sections TEXT,
     notes_status VARCHAR NOT NULL,

@@ -7,7 +7,7 @@ from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
 from backend.api.params import RowId
-from backend.core.task_dispatch import dispatch_task
+from backend.core.task_dispatch import dispatch_task_best_effort
 from backend.models.notes_output import NotesOutput
 from backend.models.notes_output_public import NotesOutputRead, notes_output_state
 from backend.models.notes_public import CancelNotesRequest, GenerateNotesResponse
@@ -122,11 +122,6 @@ async def generate_output(
             detail="An existing set reruns its own structure; "
             "choose a structure only for a new set.",
         )
-    if transcript.transcript_status != "completed" or not transcript.notes:
-        raise HTTPException(
-            status_code=409,
-            detail="Generate the meeting's first notes before adding another set.",
-        )
     output = (
         await _locked_output(db, transcript.recording_id, output_id)
         if output_id is not None
@@ -144,7 +139,24 @@ async def generate_output(
     db.add(output)
     await db.flush()
     state = notes_output_state(output)
-    response = GenerateNotesResponse(
+    recording_id, requester_id = transcript.recording_id, user.id
+    await db.commit()
+    task = await dispatch_task_best_effort(
+        "backend.worker.tasks.generate_notes_output_task",
+        args=[recording_id, state.id, requester_id, str(state.notes_run_id)],
+        context=f"notes set {state.id}",
+    )
+    if task is None:
+        state = await _failed_dispatch(db, state)
+        return _generation_response(state)
+    from backend.models.task import register_task_ownership
+
+    await register_task_ownership(db, task.id, requester_id)
+    return _generation_response(state)
+
+
+def _generation_response(state: NotesOutputRead) -> GenerateNotesResponse:
+    return GenerateNotesResponse(
         notes_status=state.notes_status,
         notes_run_id=state.notes_run_id,
         notes_progress=state.notes_progress,
@@ -153,16 +165,37 @@ async def generate_output(
         error_message=state.error_message,
         output=state,
     )
-    recording_id, requester_id = transcript.recording_id, user.id
-    await db.commit()
-    task = await dispatch_task(
-        "backend.worker.tasks.generate_notes_output_task",
-        args=[recording_id, state.id, requester_id, str(state.notes_run_id)],
-    )
-    from backend.models.task import register_task_ownership
 
-    await register_task_ownership(db, task.id, requester_id)
-    return response
+
+async def _failed_dispatch(
+    db: AsyncSession, claimed: NotesOutputRead
+) -> NotesOutputRead:
+    """Fail only the dispatched UUID; Cancel or a newer claim keeps its state."""
+    output = await db.run_sync(
+        lambda session: lock_row(
+            session,
+            NotesOutput,
+            claimed.recording_id,
+            claimed.id,
+            predicate=row_run_predicate(
+                NotesOutput,
+                claimed.recording_id,
+                claimed.notes_run_id,
+                NOTES_RUN,
+                row_id=claimed.id,
+            ),
+        )
+    )
+    if output is not None:
+        retire_row(output, NOTES_RUN)
+        output.notes_status = "error"
+        output.set_notes_error_message("Notes could not be started. Try again.")
+        db.add(output)
+    else:
+        output = await _locked_output(db, claimed.recording_id, claimed.id)
+    state = notes_output_state(output)
+    await db.commit()
+    return state
 
 
 @router.get("/{recording_id}/notes/outputs", response_model=list[NotesOutputRead])

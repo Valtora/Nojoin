@@ -624,6 +624,8 @@ export interface NotesOutput extends BaseDBModel {
   notes_run_id: string | null;
   notes_progress: string | null;
   error_message: string | null;
+  /** The transcript snapshot covered by the saved generated content. */
+  notes_coverage?: { event_watermark: number; generated_through_ms: number } | null;
 }
 
 export interface Transcript extends BaseDBModel {

@@ -222,8 +222,9 @@ async def generate_notes(
     it falls through to the user's default, then the install default, then the
     built-in structure.
 
-    A live or paused capture is refused (issue #851). The run claims the
-    notes alone and leaves the recording's status as it is, so a run lost with
+    The meeting's own notes are refused during a capture (issue #851); extra
+    sets may use the transcript so far. Each run claims its notes alone and
+    leaves the recording's status as it is, so a run lost with
     its worker strands only the notes, and only until the claim expires
     (issue #828).
     """
@@ -231,7 +232,8 @@ async def generate_notes(
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    if is_live_capture(recording):
+    request = request or GenerateNotesRequest()
+    if is_live_capture(recording) and not request.is_output:
         raise HTTPException(status_code=409, detail=NOTES_DURING_CAPTURE_MESSAGE)
 
     transcript = await db.run_sync(
@@ -256,7 +258,6 @@ async def generate_notes(
     if not segments:
         raise HTTPException(status_code=404, detail="Transcript not found or empty")
 
-    request = request or GenerateNotesRequest()
     if request.is_output:
         return await generate_output(db, transcript, current_user, request)
 
