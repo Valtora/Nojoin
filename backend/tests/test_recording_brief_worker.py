@@ -41,7 +41,7 @@ def _generate_final(session: Session) -> None:
         prefer_short_titles=True,
         device_suffix="",
         timeline_notes=RecordingTimelineNotes(),
-        update_processing_status=False,
+        # Inline, the stage takes the notes run itself (#939).
     )
 
 
