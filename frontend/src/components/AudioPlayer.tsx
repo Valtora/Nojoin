@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
+const CAUGHT_UP_TEXT = "Caught up, waiting for new audio";
+
 interface AudioPlayerProps {
   recording: Recording;
   audioRef: React.RefObject<HTMLAudioElement | null>;
@@ -41,7 +43,7 @@ export default function AudioPlayer({
   onPause,
   compact = false,
 }: AudioPlayerProps) {
-  const { hasError, isPlaying, duration, togglePlay, growing, waiting } = useAudioPlayback(recording, audioRef, {
+  const { hasError, isPlaying, duration, togglePlay, growing, waiting, caughtUp } = useAudioPlayback(recording, audioRef, {
     onTimeUpdate, onEnded, onPlay, onPause,
   });
   // A snapshot is replaced as capture grows, so buffering it ahead is wasted.
@@ -106,6 +108,17 @@ export default function AudioPlayer({
     !isDemo &&
     !audioMissing;
   const silent = isMuted || volume === 0;
+  // Always rendered, so screen readers hear the hint when its text appears.
+  const caughtUpStatus = (
+    <span
+      role="status"
+      aria-live="polite"
+      data-testid="audio-caught-up"
+      className="min-w-0 truncate text-center text-xs font-medium text-contrast-helper"
+    >
+      {caughtUp ? CAUGHT_UP_TEXT : ""}
+    </span>
+  );
   const playLabel = isPlaying ? "Pause" : "Play";
   const muteLabel = silent ? "Unmute" : "Mute";
   const shellClassName = compact
@@ -245,6 +258,8 @@ export default function AudioPlayer({
               )}
             </ButtonBase>
 
+            {caughtUpStatus}
+
             <ButtonBase
               onClick={toggleMute}
               aria-label={muteLabel}
@@ -304,8 +319,9 @@ export default function AudioPlayer({
 
           {/* Time & Progress */}
           <div className="w-full md:w-auto md:flex-1 flex flex-col justify-center gap-1 order-3 md:order-2 mt-1 md:mt-0">
-            <div className="flex justify-between text-xs font-medium text-contrast-helper">
+            <div className="flex justify-between gap-2 text-xs font-medium text-contrast-helper">
               <span>{formatTime(currentTime)}</span>
+              {caughtUpStatus}
               <span>{formatTime(duration)}</span>
             </div>
             <div className="w-full">

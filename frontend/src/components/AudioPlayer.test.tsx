@@ -176,3 +176,32 @@ it("keeps the audio element through empty capture, growth, an error and final ha
   expect(audio.src).toMatch(/\/v1\/recordings\/rec-1\/stream$/);
   expect(screen.getByRole("button", { name: "Play" })).toBeInTheDocument();
 });
+
+it("announces, politely, that a listener has caught up with the uploaded audio", () => {
+  for (const compact of [false, true]) {
+    const ref = createRef<HTMLAudioElement>();
+    const recording = recordingWith({
+      status: RecordingStatus.UPLOADING, has_proxy: false, capture_playback_sequence: 4,
+    });
+    const view = renderWithProviders(
+      <AudioPlayer recording={recording} audioRef={ref} currentTime={10} onTimeUpdate={vi.fn()} compact={compact} />,
+    );
+    const status = screen.getByRole("status");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    expect(status).toHaveTextContent("");
+    const audio = ref.current!;
+    fireEvent.loadedMetadata(audio);
+    Object.defineProperty(audio, "ended", { configurable: true, get: () => true });
+    fireEvent.play(audio);
+    fireEvent.pause(audio);
+    fireEvent.ended(audio);
+    expect(status).toHaveTextContent("Caught up, waiting for new audio");
+    // The hint is a status of its own: the button still says what it does.
+    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+    view.rerender(
+      <AudioPlayer recording={{ ...recording, capture_playback_sequence: 6 }} audioRef={ref} currentTime={10} onTimeUpdate={vi.fn()} compact={compact} />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("");
+    view.unmount();
+  }
+});

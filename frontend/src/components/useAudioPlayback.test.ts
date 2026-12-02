@@ -155,6 +155,66 @@ describe("growing server playback", () => {
     expect(p.play).toHaveBeenCalledOnce();
   });
 
+  describe("caught up with the uploaded audio", () => {
+    async function atTheEnd() {
+      const p = player();
+      p.metadata(10);
+      await act(async () => { await p.audio.play(); });
+      p.play.mockClear();
+      expect(p.result.current.caughtUp).toBe(false);
+      p.media.time = 10;
+      p.media.ended = true;
+      p.media.paused = true;
+      p.event("pause");
+      p.event("ended");
+      return p;
+    }
+
+    it("says so until new audio arrives and playback moves on", async () => {
+      const p = await atTheEnd();
+      expect(p.result.current.caughtUp).toBe(true);
+      expect(p.result.current.isPlaying).toBe(true);
+      p.rerender({ recording: live({ capture_playback_sequence: 2 }) });
+      expect(p.result.current.caughtUp).toBe(false);
+      p.metadata(15);
+      expect(p.play).toHaveBeenCalledOnce();
+      expect(p.result.current.caughtUp).toBe(false);
+    });
+
+    it("stops saying so once the final file takes over", async () => {
+      const p = await atTheEnd();
+      p.rerender({ recording: live({ has_proxy: true, capture_playback_sequence: null, status: RecordingStatus.QUEUED }) });
+      expect(p.result.current.caughtUp).toBe(false);
+      expect(p.audio.src).toMatch(/\/stream$/);
+    });
+
+    it("stops saying so when the listener pauses or seeks back", async () => {
+      const paused = await atTheEnd();
+      act(() => paused.result.current.togglePlay());
+      expect(paused.result.current.caughtUp).toBe(false);
+      cleanup();
+      const sought = await atTheEnd();
+      sought.media.ended = false;
+      sought.media.time = 6;
+      sought.event("seeking");
+      expect(sought.result.current.caughtUp).toBe(false);
+      // Still meaning to play, so seeking back from the end resumes.
+      expect(sought.play).toHaveBeenCalledOnce();
+      expect(sought.result.current.isPlaying).toBe(true);
+    });
+
+    it("never says so for the final file", async () => {
+      const p = player(live({ has_proxy: true, capture_playback_sequence: null, status: RecordingStatus.PROCESSED }));
+      p.metadata(10);
+      await act(async () => { await p.audio.play(); });
+      p.media.ended = true;
+      p.media.paused = true;
+      p.event("pause");
+      p.event("ended");
+      expect(p.result.current.caughtUp).toBe(false);
+    });
+  });
+
   it("honours an explicit pause while new metadata is loading", async () => {
     const p = player();
     p.metadata(10);

@@ -38,6 +38,8 @@ export function useAudioPlayback(
     : recording.has_proxy === false ? null : getRecordingStreamUrl(recording.id);
   const [isPlaying, setIsPlaying] = useState(false);
   const [hasError, setHasError] = useState(false);
+  // Played to the end of the audio uploaded so far, with nothing newer yet.
+  const [caughtUp, setCaughtUp] = useState(false);
   const [duration, setDuration] = useState(recording.duration_seconds || 0);
   const loadedSource = useRef<string | null>(null);
   const wantsPlay = useRef(false);
@@ -57,6 +59,7 @@ export function useAudioPlayback(
       });
     };
     const reload = (next: string, time = audio.currentTime) => {
+      setCaughtUp(false);
       restoring.current = { time, rate: audio.playbackRate };
       loadedSource.current = next;
       audio.src = next;
@@ -94,6 +97,7 @@ export function useAudioPlayback(
       refresh();
     };
     const onPlay = () => {
+      setCaughtUp(false);
       wantsPlay.current = true;
       setIsPlaying(true);
       latest.current.events.onPlay?.();
@@ -113,6 +117,7 @@ export function useAudioPlayback(
       }
     };
     const pauseRequested = () => {
+      setCaughtUp(false);
       wantsPlay.current = false;
       setIsPlaying(false);
       latest.current.events.onPause?.();
@@ -124,9 +129,19 @@ export function useAudioPlayback(
       }
       latest.current.events.onEnded?.();
       refresh();
+      // Still at the end of the newest audio: playback goes on once more arrives.
+      if (latest.current.growing && wantsPlay.current && !restoring.current) setCaughtUp(true);
+    };
+    const seeking = () => {
+      if (audio.ended) return;
+      setCaughtUp(false);
+      // A listener caught up at the end still means to play: seeking back
+      // from there resumes, as the Pause button they see promises.
+      if (latest.current.growing && wantsPlay.current && audio.paused && !restoring.current) play();
     };
     const time = () => { latest.current.events.onTimeUpdate(); refresh(); };
     const error = () => {
+      setCaughtUp(false);
       restoring.current = null;
       setHasError(true);
       setIsPlaying(false);
@@ -136,6 +151,7 @@ export function useAudioPlayback(
     audio.addEventListener(PAUSE_REQUEST, pauseRequested);
     audio.addEventListener(SEEK_REQUEST, seekRequested);
     audio.addEventListener("ended", ended);
+    audio.addEventListener("seeking", seeking);
     audio.addEventListener("timeupdate", time);
     audio.addEventListener("loadedmetadata", metadata);
     audio.addEventListener("durationchange", durationChanged);
@@ -147,6 +163,7 @@ export function useAudioPlayback(
       audio.removeEventListener(PAUSE_REQUEST, pauseRequested);
       audio.removeEventListener(SEEK_REQUEST, seekRequested);
       audio.removeEventListener("ended", ended);
+      audio.removeEventListener("seeking", seeking);
       audio.removeEventListener("timeupdate", time);
       audio.removeEventListener("loadedmetadata", metadata);
       audio.removeEventListener("durationchange", durationChanged);
@@ -169,5 +186,9 @@ export function useAudioPlayback(
       });
     }
   };
-  return { isPlaying, hasError, duration, togglePlay, growing, waiting: !source };
+  return {
+    isPlaying, hasError, duration, togglePlay, growing, waiting: !source,
+    // The final file ends the wait, even before its reload begins.
+    caughtUp: caughtUp && growing,
+  };
 }

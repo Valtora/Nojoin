@@ -33,7 +33,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Recording and capture
 
-- A meeting that is still recording, uploading or processing can be played back from another tab or device, by its owner or anyone it is shared with: the player covers the audio uploaded so far, moves on to newer audio as you listen, and switches to the final audio once it is ready. The tab doing the recording keeps its player off, and export still waits for processing (#806).
+- A meeting that is still recording, uploading or processing can be played back from another tab or device, by its owner or anyone it is shared with: the player covers the audio uploaded so far, moves on to newer audio as you listen, says when you have caught up with it, and switches to the final audio once it is ready. The tab doing the recording keeps its player off, and export still waits for processing (#806).
 - An import the server refuses with a coded error shows the server's message in the import dialog, where the page fell to "This page couldn't load". Elsewhere, an error the server explains, such as a recording already in progress, shows its message in place of a generic one (#1015).
 
 ### Transcription and speakers
