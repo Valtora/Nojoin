@@ -2,7 +2,7 @@
 
 import asyncio
 
-from fastapi import Depends, Query, Request
+from fastapi import Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +21,7 @@ from backend.utils.capture_playback import (
     stream_snapshot,
 )
 
+from .capture_queries import SegmentSequence
 from .helpers import _get_owned_recording
 from .router import router
 
@@ -29,7 +30,7 @@ from .router import router
 async def stream_capture(  # noqa: PLR0913 - FastAPI dependencies are parameters
     recording_id: str,
     request: Request,
-    sequence: int = Query(..., ge=0),
+    sequence: SegmentSequence,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user_stream),
     grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
