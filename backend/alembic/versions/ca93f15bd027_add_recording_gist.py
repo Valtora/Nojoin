@@ -1,17 +1,19 @@
-"""Store meeting gist and preserve manually edited titles.
+"""Add recordings.gist and recordings.gist_live.
 
-Every recording, existing or new, keeps automatic titles until its first explicit
-rename after this upgrade.
+The gist is the one- or two-sentence summary shown beside a meeting's title.
+``gist_live`` marks one written during capture, from the transcript so far.
+Existing recordings get no gist until they are next processed. Which titles a
+user chose is already held by ``title_user_edited`` (bb518dd1f469, #889).
 
 Revision ID: ca93f15bd027
-Revises: f2a6e1d9c735
+Revises: f1a6c9d2e743
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "ca93f15bd027"
-down_revision = "f2a6e1d9c735"
+down_revision = "f1a6c9d2e743"
 branch_labels = None
 depends_on = None
 
@@ -22,15 +24,8 @@ def upgrade() -> None:
         "recordings",
         sa.Column("gist_live", sa.Boolean(), nullable=False, server_default=sa.false()),
     )
-    op.add_column(
-        "recordings",
-        sa.Column(
-            "title_user_edited", sa.Boolean(), nullable=False, server_default=sa.false()
-        ),
-    )
 
 
 def downgrade() -> None:
-    op.drop_column("recordings", "title_user_edited")
     op.drop_column("recordings", "gist_live")
     op.drop_column("recordings", "gist")

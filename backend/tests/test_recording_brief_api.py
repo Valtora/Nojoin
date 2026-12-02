@@ -1,4 +1,7 @@
-"""The recording API exposes gist and persists explicit title ownership."""
+"""The recording API exposes the gist and whether it was written live.
+
+A rename protecting the title is covered by test_recording_name_choice.py (#889).
+"""
 
 from __future__ import annotations
 
@@ -39,26 +42,3 @@ async def test_gist_and_its_live_marker_are_visible_in_detail_and_list(
     assert rows[0]["gist_live"] is True
     assert "title_user_edited" not in rows[0]
 
-
-@pytest.mark.anyio
-async def test_patch_title_marks_it_as_user_owned(
-    client: AsyncClient, session_maker: sessionmaker
-) -> None:
-    response = await client.patch(URL, json={"name": "My release notes"})
-
-    assert response.status_code == 200
-    assert response.json()["name"] == "My release notes"
-    async with session_maker() as session:
-        recording = await session.get(Recording, 1)
-        assert recording.title_user_edited is True
-
-
-@pytest.mark.anyio
-async def test_unrelated_patch_does_not_claim_the_title(
-    client: AsyncClient, session_maker: sessionmaker
-) -> None:
-    response = await client.patch(URL, json={"transcription_language": "en"})
-    assert response.status_code == 200
-    async with session_maker() as session:
-        recording = await session.get(Recording, 1)
-        assert recording.title_user_edited is False

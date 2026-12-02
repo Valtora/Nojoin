@@ -120,7 +120,7 @@ async def test_backup_restore_round_trip_includes_calendar_dashboard_and_voicepr
     async with source_context.async_session_maker() as session:
         recording = await session.get(TestRecording, 40)
         recording.gist = "The team agreed the quarterly budget."
-        recording.title_user_edited = True
+        recording.gist_live = True
         await session.commit()
 
     zip_path, _ = await BackupManager.create_backup(include_audio=False)
@@ -151,7 +151,7 @@ async def test_backup_restore_round_trip_includes_calendar_dashboard_and_voicepr
 
     assert recordings[0]["meeting_uid"] == "meeting-uid-round-trip"
     assert recordings[0]["gist"] == "The team agreed the quarterly budget."
-    assert recordings[0]["title_user_edited"] is True
+    assert recordings[0]["gist_live"] is True
     # A metadata-only archive keeps the source extension: the row then points at where
     # the audio actually lives, rather than at a .opus file that was never written.
     assert recordings[0]["audio_path"] == "recordings/quarterly-planning.wav"
@@ -240,7 +240,7 @@ async def test_backup_restore_round_trip_includes_calendar_dashboard_and_voicepr
     )
     assert restored_recording.meeting_uid == "meeting-uid-round-trip"
     assert restored_recording.gist == "The team agreed the quarterly budget."
-    assert restored_recording.title_user_edited is True
+    assert restored_recording.gist_live is True
     assert restored_recording.audio_path.endswith("quarterly-planning.wav")
     # The archive's answer, not the rule for older archives, which would count
     # "Quarterly planning" as the user's (#837).
@@ -1990,7 +1990,7 @@ async def test_legacy_format_archive_still_restores_completely(
     assert user.username == "legacy-alice"
     assert recording.meeting_uid == "legacy-meeting-uid"
     assert recording.gist is None
-    assert recording.title_user_edited is False
+    assert recording.gist_live is False
     # The durable identifier is preserved, so recording URLs and later backups from the
     # same source keep lining up.
     assert recording.public_id == "legacy-public-id"
