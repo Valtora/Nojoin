@@ -80,7 +80,9 @@ def _rows(conn: psycopg.Connection) -> list[tuple]:
 
 
 def _gist_rows(conn: psycopg.Connection) -> list[tuple]:
-    return conn.execute("SELECT id, gist, gist_live FROM recordings ORDER BY id").fetchall()
+    return conn.execute(
+        "SELECT id, gist, gist_live FROM recordings ORDER BY id"
+    ).fetchall()
 
 
 def _columns(conn: psycopg.Connection) -> set[str]:
