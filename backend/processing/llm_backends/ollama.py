@@ -57,6 +57,10 @@ from backend.processing.llm_backends.ollama_context import (
     trim_chat_history_after_overflow,
 )
 from backend.processing.llm_backends.ollama_model_facts import OllamaModelFactsMixin
+from backend.processing.llm_backends.provider_errors import (
+    provider_call_error,
+    provider_reason,
+)
 
 # Ollama counted the refused whole prompt, so a part's cost per byte is
 # measured; this margin covers a part denser than the whole.
@@ -233,18 +237,18 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
 
     @staticmethod
     def _api_error(task: str, error: Exception) -> Exception:
-        """What to raise for a failed call.
+        """What to raise for a failed call. Its caller logs it (#1047).
 
         A full window keeps its type, so the caller can send a smaller request
         (notes in parts, chat from excerpts) once the secondary provider has had
-        the whole one. Anything else is wrapped with the task it failed.
+        the whole one. Anything else is wrapped with the task it failed, its
+        reason carrying no server address.
         """
-        if isinstance(error, NotesRunCancelled):
+        if isinstance(error, (NotesRunCancelled, ContextWindowExceededError)):
             return error
-        logger.error(f"Ollama API error ({task}): {error}")
-        if isinstance(error, ContextWindowExceededError):
-            return error
-        return RuntimeError(f"Ollama API error ({task}): {error}")
+        wrapped = provider_call_error("Ollama", task, error)
+        wrapped.__cause__ = error
+        return wrapped
 
     def _get(self, path: str, **kwargs):
         return self.requests.get(
@@ -270,7 +274,7 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
         try:
             return self._fetch_model_names()
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable server lists nothing
-            logger.error(f"Ollama API error (list models): {e}")
+            logger.warning("Ollama API error (list models): %s", provider_reason(e))
             return []
 
     def generate_text_from_images(
@@ -312,8 +316,7 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
                     f"The selected Ollama model ({self.model}) does not accept images. "
                     "Choose a vision-capable model in Settings."
                 ) from e
-            logger.error(f"Ollama API error (image generation): {e}")
-            raise RuntimeError(f"Ollama API error (image generation): {e}")
+            raise provider_call_error("Ollama", "image generation", e) from e
 
     def infer_speaker_suggestions(
         self,
@@ -490,7 +493,7 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
             status = getattr(e.response, "status_code", 0) or 0
             if status < 500:
                 raise
-            logger.warning("Ollama failed (%s); asking once more", e)
+            logger.warning("Ollama failed (%s); asking once more", provider_reason(e))
             response = self._post_chat(payload, timeout=timeout)
         response_json = response.json()
         self._raise_if_truncated(response_json)
@@ -927,5 +930,6 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
             self._fetch_model_names()
             return True
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the server did not validate
-            logger.error(f"Ollama API validation failed: {e}")
-            raise ValueError(f"Ollama API validation failed: {e}")
+            raise ValueError(
+                f"Ollama API validation failed: {provider_reason(e)}"
+            ) from e
