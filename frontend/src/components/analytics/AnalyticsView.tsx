@@ -10,7 +10,6 @@ import {
   getRecordingAnalytics,
 } from "@/lib/api";
 import type { RecordingAnalytics, RecordingId } from "@/types";
-import { getErrorMessage } from "@/lib/errors";
 
 import AttributionWarning from "./AttributionWarning";
 import DeliveryPanel from "./DeliveryPanel";
@@ -38,6 +37,8 @@ interface AnalyticsViewProps {
    * field carries one only once a user has chosen it explicitly.
    */
   speakerColors?: Record<string, string>;
+  /** False hides the measure and analyse actions; only the owner runs them. */
+  canGenerate?: boolean;
 }
 
 export default function AnalyticsView({
@@ -47,14 +48,13 @@ export default function AnalyticsView({
   speakerColors,
   initialFallback,
   onLoaded,
+  canGenerate = true,
 }: AnalyticsViewProps) {
   const [analytics, setAnalytics] = useState<RecordingAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [analysing, setAnalysing] = useState(false);
-  const [deliveryActionError, setDeliveryActionError] = useState<string | null>(null);
-  const [aiActionError, setAiActionError] = useState<string | null>(null);
   const loadGeneration = useRef(0);
 
   const load = useCallback(async () => {
@@ -103,31 +103,23 @@ export default function AnalyticsView({
 
   const handleGenerate = useCallback(async () => {
     setGenerating(true);
-    setDeliveryActionError(null);
-    let started = false;
     try {
       await generateRecordingAnalytics(recordingId);
-      started = true;
       setAnalytics(await getRecordingAnalytics(recordingId));
-    } catch (cause) {
-      setDeliveryActionError(started ? "Delivery analysis started, but its status could not be refreshed. Retrying shortly."
-        : getErrorMessage(cause, "Delivery analysis could not be started."));
-      if (!started) setGenerating(false);
+    } catch {
+      setError("Delivery analysis could not be started.");
+      setGenerating(false);
     }
   }, [recordingId]);
 
   const handleAnalyse = useCallback(async () => {
     setAnalysing(true);
-    setAiActionError(null);
-    let started = false;
     try {
       await generateRecordingAiAnalytics(recordingId);
-      started = true;
       setAnalytics(await getRecordingAnalytics(recordingId));
-    } catch (cause) {
-      setAiActionError(started ? "Meeting analysis started, but its status could not be refreshed. Retrying shortly."
-        : getErrorMessage(cause, "The meeting analysis could not be started."));
-      if (!started) setAnalysing(false);
+    } catch {
+      setError("The meeting analysis could not be started.");
+      setAnalysing(false);
     }
   }, [recordingId]);
 
@@ -204,7 +196,7 @@ export default function AnalyticsView({
     // A container, not a viewport breakpoint. This tab lives in a resizable
     // panel between two collapsible rails, so how much width it has is the
     // window minus a number it cannot see. See DESIGN.md.
-    <div className="custom-scrollbar @container/tab h-full space-y-5 overflow-y-auto p-4 pb-clear-floating-4">
+    <div className="custom-scrollbar @container/tab relative h-full space-y-5 overflow-y-auto p-4 pb-clear-floating-4">
       {analytics.attribution_warning && (
         <AttributionWarning
           warning={analytics.attribution_warning}
@@ -299,9 +291,6 @@ export default function AnalyticsView({
           title="How people spoke"
           hint="Measured from the audio. This describes how someone spoke, not how they felt."
         >
-          {deliveryActionError && <p role="alert" className="mb-3 text-sm text-status-danger-fg">
-            {deliveryActionError}
-          </p>}
           <DeliveryPanel
             delivery={analytics.delivery}
             status={analytics.delivery_status}
@@ -311,14 +300,12 @@ export default function AnalyticsView({
             talkTimeMs={talkTimeMs}
             baselines={analytics.delivery_baselines}
             colors={colors}
-            onGenerate={() => void handleGenerate()}
+            onGenerate={canGenerate ? () => void handleGenerate() : undefined}
             generating={deliveryBusy}
           />
         </Section>
       </Band>
 
-      <div className="space-y-3">
-      {aiActionError && <p role="alert" className="text-sm text-status-danger-fg">{aiActionError}</p>}
       <MeetingAnalysisPanel
         ai={analytics.ai}
         status={analytics.ai_status}
@@ -327,11 +314,10 @@ export default function AnalyticsView({
         budget={analytics.ai_budget}
         speakers={analytics.speakers}
         colors={colors}
-        onGenerate={() => void handleAnalyse()}
+        onGenerate={canGenerate ? () => void handleAnalyse() : undefined}
         generating={aiBusy}
         onPlaySegment={onPlaySegment}
       />
-      </div>
     </div>
   );
 }

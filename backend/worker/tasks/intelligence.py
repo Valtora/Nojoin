@@ -1,23 +1,29 @@
+from uuid import UUID
+
+from backend.models.recording import is_side_run_hold
 from backend.models.transcript import TRANSCRIPTION_FAILED_NOTES_MESSAGE
 from backend.utils.context_window import ContextWindowExceededError
-from backend.utils.live_speaker_labels import speaker_display_name
-from backend.utils.notes_generation import (
-    complete_notes_metadata,
-    fail_notes_generation,
-    owns_notes_generation,
-    start_notes_request,
+from backend.utils.generation_claim import NOTES_RUN
+from backend.utils.generation_run import (
+    adopt_run,
+    lock_owned_run,
+    retire_run,
+    run_check,
 )
-from backend.utils.output_snapshot import capture_output_snapshot
+from backend.utils.live_speaker_labels import (
+    prompt_speaker_label,
+    speaker_display_name,
+    speaker_prompt_name,
+)
+from backend.utils.notes_cancellation import NotesRunCancelled, checking_notes_run
+from backend.utils.notes_progress import reporting_notes_progress
 from backend.utils.speaker_names.live import with_live_speaker_names
 from backend.utils.speaker_names.sources import inferred_name_may_be_replaced
 from backend.utils.transcript_change import change_sequence_bump
 
 from .constants import *
-from .notes_outputs import (
-    finish_output_generation,
-    load_output_for_generation,
-    output_notes_context,
-)
+from .notes_progress import notes_progress_writer
+from .side_runs import claim_heartbeat, hand_back_side_run_hold
 from .speaker_name_apply import apply_inferred_names
 
 
@@ -28,44 +34,34 @@ def generate_notes_task(
     self,
     recording_id: int,
     notes_template_id: int | None = None,
-    output_id: int | None = None,
-    request_id: str | None = None,
+    requested_by_user_id: int | None = None,
+    notes_run_id: str | UUID | None = None,
 ):
     """
     Generate meeting notes for a recording.
 
     ``notes_template_id`` is the template picked for this run (Regenerate Notes).
     ``None`` falls back through the user's default, the install default and then
-    the built-in structure, so an existing queued task with a single argument
-    behaves exactly as before. ``output_id`` generates that extra set instead,
-    with its saved structure (``notes_outputs``).
+    the built-in structure.
+
+    ``requested_by_user_id`` is who asked: an editor of a shared meeting runs
+    the notes on their own AI settings and templates, never on the owner's.
+    ``None`` (automatic runs after processing) is the owner.
+
+    ``notes_run_id`` is the token the API minted with the claim. Legacy
+    tokenless queued tasks exit without claiming.
     """
     session = self.session
     recording = None
     transcript = None
-    output = None
     try:
         recording = session.get(Recording, recording_id)
         if not recording:
             logger.error(f"Recording {recording_id} not found.")
             return
 
-        transcript = session.exec(
-            select(Transcript).where(Transcript.recording_id == recording_id)
-        ).first()
+        transcript = adopt_run(session, recording_id, notes_run_id, NOTES_RUN)
         if not transcript:
-            logger.error(f"Transcript for recording {recording_id} not found.")
-            return
-        if output_id is not None:
-            output = load_output_for_generation(
-                session, transcript, output_id, request_id
-            )
-            if output is None:
-                return
-        target = output if output is not None else transcript
-        if request_id is not None and not owns_notes_generation(
-            session, target, request_id
-        ):
             session.rollback()
             return
         if transcript.transcription_failed():
@@ -75,35 +71,48 @@ def generate_notes_task(
                 recording_id,
                 TRANSCRIPTION_FAILED_NOTES_MESSAGE,
             )
-            if transcript.notes_status == "generating":
-                transcript.notes_status = "pending"
-                session.add(transcript)
-                session.commit()
+            retire_run(transcript, NOTES_RUN)
+            transcript.notes_status = "pending"
+            session.add(transcript)
+            session.commit()
             return
 
-        request_id = start_notes_request(session, target, request_id)
-        if request_id is None:
-            return
+        # Adopt the API's immutable token; a queued worker never claims anew.
+        session.commit()
 
+        ai_user_id = requested_by_user_id or recording.user_id
         user_settings = {}
-        if recording.user_id:
-            user = session.get(User, recording.user_id)
+        if ai_user_id:
+            user = session.get(User, ai_user_id)
             if user and user.settings:
                 user_settings = user.settings
 
-        llm_config = resolve_llm_config(
-            session, user_settings, user_id=recording.user_id
-        )
+        llm_config = resolve_llm_config(session, user_settings, user_id=ai_user_id)
         missing_llm_config = llm_config.missing_configuration_message()
         if missing_llm_config:
             logger.warning("Cannot generate notes: %s", missing_llm_config)
-            fail_notes_generation(session, target, request_id, missing_llm_config)
+            _mark_notes_generation_error(
+                session,
+                recording,
+                transcript,
+                missing_llm_config,
+                notes_run_id=notes_run_id,
+            )
             return
 
-        snapshot = capture_output_snapshot(session, recording_id, transcript=transcript)
-        segments = snapshot.segments
+        segments = build_transcript_segments_for_read(
+            session,
+            recording_id,
+            transcript=transcript,
+        )
         if not segments:
-            fail_notes_generation(session, target, request_id, "Transcript is empty")
+            _mark_notes_generation_error(
+                session,
+                recording,
+                transcript,
+                "Transcript is empty",
+                notes_run_id=notes_run_id,
+            )
             return
 
         speakers = session.exec(
@@ -111,7 +120,9 @@ def generate_notes_task(
                 RecordingSpeaker.recording_id == recording_id
             )
         ).all()
-        speaker_map = snapshot.speaker_map
+        speaker_map = with_live_speaker_names(
+            session, recording_id, build_recording_speaker_map(speakers)
+        )
         timeline_notes = load_recording_timeline_notes(session, recording_id)
         transcript_text = render_timeline_for_llm(
             segments,
@@ -132,59 +143,60 @@ def generate_notes_task(
             recording=recording,
             speakers=speakers,
             settings=llm_config.merged_config,
-            user_id=recording.user_id,
+            user_id=ai_user_id,
             explicit_template_id=notes_template_id,
         )
-        if output is not None:
-            notes_context = output_notes_context(notes_context, output)
         notes_arguments = {
             "user_notes": timeline_notes.user_notes_context(),
             "meeting_context": _resolve_meeting_event_context(session, recording),
             "output_language_instruction": language_preferences.notes_language_instruction,
             "notes_context": notes_context,
         }
-        try:
-            notes = llm.generate_meeting_notes(
-                transcript_text, speaker_map, timeout=300, **notes_arguments
-            )
-        except ContextWindowExceededError as overflow:
-            # Reached only when the secondary provider, if any, also failed on
-            # the whole meeting. See backend.utils.long_meeting_notes.
-            logger.info(
-                "Recording %s is too long for one call; generating its notes "
-                "in parts: %s",
-                recording_id,
-                overflow,
-            )
-            notes = llm.generate_meeting_notes_in_parts(
-                transcript_text,
-                speaker_map,
-                overflow=overflow,
-                timeout=300,
-                **notes_arguments,
-            )
+        # Read now: the commit below expires the notes, and one deleted or
+        # edited while the model answers must not fail or change the appendix.
+        appendix = timeline_notes.appendix_lines()
+        # Only reads since the claim. Ending their transaction keeps it from
+        # staying open for the whole model call, under the steps and claim
+        # renewals written from sessions of their own meanwhile.
+        session.commit()
+        with (
+            claim_heartbeat(recording_id, NOTES_RUN, run_id=notes_run_id),
+            reporting_notes_progress(
+                notes_progress_writer(session, recording_id, notes_run_id=notes_run_id)
+            ),
+            checking_notes_run(
+                run_check(session, recording_id, notes_run_id, NOTES_RUN)
+            ),
+        ):
+            try:
+                notes = llm.generate_meeting_notes(
+                    transcript_text, speaker_map, timeout=300, **notes_arguments
+                )
+            except ContextWindowExceededError as overflow:
+                # Reached only when the secondary provider, if any, also failed
+                # on the whole meeting. See backend.utils.long_meeting_notes.
+                logger.info(
+                    "Recording %s is too long for one call; generating its notes "
+                    "in parts: %s",
+                    recording_id,
+                    overflow,
+                )
+                notes = llm.generate_meeting_notes_in_parts(
+                    transcript_text,
+                    speaker_map,
+                    overflow=overflow,
+                    timeout=300,
+                    **notes_arguments,
+                )
 
-        if not owns_notes_generation(session, target, request_id):
+        transcript = lock_owned_run(session, recording_id, notes_run_id, NOTES_RUN)
+        if transcript is None:
             session.rollback()
             return
-        complete_notes_metadata(
-            target,
-            {
-                "event_watermark": snapshot.event_watermark,
-                "generated_through_ms": snapshot.generated_through_ms,
-            },
-        )
-        if output is not None:
-            finish_output_generation(
-                session,
-                output,
-                append_user_notes_section(notes, timeline_notes.appendix_lines()),
-            )
-            return
-        transcript.notes = append_user_notes_section(
-            notes, timeline_notes.appendix_lines()
-        )
+        transcript.notes = append_user_notes_section(notes, appendix)
         transcript.notes_status = "completed"
+        transcript.notes_run_id = None
+        transcript.notes_progress = None
         # Freshly generated notes reflect every READY document by definition.
         transcript.notes_stale_documents = False
         transcript.set_notes_error_message(None)
@@ -244,6 +256,9 @@ def generate_notes_task(
         except Exception as e:
             logger.error(f"Failed to index meeting notes for RAG: {e}", exc_info=True)
 
+    except NotesRunCancelled:
+        session.rollback()
+        return
     except Exception as e:
         logger.error(f"Failed to generate meeting notes: {e}", exc_info=True)
         session.rollback()
@@ -251,9 +266,9 @@ def generate_notes_task(
             transcript = session.exec(
                 select(Transcript).where(Transcript.recording_id == recording_id)
             ).first()
-        target = output if output is not None else transcript
-        if target is not None and request_id is not None:
-            fail_notes_generation(session, target, request_id, e)
+        _mark_notes_generation_error(
+            session, recording, transcript, e, notes_run_id=notes_run_id
+        )
 
 
 @celery_app.task(
@@ -360,9 +375,11 @@ def infer_speakers_task(self, recording_id: int):
                     return f"{h:02}.{m:02}.{s:05.2f}s"
 
                 diarization_label = seg.get("speaker", "Unknown")
+                # Inference returns raw label keys; only UNKNOWN is prose.
+                prompt_label = prompt_speaker_label(diarization_label)
                 text = seg.get("text", "")
                 transcript_for_llm += (
-                    f"[{fmt(start)} - {fmt(end)}] - {diarization_label} - {text}\n"
+                    f"[{fmt(start)} - {fmt(end)}] - {prompt_label} - {text}\n"
                 )
 
             backend = _llm_backend_from_config(llm_config)
@@ -491,11 +508,12 @@ def index_transcript_task(self, recording_id: int):
             end = seg["end"]
             speaker_label = seg["speaker"]
             speaker_name = speaker_display_name(speaker_label, speaker_map)
+            prompt_name = speaker_prompt_name(speaker_label, speaker_map)
 
             if current_length == 0:
                 temp_chunk_start = start
 
-            temp_chunk_text += f"{speaker_name}: {text}\n"
+            temp_chunk_text += f"{prompt_name}: {text}\n"
             current_length += len(text)
             temp_meta_speakers.add(speaker_name)
             temp_chunk_end = end
@@ -549,6 +567,47 @@ def index_transcript_task(self, recording_id: int):
         logger.error(f"Failed to index transcript {recording_id}: {e}", exc_info=True)
 
 
+def _format_notes_generation_error(error: Exception | str) -> str:
+    message = str(error).strip() or "Meeting notes could not be generated."
+    if len(message) > 500:
+        message = f"{message[:497]}..."
+    return message
+
+
+def _mark_notes_generation_error_impl(
+    session,
+    recording: Recording | None,
+    transcript: Transcript | None,
+    error: Exception | str,
+    *,
+    notes_run_id: str | UUID | None = None,
+) -> None:
+    """Record a notes failure on the notes alone.
+
+    The recording's status and step belong to whatever is driving it: the
+    pipeline, when the notes ran inline, or nothing at all once it finished.
+    """
+    if transcript is None:
+        return
+    with session.no_autoflush:
+        transcript = lock_owned_run(
+            session, transcript.recording_id, notes_run_id, NOTES_RUN
+        )
+    if transcript is None:
+        session.rollback()
+        return
+    if transcript.transcription_failed():
+        retire_run(transcript, NOTES_RUN)
+        transcript.notes_status = "pending"
+    else:
+        transcript.notes_status = "error"
+        transcript.notes_run_id = None
+        transcript.notes_progress = None
+        transcript.set_notes_error_message(_format_notes_generation_error(error))
+    session.add(transcript)
+    session.commit()
+
+
 def _complete_speaker_inference_task(
     session,
     recording: Recording | None,
@@ -556,19 +615,14 @@ def _complete_speaker_inference_task(
     if not recording:
         return
 
-    # Speaker inference never repairs a failed transcription, so a recording
-    # whose ASR failed goes back to ERROR rather than reading as finished.
-    transcript = session.exec(
-        select(Transcript).where(Transcript.recording_id == recording.id)
-    ).first()
-    if transcript is not None and transcript.transcript_status == "error":
-        recording.status = RecordingStatus.ERROR
-        recording.processing_step = transcript.error_message or "Transcription failed"
-    else:
-        recording.status = RecordingStatus.PROCESSED
-        recording.processing_step = "Completed"
-    recording.client_status = ClientStatus.IDLE
-    session.add(recording)
+    # The API holds the finished meeting in PROCESSING for the run. Anything
+    # else belongs to something else: a capture above all, which a PROCESSED
+    # here would end before its audio was assembled (issue #832), or a
+    # reprocess that started once a lost run's hold was released (#828). Read
+    # it afresh: the copy loaded when the run began may be stale.
+    session.refresh(recording)
+    if is_side_run_hold(recording):
+        hand_back_side_run_hold(session, recording)
     # The status returns to where another tab last saw it, so only the counter
     # tells that tab the speakers and suggestions changed.
     session.execute(change_sequence_bump(recording.id))
@@ -733,7 +787,7 @@ def _supersede_pending_speaker_name_suggestions_for_labels_impl(
     bind=True,
 )
 def generate_meeting_intelligence_task(
-    self, recording_id: int, request_id: str | None = None
+    self, recording_id: int, notes_run_id: str | UUID | None = None
 ):
     """Generate unified meeting intelligence (notes, title, speaker suggestions)
     on the IO lane.
@@ -752,16 +806,11 @@ def generate_meeting_intelligence_task(
         if not recording:
             logger.error("Recording %s not found.", recording_id)
             return
-        transcript = session.exec(
-            select(Transcript).where(Transcript.recording_id == recording_id)
-        ).first()
+        transcript = adopt_run(session, recording_id, notes_run_id, NOTES_RUN)
         if not transcript:
-            logger.error("Transcript for recording %s not found.", recording_id)
+            session.rollback()
             return
-
-        request_id = start_notes_request(session, transcript, request_id)
-        if request_id is None:
-            return
+        session.commit()
 
         user_settings = {}
         if recording.user_id:
@@ -789,7 +838,7 @@ def generate_meeting_intelligence_task(
             segments, speaker_map, unresolved_speakers, timeline_notes
         )
 
-        _run_automatic_meeting_intelligence_stage(
+        result = _run_automatic_meeting_intelligence_stage(
             session=session,
             task=self,
             recording=recording,
@@ -801,15 +850,20 @@ def generate_meeting_intelligence_task(
             prefer_short_titles=llm_config.merged_config.get(
                 "prefer_short_titles", True
             ),
+            device_suffix="",
             timeline_notes=timeline_notes,
             detected_transcription_language=None,
             update_processing_status=False,
-            request_id=request_id,
+            notes_run_id=notes_run_id,
         )
-        logger.info(
-            "Generated meeting intelligence on the IO lane for recording %s",
-            recording_id,
-        )
+        if result is not None:
+            logger.info(
+                "Generated meeting intelligence on the IO lane for recording %s",
+                recording_id,
+            )
+    except NotesRunCancelled:
+        session.rollback()
+        return
     except Exception as exc:  # noqa: BLE001 -- boundary: intelligence is optional on this lane; the failure is logged with its traceback
         logger.error(
             "Failed to generate meeting intelligence on the IO lane for recording %s: %s",
@@ -822,8 +876,9 @@ def generate_meeting_intelligence_task(
             transcript = session.exec(
                 select(Transcript).where(Transcript.recording_id == recording_id)
             ).first()
-        if transcript is not None and request_id is not None:
-            fail_notes_generation(session, transcript, request_id, exc)
+        _mark_notes_generation_error(
+            session, recording, transcript, exc, notes_run_id=notes_run_id
+        )
 
 
 __all__ = [name for name in globals() if not name.startswith("__")]

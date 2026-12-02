@@ -10,7 +10,7 @@ import json
 import secrets
 import time
 import warnings
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import jwt
@@ -24,7 +24,6 @@ from sqlalchemy.pool import StaticPool
 
 from backend.api import deps
 from backend.core import security
-from backend.utils.time import utc_now
 
 # Minted once by python-jose 3.5.0 through upstream's create_access_token (the
 # implementation this migration replaced), for user "alice" with
@@ -87,7 +86,8 @@ SCHEMA_STATEMENTS = [
         settings JSON,
         has_seen_demo_recording BOOLEAN NOT NULL DEFAULT 0,
         invitation_id INTEGER,
-    ai_analysis_daily_limit INTEGER
+    ai_analysis_daily_limit INTEGER,
+    legal_accepted_at DATETIME
     )
     """,
     """
@@ -135,13 +135,15 @@ async def db_with_alice():
     async with engine.begin() as conn:
         for stmt in SCHEMA_STATEMENTS:
             await conn.execute(text(stmt))
-        now = utc_now()
+        # Created before the python-jose fixture tokens were minted (their iat
+        # is 8 Oct 2026): a token never reaches an account created after it.
+        created = datetime(2026, 1, 1)
         await conn.execute(
             text(
                 "INSERT INTO users (id, created_at, updated_at, username, token_version)"
                 " VALUES (1, :ts, :ts, 'alice', 3)"
             ),
-            {"ts": now},
+            {"ts": created},
         )
     factory = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with factory() as session:
@@ -294,6 +296,7 @@ def test_new_tokens_round_trip_with_string_sub_and_jti(jose_keyring, token_type)
         token_type=token_type,
         scopes=JOSE_SCOPES[token_type],
         token_version=3,
+        user_id=1,
         extra_claims=extra,
     )
 
@@ -364,6 +367,7 @@ def test_short_secret_key_still_verifies_but_warns(monkeypatch):
             scopes=[security.WEB_SESSION_SCOPE],
             expires_delta=timedelta(minutes=5),
             token_version=0,
+            user_id=1,
         )
     with pytest.warns(jwt.InsecureKeyLengthWarning):
         decoded = security.decode_access_token(token)
@@ -387,5 +391,6 @@ def test_generated_keyring_keys_do_not_warn(monkeypatch, tmp_path):
             scopes=[security.WEB_SESSION_SCOPE],
             expires_delta=timedelta(minutes=5),
             token_version=0,
+            user_id=1,
         )
         assert security.decode_access_token(token)["sub"] == "alice"

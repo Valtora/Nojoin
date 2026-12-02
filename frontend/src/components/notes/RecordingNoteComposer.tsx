@@ -6,8 +6,8 @@ import { CAPTURE_NOTE_BODY, captureShortcutLabel, useCaptureActions } from "@/li
 import { isLiveCaptureInProgress } from "@/lib/liveCapture";
 import type { AudioClock } from "@/lib/notes/audioClock";
 import { segmentStartMs } from "@/lib/notes/placement";
-import { useNoteOutbox } from "@/lib/notes/useNoteOutbox";
-import { RecordingStatus, type Recording, type TranscriptSegment } from "@/types";
+import { selectComposer, useNoteOutbox } from "@/lib/notes/useNoteOutbox";
+import type { Recording, TranscriptSegment } from "@/types";
 
 import LiveNoteComposer from "./LiveNoteComposer";
 
@@ -20,7 +20,7 @@ interface Props {
 
 /** One draft owner and screen-capture shortcut for every recording state. */
 export default function RecordingNoteComposer({ recording, segments, audioClock, boxRef }: Props) {
-  const { outbox, snapshot } = useNoteOutbox(recording.id);
+  const { outbox, snapshot } = useNoteOutbox(recording.id, selectComposer);
   const activeCapture = isLiveCaptureInProgress(recording);
   const readAudioNow = useCallback(() => audioClock?.audioNow(recording.id) ??
     (activeCapture
@@ -31,9 +31,8 @@ export default function RecordingNoteComposer({ recording, segments, audioClock,
     outbox.submit({ kind: "point", body: CAPTURE_NOTE_BODY, anchorMs: atMs }, { file }), [outbox]);
   const capture = useCaptureActions(recording.id, readAudioNow, onFrame);
 
-  return <LiveNoteComposer
+  return <><LiveNoteComposer
     captureActive={activeCapture}
-    finished={recording.status === RecordingStatus.PROCESSED || recording.status === RecordingStatus.ERROR}
     readAudioNow={readAudioNow}
     onSubmit={(note) => outbox.submit(note, { clearDraft: true })}
     draft={snapshot.draft}
@@ -46,5 +45,9 @@ export default function RecordingNoteComposer({ recording, segments, audioClock,
     capturing={capture.busy}
     captureShortcut={captureShortcutLabel()}
     captureMessage={capture.message}
-  />;
+  />
+    {capture.screenCaptureHint ? (
+      <p className="mt-1 text-xs text-contrast-helper">{capture.screenCaptureHint}</p>
+    ) : null}
+  </>;
 }

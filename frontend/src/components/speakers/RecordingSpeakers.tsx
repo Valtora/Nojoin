@@ -3,6 +3,7 @@
 import { useCallback, useMemo, type ComponentProps } from "react";
 import type { Recording, RecordingSpeaker } from "@/types";
 import { isLiveCaptureInProgress } from "@/lib/liveCapture";
+import { ownsRecording } from "@/lib/sharing/access";
 import SpeakerPanel from "@/components/SpeakerPanel";
 import { useLiveSpeakerNaming } from "@/components/transcript/_hooks/useLiveSpeakerNaming";
 import type { LiveTranscript } from "@/components/transcript/_hooks/useLiveTranscript";
@@ -18,16 +19,30 @@ type Props = Omit<ComponentProps<typeof SpeakerPanel>, "speakers"> & {
 /** One speaker presentation for desktop and mobile, including identities without final rows. */
 export default function RecordingSpeakers({ recording, liveTranscript, readOnly = false,
   onPeopleChanged, speakers, ...props }: Props) {
+  // The live feed's own callbacks are stable; the feed object is new on every
+  // read, and a callback built on it would redraw every live speaker's card.
+  const applyLiveNames = liveTranscript?.applyLiveSpeakerNames;
+  const refreshLive = liveTranscript?.refresh;
   const applyNames = useCallback((names: Record<string, string>) => {
-    liveTranscript?.applyLiveSpeakerNames(names);
-  }, [liveTranscript]);
+    applyLiveNames?.(names);
+  }, [applyLiveNames]);
   const onAccepted = useCallback(async () => {
-    liveTranscript?.refresh();
+    refreshLive?.();
     await onPeopleChanged?.();
-  }, [liveTranscript, onPeopleChanged]);
-  const naming = useLiveSpeakerNaming(recording.id, applyNames, onAccepted);
+  }, [refreshLive, onPeopleChanged]);
+  const naming = useLiveSpeakerNaming(recording.id, applyNames, onAccepted,
+    liveTranscript?.applyLiveSpeakerMerges, liveTranscript?.applyLiveSpeakerSuggestions);
+  // Voiceprints and live naming act on the owner's People library and
+  // capture, so they stay with the owner of a shared meeting.
+  const owner = ownsRecording(recording);
+  const capturing = isLiveCaptureInProgress(recording) && !readOnly && owner;
   const panelSpeakers = useMemo(() => [...speakers], [speakers]);
   return <SpeakerPanel {...props} speakers={panelSpeakers} disableEditing={readOnly || props.disableEditing}
+    ownsLibrary={owner}
     liveSpeakerNames={liveTranscript?.liveSpeakerNames}
-    onRenameLiveSpeaker={isLiveCaptureInProgress(recording) && !readOnly ? naming.renameLiveSpeaker : undefined} />;
+    onRenameLiveSpeaker={capturing ? naming.renameLiveSpeaker : undefined}
+    onMergeLiveSpeaker={capturing ? naming.mergeLiveSpeaker : undefined}
+    liveSpeakerSuggestions={capturing ? liveTranscript?.liveSpeakerSuggestions : undefined}
+    liveSpeakerSuggestionSources={liveTranscript?.liveSpeakerSuggestionSources}
+    onDismissLiveSpeakerSuggestion={capturing ? naming.dismissLiveSpeakerSuggestion : undefined} />;
 }

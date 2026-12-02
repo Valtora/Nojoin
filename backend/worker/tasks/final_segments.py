@@ -12,6 +12,8 @@ from typing import Any
 
 from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.processing.processing_tuning import LINE_BREAK_PAUSE_KEY, resolve_tuning
+from backend.utils.capture_resume import RESUME_BOUNDARIES, with_resume_boundaries
+from backend.utils.transcript_resume_segments import resume_segment_groups
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,61 @@ def drop_unheard_words(result: dict, audio_path: str, recording_id: int) -> dict
     return filtered
 
 
+def final_merge_config(
+    config: Mapping[str, Any], transcript: Any, session: Any, recording_id: int
+) -> dict[str, Any]:
+    """The owner's settings plus what the merge needs from the transcript.
+
+    The capture resume cuts, and every line a person edited with its kind of
+    edit (``EditedLine``): a chosen speaker, or protected wording or splits,
+    are applied after the merge, so its sentence-start correction moves no
+    word into or out of those lines. A reply after a line whose speaker a
+    person chose keeps its first words where the diariser put them; after
+    kept wording they move when that wording ends a sentence, as on the live
+    lane (``backend/processing/sentence_start.py``).
+    """
+    from sqlmodel import col, select
+
+    from backend.models.pipeline import TranscriptUtterance as Line
+    from backend.processing.sentence_start import (
+        EDITED_LINES,
+        EditedLine,
+        ends_sentence,
+    )
+    from backend.utils.canonical_pipeline.constants import ACTIVE_UTTERANCE_STATES
+
+    # The payload's protection key alone, not the whole payload with its words;
+    # kept wording is line_is_protected's test (canonical_pipeline/preservation.py).
+    lines = session.exec(
+        select(
+            Line.start_ms,
+            Line.end_ms,
+            Line.text,
+            Line.manual_speaker_locked,
+            Line.manual_text_locked,
+            col(Line.confidence_payload)["human_protection"],
+        )
+        .where(Line.recording_id == recording_id)
+        .where(col(Line.state).in_(ACTIVE_UTTERANCE_STATES))
+    ).all()
+    edited = [
+        EditedLine(
+            start_ms,
+            end_ms,
+            speaker_chosen=bool(speaker_locked),
+            wording_ends_sentence=ends_sentence(text or "")
+            if text_locked or protection
+            else None,
+        )
+        for start_ms, end_ms, text, speaker_locked, text_locked, protection in lines
+        if speaker_locked or text_locked or protection
+    ]
+    return {
+        **with_resume_boundaries(dict(config), transcript),
+        EDITED_LINES: sorted(edited, key=lambda line: (line.start_ms, line.end_ms)),
+    }
+
+
 def combine_and_consolidate_segments(
     transcription_result: dict,
     diarization_result,
@@ -64,7 +121,8 @@ def combine_and_consolidate_segments(
     transcript even without usable diarization. ``config`` (the owner's merged
     settings) supplies the single-word flip smoothing limits and diarised pause
     boundaries, including short-segment folding. Raw ASR fallback keeps the
-    default consolidation policy.
+    default consolidation policy. Its ``resume_boundaries_ms`` (the capture
+    resume cuts) are breaks that no line or short-segment fold crosses.
     """
     from backend.utils.transcript_utils import (
         combine_transcription_diarization,
@@ -116,9 +174,13 @@ def combine_and_consolidate_segments(
                 fallback_segment["alignment_error"] = seg["alignment_error"]
             combined_segments.append(fallback_segment)
 
-    final_segments = consolidate_diarized_transcript(
-        combined_segments, **consolidation_options
-    )
+    final_segments = [
+        segment
+        for group in resume_segment_groups(
+            combined_segments, (config or {}).get(RESUME_BOUNDARIES, [])
+        )
+        for segment in consolidate_diarized_transcript(group, **consolidation_options)
+    ]
 
     # The cluster label the diariser gave each line. Speaker assignment and the
     # merge pass rewrite ``speaker`` to the survivor's label; this one is kept

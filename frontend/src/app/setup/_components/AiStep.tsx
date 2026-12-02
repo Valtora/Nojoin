@@ -7,6 +7,7 @@ import {
   Clock,
   Cloud,
   Loader2,
+  PlugZap,
   RefreshCw,
   Server,
 } from "lucide-react";
@@ -15,6 +16,8 @@ import type { ReactNode } from "react";
 import Button from "@/components/ui/Button";
 import Select from "@/components/ui/Select";
 import CliOAuthPanel from "@/components/settings/CliOAuthPanel";
+import ModelProbeResults from "@/components/settings/ModelProbeResults";
+import type { ModelProbeResult } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import type { CliOAuthStatus, CliProvider } from "@/types";
 
@@ -63,6 +66,11 @@ interface AiStepProps {
   llmValidationMsg: { valid: boolean; msg: string } | null;
   availableModels: string[];
   selectedModel: string;
+  testingModel: boolean;
+  /** The model the running test was started on. */
+  modelUnderTest: string | null;
+  modelTest: { valid: boolean; msg: string; results: ModelProbeResult[] } | null;
+  onTestModel: () => void;
   reloadingConfig: boolean;
   savingAi: boolean;
   connectedCliProvider: CliProvider | undefined;
@@ -94,6 +102,10 @@ export default function AiStep({
   llmValidationMsg,
   availableModels,
   selectedModel,
+  testingModel,
+  modelUnderTest,
+  modelTest,
+  onTestModel,
   reloadingConfig,
   savingAi,
   connectedCliProvider,
@@ -103,6 +115,8 @@ export default function AiStep({
   onSubmit,
 }: AiStepProps) {
   const providerLabel = PROVIDER_LABEL[serverProvider] || serverProvider;
+  // Ollama is reached by its URL and takes no key (issue #841).
+  const credentialName = serverProvider === "ollama" ? "server URL" : "credential";
   const serverReady = Boolean(llmValidationMsg?.valid && selectedModel);
   const canContinue = aiRoute !== "server" || serverReady;
   const recommendations = MODEL_RECOMMENDATIONS[serverProvider];
@@ -125,8 +139,10 @@ export default function AiStep({
           title="This server's AI provider"
           description={
             serverCredentialPresent
-              ? `Uses the ${providerLabel} credential found in the server's .env, shared by every account.`
-              : "No provider credential was found in the server's .env."
+              ? `Uses the ${providerLabel} ${credentialName} found in the server's .env, shared by every account.`
+              : serverProviderSelected && serverProvider === "ollama"
+                ? "No Ollama server URL was found in the server's .env."
+                : "No provider credential was found in the server's .env."
           }
           badge={
             serverCredentialPresent
@@ -177,12 +193,12 @@ export default function AiStep({
               <div className="p-4 bg-surface-inset/40 border border-surface-border rounded-xl space-y-2 text-contrast-helper">
                 <p className="text-sm font-semibold text-foreground">
                   {serverProviderSelected
-                    ? `No ${providerLabel} credential in the server environment`
+                    ? `No ${providerLabel} ${credentialName} in the server environment`
                     : "No AI provider is configured on this server"}
                 </p>
                 <p className="text-xs leading-relaxed">
                   {serverProviderSelected
-                    ? `The server's .env selects ${providerLabel} but carries no credential for it.`
+                    ? `The server's .env selects ${providerLabel} but carries no ${credentialName} for it.`
                     : "A normal way to run Nojoin. Pick one of the other routes above, or set LLM_PROVIDER and its key in the server's .env."}
                 </p>
                 <p className="text-xs leading-relaxed">
@@ -225,7 +241,7 @@ export default function AiStep({
                       {llmValidationMsg.msg}
                     </p>
                     <p className="text-xs text-contrast-helper mt-2">
-                      Check the credential in the server&apos;s{" "}
+                      Check the {credentialName} in the server&apos;s{" "}
                       <code className="bg-surface-inset px-1 py-0.5 rounded">.env</code>{" "}
                       and restart the stack, or pick another route above.
                     </p>
@@ -242,6 +258,9 @@ export default function AiStep({
                     label="Model"
                     value={selectedModel}
                     onChange={onInputChange}
+                    // Held while a test runs, so the result and the busy line
+                    // name the model that was tested.
+                    disabled={testingModel}
                     hint="Used for meeting notes, chat, titles, and speaker inference. Changeable in Settings > AI providers."
                   >
                     {availableModels.map((model) => (
@@ -250,6 +269,46 @@ export default function AiStep({
                       </option>
                     ))}
                   </Select>
+
+                  <div className="space-y-2">
+                    <Button
+                      variant="secondary"
+                      fullWidth
+                      loading={testingModel}
+                      disabled={!selectedModel}
+                      onClick={onTestModel}
+                      iconLeft={<PlugZap className="w-4 h-4" />}
+                      aria-describedby="setup-llm-test-help"
+                    >
+                      {testingModel ? "Testing..." : "Test connection"}
+                    </Button>
+                    <p id="setup-llm-test-help" className="text-xs text-contrast-helper">
+                      Runs one short request on the chosen model. You can finish
+                      setup whatever it shows.
+                    </p>
+                    <div role="status" className="space-y-1">
+                      {testingModel && (
+                        <p className="text-xs text-contrast-helper">
+                          Running a short test on {modelUnderTest ?? selectedModel}...
+                        </p>
+                      )}
+                      {modelTest && (
+                        <>
+                          <p
+                            className={cn(
+                              "text-xs",
+                              modelTest.valid
+                                ? "text-status-success-fg"
+                                : "text-status-danger-fg",
+                            )}
+                          >
+                            {modelTest.msg}
+                          </p>
+                          <ModelProbeResults results={modelTest.results} />
+                        </>
+                      )}
+                    </div>
+                  </div>
 
                   {recommendations && (
                     <div className="p-3 bg-status-info-bg rounded-lg border border-status-info-border text-xs text-status-info-fg">

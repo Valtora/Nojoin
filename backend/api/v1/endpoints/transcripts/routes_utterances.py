@@ -7,6 +7,8 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
+from backend.api.params import RevisionCursor
+from backend.models.recording import Recording, RecordingStatus
 from backend.models.recording_public import (
     TranscriptPublicRead,
     serialize_recording_speaker,
@@ -14,7 +16,15 @@ from backend.models.recording_public import (
 )
 from backend.models.speaker import RecordingSpeaker
 from backend.models.user import User
+from backend.processing.live_state import LIVE_BEHIND_LAG_MS, live_lane_lag_ms
 from backend.processing.pipeline_metrics import record_pipeline_metric
+from backend.services.recording_access import (
+    Access,
+    RecordingGrant,
+    require_person_in_reach,
+    require_recording,
+    resolve_grant,
+)
 from backend.utils.canonical_pipeline import (
     build_transient_utterance_payloads_from_segments,
     ensure_canonical_backfill,
@@ -33,8 +43,13 @@ from backend.utils.canonical_pipeline import (
 )
 from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.live_settling import settling_enabled
-from backend.utils.config_manager import is_meeting_edge_enabled
-from backend.utils.speaker_names.live import live_speaker_names
+from backend.utils.config_manager import config_manager, is_meeting_edge_enabled
+from backend.utils.speaker_names.live import live_speaker_groups, live_speaker_names
+from backend.utils.speaker_names.live_suggestions import (
+    live_speaker_suggestions,
+    live_suggestion_sources,
+    live_suggestion_starts,
+)
 
 from .helpers import (
     TranscriptSegmentSpeakerUpdate,
@@ -58,18 +73,36 @@ from .routes_segments import update_segment_speaker, update_transcript_segment_t
 logger = logging.getLogger(__name__)
 
 
+async def _live_transcript_behind(db: AsyncSession, recording: Recording) -> bool:
+    """Whether a running capture's live lane is behind its uploads (issue #780).
+
+    A paused or stopped capture, or one with live transcription off, never is.
+    """
+    if recording.status != RecordingStatus.UPLOADING or not config_manager.get(
+        "enable_live_transcription"
+    ):
+        return False
+    lag_ms = await db.run_sync(lambda session: live_lane_lag_ms(session, recording.id))
+    return lag_ms >= LIVE_BEHIND_LAG_MS
+
+
 @router.get("/{recording_id}/utterances", response_model=TranscriptUtteranceListRead)
 async def get_transcript_utterances(
     recording_id: str,
-    after_revision: Optional[int] = Query(default=None, ge=0),
+    after_revision: Optional[RevisionCursor] = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ):
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
     transcript = await _get_recording_transcript(db, recording.id)
 
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
+    live_behind = await _live_transcript_behind(db, recording)
 
     if not _canonical_transcript_writes_enabled() and not settling_required(transcript):
         utterances = build_transient_utterance_payloads_from_segments(transcript)
@@ -103,6 +136,7 @@ async def get_transcript_utterances(
                 )
                 for speaker in speakers
             ],
+            live_behind=live_behind,
         )
 
     def _read_delta(sync_session):
@@ -112,9 +146,18 @@ async def get_transcript_utterances(
             recording.id,
             after_revision=after_revision,
         )
-        return delta, live_speaker_names(sync_session, recording.id)
+        names = live_speaker_names(sync_session, recording.id)
+        # Only while a current line carries the merged label, as for names.
+        merges = {
+            label: into
+            for label, into in live_speaker_groups(sync_session, recording.id).items()
+            if label in names
+        }
+        return delta, names, merges
 
-    (revision, utterances, tombstones), live_names = await db.run_sync(_read_delta)
+    (revision, utterances, tombstones), live_names, live_merges = await db.run_sync(
+        _read_delta
+    )
     if not utterances and transcript.segments and not settling_enabled(transcript):
         utterances = build_transient_utterance_payloads_from_segments(transcript)
         if after_revision is not None and after_revision >= 0:
@@ -137,6 +180,9 @@ async def get_transcript_utterances(
         )
     )
 
+    suggestions = await db.run_sync(
+        lambda session: live_speaker_suggestions(session, recording, transcript)
+    )
     response = TranscriptUtteranceListRead(
         recording_id=recording.public_id,
         revision=revision,
@@ -151,6 +197,15 @@ async def get_transcript_utterances(
             for speaker in speakers
         ],
         live_speaker_names=live_names,
+        live_speaker_merges=live_merges,
+        live_behind=live_behind,
+        live_speaker_suggestions=suggestions,
+        live_speaker_suggestion_sources=live_suggestion_sources(
+            transcript, list(suggestions)
+        ),
+        live_speaker_suggestion_starts=live_suggestion_starts(
+            transcript, list(suggestions)
+        ),
     )
     # Backfill can write, under the fence it takes itself; commit what it wrote.
     await db.commit()
@@ -161,14 +216,18 @@ async def get_transcript_utterances(
     "/{recording_id}/utterances/{utterance_id}/text",
     response_model=TranscriptPublicRead,
 )
-async def update_transcript_utterance_text(
+async def update_transcript_utterance_text(  # noqa: PLR0913 - FastAPI dependencies are parameters
     recording_id: str,
     utterance_id: str,
     update: TranscriptUtteranceTextPatch,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
     transcript = await _get_recording_transcript(db, recording.id)
 
     if transcript is None:
@@ -276,14 +335,18 @@ async def apply_canonical_utterance_text_update(  # noqa: PLR0913 - one keyword 
     "/{recording_id}/utterances/{utterance_id}/speaker",
     response_model=TranscriptPublicRead,
 )
-async def update_transcript_utterance_speaker(
+async def update_transcript_utterance_speaker(  # noqa: PLR0913 - FastAPI dependencies are parameters
     recording_id: str,
     utterance_id: str,
     update: TranscriptUtteranceSpeakerPatch,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
     transcript = await _get_recording_transcript(db, recording.id)
 
     if transcript is None:
@@ -351,6 +414,9 @@ async def apply_canonical_utterance_speaker_update(  # noqa: PLR0913 - one keywo
     (source="mcp"), so the event log records which surface authored the
     edit while everything else stays identical.
     """
+    await require_person_in_reach(
+        db, recording, actor_user_id, update.global_speaker_id
+    )
     await _prepare_live_transcript_mutation(db, recording.id)
     await db.run_sync(
         lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
@@ -416,12 +482,13 @@ async def apply_canonical_utterance_speaker_update(  # noqa: PLR0913 - one keywo
     "/{recording_id}/utterances/{utterance_id}/locks",
     response_model=TranscriptPublicRead,
 )
-async def clear_utterance_locks(
+async def clear_utterance_locks(  # noqa: PLR0913 - FastAPI dependencies are parameters
     recording_id: str,
     utterance_id: str,
     expected_revision: Optional[int] = Query(default=None, ge=0),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
     """Release an utterance's manual-edit locks.
 
@@ -430,7 +497,10 @@ async def clear_utterance_locks(
     again; the clearing itself is recorded in the edit log, so the audit
     trail of the original edit survives.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
     transcript = await _get_recording_transcript(db, recording.id)
 
     if transcript is None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -29,7 +30,12 @@ class _FakeResult:
         self._initialized = initialized
 
     def scalar_one_or_none(self):
-        return object() if self._initialized else None
+        # Any row, a user included: sign-out reads the account's creation time.
+        return (
+            SimpleNamespace(created_at=datetime(2026, 1, 1))
+            if self._initialized
+            else None
+        )
 
 
 class _FakeSession:
@@ -144,11 +150,13 @@ async def test_auth_endpoints_do_not_redirect_or_emit_location_headers(
 
     async def _fake_authenticate(*args, **kwargs):
         return SimpleNamespace(
+            id=1,
             username="owner",
             force_password_change=False,
             is_superuser=True,
             is_active=True,
             token_version=0,
+            legal_accepted_at=None,
         )
 
     monkeypatch.setattr(login, "enforce_rate_limit", _allow_request)

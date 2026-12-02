@@ -3,18 +3,19 @@
 import { ButtonBase } from '@/components/ui/nativeBases';
 import { SurfaceBase } from '@/components/ui/SurfaceBase';
 import { Mic } from "lucide-react";
-import { useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 import { useConnectivityStore } from "@/lib/connectivity/monitor";
 import { isReachable } from "@/lib/connectivity/reducer";
-import { useCapture } from "@/lib/capture/CaptureProvider";
+import { useCapture, useCaptureState } from "@/lib/capture/CaptureProvider";
+import { isCaptureInterrupted } from "@/lib/capture/recovery";
+import type { CaptureStartMode } from "@/lib/capture/shared";
 import { DEMO_MODE, DEMO_RECORDING_OFF } from "@/lib/demo";
-import { useNotificationStore } from "@/lib/notificationStore";
-import { RecordingStatus } from "@/types";
 
 import CaptureUnsupportedNotice from "./CaptureUnsupportedNotice";
-import LiveMeetingControls from "./LiveMeetingControls";
+import { CaptureNotices } from "./LiveMeetingControls";
+import Button from "./ui/Button";
 import IconButton from "./ui/IconButton";
+import { useStartMeeting } from "./useStartMeeting";
 
 type MeetingControlsProps =
   | {
@@ -22,17 +23,23 @@ type MeetingControlsProps =
       variant?: "sidebar";
       /**
        * A second "add a recording" action, laid out beside Start Meeting and
-       * under the live controls while a meeting runs.
+       * under the capture's status while a meeting runs.
        */
       pairedAction?: ReactNode;
     }
   | {
       onMeetingEnd?: () => void;
-      variant: "dashboard" | "rail";
+      variant: "dashboard" | "rail" | "compact";
       pairedAction?: never;
     };
 
 type ButtonMode = "start" | "open-settings" | "wait";
+
+const START_TOOLTIPS: Record<CaptureStartMode, string> = {
+  shared_audio: "Start recording your microphone and the meeting's system audio.",
+  microphone_only: "Start recording your microphone only.",
+  ask: "Start a recording and choose what to record.",
+};
 
 interface MeetingSurfaceState {
   buttonLabel: string;
@@ -48,22 +55,19 @@ export default function MeetingControls({
 }: MeetingControlsProps) {
   const backend = useConnectivityStore((state) => isReachable(state.status));
   const {
-    controller,
     finalizeRetry,
     pausedRecording,
     runtimeActive,
-    start,
+    settings,
     status,
     stopStage,
     support,
-    uploadQueue,
   } = useCapture();
-
-  const { addNotification } = useNotificationStore();
-  const router = useRouter();
+  const uploadQueue = useCaptureState((state) => state.uploadQueue);
+  const startMeeting = useStartMeeting(onMeetingEnd);
   const hasLiveRecording =
     runtimeActive && (status === "recording" || status === "paused");
-  const hasPausedBlock = Boolean(pausedRecording && !runtimeActive);
+  const hasPausedBlock = Boolean(pausedRecording && (!runtimeActive || status === "error"));
   const isBusy = status === "starting" || status === "finalizing";
   const unsupported = !support.supported;
   const microphoneOnly = support.supported && support.mode === "microphone_only";
@@ -102,23 +106,25 @@ export default function MeetingControls({
             buttonMode: "wait",
             buttonDisabled: true,
             buttonTooltip:
-              "Use Chrome on desktop for browser capture, or Chrome on Android/iOS for microphone-only capture.",
+              "Open Nojoin in a current version of Chrome, Edge, Firefox or Safari to record.",
           }
         : hasPausedBlock
-          ? pausedRecording?.status === RecordingStatus.UPLOADING
+          ? pausedRecording && isCaptureInterrupted(pausedRecording)
             ? {
                 buttonLabel: "Interrupted recording needs attention",
                 buttonMode: "wait",
                 buttonDisabled: true,
-                buttonTooltip:
-                  "Resume, stop or discard the interrupted recording in the dialog before starting anything new.",
+                buttonTooltip: runtimeActive
+                  ? "Stop or discard the current recording from its page before starting anything new."
+                  : "Resume, stop or discard the interrupted recording in the dialog before starting anything new.",
               }
             : {
                 buttonLabel: "Paused recording needs attention",
                 buttonMode: "wait",
                 buttonDisabled: true,
-                buttonTooltip:
-                  "Resume or discard the paused recording in the modal before starting anything new.",
+                buttonTooltip: runtimeActive
+                  ? "Stop or discard the current recording from its page before starting anything new."
+                  : "Resume or discard the paused recording in the modal before starting anything new.",
               }
           : isBusy
             ? {
@@ -153,46 +159,44 @@ export default function MeetingControls({
               buttonLabel: "Start Meeting",
               buttonMode: "start",
               buttonDisabled: false,
+              // What Start does follows Recording source in Settings (#958).
               buttonTooltip: microphoneOnly
-                ? "Start a phone microphone recording."
-                : "Start a new meeting recording.",
+                ? "Start a microphone-only recording."
+                : START_TOOLTIPS[settings.startMode],
             };
-
-  const sendStart = async () => {
-    try {
-      return await start("");
-    } catch (err: unknown) {
-      console.error("Failed to start browser recording:", err);
-      if (!controller.getState().error) {
-        addNotification({
-          type: "error",
-          message:
-            err instanceof Error && err.message
-              ? err.message
-              : err
-                ? String(err)
-                : "Failed to start browser recording.",
-        });
-      }
-      return null;
-    }
-  };
-
-  const handleStart = async () => {
-    const response = await sendStart();
-    if (response && response.recordingId) {
-      router.push(`/recordings/${response.recordingId}`);
-      if (onMeetingEnd) onMeetingEnd();
-    }
-  };
 
   const handlePrimaryAction = () => {
     if (meetingSurfaceState.buttonMode === "start") {
-      void handleStart();
+      void startMeeting();
     }
   };
 
+  // While this tab captures, the capture's controls are on its page and in the
+  // floating badge; here it is only named, with its upload and coverage
+  // notices, so there is one set of buttons. The time is shown with those
+  // controls, and this is no live region: they already announce the state.
+  const isRail = variant === "rail";
+  const liveLabel = status === "paused" ? "Paused" : "Recording";
+  const liveStatus = hasLiveRecording ? (
+    <div
+      data-testid="capture-status"
+      title={isRail ? liveLabel : undefined}
+      className={`flex items-center rounded-xl border border-status-danger-border bg-status-danger-bg text-status-danger-fg ${
+        isRail ? "h-10 w-10 justify-center" : "gap-2 px-3 py-2"
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`inline-block h-2 w-2 shrink-0 rounded-full bg-danger ${status === "recording" ? "animate-pulse" : ""}`}
+      />
+      <span className={isRail ? "sr-only" : "text-xs font-semibold uppercase tracking-[0.14em]"}>
+        {liveLabel}
+      </span>
+    </div>
+  ) : null;
+
   if (variant === "rail") {
+    if (liveStatus) return liveStatus;
     return (
       <IconButton
         size="sm"
@@ -206,6 +210,23 @@ export default function MeetingControls({
     );
   }
 
+  if (variant === "compact") {
+    if (liveStatus) return liveStatus;
+    return (
+      <Button
+        variant="primary"
+        iconLeft={<Mic aria-hidden="true" className="h-4 w-4 shrink-0" />}
+        onClick={handlePrimaryAction}
+        disabled={meetingSurfaceState.buttonDisabled}
+        title={meetingSurfaceState.buttonTooltip}
+        aria-label={meetingSurfaceState.buttonLabel}
+        className="rounded-md px-3 disabled:bg-action-tint disabled:text-action-tint-fg disabled:opacity-100"
+      >
+        Start
+      </Button>
+    );
+  }
+
   if (variant === "dashboard") {
     return (
       <SurfaceBase data-ui-fill="card" data-ui-border="full" kind="card" className="density-surface border border-action-border bg-surface-card shadow-card">
@@ -216,14 +237,14 @@ export default function MeetingControls({
           </div>
 
           {unsupported ? (
-            <CaptureUnsupportedNotice reason={support.reason} />
+            <CaptureUnsupportedNotice />
           ) : null}
 
           {microphoneOnly ? (
             <div className="rounded-2xl border border-status-info-border bg-status-info-bg px-4 py-3 text-sm text-status-info-fg">
-              <p className="font-medium">Phone microphone recording</p>
+              <p className="font-medium">Microphone-only recording</p>
               <p className="mt-1 leading-5 opacity-90">
-                Mobile Chrome records the phone microphone only. Keep this tab open and the phone awake.
+                This browser records your microphone only, not audio from other tabs or apps. Keep this tab open and the device awake.
               </p>
             </div>
           ) : null}
@@ -253,7 +274,10 @@ export default function MeetingControls({
               </ButtonBase>
             </div>
           ) : (
-            <LiveMeetingControls size="full" onMeetingEnd={onMeetingEnd} />
+            <div className="space-y-3">
+              {liveStatus}
+              <CaptureNotices />
+            </div>
           )}
         </div>
       </SurfaceBase>
@@ -265,13 +289,13 @@ export default function MeetingControls({
       <div className="w-full">
         {unsupported ? (
           <div className="mb-2">
-            <CaptureUnsupportedNotice reason={support.reason} compact />
+            <CaptureUnsupportedNotice compact />
           </div>
         ) : null}
 
         {microphoneOnly ? (
           <div className="mb-2 rounded-lg border border-status-info-border bg-status-info-bg px-3 py-2 text-xs text-status-info-fg">
-            Phone microphone only. Keep this tab open.
+            Microphone only, not other tabs or apps. Keep this tab open.
           </div>
         ) : null}
 
@@ -309,7 +333,10 @@ export default function MeetingControls({
           </div>
         ) : (
           <>
-            <LiveMeetingControls size="compact" onMeetingEnd={onMeetingEnd} />
+            <div className="space-y-2">
+              {liveStatus}
+              <CaptureNotices />
+            </div>
             {pairedAction ? <div className="mt-2 flex">{pairedAction}</div> : null}
           </>
         )}

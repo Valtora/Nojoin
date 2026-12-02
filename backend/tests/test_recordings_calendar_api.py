@@ -13,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 from backend.api.deps import get_current_user, get_db
 from backend.api.v1.api import api_router
 from backend.models.user import User
+from backend.tests.sqlite_schemas import SHARING_SCHEMAS
 
 TEST_TIMESTAMP = datetime(2026, 4, 12, 10, 0, 0)
 
@@ -23,6 +24,7 @@ CREATE TABLE recordings (
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     name VARCHAR NOT NULL,
+    title_user_edited BOOLEAN NOT NULL DEFAULT 0,
     public_id VARCHAR(36) NOT NULL,
     meeting_uid VARCHAR(36) NOT NULL,
     audio_path VARCHAR NOT NULL,
@@ -37,6 +39,7 @@ CREATE TABLE recordings (
     processing_step VARCHAR,
     processing_started_at DATETIME,
     processing_completed_at DATETIME,
+    first_processed_at DATETIME,
     pipeline_generation VARCHAR(32) DEFAULT 'unified',
     is_archived BOOLEAN NOT NULL,
     is_deleted BOOLEAN NOT NULL,
@@ -123,6 +126,8 @@ async def test_session_maker() -> sessionmaker:
 
     async with engine.begin() as connection:
         await connection.execute(text(RECORDINGS_SCHEMA))
+        for schema in SHARING_SCHEMAS:
+            await connection.execute(text(schema))
 
     try:
         yield session_maker

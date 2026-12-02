@@ -23,12 +23,14 @@ from backend.models.calendar import (
     CalendarConnectionRead,
     CalendarOverviewRead,
     CalendarProvider,
+    CalendarProviderAvailabilityRead,
     CalendarSelectionUpdate,
     CalendarSource,
     CalendarSourceColourUpdate,
     CalendarSyncStatus,
 )
 from backend.models.user import User
+from backend.utils.timezones import get_user_timezone_name, normalise_timezone_name
 
 from .config import (
     _prune_unreadable_connections,
@@ -37,7 +39,7 @@ from .config import (
     get_provider_runtime_config,
     list_provider_statuses,
 )
-from .constants import PROVIDER_DISPLAY_NAMES
+from .constants import OAUTH_PROVIDERS, PROVIDER_DISPLAY_NAMES
 from .models_dto import (
     IncrementalSyncResetRequired,
     ProviderCalendarRecord,
@@ -67,6 +69,7 @@ from .persistence import (
     _upsert_connection,
 )
 from .provider_errors import CalendarConnectFailed, _describe_failure_for_log
+from .provider_fields import mark_own_attendee
 from .providers import (
     _get_microsoft_delta_cursor,
     _list_google_calendars,
@@ -129,8 +132,16 @@ async def get_overview(db: AsyncSession, user: User) -> CalendarOverviewRead:
     )
     return CalendarOverviewRead(
         providers=[
-            _serialise_provider_availability(provider_status)
-            for provider_status in providers
+            *(
+                _serialise_provider_availability(provider_status)
+                for provider_status in providers
+            ),
+            # Proton needs no app credentials, so every user can connect it.
+            CalendarProviderAvailabilityRead(
+                provider=CalendarProvider.PROTON.value,
+                display_name=PROVIDER_DISPLAY_NAMES[CalendarProvider.PROTON.value],
+                configured=True,
+            ),
         ],
         connections=[
             _serialise_connection(
@@ -162,8 +173,14 @@ async def _read_connecting_account(
         fetch_identity = _fetch_google_identity if google else _fetch_microsoft_identity
         identity = await fetch_identity(token_bundle.access_token)
         step = "calendar list"
-        list_calendars = _list_google_calendars if google else _list_microsoft_calendars
-        provider_calendars = await list_calendars(token_bundle.access_token)
+        if google:
+            provider_calendars = await _list_google_calendars(
+                token_bundle.access_token, account_email=identity.email
+            )
+        else:
+            provider_calendars = await _list_microsoft_calendars(
+                token_bundle.access_token
+            )
     except (httpx.HTTPError, KeyError, ValueError) as exc:
         raise CalendarConnectFailed(step, exc) from exc
     return token_bundle, identity, provider_calendars
@@ -335,6 +352,11 @@ async def disconnect_connection(
         teardown_push_channels_for_connection,
     )
 
+    if connection.provider == CalendarProvider.PROTON.value:
+        from .proton_connect import end_session
+
+        await end_session(db, connection)
+
     try:
         await teardown_push_channels_for_connection(db, connection)
     except Exception as exc:  # noqa: BLE001 -- boundary: channels expire on their own; the disconnect must still complete
@@ -405,6 +427,21 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
         await db.commit()
         return
 
+    if connection.provider == CalendarProvider.PROTON.value:
+        from .proton_sync import sync_proton_connection
+
+        await sync_proton_connection(db, connection)
+        return
+    if connection.provider not in OAUTH_PROVIDERS:
+        connection.sync_status = CalendarSyncStatus.ERROR.value
+        connection.sync_error = (
+            f"{PROVIDER_DISPLAY_NAMES.get(connection.provider, connection.provider)} "
+            "calendars cannot sync in this version of Nojoin"
+        )
+        db.add(connection)
+        await db.commit()
+        return
+
     runtime_config = await get_provider_runtime_config(db, connection.provider)
     if not runtime_config.configured:
         connection.sync_status = CalendarSyncStatus.ERROR.value
@@ -414,6 +451,9 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
         db.add(connection)
         await db.commit()
         return
+
+    owner = await db.get(User, connection.user_id)
+    user_zone = get_user_timezone_name(owner.settings if owner else None)
 
     started_at = _utc_now()
     connection.sync_status = CalendarSyncStatus.SYNCING.value
@@ -427,7 +467,9 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
             db, connection, runtime_config
         )
         if connection.provider == CalendarProvider.GOOGLE.value:
-            provider_calendars = await _list_google_calendars(access_token)
+            provider_calendars = await _list_google_calendars(
+                access_token, account_email=connection.email
+            )
         else:
             provider_calendars = await _list_microsoft_calendars(access_token)
 
@@ -440,6 +482,8 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
         window_start, window_end = _build_sync_window()
 
         for calendar in selected_calendars:
+            # All-day events span midnight to midnight in this zone.
+            range_zone = normalise_timezone_name(calendar.time_zone) or user_zone
             use_incremental_sync = _can_use_incremental_sync(
                 calendar,
                 window_start,
@@ -472,10 +516,16 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
                             calendar.id,
                             sync_result.events,
                             sync_result.deleted_remote_ids,
+                            range_zone=range_zone,
                         )
                     else:
                         await _reconcile_calendar_events(
-                            db, calendar.id, sync_result.events, window_start
+                            db,
+                            calendar.id,
+                            sync_result.events,
+                            window_start,
+                            range_zone=range_zone,
+                            fetch_started_at=started_at,
                         )
                 except IncrementalSyncResetRequired:
                     sync_result = await _sync_google_events(
@@ -486,7 +536,12 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
                         sync_cursor=None,
                     )
                     await _reconcile_calendar_events(
-                        db, calendar.id, sync_result.events, window_start
+                        db,
+                        calendar.id,
+                        sync_result.events,
+                        window_start,
+                        range_zone=range_zone,
+                        fetch_started_at=started_at,
                     )
             else:
                 if use_incremental_sync:
@@ -501,8 +556,9 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
                         await _apply_incremental_calendar_events(
                             db,
                             calendar.id,
-                            sync_result.events,
+                            mark_own_attendee(sync_result.events, connection.email),
                             sync_result.deleted_remote_ids,
+                            range_zone=range_zone,
                         )
                     except IncrementalSyncResetRequired:
                         provider_events = await _list_microsoft_events(
@@ -518,12 +574,17 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
                             window_end,
                         )
                         sync_result = ProviderEventSyncResult(
-                            events=provider_events,
+                            events=mark_own_attendee(provider_events, connection.email),
                             deleted_remote_ids=[],
                             cursor=delta_cursor,
                         )
                         await _reconcile_calendar_events(
-                            db, calendar.id, sync_result.events, window_start
+                            db,
+                            calendar.id,
+                            sync_result.events,
+                            window_start,
+                            range_zone=range_zone,
+                            fetch_started_at=started_at,
                         )
                 else:
                     provider_events = await _list_microsoft_events(
@@ -539,12 +600,17 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
                         window_end,
                     )
                     sync_result = ProviderEventSyncResult(
-                        events=provider_events,
+                        events=mark_own_attendee(provider_events, connection.email),
                         deleted_remote_ids=[],
                         cursor=delta_cursor,
                     )
                     await _reconcile_calendar_events(
-                        db, calendar.id, sync_result.events, window_start
+                        db,
+                        calendar.id,
+                        sync_result.events,
+                        window_start,
+                        range_zone=range_zone,
+                        fetch_started_at=started_at,
                     )
 
             calendar.sync_cursor = sync_result.cursor

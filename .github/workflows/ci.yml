@@ -27,6 +27,7 @@ jobs:
       migrations: ${{ steps.filter.outputs.migrations }}
       telemetry: ${{ steps.filter.outputs.telemetry }}
       demo: ${{ steps.filter.outputs.demo }}
+      proton: ${{ steps.filter.outputs.proton }}
 
     steps:
       - name: Checkout repository
@@ -48,10 +49,10 @@ jobs:
           # pipeline) cannot be validated by the unit suites and run on their own
           # triggers, so they are not gated here.
           #
-          # `scripts` runs only the Python quality gate (lint, format, mypy, and the
-          # validators) — not the full pytest suite — since scripts/ are standalone
-          # tooling the backend tests do not import. scripts/dev/ is the exception:
-          # its fake LLM server is tested against the real Ollama backend.
+          # `scripts` runs the Python quality gate and the backend tests. Tests
+          # under backend/tests import or run several of the scripts, and a
+          # list of only those would drift as tests are added, so any change
+          # under scripts/ runs the whole suite.
           filters: |
             backend:
               - 'backend/**'
@@ -60,7 +61,6 @@ jobs:
               # The frontend's copy of the processing tuning bounds; a backend
               # test checks it against backend/processing/processing_tuning.py.
               - 'frontend/src/lib/processingTuning.json'
-              - 'scripts/dev/**'
             frontend:
               - 'frontend/**'
             site:
@@ -81,17 +81,20 @@ jobs:
               - '.github/workflows/ci.yml'
             migrations:
               - 'backend/alembic/**'
+              - 'backend/alembic.ini'
               - 'backend/models/**'
               - 'scripts/check_migrations.py'
             telemetry:
               - 'telemetry/**'
             demo:
               - 'demo/**'
+            proton:
+              - 'proton/**'
 
   backend-tests:
     name: Backend tests
     needs: detect-changes
-    if: needs.detect-changes.outputs.backend == 'true' || needs.detect-changes.outputs.deployment == 'true'
+    if: needs.detect-changes.outputs.backend == 'true' || needs.detect-changes.outputs.scripts == 'true' || needs.detect-changes.outputs.deployment == 'true'
     runs-on: ubuntu-latest
 
     # The suite runs on SQLite, which cannot stand in for Postgres on driver
@@ -126,19 +129,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements/test.txt
 
-      # fastembed goes in without its declared dependencies, as in the worker
-      # image; requirements/worker-no-deps.txt explains.
       - name: Install backend test dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements/test.txt
-          python -m pip install --no-deps -r requirements/worker-no-deps.txt
 
       # The images ship ffmpeg, and the tests that run real media through it
       # skip where it is missing. Ubuntu's package is the 6.1 series, as in the
@@ -215,7 +215,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -242,7 +242,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -428,7 +428,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -444,7 +444,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -463,7 +463,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -483,7 +483,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -536,7 +536,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -547,6 +547,43 @@ jobs:
       - name: Run demo server tests
         working-directory: demo/server
         run: python -m pytest -q test_app.py
+
+  proton-helper:
+    # The Go helper for Proton Calendar (proton/PROTOCOL.md). Its tests run
+    # against an in-memory fake of Proton's API with made-up keys, so nothing
+    # here reaches Proton. A deployment change runs it too, because the api and
+    # worker-io images build it.
+    name: Proton helper
+    needs: detect-changes
+    if: needs.detect-changes.outputs.proton == 'true' || needs.detect-changes.outputs.deployment == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: proton
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: proton/go.mod
+          cache-dependency-path: proton/go.sum
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build the static binary
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -o "$RUNNER_TEMP/nojoin-proton" ./cmd/nojoin-proton && printf '{"v":1,"op":"version"}' | "$RUNNER_TEMP/nojoin-proton"
 
   ci-gate:
     name: CI gate
@@ -562,6 +599,7 @@ jobs:
       - site-build
       - telemetry-worker
       - demo-server
+      - proton-helper
       - docs-validation
       - alembic-validation
       - whitespace

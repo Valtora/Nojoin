@@ -1,13 +1,19 @@
 "use client";
 
+import type { NotesSaveOutcome } from "@/lib/notesSave";
 import { ButtonBase } from "@/components/ui/nativeBases";
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { FileText, RefreshCw, X } from "lucide-react";
 
 import NotesOutputsView from "@/components/NotesOutputsView";
 import RichTextEditor from "@/components/RichTextEditor";
-import { notesErrorDetail } from "@/lib/transcriptErrors";
+import NotesGenerationControl from "@/components/NotesGenerationControl";
+import { canEditRecording } from "@/lib/sharing/access";
 import type { Recording } from "@/types";
+import { useStableCallback } from "@/components/transcript/_hooks/useStableCallback";
+
+const ReadOnlyNotes = memo(RichTextEditor);
+const ignoreChange = () => undefined;
 
 interface NotesSectionProps {
   active: boolean;
@@ -15,11 +21,16 @@ interface NotesSectionProps {
   canExport?: boolean;
   inFlight?: boolean;
   hasRetainedPublication?: boolean;
+  hasTranscriptText?: boolean;
   isGenerating: boolean;
   canUndo: boolean;
   canRedo: boolean;
-  onNotesChange: (notes: string) => void;
+  onNotesChange: (
+    notes: string,
+    baseRevision: () => string | undefined,
+  ) => Promise<NotesSaveOutcome> | void;
   onGenerateNotes: (notesTemplateId?: number | null) => Promise<void>;
+  onCancelNotes?: (notesRunId: string) => Promise<void>;
   onFindAndReplace: (
     find: string,
     replace: string,
@@ -36,11 +47,14 @@ export default function NotesSection({
   canExport = true,
   inFlight = false,
   hasRetainedPublication = false,
+  hasTranscriptText = Boolean(recording.transcript?.text?.trim() ||
+    recording.transcript?.segments?.some((segment) => segment.text.trim())),
   isGenerating,
   canUndo,
   canRedo,
   onNotesChange,
   onGenerateNotes,
+  onCancelNotes,
   onFindAndReplace,
   onUndo,
   onRedo,
@@ -50,8 +64,39 @@ export default function NotesSection({
   // not a task, and it reappears on reload while the notes remain stale.
   const [dismissed, setDismissed] = useState(false);
   const [primarySelected, setPrimarySelected] = useState(true);
+  // Editors generate notes too, on their own AI settings.
+  const canGenerate = canEditRecording(recording);
+  // Only scalar notes state and stable event handlers cross the sets boundary.
+  // Live transcript updates and playback ticks must not redraw its editor.
+  const changeNotes = useStableCallback(onNotesChange);
+  const generateNotes = useStableCallback(onGenerateNotes);
+  const cancelNotes = useStableCallback(async (runId: string) => { await onCancelNotes?.(runId); });
+  const findAndReplace = useStableCallback(onFindAndReplace);
+  const undo = useStableCallback(onUndo);
+  const redo = useStableCallback(onRedo);
+  const exportNotes = useStableCallback(onExport);
+  const notes = recording.transcript?.notes || null;
+  const transcriptCompleted = recording.transcript?.transcript_status === "completed";
+  const notesGenerating = recording.transcript?.notes_status === "generating";
+  const notesRunId = recording.transcript?.notes_run_id;
+  const notesProgress = recording.transcript?.notes_progress ?? null;
+  const hasCancel = Boolean(onCancelNotes);
+  const primaryContent = useMemo(() => inFlight ? <>
+    {canGenerate && (transcriptCompleted || (notesGenerating && notesRunId)) &&
+      <div className="flex justify-end border-b border-control-border px-3 py-3 md:px-6">
+        <NotesGenerationControl label={notes?.trim() ? "Regenerate Notes" : "Generate Notes"}
+          isGenerating={isGenerating} step={notesProgress}
+          notesRunId={notesRunId} onGenerate={generateNotes} onCancel={hasCancel ? cancelNotes : undefined} />
+      </div>}
+    {hasRetainedPublication && notes ?
+      <ReadOnlyNotes content={notes} editable={false} onChange={ignoreChange} /> :
+      <p className="m-auto p-6 text-center text-sm text-contrast-helper">Meeting notes will be available once processing finishes. Add your own notes beneath the transcript.</p>}
+  </> : undefined, [inFlight, canGenerate, transcriptCompleted, notesGenerating, notesRunId, notes,
+    isGenerating, notesProgress, generateNotes, hasCancel, cancelNotes, hasRetainedPublication]);
+  const setsReadOnly = !canGenerate || inFlight && hasRetainedPublication;
   const showStaleBanner =
     primarySelected &&
+    canGenerate &&
     !inFlight &&
     !isGenerating &&
     !dismissed &&
@@ -92,29 +137,29 @@ export default function NotesSection({
           </ButtonBase>
         </div>
       )}
-      {/* The reprocess replacing a retained publication owns its notes. */}
-      {inFlight && hasRetainedPublication && recording.transcript?.notes ? (
-        <RichTextEditor content={recording.transcript.notes} editable={false} onChange={() => undefined} />
-      ) : <NotesOutputsView
+      <NotesOutputsView
         onPrimarySelected={setPrimarySelected}
+        primaryContent={primaryContent}
+        allowCreateOutput={hasTranscriptText}
         recordingId={recording.id}
-        notes={recording.transcript?.notes || null}
-        primaryError={recording.transcript?.notes_status === "error"
-          ? notesErrorDetail(recording.transcript) || "Meeting notes could not be generated. Try again."
-          : null}
-        generationMetadata={recording.transcript?.notes_generation_metadata}
-        allowCreateOutput={inFlight}
-        onNotesChange={onNotesChange}
-        onGenerateNotes={onGenerateNotes}
-        onFindAndReplace={onFindAndReplace}
-        onUndo={onUndo}
-        onRedo={onRedo}
+        notes={notes}
+        notesRevision={recording.transcript?.notes_revision}
+        onNotesChange={changeNotes}
+        onGenerateNotes={generateNotes}
+        onCancelNotes={hasCancel ? cancelNotes : undefined}
+        notesRunId={notesRunId}
+        onFindAndReplace={findAndReplace}
+        onUndo={undo}
+        onRedo={redo}
         canUndo={canUndo}
         canRedo={canRedo}
         isGenerating={isGenerating}
-        onExport={onExport}
+        generatingStep={notesProgress}
+        onExport={exportNotes}
         disableExport={!canExport}
-      />}
+        canGenerate={!setsReadOnly}
+        readOnly={setsReadOnly}
+      />
     </div>
   );
 }

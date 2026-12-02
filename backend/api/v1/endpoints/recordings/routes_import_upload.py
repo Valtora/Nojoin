@@ -14,11 +14,16 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import backend.api.v1.endpoints.recordings as recordings_module
-from backend.api.deps import get_current_user, get_db
+from backend.api.deps import enforce_legal_acceptance, get_current_user, get_db
 from backend.api.error_handling import sanitized_http_exception
 from backend.core.task_dispatch import dispatch_task
 from backend.models.pipeline import RecordingAudioChunk, RecordingAudioWindowManifest
-from backend.models.recording import ClientStatus, Recording, RecordingStatus
+from backend.models.recording import (
+    ClientStatus,
+    Recording,
+    RecordingStatus,
+    chosen_recording_name,
+)
 from backend.models.recording_public import RecordingPublicRead, serialize_recording
 from backend.models.user import User
 from backend.processing.speaker_cap import (
@@ -32,11 +37,15 @@ from backend.utils.languages import validate_transcription_language
 from backend.utils.rate_limit import enforce_upload_concurrency
 from backend.utils.stored_paths import require_recording_path
 from backend.utils.time import utc_now
+from backend.utils.timezones import get_user_timezone_name
 from backend.utils.upload_limit import (
     UPLOAD_LIMIT_LEGACY_RECORDING,
+    ensure_disk_headroom,
+    request_content_length,
     stream_and_validate_upload,
 )
 
+from .capture_queries import SegmentSequence
 from .helpers import (
     _bootstrap_import_audio_windows,
     _find_missing_chunk_sequences,
@@ -98,7 +107,14 @@ class ImportOptions:
     limit and so a new import-time option only has to be added in one place.
     """
 
-    name: Optional[str] = Query(None, description="Custom name for the recording")
+    # Trimmed, and None when blank. A name given here is the user's choice, so
+    # the AI title does not replace it (issue #837). Omit it to name the
+    # recording after the file, which the AI title then replaces.
+    name: Annotated[
+        Optional[str],
+        Query(description="Custom name for the recording"),
+        AfterValidator(chosen_recording_name),
+    ] = None
     recorded_at: Optional[datetime] = Query(
         None, description="Original recording timestamp"
     )
@@ -126,6 +142,7 @@ class ImportOptions:
 
 @router.post("/import", response_model=RecordingPublicRead)
 async def import_audio(
+    request: Request,
     file: UploadFile = File(...),
     options: ImportOptions = Depends(),
     db: AsyncSession = Depends(get_db),
@@ -137,6 +154,7 @@ async def import_audio(
     track of MKV, MKA, MOV, AVI, M4V, TS, MTS, MPG, MPEG and 3GP files. Only the
     audio is stored (``keep_imported_audio_task``).
     """
+    enforce_legal_acceptance(current_user)
     file_ext = os.path.splitext(file.filename)[1].lower() if file.filename else ""
     if file_ext not in SUPPORTED_AUDIO_FORMATS:
         raise HTTPException(
@@ -144,25 +162,36 @@ async def import_audio(
             detail=f"Unsupported audio format '{file_ext}'. Supported formats: {', '.join(sorted(SUPPORTED_AUDIO_FORMATS))}",
         )
 
+    recordings_dir = recordings_module.recordings_root_dir()
     unique_filename = f"{uuid4()}{file_ext}"
-    file_path = str(recordings_module.recordings_root_dir() / unique_filename)
+    file_path = str(recordings_dir / unique_filename)
 
-    try:
-        async with aiofiles.open(file_path, "wb") as out_file:
-            while chunk := await file.read(1024 * 1024):
-                await out_file.write(chunk)
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001 -- boundary: the partial file is removed and the failure becomes one sanitised 500
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        raise sanitized_http_exception(
-            logger=logger,
-            status_code=500,
-            client_message="Failed to save the uploaded recording.",
-            log_message=f"Failed to persist imported audio '{file.filename}'.",
-            exc=e,
-        )
+    # The limits /upload has: a refusal before writing when the volume would be
+    # left nearly full, at most two single-request uploads at once per user
+    # (one count across both routes), and a size cap. Larger files go through
+    # the chunked import, as the web app's do.
+    ensure_disk_headroom(
+        str(recordings_dir), request_content_length(request), what="recording"
+    )
+    async with enforce_upload_concurrency(
+        request, "upload_recording", str(current_user.id), 2
+    ):
+        try:
+            await stream_and_validate_upload(
+                file=file,
+                dest_path=file_path,
+                max_size=UPLOAD_LIMIT_LEGACY_RECORDING,
+            )
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001 -- boundary: the partial file is removed by the stream helper and the failure becomes one sanitised 500
+            raise sanitized_http_exception(
+                logger=logger,
+                status_code=500,
+                client_message="Failed to save the uploaded recording.",
+                log_message=f"Failed to persist imported audio '{file.filename}'.",
+                exc=e,
+            )
 
     file_stats = os.stat(file_path)
 
@@ -177,10 +206,13 @@ async def import_audio(
     else:
         recording_name = os.path.splitext(file.filename)[0] if file.filename else ""
         if not recording_name or recording_name == "blob":
-            recording_name = generate_default_meeting_name()
+            recording_name = generate_default_meeting_name(
+                get_user_timezone_name(current_user.settings)
+            )
 
     recording = Recording(
         name=recording_name,
+        title_user_edited=options.name is not None,
         proxy_path=get_initial_proxy_path(file_path),
         audio_path=file_path,
         file_size_bytes=file_stats.st_size,
@@ -224,7 +256,11 @@ async def init_chunked_import(
 ):
     """
     Initialize a chunked import for large files.
+
+    Only this step needs the terms accepted (#1004): an import already started
+    sends its parts and finalizes as before.
     """
+    enforce_legal_acceptance(current_user)
     file_ext = os.path.splitext(filename)[1].lower()
     if file_ext not in SUPPORTED_AUDIO_FORMATS:
         raise HTTPException(
@@ -240,10 +276,13 @@ async def init_chunked_import(
     else:
         recording_name = os.path.splitext(filename)[0]
         if not recording_name:
-            recording_name = generate_default_meeting_name()
+            recording_name = generate_default_meeting_name(
+                get_user_timezone_name(current_user.settings)
+            )
 
     recording = Recording(
         name=recording_name,
+        title_user_edited=options.name is not None,
         proxy_path=get_initial_proxy_path(file_path),
         audio_path=file_path,
         status=RecordingStatus.UPLOADING,
@@ -294,7 +333,7 @@ async def init_chunked_import(
 @router.post("/import/chunked/segment")
 async def upload_chunked_segment(
     recording_id: str,
-    sequence: int = Query(..., description="Sequence number of the segment", ge=0),
+    sequence: SegmentSequence,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -495,6 +534,7 @@ async def upload_recording(
     """
     Upload a new audio recording.
     """
+    enforce_legal_acceptance(current_user)
     file_ext = os.path.splitext(file.filename)[1].lower() if file.filename else ""
     if not file_ext:
         file_ext = ".wav"
@@ -505,9 +545,13 @@ async def upload_recording(
             detail=f"Unsupported audio format '{file_ext}'. Supported formats: {', '.join(sorted(SUPPORTED_AUDIO_FORMATS))}",
         )
 
+    recordings_dir = recordings_module.recordings_root_dir()
     unique_filename = f"{uuid4()}{file_ext}"
-    file_path = str(recordings_module.recordings_root_dir() / unique_filename)
+    file_path = str(recordings_dir / unique_filename)
 
+    ensure_disk_headroom(
+        str(recordings_dir), request_content_length(request), what="recording"
+    )
     async with enforce_upload_concurrency(
         request, "upload_recording", str(current_user.id), 2
     ):
@@ -545,7 +589,9 @@ async def upload_recording(
 
     name = os.path.splitext(file.filename)[0]
     if name == "blob":  # Common default name from blobs
-        name = generate_default_meeting_name()
+        name = generate_default_meeting_name(
+            get_user_timezone_name(current_user.settings)
+        )
 
     recording = Recording(
         name=name,

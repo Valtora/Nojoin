@@ -9,6 +9,7 @@ import {
   revokeConnectedApp,
   type ConnectedApp,
 } from "@/lib/api";
+import { chosenName, connectedAppTitle, shownKind } from "@/lib/connectedAppIdentity";
 import { getErrorMessage } from "@/lib/errors";
 import { useNotificationStore } from "@/lib/notificationStore";
 import { parseServerTimestamp } from "@/lib/serverTimestamp";
@@ -26,6 +27,24 @@ const SCOPE_LABELS: Record<string, string> = {
   "mcp:read": "Read-only",
   "mcp:read mcp:write": "Read · Write",
 };
+
+/**
+ * What a row says about the connection. The label names only a verified app;
+ * any other is described, with the name it chose and, when unverified, the
+ * host its sign-in returns to.
+ */
+function describeApp(app: ConnectedApp, timeZone: string): string {
+  const chosen = chosenName(app);
+  return [
+    chosen ? `Gave its name as “${chosen}”` : null,
+    shownKind(app) === "unverified" && app.redirect_host ? `Returns to ${app.redirect_host}` : null,
+    SCOPE_LABELS[app.scope] ?? app.scope,
+    `Connected ${formatTimestamp(app.created_at, timeZone)}`,
+    `Last used ${formatTimestamp(app.last_used_at, timeZone)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 
 function formatTimestamp(value: string | null, timeZone: string): string {
   if (!value) {
@@ -80,7 +99,7 @@ export default function ConnectedAppsSettings() {
     <SettingsCard
       id="integrations-connected-apps"
       title="Connected apps"
-      description="Assistants connected through the Nojoin MCP connector. They can read your meeting library, and, when write access is granted, change it: correcting transcripts, regenerating notes, re-running processing, organising recordings, managing tasks, attaching documents, and maintaining your People library. Nothing they do is permanent, and edits they make are labelled as theirs in the transcript."
+      description="Assistants connected through the Nojoin MCP connector. They can read your meeting library and calendars, and, when write access is granted, change them: correcting transcripts, regenerating notes, re-running processing, organising recordings, managing tasks, attaching documents, maintaining your People library, and changing events in calendars Nojoin can write to. Library changes can be undone and edits they make are labelled as theirs in the transcript; calendar changes happen at your provider and are listed under Changes made by assistants, and any that would email people waits for your approval under Pending approvals."
     >
       {apps === null ? (
         <SettingsBlock>
@@ -106,8 +125,8 @@ export default function ConnectedAppsSettings() {
         apps.map((app) => (
           <SettingsRow
             key={app.grant_id}
-            label={app.client_name}
-            description={`${SCOPE_LABELS[app.scope] ?? app.scope} · Connected ${formatTimestamp(app.created_at, timeZone)} · Last used ${formatTimestamp(app.last_used_at, timeZone)}`}
+            label={connectedAppTitle(app)}
+            description={describeApp(app, timeZone)}
             controlClassName={SETTINGS_CONTROL_END}
           >
             <ButtonBase

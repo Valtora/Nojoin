@@ -186,8 +186,11 @@ def test_publication_and_status_follow_the_recording_contract(
     assert observed["transcript_status"] == (
         "error" if asr_failed else "processing" if previous_view else "completed"
     )
-    # Notes activity cannot hide ASR failure or keep a final transcript processing.
-    if interrupted or (failed and marked) or asr_failed:
+    # Notes left generating no longer hold the recording in PROCESSING, after a
+    # failure least of all (issue #828).
+    if scenario == "vad_empty":
+        expected_status = RecordingStatus.PROCESSED
+    elif interrupted or (failed and marked) or asr_failed:
         expected_status = RecordingStatus.ERROR
     else:
         expected_status = RecordingStatus.PROCESSED

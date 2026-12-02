@@ -1,17 +1,5 @@
-import type { LiveRecordingAnalytics, RecordingAiAnalytics, RecordingAnalytics, RecordingId } from "@/types";
+import type { LiveRecordingAnalytics, RecordingAnalytics, RecordingId } from "@/types";
 import api from "./client";
-
-export type { RecordingAiAnalytics } from "@/types";
-
-export const getRecordingAiAnalytics = async (
-  recordingId: RecordingId,
-  signal?: AbortSignal,
-): Promise<RecordingAiAnalytics> => {
-  const response = await api.get<RecordingAiAnalytics>(
-    `/transcripts/${recordingId}/analytics/ai`, { signal },
-  );
-  return response.data;
-};
 
 export const getLiveRecordingAnalytics = async (
   recordingId: RecordingId,

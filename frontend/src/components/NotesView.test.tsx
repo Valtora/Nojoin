@@ -3,25 +3,36 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps } from "react";
 
 import NotesView from "./NotesView";
+import { renderCounter } from "@/test/renderCounts";
+import type { NotesConflictChoice, NotesSaveOutcome } from "@/lib/notesSave";
 
 vi.mock("@/lib/api", () => ({
   getSettings: vi.fn().mockResolvedValue({}),
   listNotesTemplates: vi.fn().mockResolvedValue([]),
 }));
 
-// The editor is stubbed so a test can report any content as an editor update.
+// The editor is stubbed so a test can report any content as an editor update,
+// and read the content NotesView last gave it.
 let reportUpdate: (content: string) => void = () => {};
+let editorContent: string | null = null;
 vi.mock("./RichTextEditor", () => ({
-  default: ({ onChange }: { onChange: (content: string) => void }) => {
+  default: ({ content, onChange }: { content: string; onChange: (content: string) => void }) => {
     reportUpdate = onChange;
+    editorContent = content;
     return null;
   },
 }));
 
 const NOTES = "## Summary\n\n- First point";
 
-function renderNotes(onNotesChange: (notes: string) => void, overrides: Partial<ComponentProps<typeof NotesView>> = {}) {
-  return render(
+type OnNotesChange = ComponentProps<typeof NotesView>["onNotesChange"];
+
+function renderNotes(onNotesChange: OnNotesChange, overrides: Partial<ComponentProps<typeof NotesView>> = {}) {
+  return render(notesView(onNotesChange, overrides));
+}
+
+function notesView(onNotesChange: OnNotesChange, overrides: Partial<ComponentProps<typeof NotesView>> = {}) {
+  return (
     <NotesView
       recordingId="r1"
       notes={NOTES}
@@ -35,7 +46,7 @@ function renderNotes(onNotesChange: (notes: string) => void, overrides: Partial<
       isGenerating={false}
       onExport={vi.fn()}
       {...overrides}
-    />,
+    />
   );
 }
 
@@ -51,7 +62,7 @@ describe("NotesView autosave", () => {
       reportUpdate(`${NOTES}\n- Still editable`);
       vi.advanceTimersByTime(1100);
     });
-    expect(onNotesChange).toHaveBeenCalledWith(`${NOTES}\n- Still editable`);
+    expect(onNotesChange).toHaveBeenCalledWith(`${NOTES}\n- Still editable`, expect.any(Function));
   });
 
   beforeEach(() => {
@@ -83,17 +94,7 @@ describe("NotesView autosave", () => {
       vi.advanceTimersByTime(1100);
     });
 
-    expect(onNotesChange).toHaveBeenCalledWith(`${NOTES}\n- Second point`);
-  });
-
-  it("flushes a pending edit when switching away from an output", () => {
-    const saveFirst = vi.fn();
-    const view = renderNotes(saveFirst);
-    act(() => reportUpdate(`${NOTES}\n- Pending edit`));
-    view.unmount();
-    expect(saveFirst).toHaveBeenCalledExactlyOnceWith(`${NOTES}\n- Pending edit`);
-    act(() => vi.advanceTimersByTime(2000));
-    expect(saveFirst).toHaveBeenCalledTimes(1);
+    expect(onNotesChange).toHaveBeenCalledWith(`${NOTES}\n- Second point`, expect.any(Function));
   });
 
   it("drops a pending edit that is undone before it saves", () => {
@@ -108,5 +109,170 @@ describe("NotesView autosave", () => {
     });
 
     expect(onNotesChange).not.toHaveBeenCalled();
+  });
+
+  it("flushes a pending edit to its originating set and revision when switching away", () => {
+    const saveFirst = vi.fn();
+    const view = renderNotes(saveFirst, { notesRevision: "set-revision" });
+    act(() => reportUpdate(`${NOTES}\n- Pending edit`));
+    view.unmount();
+    expect(saveFirst).toHaveBeenCalledExactlyOnceWith(`${NOTES}\n- Pending edit`, expect.any(Function));
+    expect(saveFirst.mock.calls[0][1]()).toBe("set-revision");
+    act(() => vi.advanceTimersByTime(2000));
+    expect(saveFirst).toHaveBeenCalledTimes(1);
+  });
+
+  // The editor's Markdown ends in a newline when the notes end with a table,
+  // and the saved notes come back through the notes prop trimmed (#1074).
+  const WITH_TABLE = `${NOTES}\n\n| Owner | Task |\n| --- | --- |\n| Alice Example | Book the room |\n`;
+
+  it("keeps what was typed while a save was in flight when that save comes back", () => {
+    const onNotesChange = vi.fn();
+    const view = renderNotes(onNotesChange);
+
+    act(() => {
+      reportUpdate(WITH_TABLE);
+      vi.advanceTimersByTime(1100);
+    });
+    expect(onNotesChange).toHaveBeenCalledWith(WITH_TABLE, expect.any(Function));
+    const typed = WITH_TABLE.replace("Book the room", "Book the room for Friday");
+    act(() => reportUpdate(typed));
+
+    view.rerender(notesView(onNotesChange, { notes: WITH_TABLE }));
+
+    expect(editorContent).toBe(typed);
+  });
+
+  it("still passes notes changed elsewhere to the editor", async () => {
+    const onNotesChange = vi.fn();
+    const view = renderNotes(onNotesChange);
+    act(() => {
+      reportUpdate(WITH_TABLE);
+      vi.advanceTimersByTime(1100);
+    });
+    // The save has come back.
+    await act(async () => {});
+
+    view.rerender(notesView(onNotesChange, { notes: `${NOTES}\n- Added in another tab` }));
+
+    expect(editorContent).toBe(`${NOTES}\n- Added in another tab`);
+  });
+});
+
+describe("NotesView while notes generate", () => {
+  it("shows the step a long meeting's notes are on in the generate button", () => {
+    const step = "Combining notes, parts 1 to 3 of 9 (retrying a shorter answer)";
+    renderNotes(vi.fn(), { isGenerating: true, generatingStep: step });
+
+    const button = screen.getByRole("button", { name: step });
+    // Cut short in the button when it does not fit, whole in the tooltip.
+    expect(button).toHaveAttribute("title", step);
+    expect(screen.queryByText("Generating...")).not.toBeInTheDocument();
+    // Read out as a status, which is not drawn as a line of its own.
+    expect(screen.getByRole("status")).toHaveTextContent(step);
+    expect(screen.getByRole("status")).toHaveClass("sr-only");
+  });
+
+  it("reads Generating... until a step arrives", () => {
+    renderNotes(vi.fn(), { isGenerating: true, generatingStep: null });
+
+    expect(screen.getByRole("button", { name: "Generating..." })).toHaveAttribute("title", "Generating...");
+    expect(screen.getByRole("status")).toHaveTextContent("");
+  });
+
+  it("redraws the generate button for a new step, and not for the rest of the toolbar", async () => {
+    const props = {
+      recordingId: "r1",
+      notes: NOTES,
+      onNotesChange: vi.fn(),
+      onGenerateNotes: vi.fn(),
+      onFindAndReplace: vi.fn(),
+      onUndo: vi.fn(),
+      onRedo: vi.fn(),
+      canRedo: false,
+      isGenerating: true,
+      onExport: vi.fn(),
+    };
+    const view = render(<NotesView {...props} canUndo={false} generatingStep="Drafting notes, part 1 of 5" />);
+    const counter = await renderCounter();
+    try {
+      await counter.take();
+      view.rerender(<NotesView {...props} canUndo generatingStep="Drafting notes, part 1 of 5" />);
+      const unrelated = await counter.take();
+      view.rerender(<NotesView {...props} canUndo generatingStep="Drafting notes, part 2 of 5" />);
+      const stepped = await counter.take();
+
+      expect(unrelated("components/GenerateNotesButton.tsx", "GenerateNotesButton")).toBe(0);
+      expect(stepped("components/GenerateNotesButton.tsx", "GenerateNotesButton")).toBe(1);
+      expect(screen.getByRole("button", { name: "Drafting notes, part 2 of 5" })).toBeInTheDocument();
+    } finally {
+      await counter.stop();
+    }
+  });
+
+  it("drops a step left over once the notes are no longer generating", () => {
+    renderNotes(vi.fn(), { isGenerating: false, generatingStep: "Combining notes" });
+
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+});
+
+describe("NotesView with someone else editing the same notes", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const OTHERS = `${NOTES}\n- Bob's line`;
+  const MINE = `${NOTES}\n- My line`;
+
+  it("saves from the revision the text was edited from, not one a poll brought in meanwhile", async () => {
+    let finishSave: (outcome: NotesSaveOutcome) => void = () => undefined;
+    const bases: (string | undefined)[] = [];
+    const onNotesChange = vi.fn((_notes: string, baseRevision: () => string | undefined) => {
+      bases.push(baseRevision());
+      return new Promise<NotesSaveOutcome>((resolve) => {
+        finishSave = resolve;
+      });
+    });
+    const view = renderNotes(onNotesChange, { notesRevision: "rev-a" });
+
+    act(() => reportUpdate(MINE));
+    // Bob's save reaches this tab's poll while the edit waits to be saved.
+    view.rerender(notesView(onNotesChange, { notes: OTHERS, notesRevision: "rev-bob" }));
+    expect(editorContent).toBe(MINE);
+
+    act(() => {
+      vi.advanceTimersByTime(1100);
+    });
+    expect(bases).toEqual(["rev-a"]);
+    await act(async () => finishSave({ status: "saved", revision: "rev-mine" }));
+  });
+
+  it("holds the refused text until the user picks their version or the other one", async () => {
+    let choose: (choice: NotesConflictChoice) => void = () => undefined;
+    const onNotesChange = vi.fn(
+      async (): Promise<NotesSaveOutcome> => ({
+        status: "conflict",
+        resolution: new Promise<NotesConflictChoice>((resolve) => {
+          choose = resolve;
+        }),
+      }),
+    );
+    const view = renderNotes(onNotesChange, { notesRevision: "rev-a" });
+
+    act(() => {
+      reportUpdate(MINE);
+      vi.advanceTimersByTime(1100);
+    });
+    await act(async () => {});
+    view.rerender(notesView(onNotesChange, { notes: OTHERS, notesRevision: "rev-bob" }));
+    expect(editorContent).toBe(MINE);
+
+    await act(async () => choose({ choice: "theirs" }));
+    expect(editorContent).toBe(OTHERS);
   });
 });

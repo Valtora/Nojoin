@@ -1,9 +1,10 @@
+import copy
 import logging
-import time
 from functools import partial
+from time import monotonic
 from typing import Dict, Generator, List, Optional, Sequence
 
-from requests import HTTPError, RequestException
+from requests import HTTPError
 
 from backend.utils.chat_prompt import TranscriptExcerpts
 from backend.utils.config_manager import config_manager
@@ -30,6 +31,7 @@ from backend.utils.meeting_notes import (
     MeetingEventContext,
     NotesPromptContext,
 )
+from backend.utils.notes_cancellation import NotesRunCancelled, check_notes_run
 from backend.utils.ollama_url_policy import validate_ollama_api_url
 from backend.utils.speaker_name_suggestions import (
     SpeakerInferenceResult,
@@ -54,6 +56,7 @@ from backend.processing.llm_backends.ollama_context import (
     trim_chat_history,
     trim_chat_history_after_overflow,
 )
+from backend.processing.llm_backends.ollama_model_facts import OllamaModelFactsMixin
 
 # Ollama counted the refused whole prompt, so a part's cost per byte is
 # measured; this margin covers a part denser than the whole.
@@ -64,117 +67,92 @@ PARTS_MEASURED_MARGIN = 1.1
 # still refused is halved.
 PARTS_ESTIMATED_BYTES_PER_TOKEN = 2.2
 
-# Ollama's num_ctx defaults to 2048, which silently truncates meeting-length prompts.
-OLLAMA_DEFAULT_NUM_CTX = 8192
-
-# /api/show facts are reused for this long per server and model: a model
-# pulled again under the same name can change its context length or
-# capabilities, and /api/show carries no digest to key on.
-MODEL_SHOW_TTL_SECONDS = 300.0
-_model_facts_cache: dict[tuple[str, str], tuple[float, dict]] = {}
+# A live Meeting Edge call repairs a broken answer only with at least this much
+# of its deadline left; any less and the repair could not finish in time.
+MIN_LIVE_REPAIR_SECONDS = 5.0
 
 
-class OllamaLLMBackend(LLMBackend):
+class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
+    provider_id = "ollama"
+
+    think: bool = False  # Class level: a backend built without __init__ says no.
+
     def __init__(
         self,
         api_url=None,
         model=None,
         context_window: int | None = None,
         allow_private_api_url: bool = False,
+        think: bool | None = None,
+        trusted_api_url: str | None = None,
     ):
         import requests
 
         self.requests = requests
-        trusted_api_url = config_manager.get("ollama_api_url")
+        configured_api_url = config_manager.get("ollama_api_url")
         if api_url is None:
-            api_url = trusted_api_url
+            api_url = configured_api_url
         if not api_url:
             api_url = "http://host.docker.internal:11434"
 
+        # Exempt from the outbound check: the primary's stored address, as
+        # always, and the stored address the factory names for this backend's
+        # role, such as the fallback's own (#951). Both are the operator's.
+        trusted_url = configured_api_url
+        role_url = str(trusted_api_url or "").rstrip("/")
+        if role_url and str(api_url).rstrip("/") == role_url:
+            trusted_url = trusted_api_url
         self.api_url = validate_ollama_api_url(
             api_url,
             allow_private=allow_private_api_url,
-            trusted_url=trusted_api_url,
+            trusted_url=trusted_url,
         )
         self.model = model or config_manager.get("ollama_model")
         self.context_window = context_window or config_manager.get(
             "ollama_context_window"
         )
+        # A backend built outside the factory follows the primary's setting.
+        self.think = (
+            bool(config_manager.get("ollama_think")) if think is None else think
+        )
 
-    def _model_facts(self) -> dict:
-        """The model's trained context length and capabilities from ``/api/show``.
+    def for_live_calls(self) -> "OllamaLLMBackend":
+        """A copy whose Meeting Edge repair call fits inside the first's deadline.
 
-        Cached per server and model (backends are built per call, so the cache
-        is per process). A failure is raised and not cached.
+        Ollama is called without retries already, so the JSON repair after a
+        broken answer is the one second request a live call can make.
         """
-        if not self.model:
-            return {}
-        key = (self.api_url, self.model)
-        cached = _model_facts_cache.get(key)
-        now = time.monotonic()
-        if cached and now - cached[0] < MODEL_SHOW_TTL_SECONDS:
-            return cached[1]
-        resp = self._post("/api/show", json={"model": self.model}, timeout=10)
-        resp.raise_for_status()
-        body = resp.json()
-        if not isinstance(body, dict):
-            raise ValueError("Ollama /api/show returned a non-object body")
-        info = body.get("model_info")
-        length = None
-        if isinstance(info, dict):
-            length = info.get(f"{info.get('general.architecture')}.context_length")
-        facts = {
-            "context_length": length
-            if isinstance(length, int) and length > 0
-            else None,
-            "capabilities": body.get("capabilities"),
-        }
-        _model_facts_cache[key] = (now, facts)
-        return facts
+        live = copy.copy(self)
+        live._live_calls = True
+        return live
 
-    def _model_context_length(self) -> Optional[int]:
-        """The model's trained context length, or None when unknown.
+    def _repair_timeout(self, timeout: int, started: float) -> float | None:
+        """The repair call's timeout, or None when the deadline leaves no time.
 
-        Ollama clamps num_ctx to this length when it loads the model, so it is
-        the real ceiling of the window.
+        Outside a live call the repair gets a timeout of its own, as before.
         """
-        try:
-            return self._model_facts().get("context_length")
-        except (RequestException, ValueError) as e:
-            # An unknown length falls back to the configured window.
-            logger.debug(f"Ollama context length probe failed for {self.model}: {e}")
-            return None
-
-    def _configured_window(self) -> int:
-        # num_ctx must always be sent; an unset one lets Ollama fall back to its
-        # 2048 default, which silently truncates meeting-length prompts.
-        return int(getattr(self, "context_window", None) or OLLAMA_DEFAULT_NUM_CTX)
-
-    def _context_window(self) -> int:
-        """The num_ctx to send: the configured window, clamped to the model's.
-
-        The configured window is the operator's VRAM budget (see
-        ``ollama_context_window``), so it is never raised automatically.
-        """
-        configured = self._configured_window()
-        trained = self._model_context_length()
-        return min(configured, trained) if trained else configured
-
-    def _chat_options(self, *, temperature: float) -> dict[str, object]:
-        # No num_predict: with shift off the window already bounds the answer,
-        # and sending one would override a Modelfile's own limit.
-        return {"temperature": temperature, "num_ctx": self._context_window()}
+        if not self._live_calls:
+            return timeout
+        left = timeout - (monotonic() - started)
+        return left if left >= MIN_LIVE_REPAIR_SECONDS else None
 
     def _post_chat(self, payload: dict, **kwargs):
         """POST ``/api/chat`` with Ollama as the judge of whether it fits.
 
+        Every chat request carries ``think`` (see ``_think_field``).
         ``truncate: false`` makes Ollama refuse a prompt longer than num_ctx
         instead of cutting it and answering from the rest; ``shift: false``
         makes an answer that fills the window stop with ``done_reason:
         "length"`` instead of shifting the prompt out. Servers before 0.12.6
         ignore both; ``_raise_if_truncated`` covers them.
         """
-        payload = {**payload, "truncate": False, "shift": False}
+        payload = {
+            **payload,
+            "truncate": False,
+            "shift": False,
+            **self._think_field(),
+        }
+        check_notes_run()
         resp = self._post("/api/chat", json=payload, **kwargs)
         try:
             resp.raise_for_status()
@@ -261,6 +239,8 @@ class OllamaLLMBackend(LLMBackend):
         (notes in parts, chat from excerpts) once the secondary provider has had
         the whole one. Anything else is wrapped with the task it failed.
         """
+        if isinstance(error, NotesRunCancelled):
+            return error
         logger.error(f"Ollama API error ({task}): {error}")
         if isinstance(error, ContextWindowExceededError):
             return error
@@ -293,31 +273,6 @@ class OllamaLLMBackend(LLMBackend):
             logger.error(f"Ollama API error (list models): {e}")
             return []
 
-    def supports_vision(self) -> Optional[bool]:
-        """Whether the selected Ollama model accepts images.
-
-        Ollama is the one provider that answers this honestly up front:
-        ``/api/show`` returns a ``capabilities`` list. That matters here because
-        a self-hosted user picks their own model and has no other way to learn
-        that document parsing will silently downgrade -- the cloud providers
-        offer no equivalent, so they report ``None`` and are discovered on the
-        first call instead.
-
-        Returns ``None`` when the server is unreachable or predates the
-        capabilities field, which the caller treats as "try it and see" rather
-        than as a refusal.
-        """
-        if not self.model:
-            return None
-        try:
-            capabilities = self._model_facts().get("capabilities")
-        except Exception as e:  # noqa: BLE001 -- boundary: the capability probe is advisory; unknown means try it and see
-            logger.debug(f"Ollama capability probe failed for {self.model}: {e}")
-            return None
-        if not isinstance(capabilities, list):
-            return None
-        return "vision" in {str(c).lower() for c in capabilities}
-
     def generate_text_from_images(
         self,
         prompt: str,
@@ -349,6 +304,8 @@ class OllamaLLMBackend(LLMBackend):
             data = resp.json()
             self._raise_if_truncated(data)
             return (data.get("message") or {}).get("content", "")
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: HTTP and parse errors share no base class; vision refusals are told apart, the rest become one RuntimeError
             if is_vision_unsupported_error(e):
                 raise VisionUnsupportedError(
@@ -656,6 +613,7 @@ class OllamaLLMBackend(LLMBackend):
                 "No Ollama model configured. Please select a model in Settings."
             )
 
+        started = monotonic()
         try:
             payload = {
                 "model": self.model,
@@ -672,6 +630,9 @@ class OllamaLLMBackend(LLMBackend):
             try:
                 return self.parse_meeting_edge_result(text, request)
             except JSON_CONTRACT_ERRORS as parse_error:
+                repair_timeout = self._repair_timeout(timeout, started)
+                if repair_timeout is None:
+                    raise
                 logger.warning(
                     "Ollama Meeting Edge response failed JSON contract; retrying repair: %s; response_shape=%s",
                     parse_error,
@@ -693,7 +654,7 @@ class OllamaLLMBackend(LLMBackend):
                     "format": "json",
                     "options": self._chat_options(temperature=0.0),
                 }
-                repair_resp = self._post_chat(repair_payload, timeout=timeout)
+                repair_resp = self._post_chat(repair_payload, timeout=repair_timeout)
                 repair_resp.raise_for_status()
                 repair_json = repair_resp.json()
                 self._raise_if_truncated(repair_json)
@@ -951,6 +912,13 @@ class OllamaLLMBackend(LLMBackend):
             return self.parse_title(text)
         except Exception as e:  # noqa: BLE001 -- boundary: HTTP and parse errors share no base class; every failure becomes one actionable error
             raise self._api_error("meeting title", e)
+
+    def probe_model(self, prompt: str, *, timeout: int, max_output_tokens: int) -> str:
+        # The JSON chat request the Meeting Edge and analysis calls send. No
+        # output cap: Ollama is local, and real calls send none.
+        if not self.model:
+            raise ValueError("No Ollama model configured.")
+        return self._chat_json(prompt, timeout)
 
     def validate_api_key(self) -> bool:
         # Not list_models, which answers [] for any failure: validation has to

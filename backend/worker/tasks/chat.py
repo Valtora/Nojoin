@@ -11,9 +11,9 @@ from collections.abc import Iterator
 from typing import Any
 
 from backend.models.chat import ChatMessage
-from backend.models.recording import IN_FLIGHT_TRANSCRIPT_STATUSES
+from backend.processing.llm_backends.base import notes_editor_backend
 from backend.services.chat_relay import ChatStreamPublisher, friendly_chat_error
-from backend.services.live_chat import stream_live_chat
+from backend.services.live_chat import chat_transcript_in_progress, stream_live_chat
 from backend.utils.chat_prompt import ChatTranscript
 
 from .constants import *  # noqa: F401,F403 - shared task imports (celery_app, models, resolvers)
@@ -24,12 +24,24 @@ from .constants import *  # noqa: F401,F403 - shared task imports (celery_app, m
     base=DatabaseTask,
     bind=True,  # noqa: F405
 )
-def meeting_chat_task(
+def meeting_chat_task(  # noqa: PLR0913 - one argument per value the API dispatches
     self,
     recording_id: int,
     augmented_message: str,
     conversation_history: list | None = None,
+    user_id: int | None = None,
+    notes_editor: bool = False,
 ) -> None:
+    """Answer one chat turn on the asker's own LLM configuration.
+
+    ``user_id`` is who asked. Chat is personal even in a shared meeting: the
+    question runs on the asker's provider and subscription, never the owner's,
+    and the answer is stored as theirs. Older callers passed no ``user_id``;
+    then the recording's owner is the asker, as it always was before sharing.
+
+    ``notes_editor`` is whether the asker may edit the notes, as the API
+    decided. Only then may a fallback provider offer chat's notes tool.
+    """
     session = self.session
     publisher = ChatStreamPublisher(self.request.id)
     try:
@@ -43,16 +55,18 @@ def meeting_chat_task(
         ).first()
         meeting_notes = (transcript.notes if transcript else "") or ""
 
+        asker_id = user_id if user_id is not None else recording.user_id
         user_settings = {}
-        if recording.user_id:
-            user = session.get(User, recording.user_id)  # noqa: F405
+        if asker_id:
+            user = session.get(User, asker_id)  # noqa: F405
             if user and user.settings:
                 user_settings = user.settings
 
         llm_config = resolve_llm_config(  # noqa: F405
-            session, user_settings, user_id=recording.user_id
+            session, user_settings, user_id=asker_id
         )
         backend = _llm_backend_from_config(llm_config)  # noqa: F405
+        backend = notes_editor_backend(backend) if notes_editor else backend
 
         full_response = ""
 
@@ -65,9 +79,10 @@ def meeting_chat_task(
                 recording_id=recording.id,
             )
 
+        # The same rule as the API's own chat path (routes_chat.py).
         chunks = (
             stream_live_chat(ask, recording.id)
-            if recording.status in IN_FLIGHT_TRANSCRIPT_STATUSES
+            if chat_transcript_in_progress(recording.status, transcript)
             else ask(None)
         )
         for chunk in chunks:
@@ -84,7 +99,7 @@ def meeting_chat_task(
             session.add(
                 ChatMessage(
                     recording_id=recording.id,
-                    user_id=recording.user_id,
+                    user_id=asker_id,
                     role="assistant",
                     content=full_response,
                 )

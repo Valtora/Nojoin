@@ -22,6 +22,7 @@ from backend.core.backup.paths import (
 from backend.core.backup.records import _restore_redacted_sensitive_data
 from backend.core.backup.restore import stages
 from backend.core.backup.restore.context import RowOutcome, _RowContext
+from backend.models.recording import is_default_meeting_name
 
 logger = logging.getLogger(__name__)
 
@@ -177,8 +178,27 @@ def _resolve_recordings_identity(ctx: "_RowContext") -> "RowOutcome":
     _normalise_recording_identifiers(ctx, meeting_uid, public_id)
 
     _clear_source_recording_state(ctx)
+    _settle_legacy_name_choice(ctx)
     _assign_recording_destination(ctx, audio_path)
     return RowOutcome.INSERT
+
+
+def _settle_legacy_name_choice(ctx: "_RowContext") -> None:
+    """Decide whose name an archive from before ``title_user_edited`` carries.
+
+    Such an archive cannot say which names the user chose, so each counts as
+    chosen unless it is a default name, as the upgrade decided for the
+    recordings an installation already held (issue #837). Without this the
+    model default would let a reprocess retitle every restored recording.
+    """
+    if "title_user_edited" in ctx.item_data or not hasattr(
+        ctx.model_cls, "title_user_edited"
+    ):
+        return
+    name = ctx.item_data.get("name")
+    ctx.item_data["title_user_edited"] = not (
+        isinstance(name, str) and is_default_meeting_name(name)
+    )
 
 
 def _clear_source_recording_state(ctx: "_RowContext") -> None:
@@ -317,8 +337,78 @@ def _resolve_p_tags_identity(ctx: "_RowContext") -> "RowOutcome":
     return RowOutcome.INSERT
 
 
+def _resolve_user_identities_identity(ctx: "_RowContext") -> "RowOutcome":
+    """Keep a provider identity unless the target already links it, or the user.
+
+    Either clash means the target has its own, current answer to who this
+    identity is, and a second row would break a unique constraint.
+    """
+    UserIdentity = runtime.UserIdentity
+    clash = ctx.session.exec(
+        select(UserIdentity).where(
+            (UserIdentity.user_id == ctx.item_data.get("user_id"))
+            | (
+                (UserIdentity.issuer == ctx.item_data.get("issuer"))
+                & (UserIdentity.subject == ctx.item_data.get("subject"))
+            )
+        )
+    ).first()
+    if clash is not None:
+        if ctx.old_id is not None:
+            ctx.state.id_map["user_identities"][ctx.old_id] = clash.id
+        return RowOutcome.HANDLED
+    return RowOutcome.INSERT
+
+
+def _resolve_recording_shares_identity(ctx: "_RowContext") -> "RowOutcome":
+    """Drop a direct share whose user was not restored, and duplicates."""
+    RecordingShare = runtime.RecordingShare
+    user_id = ctx.item_data.get("user_id")
+    group_name = ctx.item_data.get("group_name")
+    if user_id is None and group_name is None:
+        ctx.state.record_skip(ctx.table_name, SKIP_REASON_NO_IDENTITY)
+        return RowOutcome.HANDLED
+    grantee = (
+        RecordingShare.user_id == user_id
+        if user_id is not None
+        else RecordingShare.group_name == group_name
+    )
+    existing = ctx.session.exec(
+        select(RecordingShare)
+        .where(RecordingShare.recording_id == ctx.item_data.get("recording_id"))
+        .where(grantee)
+    ).first()
+    if existing is not None:
+        if ctx.old_id is not None:
+            ctx.state.id_map["recording_shares"][ctx.old_id] = existing.id
+        return RowOutcome.HANDLED
+    return RowOutcome.INSERT
+
+
+def _resolve_recording_restore_requests_identity(
+    ctx: "_RowContext",
+) -> "RowOutcome":
+    """Keep the ask already on this meeting for its kind; at most one exists."""
+    RecordingRestoreRequest = runtime.RecordingRestoreRequest
+    existing = ctx.session.exec(
+        select(RecordingRestoreRequest)
+        .where(
+            RecordingRestoreRequest.recording_id == ctx.item_data.get("recording_id")
+        )
+        .where(RecordingRestoreRequest.kind == ctx.item_data.get("kind"))
+    ).first()
+    if existing is not None:
+        if ctx.old_id is not None:
+            ctx.state.id_map["recording_restore_requests"][ctx.old_id] = existing.id
+        return RowOutcome.HANDLED
+    return RowOutcome.INSERT
+
+
 #: Tables whose incoming rows must be reconciled with existing records first.
 IDENTITY_RESOLVERS = {
+    "recording_restore_requests": _resolve_recording_restore_requests_identity,
+    "user_identities": _resolve_user_identities_identity,
+    "recording_shares": _resolve_recording_shares_identity,
     "users": _resolve_users_identity,
     "recordings": _resolve_recordings_identity,
     "tags": _resolve_tags_identity,

@@ -1,17 +1,14 @@
 import logging
-from uuid import uuid4
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
 from backend.core.task_dispatch import dispatch_task_best_effort
 from backend.models.ai_analysis import RUN_SOURCE_USER
 from backend.models.analytics_public import LiveRecordingAnalyticsRead
 from backend.models.recording import IN_FLIGHT_TRANSCRIPT_STATUSES, Recording
-from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.services.ai_analysis_budget import (
     AiAnalysisBudgetExhausted,
@@ -20,7 +17,12 @@ from backend.services.ai_analysis_budget import (
 )
 from backend.services.meeting_analytics import compute_recording_analytics
 from backend.services.meeting_analytics.live import compute_live_recording_analytics
-from backend.utils.analytics_payload import merge_analytics_payload
+from backend.services.recording_access import (
+    Access,
+    RecordingGrant,
+    require_recording,
+    resolve_grant,
+)
 from backend.utils.analytics_preferences import is_auto_remeasure_delivery_enabled
 from backend.utils.canonical_pipeline import (
     ensure_canonical_backfill,
@@ -28,6 +30,7 @@ from backend.utils.canonical_pipeline import (
 )
 from backend.utils.generation_claim import (
     generation_active,
+    reported_generation_error,
     reported_generation_status,
 )
 from backend.utils.rate_limit import RATE_LIMIT_KEY_PREFIX, claim_once
@@ -93,16 +96,6 @@ class AnalyticsAiGenerateResponse(BaseModel):
     ai_status: str
 
 
-class RecordingAiAnalyticsRead(BaseModel):
-    recording_id: str
-    transcript_revision: int
-    ai: dict | None = None
-    ai_status: str = "pending"
-    ai_error_message: str | None = None
-    ai_stale: bool = False
-    ai_budget: dict = {}
-
-
 # How long one read's re-measure claim holds off the next. Long enough to
 # cover the queue wait and the measurement itself on a busy CPU lane, short
 # enough that a dispatch the worker never picked up is retried on a later open.
@@ -121,9 +114,13 @@ async def get_live_recording_analytics(
     recording_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ) -> LiveRecordingAnalyticsRead:
     """Transcript estimates with no backfill, audio work or analysis budget."""
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
     transcript = await _get_recording_transcript(db, recording.id)
     payload = await db.run_sync(
         lambda session: compute_live_recording_analytics(session, recording, transcript)
@@ -159,7 +156,10 @@ async def _auto_remeasure_delivery(recording, transcript, user, stale: bool) -> 
     from queueing the same run on every read before the worker has marked the
     transcript as generating.
     """
-    if not stale or transcript.analytics_status in ("generating", "error"):
+    status = reported_generation_status(
+        transcript.analytics_status, transcript.updated_at
+    )
+    if not stale or status in ("generating", "error"):
         return False
     if not is_auto_remeasure_delivery_enabled(user.settings):
         return False
@@ -215,14 +215,25 @@ async def read_recording_analytics(db: AsyncSession, recording, transcript) -> d
         "metrics": analytics["metrics"],
         "attribution_warning": analytics["attribution_warning"],
         "delivery": delivery,
-        "delivery_status": transcript.analytics_status,
-        "delivery_error_message": transcript.analytics_error_message,
+        # A claim lost with its worker reads as failed (issue #828).
+        "delivery_status": reported_generation_status(
+            transcript.analytics_status, transcript.updated_at
+        ),
+        "delivery_error_message": reported_generation_error(
+            transcript.analytics_status,
+            transcript.updated_at,
+            transcript.analytics_error_message,
+        ),
         "delivery_stale": _is_stale(delivery, payload.get("event_watermark"), revision),
         "ai": ai,
         "ai_status": reported_generation_status(
             transcript.analytics_ai_status, transcript.updated_at
         ),
-        "ai_error_message": transcript.analytics_ai_error_message,
+        "ai_error_message": reported_generation_error(
+            transcript.analytics_ai_status,
+            transcript.updated_at,
+            transcript.analytics_ai_error_message,
+        ),
         # Each tier carries its own watermark, so editing the transcript after
         # measuring delivery but before analysing does not mark the analysis
         # stale as well.
@@ -243,6 +254,7 @@ async def get_recording_analytics(
     recording_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ):
     """Deterministic meeting analytics for a processed recording.
 
@@ -252,7 +264,10 @@ async def get_recording_analytics(
     merge or transcript edit is reflected on the next read with no
     invalidation path to get wrong.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
     _require_final_analytics(recording)
     transcript = await _get_recording_transcript(db, recording.id)
 
@@ -285,8 +300,12 @@ async def generate_recording_analytics(
     recording_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
     """Measure a recording's audio: delivery descriptors and overlap.
+
+    Editors of a shared meeting may ask for it: it runs on the server's own
+    models and spends no one's AI budget.
 
     Manual rather than automatic for meetings that predate the features: the
     alternative is a sweep that reads every recording's audio in every library
@@ -295,14 +314,17 @@ async def generate_recording_analytics(
     they answer the same request -- "measure this meeting's audio" -- even
     though they run on different lanes.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
     _require_final_analytics(recording)
     transcript = await _get_recording_transcript(db, recording.id)
 
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
 
-    if transcript.analytics_status == "generating":
+    if generation_active(transcript.analytics_status, transcript.updated_at):
         raise HTTPException(
             status_code=409, detail="Delivery analytics are already being measured"
         )
@@ -344,22 +366,22 @@ async def generate_recording_ai_analytics(
     recording_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
     """Run the AI analytics pass for a recording.
 
-    Always on request. This one call spends the user's own AI quota, and the
+    Editors of a shared meeting may run it too, on their own AI settings and
+    their own daily budget. Always on request. This one call spends the user's own AI quota, and the
     questions it answers are not asked of most meetings, so running it for
     every recording at finalise would charge everyone for something few would
     read. A meeting that has never been analysed simply reports so.
     """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
-    result = await db.execute(
-        select(Transcript)
-        .where(Transcript.recording_id == recording.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
     )
-    transcript = result.scalar_one_or_none()
+    recording = grant.recording
+    _require_final_analytics(recording)
+    transcript = await _get_recording_transcript(db, recording.id)
 
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
@@ -377,20 +399,12 @@ async def generate_recording_ai_analytics(
     except AiAnalysisBudgetExhausted as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
-    # Keep the row locked until dispatch commits. The worker locks it before
-    # checking ownership, so even a fast worker sees the accepted request.
-    request_id = str(uuid4())
-    transcript.analytics_payload = merge_analytics_payload(
-        transcript.analytics_payload, {"ai_generation": {"request_id": request_id}}
-    )
-    transcript.analytics_ai_status = "generating"
-    transcript.analytics_ai_error_message = None
-    db.add(transcript)
-    await db.flush()
+    # As with delivery, the worker owns the status from here. Setting it in the
+    # handler would strand the transcript in "generating" when a dispatch never
+    # reaches the broker, and could overwrite a run that finished first.
     dispatched = await dispatch_task_best_effort(
         "backend.worker.tasks.compute_meeting_analysis_task",
-        args=[recording.id],
-        kwargs={"request_id": request_id},
+        args=[recording.id, current_user.id],
         context="meeting analysis",
     )
     if dispatched is None:
@@ -403,33 +417,4 @@ async def generate_recording_ai_analytics(
 
     return AnalyticsAiGenerateResponse(
         recording_id=recording.public_id, ai_status="generating"
-    )
-
-
-@router.get("/{recording_id}/analytics/ai", response_model=RecordingAiAnalyticsRead)
-async def get_recording_ai_analytics(
-    recording_id: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> RecordingAiAnalyticsRead:
-    """Read discussion analysis without final audio work or canonical backfill."""
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
-    transcript = await _get_recording_transcript(db, recording.id)
-    if transcript is None:
-        raise HTTPException(status_code=404, detail="Transcript not found")
-    revision = await db.run_sync(
-        lambda session: get_canonical_transcript_revision(session, recording.id)
-    )
-    payload = transcript.analytics_payload or {}
-    ai = payload.get("ai")
-    return RecordingAiAnalyticsRead(
-        recording_id=recording.public_id,
-        transcript_revision=revision,
-        ai=ai,
-        ai_status=reported_generation_status(
-            transcript.analytics_ai_status, transcript.updated_at
-        ),
-        ai_error_message=transcript.analytics_ai_error_message,
-        ai_stale=_is_stale(ai, (ai or {}).get("event_watermark"), revision),
-        ai_budget=(await get_budget(db, current_user)).as_dict(),
     )

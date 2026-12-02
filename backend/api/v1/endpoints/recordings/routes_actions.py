@@ -3,23 +3,42 @@ import logging
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
+from backend.api.params import RowId
 from backend.core.task_dispatch import dispatch_task
 from backend.models.calendar import CalendarEvent
-from backend.models.recording import RecordingStatus, RecordingUpdate
+from backend.models.notes_output import NotesOutput
+from backend.models.recording import (
+    SPEAKER_INFERENCE_STEP,
+    Recording,
+    RecordingStatus,
+    RecordingUpdate,
+)
 from backend.models.recording_public import RecordingPublicRead, serialize_recording
+from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing.speaker_cap import (
     MAX_SPEAKER_CAP,
     MIN_SPEAKER_CAP,
     normalize_speaker_cap,
 )
+from backend.services.recording_access import (
+    INSUFFICIENT_ACCESS_DETAIL,
+    Access,
+    RecordingGrant,
+    require_recording,
+    resolve_grant,
+)
+from backend.services.restore_requests import close_asks_for_deleted, settle_asks
 from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.document_storage import (
     delete_document_files,
     recording_document_paths,
 )
+from backend.utils.generation_claim import NOTES_RUN, generation_active
+from backend.utils.generation_run import retire_row
 from backend.utils.languages import validate_transcription_language
 from backend.utils.recording_storage import delete_recording_artifacts_after_commit
 from backend.utils.reprocess_publication import (
@@ -33,6 +52,7 @@ from .helpers import (
     _recording_has_audio,
     _recording_has_proxy,
     _requeue_for_processing,
+    lock_recording_for_delete,
     revoke_recording_task,
 )
 from .router import router
@@ -41,7 +61,7 @@ logger = logging.getLogger(__name__)
 
 
 class CalendarEventLink(BaseModel):
-    calendar_event_id: int | None = None
+    calendar_event_id: RowId | None = None
 
 
 @router.put("/{recording_id}/calendar-event", response_model=RecordingPublicRead)
@@ -86,14 +106,31 @@ async def update_recording(
     recording_update: RecordingUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
 ):
     """
     Update a recording.
-    """
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
 
-    if recording_update.name is not None:
+    Anyone who may edit the meeting may rename it. Its transcription language
+    decides how the owner's processing runs, so only the owner sets that.
+    """
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
+    if (
+        "transcription_language" in recording_update.model_fields_set
+        and not grant.is_owner
+    ):
+        raise HTTPException(status_code=403, detail=INSUFFICIENT_ACCESS_DETAIL)
+
+    if recording_update.name is not None and recording_update.name != recording.name:
         recording.name = recording_update.name
+        # A rename is the user's choice, which a later AI title must not
+        # replace (issue #837). MCP's rename_recording comes through here too.
+        # The same name again, as the rail sends when a rename closes with no
+        # edit, is no choice and changes nothing.
+        recording.title_user_edited = True
     if "transcription_language" in recording_update.model_fields_set:
         recording.transcription_language = recording_update.transcription_language
 
@@ -114,19 +151,14 @@ async def delete_recording(
     Delete a recording and its associated file.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-    # A live capture's publisher holds Transcript before Recording; take the
-    # same order so deleting a capture mid-step cannot deadlock against it.
-    await db.run_sync(
-        lambda session: _load_transcript(session, recording.id, lock=True)
-    )
-    # Locked, so a worker cannot repoint audio_path between this read and the
-    # delete (keep_imported_audio_task) and leave its new file behind.
-    await db.refresh(recording, with_for_update=True)
+    if not await lock_recording_for_delete(db, recording):
+        raise HTTPException(status_code=404, detail="Recording not found")
 
     # The paths are read under the lock, and the files go once the delete has
     # committed, so a failed commit keeps them for the row it leaves.
     artifacts = [(recording.id, recording.audio_path, recording.proxy_path)]
     document_paths = await recording_document_paths(db, [recording.id])
+    await close_asks_for_deleted(db, [recording.id])
 
     await db.delete(recording)
     await db.commit()
@@ -159,6 +191,58 @@ class ReprocessRequest(BaseModel):
         return None if value is None else validate_transcription_language(value)
 
 
+REPROCESS_CAPTURE_PAUSED_MESSAGE = (
+    "This recording is paused, not finished. Stop it before reprocessing."
+)
+
+
+REPROCESS_NOTES_GENERATING_MESSAGE = (
+    "Meeting notes are generating. Reprocess once they have finished."
+)
+
+
+def _ensure_reprocessable(
+    recording: Recording, transcript: Transcript | None = None
+) -> None:
+    """Refuse a recording that a reprocess would harm or cannot help."""
+    if recording.is_deleted:
+        raise HTTPException(status_code=400, detail="Cannot retry a deleted recording")
+
+    # A paused capture's segments are joined into audio only when it stops, so
+    # a run queued now ends the capture and finds no audio (issue #851).
+    if recording.status == RecordingStatus.PAUSED:
+        raise HTTPException(status_code=409, detail=REPROCESS_CAPTURE_PAUSED_MESSAGE)
+
+    if recording.status in {
+        RecordingStatus.UPLOADING,
+        RecordingStatus.QUEUED,
+        RecordingStatus.PROCESSING,
+    }:
+        raise HTTPException(
+            status_code=400,
+            detail="Recording is already uploading or processing",
+        )
+
+    # Notes no longer hold the recording in PROCESSING (issue #828), so their
+    # claim keeps a reprocess from replacing the transcript under them. A claim
+    # lost with its worker expires and stops refusing.
+    if transcript is not None and generation_active(
+        transcript.notes_status, transcript.updated_at
+    ):
+        raise HTTPException(status_code=409, detail=REPROCESS_NOTES_GENERATING_MESSAGE)
+
+    # A failed recording with no audio left, such as an import whose file was
+    # refused, keeps the reason it failed rather than losing it to a run that
+    # can only find no audio.
+    if recording.status == RecordingStatus.ERROR and not _recording_has_audio(
+        recording
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=recording.processing_step or "This recording has no audio.",
+        )
+
+
 @router.post("/{recording_id}/reprocess", response_model=RecordingPublicRead)
 async def reprocess_recording(
     recording_id: str,
@@ -173,30 +257,36 @@ async def reprocess_recording(
     from backend.utils.transcription_models import ENGINE_OVERRIDE_CHOICES
 
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-
-    if recording.is_deleted:
-        raise HTTPException(status_code=400, detail="Cannot retry a deleted recording")
-
-    if recording.status in {
-        RecordingStatus.UPLOADING,
-        RecordingStatus.QUEUED,
-        RecordingStatus.PROCESSING,
-    }:
-        raise HTTPException(
-            status_code=400,
-            detail="Recording is already uploading or processing",
+    # Transcript before the row, the order a live capture's publisher takes:
+    # a changed speaker cap or language below dirties the row, which the
+    # reset's first query would otherwise flush ahead of the Transcript
+    # update (issue #816). Read under that lock, the notes claim also fences
+    # this reprocess (issue #828).
+    transcript = await db.run_sync(
+        lambda session: _load_transcript(session, recording.id, lock=True)
+    )
+    _ensure_reprocessable(recording, transcript)
+    outputs = (
+        (
+            await db.execute(
+                select(NotesOutput)
+                .where(NotesOutput.recording_id == recording.id)
+                .order_by(NotesOutput.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
         )
-
-    # A failed recording with no audio left, such as an import whose file was
-    # refused, keeps the reason it failed rather than losing it to a run that
-    # can only find no audio.
-    if recording.status == RecordingStatus.ERROR and not _recording_has_audio(
-        recording
+        .scalars()
+        .all()
+    )
+    if any(
+        generation_active(output.notes_status, output.updated_at) for output in outputs
     ):
-        raise HTTPException(
-            status_code=409,
-            detail=recording.processing_step or "This recording has no audio.",
-        )
+        raise HTTPException(status_code=409, detail=REPROCESS_NOTES_GENERATING_MESSAGE)
+    for output in outputs:
+        if output.notes_status == "generating":
+            retire_row(output, NOTES_RUN)
+            db.add(output)
 
     if body.transcription_backend not in TRANSCRIPTION_BACKENDS:
         raise HTTPException(
@@ -274,6 +364,8 @@ async def restore_recording(
     recording.is_deleted = False
 
     db.add(recording)
+    # Anyone it is shared with who asked for it back has their ask answered.
+    await settle_asks(db, [recording.id])
     await db.commit()
     await db.refresh(recording)
 
@@ -312,8 +404,8 @@ async def permanently_delete_recording(
     (bin, then destroy) holds server-side for every surface, including MCP.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-    # Locked for the same reason as in delete_recording.
-    await db.refresh(recording, with_for_update=True)
+    if not await lock_recording_for_delete(db, recording):
+        raise HTTPException(status_code=404, detail="Recording not found")
 
     if not recording.is_deleted:
         raise HTTPException(
@@ -329,6 +421,7 @@ async def permanently_delete_recording(
     # Read under the lock and removed after the commit, as in delete_recording.
     artifacts = [(recording.id, recording.audio_path, recording.proxy_path)]
     document_paths = await recording_document_paths(db, [recording.id])
+    await close_asks_for_deleted(db, [recording.id])
 
     await db.delete(recording)
     await db.commit()
@@ -336,6 +429,14 @@ async def permanently_delete_recording(
     await delete_document_files(document_paths, logger=logger)
 
     return {"ok": True}
+
+
+SPEAKER_INFERENCE_NOT_FINISHED_MESSAGE = (
+    "Speakers can be inferred once the recording has finished processing."
+)
+SPEAKER_INFERENCE_FAILED_RECORDING_MESSAGE = (
+    "Processing failed for this recording. Reprocess it before inferring speakers."
+)
 
 
 @router.post("/{recording_id}/infer-speakers")
@@ -346,17 +447,32 @@ async def infer_speakers_for_recording(
 ):
     """
     Re-run speaker inference on an already processed meeting.
+
+    Anything else is refused. The run holds the recording in PROCESSING and
+    hands it back as PROCESSED, which would end a live or paused capture
+    before its audio was assembled (issue #832).
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
+    # Locked, so two requests cannot both find it PROCESSED and start two runs.
+    await db.refresh(recording, with_for_update=True)
     transcript = await db.run_sync(
         lambda session: _load_transcript(session, recording.id)
     )
     # The pass replacing a retained transcript resolves its speakers itself.
     if reprocess_replacement_running(transcript):
         raise HTTPException(status_code=409, detail=REPROCESS_RUNNING_MESSAGE)
+    if recording.status != RecordingStatus.PROCESSED:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                SPEAKER_INFERENCE_FAILED_RECORDING_MESSAGE
+                if recording.status == RecordingStatus.ERROR
+                else SPEAKER_INFERENCE_NOT_FINISHED_MESSAGE
+            ),
+        )
 
     recording.status = RecordingStatus.PROCESSING
-    recording.processing_step = "Inferring speakers..."
+    recording.processing_step = SPEAKER_INFERENCE_STEP
     db.add(recording)
     await db.commit()
     await db.refresh(recording)

@@ -1,260 +1,415 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AxiosError, type AxiosAdapter, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
+import api, { notesConflictOf, updateNotes } from "@/lib/api";
 import type { NotesOutput } from "@/types";
-import type { NotesViewProps } from "./NotesView";
+import NotesView, { type NotesViewProps } from "./NotesView";
 import NotesOutputsView from "./NotesOutputsView";
-
-const api = vi.hoisted(() => ({
-  listNotesOutputs: vi.fn(), generateNotes: vi.fn(), deleteNotesOutput: vi.fn(),
-  getNotes: vi.fn(),
-  updateNotesOutput: vi.fn(), exportContent: vi.fn(), listNotesTemplates: vi.fn(),
-}));
-vi.mock("@/lib/api", () => api);
-vi.mock("./NotesView", () => ({ default: (props: NotesViewProps) => <div>
-  <p>{props.notes}</p>
-  <button disabled={props.isGenerating} onClick={() => void props.onGenerateNotes()}>Regenerate Notes</button>
-  <button onClick={() => props.onNotesChange("Edited extra")}>Edit notes</button>
-  <button onClick={props.onExport}>Export Notes</button>
-  <button onClick={() => void props.onFindAndReplace("tasks", "jobs")}>Replace all</button>
-  {props.toolbarActions}
-</div> }));
+import type { NotesConflictChoice, NotesSaveOutcome } from "@/lib/notesSave";
+import { renderCounter } from "@/test/renderCounts";
 
 const extra: NotesOutput = {
-  id: 11, kind: "notes", name: "Task list", notes: "Extra tasks", notes_template_id: 7,
-  notes_template_sections: "## Tasks", notes_status: "completed", error_message: null,
+  id: 11, recording_id: 1, kind: "notes", name: "Task list", notes: "Extra tasks",
+  notes_revision: "set-revision", notes_template_id: 7, notes_template_sections: "## Tasks",
+  notes_status: "completed", notes_run_id: null, notes_progress: null, error_message: null,
   created_at: "2026-10-29", updated_at: "2026-10-29",
 };
-// What POST /notes/generate answers for an extra set: the run has only started.
-const started = (output: NotesOutput) => ({
-  status: "success", notes_status: "generating", error_message: null, message: "Note generation started",
-  output: { ...output, notes_status: "generating" },
-});
 const props = (): NotesViewProps => ({
-  recordingId: "rec-1", notes: "First notes", onNotesChange: vi.fn(),
+  recordingId: "rec-1", notes: "First notes", notesRevision: "main-revision", onNotesChange: vi.fn(),
   onGenerateNotes: vi.fn().mockResolvedValue(undefined), onFindAndReplace: vi.fn().mockResolvedValue(undefined),
-  onUndo: vi.fn(), onRedo: vi.fn(), canUndo: false, canRedo: false,
-  isGenerating: false, onExport: vi.fn(),
+  onCancelNotes: vi.fn().mockResolvedValue(undefined), notesRunId: "main-run",
+  onUndo: vi.fn(), onRedo: vi.fn(), canUndo: false, canRedo: false, isGenerating: false, onExport: vi.fn(),
 });
+
+let sets: NotesOutput[];
+let primaryTemplateId: number | null;
+let templates: { id: number; name: string; description: string | null }[];
+let generateError: string | null;
+let listRead: (() => Promise<NotesOutput[]>) | null;
+let firstSaveGate: Promise<void> | null;
+let saveError: boolean;
+let mainNotes: { notes: string; notes_revision: string };
+const requests: { method: string; url: string; data: Record<string, unknown> }[] = [];
+const originalAdapter = api.defaults.adapter;
+const response = (config: InternalAxiosRequestConfig, data: unknown, status = 200): AxiosResponse => ({
+  data, status, statusText: "OK", headers: {}, config,
+});
+const refuse = (config: InternalAxiosRequestConfig, detail: unknown) => {
+  throw new AxiosError("Conflict", "ERR_BAD_REQUEST", config, null, response(config, { detail }, 409));
+};
+const adapter: AxiosAdapter = async (config) => {
+  const url = config.url ?? "";
+  const method = config.method ?? "get";
+  const data = config.data ? JSON.parse(config.data) as Record<string, unknown> : {};
+  requests.push({ method, url, data });
+  if (url.endsWith("/notes/outputs") && method === "get") return response(config, listRead ? await listRead() : structuredClone(sets));
+  if (url.endsWith("/notes/generate")) {
+    if (generateError) return refuse(config, generateError);
+    const existing = sets.find((item) => item.id === data.output_id);
+    const output = { ...(existing ?? extra), notes: existing?.notes ?? null, notes_status: "generating",
+      notes_run_id: "set-run", notes_progress: "Drafting this set" };
+    sets = [...sets.filter((item) => item.id !== output.id), output];
+    return response(config, { output });
+  }
+  const outputPath = url.match(/\/notes\/outputs\/(\d+)(\/cancel)?$/);
+  if (outputPath) {
+    const id = Number(outputPath[1]);
+    const output = sets.find((item) => item.id === id)!;
+    if (outputPath[2]) {
+      const cancelled = { ...output, notes_status: "completed", notes_run_id: null, notes_progress: null };
+      sets = sets.map((item) => item.id === id ? cancelled : item);
+      return response(config, cancelled);
+    }
+    if (method === "delete") { sets = sets.filter((item) => item.id !== id); return response(config, null, 204); }
+    if (firstSaveGate) {
+      const gate = firstSaveGate;
+      firstSaveGate = null;
+      await gate;
+    }
+    if (saveError) throw new AxiosError("Network unavailable", "ERR_NETWORK", config);
+    if (data.base_revision !== output.notes_revision) return refuse(config, {
+      code: "notes_conflict", notes: output.notes, notes_revision: output.notes_revision,
+    });
+    const saved = { ...output, notes: String(data.notes), notes_revision: "saved-revision" };
+    sets = sets.map((item) => item.id === id ? saved : item);
+    return response(config, saved);
+  }
+  if (url.endsWith("/notes")) {
+    if (method === "put") {
+      if (data.base_revision !== mainNotes.notes_revision) return refuse(config, { code: "notes_conflict", ...mainNotes });
+      mainNotes = { notes: String(data.notes), notes_revision: "saved-main-revision" };
+    }
+    return response(config, { ...mainNotes, notes_template_id: primaryTemplateId });
+  }
+  if (url.includes("notes-templates")) return response(config, { templates, builtin: { name: "Nojoin default", description: null } });
+  if (url.endsWith("/settings")) return response(config, { spellcheck_language: "disabled" });
+  return response(config, {});
+};
 
 beforeEach(() => {
-  vi.resetAllMocks();
-  api.listNotesOutputs.mockResolvedValue([]);
-  api.listNotesTemplates.mockResolvedValue({
-    templates: [{ id: 7, name: "Task list", description: null }],
-    builtin: { name: "Nojoin default", description: null },
-  });
-  api.generateNotes.mockResolvedValue(started({ ...extra, notes: null }));
-  api.getNotes.mockResolvedValue({ notes: "First notes", notes_template_id: null });
-  api.deleteNotesOutput.mockResolvedValue(undefined);
-  api.updateNotesOutput.mockResolvedValue({ ...extra, notes: "Edited extra" });
-  api.exportContent.mockResolvedValue(undefined);
+  Element.prototype.scrollIntoView = vi.fn();
+  api.defaults.adapter = adapter;
+  sets = [];
+  templates = [{ id: 7, name: "Task list", description: null }];
+  primaryTemplateId = null;
+  generateError = null;
+  listRead = null;
+  firstSaveGate = null;
+  saveError = false;
+  mainNotes = { notes: "First notes", notes_revision: "main-revision" };
+  requests.length = 0;
 });
+afterEach(() => { api.defaults.adapter = originalAdapter; vi.useRealTimers(); });
 
-afterEach(() => { vi.useRealTimers(); });
+const chooseExtra = async () => fireEvent.click(await screen.findByRole("tab", { name: "Task list" }));
+const setWrites = () => requests.filter((request) => request.url.includes("/notes/outputs/") && request.method === "put");
+async function editNotes(text: string) {
+  const editor = document.querySelector<HTMLElement>('[contenteditable="true"]')!;
+  expect(editor).not.toBeNull();
+  await act(async () => { editor.innerHTML = `<p>${text}</p>`; fireEvent.input(editor); });
+}
 
-describe("notes outputs", () => {
-  it("creates, regenerates and deletes an extra set, returning to a single view", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    api.listNotesOutputs.mockResolvedValueOnce([]).mockResolvedValue([extra]);
-    api.generateNotes.mockResolvedValueOnce(started({ ...extra, notes: null })).mockResolvedValueOnce(started(extra));
-    const primary = props();
-    render(<NotesOutputsView {...primary} />);
-    await waitFor(() => expect(api.listNotesOutputs).toHaveBeenCalled());
-    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Generate another set" }));
+describe("notes sets through the API", () => {
+  it("creates, regenerates and deletes a set while keeping the main notes", async () => {
+    render(<NotesOutputsView {...props()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Add notes set" }));
     fireEvent.click(await screen.findByRole("button", { name: "Task list" }));
     await screen.findByRole("tab", { name: "Task list", selected: true });
-    expect(api.generateNotes).toHaveBeenCalledWith("rec-1", 7, { create_output: true });
-    expect(screen.getByRole("button", { name: "Regenerate Notes" })).toBeDisabled();
-    expect(screen.queryByText("Extra tasks")).not.toBeInTheDocument();
-    await act(() => vi.advanceTimersByTimeAsync(3000));
-    expect(screen.getByText("Extra tasks")).toBeInTheDocument();
+    expect(requests.find((request) => request.url.endsWith("/generate"))?.data).toEqual({ notes_template_id: 7, create_output: true });
+    expect(screen.getByRole("button", { name: "Drafting this set" })).toHaveAttribute("aria-disabled", "true");
+    sets = [{ ...extra }];
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await screen.findByText("Extra tasks");
     fireEvent.click(screen.getByRole("button", { name: "Regenerate Notes" }));
-    await waitFor(() => expect(api.generateNotes).toHaveBeenCalledWith("rec-1", null, { output_id: 11 }));
-    expect(primary.onGenerateNotes).not.toHaveBeenCalled();
-    // Once the request settles, the set's own generating state keeps it locked.
-    await act(async () => {});
-    expect(screen.getByRole("button", { name: "Regenerate Notes" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Delete set" })).toBeDisabled();
-    expect(screen.getByText("Extra tasks")).toBeInTheDocument();
-    await act(() => vi.advanceTimersByTimeAsync(3000));
-    expect(screen.getByRole("button", { name: "Delete set" })).toBeEnabled();
+    await waitFor(() => expect(requests.filter((request) => request.url.endsWith("/generate"))).toHaveLength(2));
+    expect(requests.filter((request) => request.url.endsWith("/generate"))[1].data).toEqual({ notes_template_id: null, output_id: 11 });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Delete set" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Delete set" }));
     const dialog = await screen.findByRole("dialog");
-    expect(api.deleteNotesOutput).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(screen.getByText("Extra tasks")).toBeInTheDocument();
+    expect(sets).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Delete set" }));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete set" }));
-    await waitFor(() => expect(screen.queryByRole("tablist")).not.toBeInTheDocument());
-    expect(screen.getByText("First notes")).toBeInTheDocument();
-    expect(api.deleteNotesOutput).toHaveBeenCalledWith("rec-1", 11);
+    await screen.findByText("First notes");
+    expect(sets).toHaveLength(0);
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   });
 
-  it("saves and exports only the selected extra, then returns to the primary actions", async () => {
-    api.listNotesOutputs.mockResolvedValue([extra]);
+  it("saves only the selected set using its own revision and flushes on tab switch", async () => {
+    sets = [{ ...extra }];
     const primary = props();
     render(<NotesOutputsView {...primary} />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Task list" }));
-    fireEvent.click(screen.getByRole("button", { name: "Edit notes" }));
-    await screen.findByText("Edited extra");
-    expect(api.updateNotesOutput).toHaveBeenCalledWith("rec-1", 11, "Edited extra");
-    expect(primary.onNotesChange).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Export Notes" }));
-    await waitFor(() => expect(api.exportContent).toHaveBeenCalledWith("rec-1", ["notes"], "txt", {}, true, 11));
-    expect(primary.onExport).not.toHaveBeenCalled();
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    await editNotes("Edited extra");
     fireEvent.click(screen.getByRole("tab", { name: "Meeting notes" }));
-    fireEvent.click(screen.getByRole("button", { name: "Export Notes" }));
+    await waitFor(() => expect(setWrites()).toHaveLength(1));
+    expect(setWrites()[0].data).toEqual({ notes: "Edited extra", base_revision: "set-revision" });
+    expect(primary.onNotesChange).not.toHaveBeenCalled();
+    expect(screen.getByText("First notes")).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle("Export Notes"));
     expect(primary.onExport).toHaveBeenCalledOnce();
   });
 
   it("shows generation errors without losing the original notes", async () => {
-    const reprocessing = "This recording is being reprocessed. Try again once processing has finished.";
-    api.generateNotes.mockRejectedValue({ response: { data: { detail: reprocessing } } });
+    generateError = "This recording is being reprocessed. Try again once processing has finished.";
     render(<NotesOutputsView {...props()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Generate another set" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add notes set" }));
     fireEvent.click(await screen.findByRole("button", { name: "Task list" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(reprocessing);
+    expect(await screen.findByRole("alert")).toHaveTextContent(generateError);
     expect(screen.getByText("First notes")).toBeInTheDocument();
-    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   });
 
   it("offers only templates not already on the meeting", async () => {
-    const template = (id: number, name: string) => ({ id, name, description: `${name} description` });
-    api.listNotesOutputs.mockResolvedValue([extra]);
-    api.getNotes.mockResolvedValue({ notes: "First notes", notes_template_id: 8 });
-    api.listNotesTemplates.mockResolvedValue({
-      templates: [template(7, "Task list"), template(8, "Minutes"), template(9, "Brief")],
-      builtin: { name: "Nojoin default", description: null },
-    });
+    sets = [{ ...extra }];
+    primaryTemplateId = 8;
+    templates = [7, 8, 9].map((id) => ({ id, name: { 7: "Task list", 8: "Minutes", 9: "Brief" }[id]!, description: null }));
     render(<NotesOutputsView {...props()} />);
     await screen.findByRole("tab", { name: "Task list" });
-    await waitFor(() => expect(api.getNotes).toHaveBeenCalledWith("rec-1"));
-    fireEvent.click(screen.getByRole("button", { name: "Generate another set" }));
-    const free = await screen.findByRole("button", { name: "BriefBrief description" });
-    // A template is required: the built-in structure is not a choice for a new set.
+    fireEvent.click(screen.getByRole("button", { name: "Add notes set" }));
+    expect(await screen.findByRole("button", { name: "Task listAlready in this meeting" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "MinutesAlready in this meeting" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: /Nojoin default/ })).not.toBeInTheDocument();
-    for (const name of ["Task list", "Minutes"]) {
-      const used = screen.getByRole("button", { name: `${name}Already in this meeting` });
-      expect(used).toBeDisabled();
-      fireEvent.click(used);
-    }
-    expect(api.generateNotes).not.toHaveBeenCalled();
-    fireEvent.click(free);
-    await waitFor(() => expect(api.generateNotes).toHaveBeenCalledWith("rec-1", 9, { create_output: true }));
+    expect(screen.getByRole("button", { name: "Brief" })).toBeEnabled();
   });
 
-  it("supports keyboard navigation and keeps an extra's generation state on its own tab", async () => {
-    api.listNotesOutputs.mockResolvedValue([{ ...extra, notes_status: "generating" }]);
-    render(<NotesOutputsView {...props()} />);
-    const primary = await screen.findByRole("tab", { name: "Meeting notes" });
-    expect(screen.getByRole("button", { name: "Regenerate Notes" })).toBeEnabled();
-    fireEvent.keyDown(primary, { key: "ArrowRight" });
-    const tasks = screen.getByRole("tab", { name: "Task list", selected: true });
-    expect(tasks).toHaveFocus();
-    expect(screen.getByRole("button", { name: "Regenerate Notes" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Delete set" })).toBeDisabled();
-    fireEvent.keyDown(tasks, { key: "Home" });
-    expect(primary).toHaveAttribute("aria-selected", "true");
-    expect(primary).toHaveFocus();
-  });
-
-  it("polls only while a set generates, leaving the other sets as they are", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const other = { ...extra, id: 12, notes: "Other set" };
-    api.listNotesOutputs
-      .mockResolvedValueOnce([{ ...extra, notes: null, notes_status: "generating" }, other])
-      .mockResolvedValue([extra, { ...other, notes: "Older server copy" }]);
-    render(<NotesOutputsView {...props()} />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Task list 2" }));
-    expect(screen.getByText("Other set")).toBeInTheDocument();
-    await act(() => vi.advanceTimersByTimeAsync(3000));
-    expect(api.listNotesOutputs).toHaveBeenCalledTimes(2);
-    expect(screen.getByText("Other set")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Task list" }));
-    expect(screen.getByText("Extra tasks")).toBeInTheDocument();
-    await act(() => vi.advanceTimersByTimeAsync(9000));
-    expect(api.listNotesOutputs).toHaveBeenCalledTimes(2);
-  });
-
-  it("shows no alert when the sets cannot be loaded", async () => {
-    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    api.listNotesOutputs.mockRejectedValue(new Error("Not available in the demo"));
-    render(<NotesOutputsView {...props()} />);
-    await waitFor(() => expect(logged).toHaveBeenCalled());
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.getByText("First notes")).toBeInTheDocument();
-  });
-
-  it("replaces through the meeting-wide replace, then shows the set's new text", async () => {
-    api.listNotesOutputs.mockResolvedValueOnce([extra]).mockResolvedValue([{ ...extra, notes: "Extra jobs" }]);
-    const primary = props();
+  it("keeps set progress and Cancel separate from the main run and supports keyboard tabs", async () => {
+    sets = [{ ...extra, notes_status: "generating", notes_run_id: "set-run", notes_progress: "Set progress" }];
+    const primary = { ...props(), isGenerating: true, generatingStep: "Main progress" };
     render(<NotesOutputsView {...primary} />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Task list" }));
-    fireEvent.click(screen.getByRole("button", { name: "Replace all" }));
-    expect(await screen.findByText("Extra jobs")).toBeInTheDocument();
-    expect(primary.onFindAndReplace).toHaveBeenCalledWith("tasks", "jobs", undefined);
+    const mainTab = await screen.findByRole("tab", { name: "Meeting notes" });
+    expect(screen.getByRole("button", { name: "Main progress" })).toBeInTheDocument();
+    fireEvent.keyDown(mainTab, { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "Task list", selected: true })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Main progress" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Set progress" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(requests.some((request) => request.url.endsWith("/outputs/11/cancel"))).toBe(true));
+    expect(requests.find((request) => request.url.endsWith("/outputs/11/cancel"))?.data).toEqual({ notes_run_id: "set-run" });
+    expect(primary.onCancelNotes).not.toHaveBeenCalled();
+    await screen.findByRole("button", { name: "Regenerate Notes" });
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Task list" }), { key: "Home" });
+    expect(screen.getByRole("button", { name: "Main progress" })).toBeInTheDocument();
   });
 
-  it("allows another output to be edited, regenerated and deleted while primary notes generate", async () => {
-    api.listNotesOutputs.mockResolvedValue([extra]);
-    render(<NotesOutputsView {...props()} isGenerating />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Task list" }));
-    expect(screen.getByRole("button", { name: "Regenerate Notes" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Delete set" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Generate another set" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Edit notes" }));
-    await screen.findByText("Edited extra");
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate Notes" }));
-    await waitFor(() => expect(api.generateNotes).toHaveBeenCalledWith("rec-1", null, { output_id: 11 }));
+  it("lets view-only readers open sets with safe links and shows no write controls", async () => {
+    sets = [{ ...extra, notes: '[Read this](https://example.com)' }];
+    render(<NotesOutputsView {...props()} readOnly canGenerate={false} />);
+    await chooseExtra();
+    const link = await screen.findByRole("link", { name: "Read this" });
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(link.closest("[contenteditable]")).toHaveAttribute("contenteditable", "false");
+    for (const name of ["Add notes set", "Delete set", "Regenerate Notes", "Cancel"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    for (const title of ["Bold", "Undo", "Redo", "Find & Replace"]) expect(screen.queryByTitle(title)).not.toBeInTheDocument();
+    expect(requests.filter((request) => request.method !== "get")).toHaveLength(0);
   });
 
-  it("scopes a pending request and its failure to the requested output", async () => {
-    api.listNotesOutputs.mockResolvedValue([extra, { ...extra, id: 12, name: "Minutes", notes: "Other notes" }]);
-    let reject!: (cause: unknown) => void;
-    api.generateNotes.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
-    render(<NotesOutputsView {...props()} primaryError="Primary failed" />);
-    expect(screen.getByRole("alert")).toHaveTextContent("Primary failed");
-    fireEvent.click(await screen.findByRole("tab", { name: "Task list" }));
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate Notes" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Minutes" }));
-    expect(screen.getByRole("button", { name: "Regenerate Notes" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Delete set" })).toBeEnabled();
-    await act(async () => reject({ response: { data: { detail: "Extra failed" } } }));
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Task list" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Extra failed");
-    expect(screen.getByText("Extra tasks")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Regenerate Notes" })).toBeEnabled();
-  });
-
-  it("can create a live extra before the first primary notes finish", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    api.listNotesOutputs.mockResolvedValueOnce([]).mockResolvedValue([extra]);
-    render(<NotesOutputsView {...props()} notes={null} isGenerating allowCreateOutput />);
-    fireEvent.click(screen.getByRole("button", { name: "Generate another set" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Task list" }));
-    expect(await screen.findByRole("tab", { name: "Task list", selected: true })).toBeInTheDocument();
-    expect(screen.queryByText("Extra tasks")).not.toBeInTheDocument();
-    await act(() => vi.advanceTimersByTimeAsync(3000));
-    expect(screen.getByText("Extra tasks")).toBeInTheDocument();
-  });
-
-  it("polls failed outputs independently and discloses the selected snapshot coverage", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    api.listNotesOutputs.mockResolvedValueOnce([{ ...extra, notes_status: "generating" }])
-      .mockResolvedValue([{ ...extra, notes_status: "error", error_message: "Model failed",
-        notes_generation_metadata: { generated_through_ms: 123000 } }]);
+  it("refuses an edit made before another save and lets the reader choose the saved version", async () => {
+    sets = [{ ...extra }];
     render(<NotesOutputsView {...props()} />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Task list" }));
-    await act(() => vi.advanceTimersByTimeAsync(3000));
-    expect(screen.getByRole("alert")).toHaveTextContent("Model failed");
-    expect(screen.getByText("Extra tasks")).toBeInTheDocument();
-    expect(screen.getByText(/transcript through 2:03/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Regenerate Notes" })).toBeEnabled();
-    await act(() => vi.advanceTimersByTimeAsync(6000));
-    expect(api.listNotesOutputs).toHaveBeenCalledTimes(2);
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    await editNotes("My edit");
+    sets = [{ ...extra, notes: "Other person's edit", notes_revision: "other-revision" }];
+    const alert = await screen.findByRole("alert", {}, { timeout: 2500 });
+    expect(alert).toHaveTextContent("changed in another tab");
+    expect(screen.getByText("My edit")).toBeInTheDocument();
+    expect(setWrites()[0].data.base_revision).toBe("set-revision");
+    fireEvent.click(screen.getByRole("button", { name: "Use saved version" }));
+    await screen.findByText("Other person's edit");
+    expect(sets[0].notes).toBe("Other person's edit");
+  });
+
+  it("discards a set's pending debounce when choosing the saved version", async () => {
+    sets = [{ ...extra }];
+    render(<NotesOutputsView {...props()} />);
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    vi.useFakeTimers();
+    await editNotes("Refused edit");
+    sets = [{ ...extra, notes: "Other person's edit", notes_revision: "other-revision" }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(screen.getByRole("alert")).toHaveTextContent("changed in another tab");
+    await editNotes("Pending rejected draft");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Use saved version" })); });
+    expect(screen.getByText("Other person's edit")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(setWrites()).toHaveLength(1);
+    await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "Meeting notes" })); });
+    expect(setWrites()).toHaveLength(1);
+    expect(sets[0].notes).toBe("Other person's edit");
+  });
+
+  it("discards the main notes' pending debounce when adopting the saved version", async () => {
+    let choose!: (choice: NotesConflictChoice) => void;
+    const save: NotesViewProps["onNotesChange"] = async (notes, revision): Promise<NotesSaveOutcome> => {
+      try {
+        const saved = await updateNotes("rec-1", notes, revision());
+        return { status: "saved", revision: saved.notes_revision };
+      } catch (cause) {
+        if (!notesConflictOf(cause)) throw cause;
+        return { status: "conflict", resolution: new Promise((resolve) => { choose = resolve; }) };
+      }
+    };
+    const primary = { ...props(), onNotesChange: save };
+    const view = render(<NotesView {...primary} />);
+    await screen.findByText("First notes");
+    vi.useFakeTimers();
+    await editNotes("Refused main edit");
+    mainNotes = { notes: "Other person's main edit", notes_revision: "other-main-revision" };
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    view.rerender(<NotesView {...primary} notes={mainNotes.notes} notesRevision={mainNotes.notes_revision} />);
+    await editNotes("Pending rejected main draft");
+    await act(async () => choose({ choice: "theirs" }));
+    expect(screen.getByText("Other person's main edit")).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    const mainWrites = () => requests.filter((request) => request.method === "put" && request.url.endsWith("/notes"));
+    expect(mainWrites()).toHaveLength(1);
+    await editNotes("Fresh main edit");
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(mainWrites()[1].data.base_revision).toBe("other-main-revision");
+    expect(mainNotes.notes).toBe("Fresh main edit");
+    view.unmount();
+    expect(mainWrites()).toHaveLength(2);
+  });
+
+  it("polls a generating background set, stops when completed and refreshes idle sets on focus", async () => {
+    sets = [{ ...extra, notes_status: "generating", notes_run_id: "set-run" }];
+    vi.useFakeTimers();
+    render(<NotesOutputsView {...props()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole("tab", { name: "Meeting notes", selected: true })).toBeInTheDocument();
+    const reads = () => requests.filter((request) => request.url.endsWith("/notes/outputs") && request.method === "get");
+    expect(reads()).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(reads()).toHaveLength(2);
+    sets = [{ ...extra }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(reads()).toHaveLength(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    expect(reads()).toHaveLength(3);
+    sets = [{ ...extra, notes: "Changed while idle" }];
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(reads()).toHaveLength(4);
+    await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "Task list" })); });
+    expect(screen.getByText("Changed while idle")).toBeInTheDocument();
+  });
+
+  it("does not redraw the notes wrapper or view for an unchanged focus response", async () => {
+    sets = [{ ...extra }];
+    render(<NotesOutputsView {...props()} />);
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    // Tiptap reports its editor on the next tick; finish mounting before measuring.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const counter = await renderCounter();
+    try {
+      await counter.take();
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      const unchanged = await counter.take();
+      expect(unchanged("components/NotesOutputsView.tsx", "NotesOutputsView")).toBe(0);
+      expect(unchanged("components/NotesView.tsx", "NotesView")).toBe(0);
+      sets = [{ ...extra, notes: "Changed after focus", notes_revision: "focus-revision" }];
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(screen.getByText("Changed after focus")).toBeInTheDocument();
+    } finally { await counter.stop(); }
+  });
+
+  it("does not adopt a poll fetched before a newer save", async () => {
+    sets = [{ ...extra }];
+    render(<NotesOutputsView {...props()} />);
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    let finishRead!: (outputs: NotesOutput[]) => void;
+    listRead = () => new Promise((resolve) => { finishRead = resolve; });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await editNotes("Newer edit");
+    await waitFor(() => expect(setWrites()).toHaveLength(1), { timeout: 2500 });
+    await act(async () => finishRead([{ ...extra }]));
+    expect(screen.getByText("Newer edit")).toBeInTheDocument();
+    await editNotes("Next edit");
+    fireEvent.click(screen.getByRole("tab", { name: "Meeting notes" }));
+    await waitFor(() => expect(setWrites()).toHaveLength(2));
+    expect(setWrites()[1].data.base_revision).toBe("saved-revision");
+  });
+
+  it("queues a second debounce behind this tab's slow save without an own conflict", async () => {
+    sets = [{ ...extra }];
+    let finishFirstSave!: () => void;
+    firstSaveGate = new Promise<void>((resolve) => { finishFirstSave = resolve; });
+    render(<NotesOutputsView {...props()} />);
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    await editNotes("First edit");
+    await waitFor(() => expect(setWrites()).toHaveLength(1), { timeout: 2500 });
+    await editNotes("Latest edit");
+    // Let the second debounce expire while the first network request is held.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1150)); });
+    expect(setWrites()).toHaveLength(1);
+    await act(async () => finishFirstSave());
+    await waitFor(() => expect(setWrites()).toHaveLength(2));
+    expect(setWrites().map((request) => request.data.base_revision)).toEqual(["set-revision", "saved-revision"]);
+    await waitFor(() => expect(sets[0].notes).toBe("Latest edit"));
+    expect(screen.getByText("Latest edit")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps the edited set mounted if saving before a tab switch fails", async () => {
+    sets = [{ ...extra }];
+    render(<NotesOutputsView {...props()} />);
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    await editNotes("Unsaved draft");
+    saveError = true;
+    fireEvent.click(screen.getByRole("tab", { name: "Meeting notes" }));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("tab", { name: "Task list", selected: true })).toBeInTheDocument();
+    expect(screen.getByText("Unsaved draft")).toBeInTheDocument();
+    expect(sets[0].notes).toBe("Extra tasks");
+    saveError = false;
+    await editNotes("Recovered draft");
+    fireEvent.click(screen.getByRole("tab", { name: "Meeting notes" }));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Meeting notes", selected: true })).toBeInTheDocument());
+    expect(sets[0].notes).toBe("Recovered draft");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("saves a pending edit before immediate regeneration and shows the generated result", async () => {
+    sets = [{ ...extra }];
+    render(<NotesOutputsView {...props()} />);
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    await editNotes("Edited before regenerate");
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate Notes" }));
+    await waitFor(() => expect(requests.some((request) => request.url.endsWith("/generate"))).toBe(true));
+    expect(requests.filter((request) => request.method === "put" || request.url.endsWith("/generate"))
+      .map((request) => request.method)).toEqual(["put", "post"]);
+    sets = [{ ...extra, notes: "New generated result", notes_revision: "generated-revision" }];
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await screen.findByText("New generated result");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1150)); });
+    expect(screen.getByText("New generated result")).toBeInTheDocument();
+    expect(setWrites()).toHaveLength(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("reloads every set after the meeting-wide replace", async () => {
+    sets = [{ ...extra }];
+    const primary = props();
+    primary.onFindAndReplace = vi.fn(async () => { sets = [{ ...extra, notes: "Extra jobs", notes_revision: "replacement" }]; });
+    render(<NotesOutputsView {...primary} />);
+    await chooseExtra();
+    await screen.findByText("Extra tasks");
+    fireEvent.click(screen.getByTitle("Find & Replace"));
+    fireEvent.change(screen.getByPlaceholderText("Find..."), { target: { value: "tasks" } });
+    fireEvent.change(screen.getByPlaceholderText("Replace..."), { target: { value: "jobs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Replace All" }));
+    await screen.findByText("Extra jobs");
+    expect(primary.onFindAndReplace).toHaveBeenCalledWith("tasks", "jobs", { caseSensitive: false, useRegex: false });
   });
 });

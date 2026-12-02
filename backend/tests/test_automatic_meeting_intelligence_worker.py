@@ -18,7 +18,6 @@ from backend.services.timeline_note_service import RecordingTimelineNotes
 from backend.tests.sqlite_schemas import (
     RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
     SPEAKER_NAME_EVENTS_SCHEMA,
-    TRANSCRIPT_UTTERANCE_EVENTS_SCHEMA,
     TRANSCRIPT_UTTERANCES_SCHEMA,
     USERS_SCHEMA,
 )
@@ -47,6 +46,7 @@ CREATE TABLE recordings (
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     name VARCHAR(255) NOT NULL,
+    title_user_edited BOOLEAN NOT NULL DEFAULT 0,
     public_id VARCHAR(36) NOT NULL,
     meeting_uid VARCHAR(36) NOT NULL,
     audio_path VARCHAR(1024) NOT NULL,
@@ -61,6 +61,7 @@ CREATE TABLE recordings (
     processing_step VARCHAR(255),
     processing_started_at DATETIME,
     processing_completed_at DATETIME,
+    first_processed_at DATETIME,
     pipeline_generation VARCHAR(32) DEFAULT 'unified',
     is_archived BOOLEAN NOT NULL,
     is_deleted BOOLEAN NOT NULL,
@@ -72,7 +73,6 @@ CREATE TABLE recordings (
 );
 
 CREATE TABLE transcripts (
-    notes_generation_metadata JSON,
     change_sequence BIGINT NOT NULL DEFAULT 0,
     settling_state JSON,
     id INTEGER PRIMARY KEY,
@@ -92,6 +92,8 @@ CREATE TABLE transcripts (
     notes_template_id INTEGER,
     notes_template_sections TEXT,
     notes_status VARCHAR NOT NULL,
+    notes_progress VARCHAR(255),
+    notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN DEFAULT 0,
     transcript_status VARCHAR NOT NULL,
     error_message TEXT,
@@ -200,7 +202,6 @@ def _create_worker_ai_database(tmp_path: Path) -> Any:
         for schema in (
             USERS_SCHEMA,
             TRANSCRIPT_UTTERANCES_SCHEMA,
-            TRANSCRIPT_UTTERANCE_EVENTS_SCHEMA,
             SPEAKER_NAME_EVENTS_SCHEMA,
         ):
             connection.execute(text(schema))
@@ -446,6 +447,7 @@ def test_run_automatic_meeting_intelligence_stage_persists_suggestions_title_and
                 unresolved_speakers=("SPEAKER_00",),
                 llm_config=_sample_llm_config(),
                 prefer_short_titles=False,
+                device_suffix=" (CPU)",
                 timeline_notes=RecordingTimelineNotes(
                     notes=[
                         _note("head", "Confirm the rollout date"),
@@ -482,9 +484,10 @@ def test_run_automatic_meeting_intelligence_stage_persists_suggestions_title_and
         assert suggestions[0]["resolution_reason"] is None
         assert suggestions[0]["origin"] == "automatic_meeting_intelligence"
         assert recording.name == "Launch Readiness Review"
+        # Inline, the pipeline running the stage owns the status (issue #828).
         assert recording.status == "PROCESSING"
-        assert recording.processing_step == "Saving transcript..."
-        assert recording.processing_progress == 85
+        assert recording.processing_step == "Generating meeting notes... (CPU)"
+        assert recording.processing_progress == 97
         assert transcript.notes_status == "completed"
         assert transcript.error_message is None
         # Every note, in timeline order, the anchored one with its time.
@@ -550,6 +553,7 @@ def test_run_automatic_meeting_intelligence_stage_skips_when_llm_config_missing(
                 unresolved_speakers=("SPEAKER_00",),
                 llm_config=_sample_llm_config(model=None),
                 prefer_short_titles=True,
+                device_suffix=" (CPU)",
                 timeline_notes=NO_NOTES,
             )
 
@@ -616,6 +620,7 @@ def test_no_llm_final_processing_applies_only_real_self_introductions(
                 unresolved_speakers=("SPEAKER_00",),
                 llm_config=_sample_llm_config(model=None),
                 prefer_short_titles=True,
+                device_suffix=" (CPU)",
                 timeline_notes=NO_NOTES,
             )
 
@@ -670,6 +675,7 @@ def test_run_automatic_meeting_intelligence_stage_marks_notes_error_on_failure(
                 unresolved_speakers=("SPEAKER_00",),
                 llm_config=_sample_llm_config(),
                 prefer_short_titles=True,
+                device_suffix=" (CPU)",
                 timeline_notes=NO_NOTES,
             )
 
@@ -680,9 +686,11 @@ def test_run_automatic_meeting_intelligence_stage_marks_notes_error_on_failure(
             ).first()
 
         assert result is None
+        # The failure is the notes' alone; the pipeline running the stage still
+        # owns the recording's status and step (issue #828).
         assert recording.status == "PROCESSING"
-        assert recording.processing_step == "Saving transcript..."
-        assert recording.processing_progress == 85
+        assert recording.processing_step == "Generating meeting notes... (CPU)"
+        assert recording.processing_progress == 97
         assert transcript.notes_status == "error"
         assert transcript.error_message == "Unified AI contract failed"
     finally:
@@ -734,6 +742,7 @@ def test_a_meeting_too_long_for_one_call_gets_its_notes_in_parts(
                 unresolved_speakers=("SPEAKER_00",),
                 llm_config=_sample_llm_config(),
                 prefer_short_titles=True,
+                device_suffix=" (CPU)",
                 timeline_notes=NO_NOTES,
             )
 
@@ -748,6 +757,123 @@ def test_a_meeting_too_long_for_one_call_gets_its_notes_in_parts(
         assert recording.name == "Written in Parts"
         assert transcript.notes_status == "completed"
         assert transcript.notes == "## Summary\nCombined notes."
+    finally:
+        engine.dispose()
+
+
+def _run_stage_titling(
+    engine: Any, monkeypatch: pytest.MonkeyPatch, *, while_answering=None
+) -> tuple[Recording, Transcript]:
+    """Run the stage with a model that titles the meeting "AI Title".
+
+    ``while_answering`` runs during the model call, as a user's rename could.
+    """
+
+    class FakeLLM:
+        def generate_meeting_intelligence(self, request, timeout: int = 60):
+            if while_answering is not None:
+                while_answering()
+            return AutomaticMeetingIntelligenceResult(
+                speaker_mapping={},
+                title="AI Title",
+                notes_markdown="## Summary\nGenerated notes.",
+            )
+
+    monkeypatch.setattr(
+        tasks_module, "_llm_backend_from_config", lambda config: FakeLLM()
+    )
+    with Session(engine) as session:
+        recording = session.get(Recording, 1)
+        transcript = session.exec(
+            select(Transcript).where(Transcript.recording_id == 1)
+        ).first()
+        speakers = session.exec(
+            select(RecordingSpeaker).where(RecordingSpeaker.recording_id == 1)
+        ).all()
+        result = tasks_module._run_automatic_meeting_intelligence_stage(
+            session=session,
+            task=None,
+            recording=recording,
+            transcript=transcript,
+            speakers=speakers,
+            transcript_text="[00:00:00 - 00:00:04] SPEAKER_00: Opening update.",
+            unresolved_speakers=("SPEAKER_00",),
+            llm_config=_sample_llm_config(),
+            prefer_short_titles=True,
+            device_suffix="",
+            timeline_notes=NO_NOTES,
+        )
+    assert result is not None
+
+    with Session(engine) as verification_session:
+        recording = verification_session.get(Recording, 1)
+        transcript = verification_session.exec(
+            select(Transcript).where(Transcript.recording_id == 1)
+        ).first()
+    return recording, transcript
+
+
+def test_the_ai_title_leaves_a_name_the_user_chose(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A name typed at import or given by a rename is kept (issue #837)."""
+    engine = _create_worker_ai_database(tmp_path)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text("UPDATE recordings SET title_user_edited = 1 WHERE id = 1")
+            )
+
+        recording, transcript = _run_stage_titling(engine, monkeypatch)
+
+        assert recording.name == "Planning"
+        assert recording.title_user_edited is True
+        # Only the title is held back: the notes still arrive.
+        assert transcript.notes_status == "completed"
+        assert transcript.notes == "## Summary\nGenerated notes."
+    finally:
+        engine.dispose()
+
+
+def test_a_rename_made_while_the_model_answers_is_kept(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stage loaded the recording before the rename, and still keeps it."""
+    engine = _create_worker_ai_database(tmp_path)
+
+    def rename() -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "UPDATE recordings SET name = 'Budget review',"
+                    " title_user_edited = 1 WHERE id = 1"
+                )
+            )
+
+    try:
+        recording, transcript = _run_stage_titling(
+            engine, monkeypatch, while_answering=rename
+        )
+
+        assert recording.name == "Budget review"
+        assert transcript.notes_status == "completed"
+    finally:
+        engine.dispose()
+
+
+def test_the_ai_title_names_a_recording_nobody_named(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = _create_worker_ai_database(tmp_path)
+    try:
+        recording, _ = _run_stage_titling(engine, monkeypatch)
+
+        assert recording.name == "AI Title"
+        # Taking the AI title does not make the name the user's.
+        assert recording.title_user_edited is False
     finally:
         engine.dispose()
 
@@ -819,6 +945,7 @@ def test_an_exact_people_name_links_only_when_names_are_confirmed_at_the_end(
                 unresolved_speakers=("SPEAKER_00",),
                 llm_config=_sample_llm_config(),
                 prefer_short_titles=True,
+                device_suffix=" (CPU)",
                 timeline_notes=NO_NOTES,
             )
 
@@ -895,6 +1022,7 @@ def test_the_stage_writes_notes_in_the_recordings_language(
                 unresolved_speakers=(),
                 llm_config=config,
                 prefer_short_titles=False,
+                device_suffix="",
                 timeline_notes=RecordingTimelineNotes(notes=[]),
                 detected_transcription_language="de",
             )

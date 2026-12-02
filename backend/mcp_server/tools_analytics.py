@@ -3,8 +3,6 @@
 import logging
 from typing import Any
 
-from fastapi import HTTPException
-
 from backend.mcp_server.auth import get_current_mcp_user
 from backend.mcp_server.server import (
     MCP_WRITE_SCOPE,
@@ -363,14 +361,15 @@ async def get_meeting_analytics(recording_id: str) -> dict[str, Any]:
     from mcp.server.mcpserver.exceptions import ToolError
 
     from backend.api.v1.endpoints.transcripts.helpers import (
-        _get_owned_recording,
         _get_recording_transcript,
     )
     from backend.core.db import async_session_maker
+    from backend.mcp_server.access import recording_for
     from backend.services.meeting_analytics import compute_recording_analytics
     from backend.services.meeting_analytics.baselines import (
         compute_delivery_baselines,
     )
+    from backend.services.recording_access import Access
     from backend.utils.canonical_pipeline import (
         ensure_canonical_backfill,
         get_canonical_transcript_revision,
@@ -378,7 +377,7 @@ async def get_meeting_analytics(recording_id: str) -> dict[str, Any]:
 
     user = get_current_mcp_user()
     async with async_session_maker() as db:
-        recording = await _get_owned_recording(db, recording_id, user.id)
+        recording = await recording_for(db, recording_id, user, Access.VIEW)
         transcript = await _get_recording_transcript(db, recording.id)
         if transcript is None:
             raise ToolError(
@@ -403,7 +402,9 @@ async def get_meeting_analytics(recording_id: str) -> dict[str, Any]:
         analytics, revision, baselines = await db.run_sync(_compute)
         await db.commit()
         stored = transcript.analytics_payload or {}
-        delivery_status = transcript.analytics_status
+        delivery_status = reported_generation_status(
+            transcript.analytics_status, transcript.updated_at
+        )
         ai_status = reported_generation_status(
             transcript.analytics_ai_status, transcript.updated_at
         )
@@ -466,7 +467,8 @@ async def get_meeting_analytics(recording_id: str) -> dict[str, Any]:
 async def analyse_meeting(recording_id: str) -> dict[str, Any]:
     """Run Nojoin's AI analysis of a meeting's dynamics.
 
-    **This spends the user's AI quota.** Every other write tool in this
+    **This spends the user's AI quota.** On a meeting shared with the user it
+    runs on the user's own AI settings and quota, never the owner's. Every other write tool in this
     connector makes a free, reversible edit; this one makes a real request to
     the user's configured AI provider, and on a subscription that consumes
     usage they may need later. Call it when the user has asked for the
@@ -491,8 +493,6 @@ async def analyse_meeting(recording_id: str) -> dict[str, Any]:
     Args:
         recording_id: The recording's string id from list_recordings.
     """
-    from mcp.server.mcpserver.exceptions import ToolError
-
     from backend.api.v1.endpoints.transcripts.routes_analytics import (
         generate_recording_ai_analytics,
     )
@@ -502,11 +502,8 @@ async def analyse_meeting(recording_id: str) -> dict[str, Any]:
     _require_write_scope("analysing meetings")
 
     async with async_session_maker() as db:
-        try:
-            result = await generate_recording_ai_analytics(
-                recording_id, db=db, current_user=user
-            )
-        except HTTPException as exc:
-            raise ToolError(str(exc.detail)) from exc
+        result = await generate_recording_ai_analytics(
+            recording_id, db=db, current_user=user
+        )
 
     return {"id": result.recording_id, "ai_status": result.ai_status}

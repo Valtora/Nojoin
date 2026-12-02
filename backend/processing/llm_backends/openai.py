@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 from typing import Any, Dict, Generator, List, Optional, Sequence
@@ -23,6 +24,10 @@ from backend.utils.meeting_notes import (
     MeetingEventContext,
     NotesPromptContext,
 )
+from backend.utils.notes_cancellation import (
+    NotesRunCancelled,
+    check_notes_run,
+)
 from backend.utils.speaker_name_suggestions import (
     SpeakerInferenceResult,
 )
@@ -33,13 +38,14 @@ logger = logging.getLogger(__name__)
 from backend.processing.llm_backends.base import (
     LLMBackend,
     TruncatedNotesError,
-    _get_default_model_for_provider,
     is_vision_unsupported_error,
     raise_if_output_truncated,
 )
 
 
 class OpenAILLMBackend(LLMBackend):
+    provider_id = "openai"
+
     def __init__(self, api_key=None, model=None):
         import openai
 
@@ -50,8 +56,19 @@ class OpenAILLMBackend(LLMBackend):
                 "OpenAI API key is not set. Please provide it in settings."
             )
         self.api_key = api_key
-        self.model = model or _get_default_model_for_provider("openai")
+        self.model = model or None
         self.client = openai.OpenAI(api_key=self.api_key)
+
+    def for_live_calls(self) -> "OpenAILLMBackend":
+        """A copy that sends each live call once, within its timeout.
+
+        The SDK otherwise retries a timeout, a 429 and a 5xx twice, and waits
+        out whatever ``Retry-After`` the provider sends.
+        """
+        live = copy.copy(self)
+        live.client = self.client.with_options(max_retries=0)
+        live._live_calls = True
+        return live
 
     def list_models(self) -> List[str]:
         """
@@ -67,6 +84,8 @@ class OpenAILLMBackend(LLMBackend):
                 elif "o1" in m.id:  # reasoning models
                     model_list.append(m.id)
             return sorted(model_list)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable provider lists nothing
             logger.error(f"OpenAI API error (list models): {e}")
             return []
@@ -96,6 +115,7 @@ class OpenAILLMBackend(LLMBackend):
                 "No OpenAI model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             stream = self.client.chat.completions.create(
                 model=self.model,
                 messages=[{"role": "user", "content": prompt}],
@@ -109,6 +129,8 @@ class OpenAILLMBackend(LLMBackend):
                     text_chunks.append(chunk.choices[0].delta.content)
             text = "".join(text_chunks)
             return self.parse_speaker_inference_result(text, eligible_labels)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
                 logger.error(
@@ -166,6 +188,7 @@ class OpenAILLMBackend(LLMBackend):
                 "No OpenAI model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             stream = self.client.chat.completions.create(
                 model=self.model,
                 messages=[{"role": "user", "content": prompt}],
@@ -186,6 +209,8 @@ class OpenAILLMBackend(LLMBackend):
             notes = self.finalise_meeting_notes(self.parse_notes(text))
             return notes
         except TruncatedNotesError:
+            raise
+        except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
@@ -220,6 +245,7 @@ class OpenAILLMBackend(LLMBackend):
         if self.model.startswith("gpt") or "gpt" in self.model:
             request_kwargs["temperature"] = 0.2
         try:
+            check_notes_run()
             response = self.client.chat.completions.create(**request_kwargs)
             raise_if_output_truncated(
                 "OpenAI", getattr(response.choices[0], "finish_reason", None)
@@ -227,6 +253,8 @@ class OpenAILLMBackend(LLMBackend):
             text = response.choices[0].message.content or ""
             return self.parse_automatic_meeting_intelligence_result(text, request)
         except TruncatedNotesError:
+            raise
+        except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
@@ -250,12 +278,15 @@ class OpenAILLMBackend(LLMBackend):
                 "No OpenAI model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[{"role": "user", "content": prompt}],
                 timeout=timeout,
             )
             return response.choices[0].message.content or ""
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"OpenAI API error (text generation): {e}")
             raise RuntimeError(f"OpenAI API error (text generation): {e}")
@@ -282,12 +313,15 @@ class OpenAILLMBackend(LLMBackend):
         ]
         content.append({"type": "text", "text": prompt})
         try:
+            check_notes_run()
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[{"role": "user", "content": content}],
                 timeout=timeout,
             )
             return response.choices[0].message.content or ""
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; vision refusals are told apart, the rest become one RuntimeError
             if is_vision_unsupported_error(e):
                 raise VisionUnsupportedError(
@@ -318,19 +352,35 @@ class OpenAILLMBackend(LLMBackend):
 
         try:
             try:
+                check_notes_run()
                 response = self.client.chat.completions.create(
                     **request_kwargs,
                     response_format={"type": "json_object"},
                 )
+            except NotesRunCancelled:
+                raise
             except Exception as json_mode_error:  # noqa: BLE001 -- boundary: OpenAI-compatible endpoints reject response_format with assorted errors; the plain retry is the fallback
-                # OpenAI-compatible endpoints may reject response_format; retry without it.
+                # OpenAI-compatible endpoints may reject response_format; retry
+                # without it. A live call does so only after the server refused
+                # the request itself (400 or 422), as the probe does: after a
+                # timeout, a 429 or a 5xx a second request would only fail again
+                # and double the call's time.
+                from backend.processing.llm_backends.model_probe import (
+                    is_request_refusal,
+                )
+
+                if self._live_calls and not is_request_refusal(json_mode_error):
+                    raise
                 logger.warning(
                     "OpenAI JSON mode failed for Meeting Edge (%s); retrying without response_format.",
                     json_mode_error,
                 )
+                check_notes_run()
                 response = self.client.chat.completions.create(**request_kwargs)
             text = response.choices[0].message.content or ""
             return self.parse_meeting_edge_result(text, request)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
                 logger.error(
@@ -364,10 +414,13 @@ class OpenAILLMBackend(LLMBackend):
 
         try:
             try:
+                check_notes_run()
                 response = self.client.chat.completions.create(
                     **request_kwargs,
                     response_format={"type": "json_object"},
                 )
+            except NotesRunCancelled:
+                raise
             except Exception as json_mode_error:  # noqa: BLE001 -- boundary: OpenAI-compatible endpoints reject response_format with assorted errors; the plain retry is the fallback
                 # OpenAI-compatible endpoints may reject response_format; the
                 # prompt already mandates a bare JSON object and the parser is
@@ -376,9 +429,12 @@ class OpenAILLMBackend(LLMBackend):
                     "OpenAI JSON mode failed for meeting analysis (%s); retrying without response_format.",
                     json_mode_error,
                 )
+                check_notes_run()
                 response = self.client.chat.completions.create(**request_kwargs)
             text = response.choices[0].message.content or ""
             return self.parse_meeting_analysis_result(text, request)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"OpenAI API error (meeting analysis): {e}")
             raise RuntimeError(f"OpenAI API error (meeting analysis): {e}")
@@ -408,10 +464,13 @@ class OpenAILLMBackend(LLMBackend):
                 "No OpenAI model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.chat.completions.create(
                 model=self.model, messages=messages, temperature=0.2, timeout=timeout
             )
             return response.choices[0].message.content
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
                 logger.error(
@@ -433,12 +492,13 @@ class OpenAILLMBackend(LLMBackend):
         recording_id: str = None,
     ) -> Generator[Any, None, None]:
         diarized_transcript = self._chat_transcript(diarized_transcript, recording_id)
+        notes_tool = self._offers_notes_tool(diarized_transcript)
 
         # Lead with the stable meeting context as a system message so OpenAI's
         # automatic prefix caching can reuse it across turns; the volatile
         # question is sent last.
         context = build_chat_context(
-            meeting_notes, diarized_transcript, notes_tool=True
+            meeting_notes, diarized_transcript, notes_tool=notes_tool
         )
         messages = [{"role": "system", "content": context}] + build_chat_messages(
             user_question, conversation_history
@@ -469,14 +529,16 @@ class OpenAILLMBackend(LLMBackend):
             "messages": messages,
             "stream": True,
             "timeout": timeout,
-            "tools": tools,
         }
+        if notes_tool:
+            request_kwargs["tools"] = tools
 
         # Skip temperature for reasoning models (OpenAI) that enforce default temperature
         if self.model.startswith("gpt") or "gpt" in self.model:
             request_kwargs["temperature"] = 0.2
 
         try:
+            check_notes_run()
             stream = self.client.chat.completions.create(**request_kwargs)
 
             tool_calls_accumulator = {}
@@ -513,14 +575,16 @@ class OpenAILLMBackend(LLMBackend):
                         args = json.loads(tool_data["arguments"])
                         new_notes = args.get("content")
                         if new_notes and recording_id:
-                            self._update_notes_in_db(recording_id, new_notes)
-                            yield {"type": "notes_update"}
-                            yield "I have updated the meeting notes."
+                            yield from self._save_chat_notes(
+                                recording_id, new_notes, meeting_notes
+                            )
                     except json.JSONDecodeError:
                         logger.error(
                             "Failed to parse tool arguments for update_meeting_notes"
                         )
 
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
                 logger.error(
@@ -553,6 +617,7 @@ class OpenAILLMBackend(LLMBackend):
                 "No OpenAI model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[{"role": "user", "content": prompt}],
@@ -561,6 +626,8 @@ class OpenAILLMBackend(LLMBackend):
             )
             title = self.parse_title(response.choices[0].message.content)
             return title
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
                 logger.error(
@@ -572,6 +639,35 @@ class OpenAILLMBackend(LLMBackend):
             logger.error(f"OpenAI API error (meeting title): {e}")
             raise RuntimeError(f"OpenAI API error (meeting title): {e}")
 
+    def probe_model(self, prompt: str, *, timeout: int, max_output_tokens: int) -> str:
+        # The Meeting Edge request, JSON mode first. No output cap: real calls
+        # send none, and OpenAI-compatible servers disagree on its name.
+        from backend.processing.llm_backends.model_probe import is_request_refusal
+
+        if not self.model:
+            raise ValueError("No OpenAI model configured.")
+        request_kwargs = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "timeout": timeout,
+        }
+        if "gpt" in self.model:
+            request_kwargs["temperature"] = 0.2
+        # No SDK retries: one probe is one request, and a timeout is one timeout.
+        client = self.client.with_options(max_retries=0)
+        try:
+            response = client.chat.completions.create(
+                **request_kwargs, response_format={"type": "json_object"}
+            )
+        except Exception as json_mode_error:  # noqa: BLE001 -- boundary: retried without JSON mode only when the server refused the request itself
+            # Meeting Edge retries without response_format. Only a server that
+            # refuses the request (400 or 422, as one without JSON mode does)
+            # gets the plain retry: anything else would only fail again.
+            if not is_request_refusal(json_mode_error):
+                raise
+            response = client.chat.completions.create(**request_kwargs)
+        return response.choices[0].message.content or ""
+
     def validate_api_key(self) -> bool:
         """
         Validate the API key by making a lightweight API call.
@@ -581,6 +677,8 @@ class OpenAILLMBackend(LLMBackend):
             # Simple call to list models to verify key
             self.client.models.list()
             return True
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the key did not validate
             logger.error(f"OpenAI API validation failed: {e}")
             raise ValueError(f"OpenAI API validation failed: {e}")

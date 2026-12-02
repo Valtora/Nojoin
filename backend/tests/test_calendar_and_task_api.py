@@ -4,6 +4,7 @@ import importlib
 import json
 import logging
 import pkgutil
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 import httpx
@@ -48,6 +49,8 @@ TEST_TABLE_NAMES = [
     "user_tasks",
     "user_task_tags",
     "user_task_recordings",
+    "recording_shares",
+    "user_identities",
 ]
 
 
@@ -409,6 +412,7 @@ async def seed_recording(
     created_at: datetime,
     duration_seconds: float | None = None,
     status: str = "PROCESSED",
+    client_status: str | None = None,
     calendar_event_id: int | None = None,
     is_archived: bool = False,
     is_deleted: bool = False,
@@ -452,7 +456,7 @@ async def seed_recording(
             :duration_seconds,
             NULL,
             :status,
-            NULL,
+            :client_status,
             0,
             100,
             NULL,
@@ -474,6 +478,7 @@ async def seed_recording(
             "audio_path": f"/audio/{recording_id}.wav",
             "duration_seconds": duration_seconds,
             "status": status,
+            "client_status": client_status,
             "is_archived": is_archived,
             "is_deleted": is_deleted,
             "user_id": user_id,
@@ -1152,6 +1157,7 @@ async def test_calendar_dashboard_includes_unlinked_recordings_and_deduplicates_
             "ends_at": "2026-04-18T13:30:00Z",
             "duration_seconds": 1800.0,
             "status": "PROCESSED",
+            "client_status": None,
             "speaker_names": [
                 "Alex Morgan",
                 "Blair Chen",
@@ -1176,6 +1182,7 @@ async def test_calendar_dashboard_includes_unlinked_recordings_and_deduplicates_
             "ends_at": "2026-04-18T10:00:00Z",
             "duration_seconds": 3300.0,
             "status": "PROCESSED",
+            "client_status": None,
             "speaker_names": [],
             "tags": [],
         }
@@ -1218,10 +1225,54 @@ async def test_calendar_dashboard_surfaces_recordings_without_calendar_connectio
             "ends_at": "2026-04-07T12:45:00Z",
             "duration_seconds": 2700.0,
             "status": "PROCESSED",
+            "client_status": None,
             "speaker_names": [],
             "tags": [],
         }
     ]
+
+
+@pytest.mark.anyio
+async def test_calendar_dashboard_tells_a_running_capture_from_a_finishing_upload(
+    client: AsyncClient,
+    override_current_user,
+    test_session_maker: sessionmaker,
+) -> None:
+    await seed_recording(
+        test_session_maker,
+        recording_id=702,
+        user_id=1,
+        name="Meeting in progress",
+        public_id="recording-702",
+        created_at=datetime(2026, 4, 8, 12, 0, 0),
+        status="UPLOADING",
+        client_status="RECORDING",
+    )
+    await seed_recording(
+        test_session_maker,
+        recording_id=703,
+        user_id=1,
+        name="Upload finishing",
+        public_id="recording-703",
+        created_at=datetime(2026, 4, 8, 14, 0, 0),
+        status="UPLOADING",
+        client_status="UPLOADING",
+    )
+    override_current_user(1)
+
+    response = await client.get(
+        "/api/v1/calendar/dashboard",
+        params={"month": "2026-04", "timezone": "UTC"},
+    )
+
+    assert response.status_code == 200
+    assert {
+        item["id"]: (item["status"], item["client_status"])
+        for item in response.json()["recording_items"]
+    } == {
+        "recording-702": ("UPLOADING", "RECORDING"),
+        "recording-703": ("UPLOADING", "UPLOADING"),
+    }
 
 
 @pytest.mark.anyio
@@ -1599,6 +1650,432 @@ async def test_read_tasks_returns_only_current_users_tasks(
 
 
 @pytest.mark.anyio
+async def test_read_tasks_filters_recording_and_task_ownership(
+    client: AsyncClient,
+    override_current_user: Callable[[int], None],
+    test_session_maker: sessionmaker,
+) -> None:
+    for recording_id in (401, 402):
+        await seed_recording(
+            test_session_maker,
+            recording_id=recording_id,
+            user_id=1,
+            name=f"Meeting {recording_id}",
+            public_id=f"rec-{recording_id}",
+            created_at=TEST_TIMESTAMP,
+        )
+    for task_id, user_id, recording_id in (
+        (101, 1, 401),
+        (102, 1, 402),
+        (103, 2, 401),
+        (104, 1, None),
+    ):
+        await seed_task(
+            test_session_maker, task_id=task_id, user_id=user_id, title="Follow up"
+        )
+        if recording_id is not None:
+            await seed_user_task_recording(
+                test_session_maker,
+                row_id=task_id,
+                task_id=task_id,
+                recording_id=recording_id,
+            )
+    override_current_user(1)
+
+    for path in ("/api/v1/tasks", "/api/v1/tasks/"):
+        response = await client.get(path, params={"recording_id": "rec-401"})
+        assert response.status_code == 200
+        assert [task["id"] for task in response.json()] == [101]
+    unfiltered = await client.get("/api/v1/tasks/")
+    assert unfiltered.status_code == 200
+    assert {task["id"] for task in unfiltered.json()} == {101, 102, 104}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("public_id", "owner_id"), [("rec-foreign", 2), ("missing", None)]
+)
+async def test_read_tasks_requires_owned_recording(
+    client: AsyncClient,
+    override_current_user: Callable[[int], None],
+    test_session_maker: sessionmaker,
+    public_id: str,
+    owner_id: int | None,
+) -> None:
+    if owner_id is not None:
+        await seed_recording(
+            test_session_maker,
+            recording_id=401,
+            user_id=owner_id,
+            name="Someone else's meeting",
+            public_id=public_id,
+            created_at=TEST_TIMESTAMP,
+        )
+    override_current_user(1)
+
+    response = await client.get("/api/v1/tasks/", params={"recording_id": public_id})
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Recording not found"}
+
+
+# (title, completed, archived, linked recording) for the status-filter test.
+RECORDING_FILTER_TASKS: dict[int, tuple[str, bool, bool, int | None]] = {
+    101: ("Draft the minutes", False, False, 401),
+    102: ("Send the slides", True, False, 401),
+    103: ("Book the venue", False, True, 401),
+    104: ("Unlinked follow-up", False, False, None),
+    105: ("Other meeting's archived task", True, True, 402),
+    106: ("Other meeting's completed task", True, False, 402),
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "expected_ids"),
+    [
+        ("open", {101}),
+        ("completed", {102}),
+        ("archived", {103}),
+        ("all", {101, 102, 103}),
+    ],
+)
+async def test_read_tasks_recording_filter_preserves_statuses(
+    client: AsyncClient,
+    override_current_user: Callable[[int], None],
+    test_session_maker: sessionmaker,
+    status: str,
+    expected_ids: set[int],
+) -> None:
+    for recording_id, public_id in ((401, "rec-meeting"), (402, "rec-other")):
+        await seed_recording(
+            test_session_maker,
+            recording_id=recording_id,
+            user_id=1,
+            name="Meeting",
+            public_id=public_id,
+            created_at=TEST_TIMESTAMP,
+        )
+    for task_id, (title, completed, archived, linked) in RECORDING_FILTER_TASKS.items():
+        await seed_task(
+            test_session_maker,
+            task_id=task_id,
+            user_id=1,
+            title=title,
+            completed_at=TEST_TIMESTAMP if completed else None,
+            archived_at=TEST_TIMESTAMP if archived else None,
+        )
+        if linked is not None:
+            await seed_user_task_recording(
+                test_session_maker,
+                row_id=task_id,
+                task_id=task_id,
+                recording_id=linked,
+            )
+    override_current_user(1)
+
+    response = await client.get(
+        "/api/v1/tasks/", params={"recording_id": "rec-meeting", "status": status}
+    )
+
+    assert response.status_code == 200
+    assert {task["id"] for task in response.json()} == expected_ids
+    # The recording view renders these three fields from the list response.
+    stamp = "2026-04-12T10:00:00Z"
+    assert {
+        task["id"]: (task["title"], task["completed_at"], task["archived_at"])
+        for task in response.json()
+    } == {
+        task_id: (title, stamp if completed else None, stamp if archived else None)
+        for task_id, (title, completed, archived, _) in RECORDING_FILTER_TASKS.items()
+        if task_id in expected_ids
+    }
+
+
+@pytest.mark.anyio
+async def test_recording_tasks_preserve_multiple_links_through_completion_and_reopening(
+    client: AsyncClient,
+    override_current_user: Callable[[int], None],
+    test_session_maker: sessionmaker,
+) -> None:
+    for recording_id in (401, 402, 403):
+        await seed_recording(
+            test_session_maker,
+            recording_id=recording_id,
+            user_id=1,
+            name=f"Meeting {recording_id}",
+            public_id=f"rec-{recording_id}",
+            created_at=TEST_TIMESTAMP,
+        )
+    override_current_user(1)
+    created = await client.post(
+        "/api/v1/tasks/",
+        json={"title": "Shared follow-up", "recording_ids": ["rec-401", "rec-402"]},
+    )
+    assert created.status_code == 200
+    task_id = created.json()["id"]
+    # Tasks on another meeting, one active and one archived, must stay off both lists.
+    for title in ("Other meeting's task", "Other meeting's archived task"):
+        other = await client.post(
+            "/api/v1/tasks/", json={"title": title, "recording_ids": ["rec-403"]}
+        )
+        assert other.status_code == 200
+    archived_other = await client.patch(
+        f"/api/v1/tasks/{other.json()['id']}", json={"archived": True}
+    )
+    assert archived_other.status_code == 200
+
+    async def listed_for(public_id: str, status: str | None = None) -> list[dict]:
+        params = {"recording_id": public_id}
+        if status is not None:
+            params["status"] = status
+        listed = await client.get("/api/v1/tasks/", params=params)
+        assert listed.status_code == 200
+        return listed.json()
+
+    for completed in (True, False):
+        updated = await client.patch(
+            f"/api/v1/tasks/{task_id}", json={"completed": completed}
+        )
+        assert updated.status_code == 200
+        # The recording view replaces its row with this response body.
+        saved = updated.json()
+        assert saved["id"] == task_id
+        assert saved["title"] == "Shared follow-up"
+        assert (saved["completed_at"] is not None) is completed
+        assert saved["archived_at"] is None
+        assert {link["id"] for link in saved["linked_recordings"]} == {
+            "rec-401",
+            "rec-402",
+        }
+        for public_id in ("rec-401", "rec-402"):
+            for status in (None, "all"):
+                tasks = await listed_for(public_id, status)
+                assert [task["id"] for task in tasks] == [task_id]
+                task = tasks[0]
+                assert (task["completed_at"] is not None) is completed
+                assert task["completed_at"] == saved["completed_at"]
+                assert {link["id"] for link in task["linked_recordings"]} == {
+                    "rec-401",
+                    "rec-402",
+                }
+
+    # An archived linked task stays on the recording view and keeps its archive
+    # state when it is completed there.
+    archived = await client.patch(f"/api/v1/tasks/{task_id}", json={"archived": True})
+    assert archived.status_code == 200
+    archived_at = archived.json()["archived_at"]
+    assert archived_at is not None
+    completed = await client.patch(f"/api/v1/tasks/{task_id}", json={"completed": True})
+    assert completed.status_code == 200
+    assert completed.json()["completed_at"] is not None
+    assert completed.json()["archived_at"] == archived_at
+    tasks = await listed_for("rec-401", "all")
+    assert [(task["id"], task["archived_at"]) for task in tasks] == [
+        (task_id, archived_at)
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["/api/v1/tasks", "/api/v1/tasks/"])
+@pytest.mark.parametrize(
+    ("tag_ids", "expected_ids"),
+    [
+        ([301], [101, 103]),
+        ([302], [102, 103]),
+        ([301, 302], [101, 102, 103]),
+        ([999], []),
+    ],
+)
+async def test_read_tasks_filters_by_any_tag_without_duplicates(
+    client: AsyncClient,
+    override_current_user: Callable[..., None],
+    test_session_maker: sessionmaker,
+    path: str,
+    tag_ids: list[int],
+    expected_ids: list[int],
+) -> None:
+    for task_id in (101, 102, 103, 104):
+        await seed_task(test_session_maker, task_id=task_id, user_id=1, title="Task")
+    for tag_id in (301, 302):
+        await seed_tag(test_session_maker, tag_id=tag_id, name=f"Tag {tag_id}")
+    for row_id, (task_id, tag_id) in enumerate(
+        [(101, 301), (102, 302), (103, 301), (103, 302)], start=401
+    ):
+        await seed_user_task_tag(
+            test_session_maker, row_id=row_id, task_id=task_id, tag_id=tag_id
+        )
+    override_current_user(1)
+
+    response = await client.get(
+        path, params=[("tag_ids", tag_id) for tag_id in tag_ids]
+    )
+
+    assert response.status_code == 200
+    assert sorted(task["id"] for task in response.json()) == expected_ids
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["/api/v1/tasks", "/api/v1/tasks/"])
+async def test_task_tag_filter_keeps_owner_and_status_scope(
+    client: AsyncClient,
+    override_current_user: Callable[..., None],
+    test_session_maker: sessionmaker,
+    path: str,
+) -> None:
+    await seed_tag(test_session_maker, tag_id=301, name="Own tag")
+    await seed_tag(test_session_maker, tag_id=302, name="Other tag", user_id=2)
+    await seed_task(test_session_maker, task_id=101, user_id=1, title="Open")
+    await seed_task(
+        test_session_maker,
+        task_id=102,
+        user_id=1,
+        title="Completed",
+        completed_at=TEST_TIMESTAMP,
+    )
+    await seed_task(
+        test_session_maker,
+        task_id=103,
+        user_id=1,
+        title="Archived",
+        archived_at=TEST_TIMESTAMP,
+    )
+    await seed_task(test_session_maker, task_id=201, user_id=2, title="Other task")
+    for task_id in (101, 102, 103, 201):
+        await seed_user_task_tag(
+            test_session_maker,
+            row_id=task_id,
+            task_id=task_id,
+            tag_id=302 if task_id == 201 else 301,
+        )
+    override_current_user(1)
+
+    for status, expected in (
+        ("active", [101, 102]),
+        ("open", [101]),
+        ("completed", [102]),
+        ("archived", [103]),
+        ("all", [101, 102, 103]),
+    ):
+        response = await client.get(
+            path, params=[("status", status), ("tag_ids", 301), ("tag_ids", 302)]
+        )
+        assert response.status_code == 200
+        assert sorted(task["id"] for task in response.json()) == expected
+
+    response = await client.get(path, params={"tag_ids": 302, "status": "all"})
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", ["/api/v1/tasks", "/api/v1/tasks/"])
+async def test_read_tasks_applies_recording_and_tag_filters_together(
+    client: AsyncClient,
+    override_current_user: Callable[..., None],
+    test_session_maker: sessionmaker,
+    path: str,
+) -> None:
+    for recording_id in (401, 402):
+        await seed_recording(
+            test_session_maker,
+            recording_id=recording_id,
+            user_id=1,
+            name=f"Meeting {recording_id}",
+            public_id=f"rec-{recording_id}",
+            created_at=TEST_TIMESTAMP,
+        )
+    await seed_tag(test_session_maker, tag_id=301, name="Planning")
+    # 101: meeting 401 + tag; 102: meeting 401 only; 103: meeting 402 + tag;
+    # 104: tag only.
+    for task_id, recording_id, tagged in (
+        (101, 401, True),
+        (102, 401, False),
+        (103, 402, True),
+        (104, None, True),
+    ):
+        await seed_task(test_session_maker, task_id=task_id, user_id=1, title="Task")
+        if recording_id is not None:
+            await seed_user_task_recording(
+                test_session_maker,
+                row_id=task_id,
+                task_id=task_id,
+                recording_id=recording_id,
+            )
+        if tagged:
+            await seed_user_task_tag(
+                test_session_maker, row_id=task_id, task_id=task_id, tag_id=301
+            )
+    override_current_user(1)
+
+    response = await client.get(
+        path, params=[("recording_id", "rec-401"), ("tag_ids", 301)]
+    )
+
+    assert response.status_code == 200
+    assert [task["id"] for task in response.json()] == [101]
+
+
+@pytest.mark.anyio
+async def test_task_list_returns_each_tasks_full_tags_for_dashboard_and_tasks_page(
+    client: AsyncClient,
+    override_current_user: Callable[..., None],
+    test_session_maker: sessionmaker,
+) -> None:
+    await seed_tag(test_session_maker, tag_id=301, name="Planning", color="orange")
+    await seed_tag(test_session_maker, tag_id=302, name="Budget")
+    await seed_task(test_session_maker, task_id=101, user_id=1, title="Open")
+    await seed_task(
+        test_session_maker,
+        task_id=102,
+        user_id=1,
+        title="Completed",
+        completed_at=TEST_TIMESTAMP,
+    )
+    await seed_task(
+        test_session_maker,
+        task_id=103,
+        user_id=1,
+        title="Archived",
+        archived_at=TEST_TIMESTAMP,
+    )
+    await seed_task(test_session_maker, task_id=104, user_id=1, title="Untagged")
+    for row_id, (task_id, tag_id) in enumerate(
+        [(101, 301), (101, 302), (102, 302), (103, 301)], start=401
+    ):
+        await seed_user_task_tag(
+            test_session_maker, row_id=row_id, task_id=task_id, tag_id=tag_id
+        )
+    override_current_user(1)
+    planning = (301, "Planning", "orange")
+    budget = (302, "Budget", None)
+    all_tags = {
+        101: [planning, budget],
+        102: [budget],
+        103: [planning],
+        104: [],
+    }
+
+    # The dashboard asks for "active"; the Tasks page asks for "all", with and
+    # without the navigation's tag selection. A filtered list still carries
+    # every tag of each matching task, not only the selected one.
+    for params, expected_ids in (
+        ([("status", "active")], [101, 102, 104]),
+        ([("status", "all")], [101, 102, 103, 104]),
+        ([("status", "all"), ("tag_ids", 301)], [101, 103]),
+    ):
+        response = await client.get("/api/v1/tasks/", params=params)
+        assert response.status_code == 200
+        returned = {
+            task["id"]: sorted(
+                (tag["id"], tag["name"], tag["color"]) for tag in task["tags"]
+            )
+            for task in response.json()
+        }
+        assert returned == {task_id: all_tags[task_id] for task_id in expected_ids}
+
+
+@pytest.mark.anyio
 async def test_read_tasks_hides_archived_tasks_by_default(
     client: AsyncClient,
     override_current_user,
@@ -1801,6 +2278,7 @@ async def test_create_task_links_owned_recordings(
             "status": "PROCESSED",
             "is_archived": False,
             "is_deleted": False,
+            "can_open": True,
         },
         {
             "id": "rec-retro",
@@ -1812,6 +2290,7 @@ async def test_create_task_links_owned_recordings(
             "status": "PROCESSED",
             "is_archived": False,
             "is_deleted": False,
+            "can_open": True,
         },
     ]
 

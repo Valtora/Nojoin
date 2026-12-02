@@ -966,7 +966,7 @@ section[id] {
   rotate: 45deg;
 }
 
-/* Thirty tools as a showcase rather than a table. Each cell leads with a glyph
+/* The MCP tools as a showcase rather than a table. Each cell leads with a glyph
    because a wall of six headings is what the tool map looked like before, and
    the point of the section is that the surface is broad. */
 .toolrail {

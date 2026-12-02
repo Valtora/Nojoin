@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 from typing import Any, Dict, Generator, List, Optional, Sequence
@@ -24,6 +25,10 @@ from backend.utils.meeting_notes import (
     MeetingEventContext,
     NotesPromptContext,
 )
+from backend.utils.notes_cancellation import (
+    NotesRunCancelled,
+    check_notes_run,
+)
 from backend.utils.speaker_name_suggestions import (
     SpeakerInferenceResult,
 )
@@ -39,7 +44,6 @@ from backend.processing.llm_backends.base import (
     NOTES_MAX_OUTPUT_TOKEN_LADDER,
     LLMBackend,
     TruncatedNotesError,
-    _get_default_model_for_provider,
     is_output_ceiling_error,
     is_vision_unsupported_error,
     raise_if_output_truncated,
@@ -87,6 +91,8 @@ def _response_text_or_raise(response, what: str) -> str:
 
 
 class AnthropicLLMBackend(LLMBackend):
+    provider_id = "anthropic"
+
     def __init__(self, api_key=None, model=None):
         import anthropic
 
@@ -97,8 +103,19 @@ class AnthropicLLMBackend(LLMBackend):
                 "Anthropic API key is not set. Please provide it in settings."
             )
         self.api_key = api_key
-        self.model = model or _get_default_model_for_provider("anthropic")
+        self.model = model or None
         self.client = anthropic.Anthropic(api_key=self.api_key)
+
+    def for_live_calls(self) -> "AnthropicLLMBackend":
+        """A copy that sends each live call once, within its timeout.
+
+        The SDK otherwise retries a timeout, a 429 and a 5xx twice, and waits
+        out whatever ``Retry-After`` the provider sends.
+        """
+        live = copy.copy(self)
+        live.client = self.client.with_options(max_retries=0)
+        live._live_calls = True
+        return live
 
     def list_models(self) -> List[str]:
         """
@@ -111,6 +128,8 @@ class AnthropicLLMBackend(LLMBackend):
                 return sorted([m.id for m in models if "claude" in m.id])
             else:
                 return []
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable provider lists nothing
             logger.error(f"Anthropic API error (list models): {e}")
             return []
@@ -134,10 +153,13 @@ class AnthropicLLMBackend(LLMBackend):
 
         for max_tokens in ladder:
             try:
+                check_notes_run()
                 with self.client.messages.stream(
                     max_tokens=max_tokens, **kwargs
                 ) as stream:
                     response = stream.get_final_message()
+            except NotesRunCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 -- boundary: only the ceiling error is handled here; everything else is re-raised
                 if not is_output_ceiling_error(exc):
                     raise
@@ -188,9 +210,12 @@ class AnthropicLLMBackend(LLMBackend):
         last_error: Exception | None = None
 
         for max_tokens in CHAT_MAX_OUTPUT_TOKEN_LADDER:
+            check_notes_run()
             manager = self.client.messages.stream(max_tokens=max_tokens, **kwargs)
             try:
                 return manager.__enter__(), manager
+            except NotesRunCancelled:
+                raise
             except Exception as exc:  # noqa: BLE001 -- boundary: only the ceiling error is handled here; everything else is re-raised
                 if not is_output_ceiling_error(exc):
                     raise
@@ -230,14 +255,20 @@ class AnthropicLLMBackend(LLMBackend):
                 "No Anthropic model configured. Please select a model in Settings."
             )
         try:
+            check_notes_run()
             response = self.client.messages.create(
                 model=self.model,
                 max_tokens=SPEAKER_SUGGESTIONS_MAX_TOKENS,
                 messages=[{"role": "user", "content": prompt}],
+                # Only a live ask is held to its timeout; the suggestions made
+                # after processing keep the SDK's own.
+                **({"timeout": timeout} if self._live_calls else {}),
                 **self._brief_reply_kwargs(),
             )
             text = _response_text_or_raise(response, "the speaker suggestions")
             return self.parse_speaker_inference_result(text, eligible_labels)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Anthropic API error (speaker suggestions): {e}")
             raise RuntimeError(f"Anthropic API error (speaker suggestions): {e}")
@@ -298,6 +329,8 @@ class AnthropicLLMBackend(LLMBackend):
             # Already a precise, user-facing message; wrapping it as a generic
             # API error would bury the one thing the user can act on.
             raise
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Anthropic API error (meeting notes): {e}")
             raise RuntimeError(f"Anthropic API error (meeting notes): {e}")
@@ -322,6 +355,8 @@ class AnthropicLLMBackend(LLMBackend):
             return self.parse_automatic_meeting_intelligence_result(text, request)
         except TruncatedNotesError:
             raise
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Anthropic API error (meeting intelligence): {e}")
             raise RuntimeError(f"Anthropic API error (meeting intelligence): {e}")
@@ -344,6 +379,8 @@ class AnthropicLLMBackend(LLMBackend):
             )
             return _response_text(response)
         except TruncatedNotesError:
+            raise
+        except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Anthropic API error (text generation): {e}")
@@ -383,6 +420,8 @@ class AnthropicLLMBackend(LLMBackend):
             return _response_text(response)
         except TruncatedNotesError:
             raise
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; vision refusals are told apart, the rest become one RuntimeError
             if is_vision_unsupported_error(e):
                 raise VisionUnsupportedError(
@@ -421,6 +460,7 @@ class AnthropicLLMBackend(LLMBackend):
             # Claude models (Opus 4.6+, Sonnet 5, Fable 5). The prompt already
             # mandates a JSON object and the tolerant parser handles any
             # fenced/prose wrapping, so raw JSON is not forced by a prefill.
+            check_notes_run()
             response = self.client.messages.create(
                 model=self.model,
                 max_tokens=MEETING_EDGE_MAX_TOKENS,
@@ -432,6 +472,8 @@ class AnthropicLLMBackend(LLMBackend):
             )
             text = _response_text_or_raise(response, "the Meeting Edge update")
             return self.parse_meeting_edge_result(text, request)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Anthropic API error (Meeting Edge): {e}")
             raise RuntimeError(f"Anthropic API error (Meeting Edge): {e}")
@@ -474,6 +516,7 @@ class AnthropicLLMBackend(LLMBackend):
             # No assistant prefill: a last-assistant-turn prefill 400s on
             # current Claude models. The prompt mandates a bare JSON object and
             # the parser tolerates fencing, so nothing is lost.
+            check_notes_run()
             response = self.client.messages.create(
                 model=self.model,
                 max_tokens=self.MEETING_ANALYSIS_MAX_OUTPUT_TOKENS,
@@ -487,6 +530,8 @@ class AnthropicLLMBackend(LLMBackend):
                 )
             text = _response_text(response)
             return self.parse_meeting_analysis_result(text, request)
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Anthropic API error (meeting analysis): {e}")
             raise RuntimeError(f"Anthropic API error (meeting analysis): {e}")
@@ -523,6 +568,8 @@ class AnthropicLLMBackend(LLMBackend):
             return _response_text(response)
         except TruncatedNotesError:
             raise
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Anthropic API error (chat): {e}")
             raise RuntimeError(f"Anthropic API error (chat): {e}")
@@ -537,12 +584,13 @@ class AnthropicLLMBackend(LLMBackend):
         recording_id: str = None,
     ) -> Generator[Any, None, None]:
         diarized_transcript = self._chat_transcript(diarized_transcript, recording_id)
+        notes_tool = self._offers_notes_tool(diarized_transcript)
 
         # Put the stable meeting context in the cached system prompt (render order
         # is tools -> system -> messages), so it is reused across turns while the
         # messages array carries only the volatile history and question.
         context = build_chat_context(
-            meeting_notes, diarized_transcript, notes_tool=True
+            meeting_notes, diarized_transcript, notes_tool=notes_tool
         )
         messages = build_chat_messages(user_question, conversation_history)
 
@@ -568,7 +616,7 @@ class AnthropicLLMBackend(LLMBackend):
                 model=self.model,
                 system=anthropic_cached_system(context),
                 messages=messages,
-                tools=[tool_definition],
+                **({"tools": [tool_definition]} if notes_tool else {}),
             )
             try:
                 current_tool_name = None
@@ -604,9 +652,9 @@ class AnthropicLLMBackend(LLMBackend):
                                 args = json.loads(current_json_accum)
                                 new_notes = args.get("content")
                                 if new_notes and recording_id:
-                                    self._update_notes_in_db(recording_id, new_notes)
-                                    yield {"type": "notes_update"}
-                                    yield "I have updated the meeting notes."
+                                    yield from self._save_chat_notes(
+                                        recording_id, new_notes, meeting_notes
+                                    )
                             except json.JSONDecodeError:
                                 logger.error(
                                     "Failed to parse tool arguments for update_meeting_notes"
@@ -616,6 +664,8 @@ class AnthropicLLMBackend(LLMBackend):
             finally:
                 stream_manager.__exit__(None, None, None)
 
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Anthropic API error (streaming chat): {e}")
             raise RuntimeError(f"Anthropic API error (streaming chat): {e}")
@@ -637,6 +687,7 @@ class AnthropicLLMBackend(LLMBackend):
             output_language_instruction,
         )
         try:
+            check_notes_run()
             response = self.client.messages.create(
                 model=self.model,
                 max_tokens=MEETING_TITLE_MAX_TOKENS,
@@ -645,9 +696,25 @@ class AnthropicLLMBackend(LLMBackend):
             )
             title = self.parse_title(_response_text_or_raise(response, "the title"))
             return title
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
             logger.error(f"Anthropic API error (meeting title): {e}")
             raise RuntimeError(f"Anthropic API error (meeting title): {e}")
+
+    def probe_model(self, prompt: str, *, timeout: int, max_output_tokens: int) -> str:
+        # The Meeting Edge request, with low effort for a model that thinks.
+        if not self.model:
+            raise ValueError("No Anthropic model configured.")
+        # No SDK retries: one probe is one request, and a timeout is one timeout.
+        response = self.client.with_options(max_retries=0).messages.create(
+            model=self.model,
+            max_tokens=max_output_tokens,
+            messages=[{"role": "user", "content": prompt}],
+            timeout=timeout,
+            **self._brief_reply_kwargs(),
+        )
+        return _response_text_or_raise(response, "the test reply")
 
     def validate_api_key(self) -> bool:
         """
@@ -666,12 +733,15 @@ class AnthropicLLMBackend(LLMBackend):
                     "No Anthropic model configured. Please select a model in Settings."
                 )
 
+            check_notes_run()
             self.client.messages.create(
                 model=self.model,
                 max_tokens=1,
                 messages=[{"role": "user", "content": "Hi"}],
             )
             return True
+        except NotesRunCancelled:
+            raise
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the key did not validate
             logger.error(f"Anthropic API validation failed: {e}")
             raise ValueError(f"Anthropic API validation failed: {e}")

@@ -7,6 +7,7 @@ import { TableKit } from '@tiptap/extension-table';
 import { Markdown } from 'tiptap-markdown';
 import { useEffect, useRef } from 'react';
 
+import { SafeLink } from '@/lib/SafeLink';
 import { SearchExtension } from '@/lib/SearchExtension';
 import { SpellCheckExtension } from '@/lib/SpellCheckExtension';
 import { TableKeymap } from '@/lib/TableKeymap';
@@ -16,6 +17,8 @@ interface RichTextEditorProps {
   onChange: (content: string) => void;
   editable?: boolean;
   onEditorReady?: (editor: Editor) => void;
+  /** The editor's accessible name (issue #856). */
+  label?: string;
 }
 
 type MarkdownStorageEditor = Editor & {
@@ -30,12 +33,17 @@ function getMarkdown(editor: Editor): string {
   return (editor as MarkdownStorageEditor).storage.markdown.getMarkdown();
 }
 
-export default function RichTextEditor({ content, onChange, editable = true, onEditorReady }: RichTextEditorProps) {
+export default function RichTextEditor({
+  content, onChange, editable = true, onEditorReady, label = "Meeting notes",
+}: RichTextEditorProps) {
   // The Markdown of the document as loaded or last reported. Loading emits
   // updates that change nothing a user wrote (a re-serialised setContent, a
   // table normalised on mount), and NotesView autosaves every update, so an
   // update whose Markdown matches this is not passed on.
   const reported = useRef<string | null>(null);
+  // Read by the attributes below, which ProseMirror recomputes on every view
+  // update, setEditable's included.
+  const readOnly = useRef(!editable);
 
   const editor = useEditor({
     // The CSP refuses the style tag Tiptap would inject; the base rules are in
@@ -43,19 +51,15 @@ export default function RichTextEditor({ content, onChange, editable = true, onE
     injectCSS: false,
     immediatelyRender: false,
     extensions: [
-      // StarterKit already includes Link and Underline, so Link is configured
-      // through it: registering either again ran two copies of its plugins
-      // (#621).
-      StarterKit.configure({
-        link: {
-          openOnClick: true,
-          autolink: true,
-          linkOnPaste: true,
-          HTMLAttributes: {
-            class: 'text-status-info-fg underline hover:text-status-info-fg cursor-pointer',
-            target: '_blank',
-            rel: 'noopener noreferrer',
-          },
+      // StarterKit includes Link and Underline. Its Link is switched off for
+      // SafeLink, so a link mark is registered once: two copies ran their
+      // plugins twice (#621).
+      StarterKit.configure({ link: false }),
+      SafeLink.configure({
+        autolink: true,
+        linkOnPaste: true,
+        HTMLAttributes: {
+          class: 'text-status-info-fg underline hover:text-status-info-fg cursor-pointer',
         },
       }),
       // Registering the table nodes is what makes Markdown tables survive a
@@ -83,16 +87,32 @@ export default function RichTextEditor({ content, onChange, editable = true, onE
       onEditorReady?.(editor);
     },
     editorProps: {
-      attributes: {
+      // A name for the textbox role Tiptap gives the editor, and whether it
+      // takes input, so assistive technology does not announce an unnamed
+      // text box (issue #856).
+      attributes: () => ({
         class: 'prose prose-gray dark:prose-invert max-w-none focus:outline-none min-h-full p-6',
         spellcheck: 'false',
-      },
+        'aria-label': label,
+        'aria-readonly': readOnly.current ? 'true' : 'false',
+      }),
     },
   });
 
-  // Update content if it changes externally (e.g. reset)
+  // Update content if it changes externally (e.g. reset). Whitespace around
+  // the Markdown is not a change: the editor's ends in a newline when the
+  // notes end with a table, and NotesView trims the notes a save sends back.
+  // Replacing the document for that moved the caret to the end of the last
+  // table cell just after an edit (#1074).
   useEffect(() => {
-    if (editor && content !== getMarkdown(editor)) {
+    if (!editor) {
+      return;
+    }
+    // Tiptap calls onCreate a tick after these effects, and setEditable below
+    // emits an update on mount, so the loaded Markdown is recorded here first
+    // or that update would reach the autosave as an edit.
+    reported.current ??= getMarkdown(editor);
+    if (content.trim() !== getMarkdown(editor).trim()) {
       editor.commands.setContent(content, { emitUpdate: false });
       reported.current = getMarkdown(editor);
     }
@@ -101,6 +121,7 @@ export default function RichTextEditor({ content, onChange, editable = true, onE
   // Update editable state
   useEffect(() => {
     if (editor) {
+      readOnly.current = !editable;
       editor.setEditable(editable);
     }
   }, [editable, editor]);
@@ -115,7 +136,7 @@ export default function RichTextEditor({ content, onChange, editable = true, onE
     // anywhere still lands in the editor) and grows past it when long, and
     // the clearance padding is room after long notes, never extra height
     // for short ones.
-    <SurfaceBase data-ui-fill="card" kind="pane" className="flex h-full w-full flex-col overflow-y-auto bg-surface-card pb-clear-floating-0">
+    <SurfaceBase data-ui-fill="card" kind="pane" className="relative flex h-full w-full flex-col overflow-y-auto bg-surface-card pb-clear-floating-0">
       <EditorContent editor={editor} className="flex-1" />
     </SurfaceBase>
   );

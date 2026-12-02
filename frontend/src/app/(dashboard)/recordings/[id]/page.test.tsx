@@ -16,6 +16,7 @@ import {
   type Recording,
   type TranscriptSegment,
   type TranscriptUtteranceList,
+  type UserTask,
 } from "@/types";
 
 const routerPush = vi.fn();
@@ -37,6 +38,8 @@ const listTimelineNotes = vi.fn();
 const updateTimelineNote = vi.fn();
 const getCurrentUser = vi.fn();
 const getUserMe = vi.fn();
+const getUserTasks = vi.fn();
+const updateUserTask = vi.fn();
 
 let activePanel = "transcript";
 // Both side panels collapsed unless a test opens them, so desktop shows the rail.
@@ -56,7 +59,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/lib/notificationStore", () => ({
-  useNotificationStore: () => ({ addNotification }),
+  useNotificationStore: (select?: (state: { addNotification: typeof addNotification }) => unknown) =>
+    select ? select({ addNotification }) : { addNotification },
 }));
 
 // The dashboard layout wraps every recording page in the capture provider; the
@@ -65,16 +69,20 @@ vi.mock("@/lib/capture/CaptureProvider", () => ({
   useCapture: () => ({
     cancel: vi.fn(),
     recordingId: localCaptureId,
+    // The tab capturing: its runtime holds the capture.
+    ownedRecordingId: localCaptureId,
     pausedRecording: null,
     runtimeActive: false,
     status: localCaptureStatus,
     stop: vi.fn(),
-    uploadQueue: { seconds: 0 },
   }),
+  useCaptureState: (select: (state: { elapsedSeconds: number; uploadQueue: { segments: number; seconds: number } }) => unknown) =>
+    select({ elapsedSeconds: 0, uploadQueue: { segments: 0, seconds: 0 } }),
 }));
 
 const setSideTab = vi.fn();
 const setSpeakerPanelCollapsed = vi.fn();
+const setSpeakerReviewPending = vi.fn();
 
 vi.mock("@/lib/store", () => ({
   useNavigationStore: (select?: (state: Record<string, unknown>) => unknown) => {
@@ -89,12 +97,25 @@ vi.mock("@/lib/store", () => ({
       setChatPanelCollapsed: vi.fn(),
       sideTab,
       setSideTab,
+      speakerReviewPending: false,
+      setSpeakerReviewPending,
     };
     return select ? select(state) : state;
   },
 }));
 
-vi.mock("@/lib/api", () => ({
+vi.mock("@/lib/api", async (importOriginal) => ({
+  notesConflictState: (await importOriginal<typeof import("@/lib/api")>()).notesConflictState,
+  // The session dialog asks which sign-in methods to offer.
+  getLoginMethods: async () => ({
+    password: true,
+    password_policy: "enabled",
+    oidc: { enabled: false, display_name: null },
+  }),
+  ssoSignInUrl: () => "/api/v1/login/oidc/start",
+  leaveShare: async () => undefined,
+  getUserTasks: (...args: unknown[]) => getUserTasks(...args),
+  updateUserTask: (...args: unknown[]) => updateUserTask(...args),
   getCurrentUser: (...args: unknown[]) => getCurrentUser(...args),
   getUserMe: (...args: unknown[]) => getUserMe(...args),
   getRecording: (...args: unknown[]) => getRecording(...args),
@@ -111,13 +132,6 @@ vi.mock("@/lib/api", () => ({
   findAndReplace: vi.fn(),
   updateSpeakerColor: vi.fn(),
   generateNotes: (...args: unknown[]) => generateNotes(...args),
-  listNotesOutputs: vi.fn(async () => []),
-  getLiveRecordingAnalytics: vi.fn(async () => ({ recording_id: "rec-1", provisional: true, change_sequence: 1,
-    speakers: [], metrics: { utterance_count: 0, talk_time: {}, turn_structure: {} }, transcript_wpm: {} })),
-  getRecordingAiAnalytics: vi.fn(async () => ({ recording_id: "rec-1", transcript_revision: 1,
-    ai: null, ai_status: "pending", ai_error_message: null, ai_stale: false,
-    ai_budget: { limit: null, used: 0, remaining: null, resets_at: "2026-10-30T00:00:00Z" } })),
-  generateRecordingAiAnalytics: vi.fn(),
   updateNotes: vi.fn(),
   updateMeetingEdgeFocus: vi.fn(),
   exportContent: (...args: unknown[]) => exportContent(...args),
@@ -132,6 +146,11 @@ vi.mock("@/lib/api", () => ({
   getNotes: vi.fn(async () => ({ notes: null, notes_template_id: null })),
   documentPreviewUrl: (id: number) => `/api/v1/documents/${id}/preview`,
   documentFileUrl: (id: number) => `/api/v1/documents/${id}/download`,
+}));
+
+// The live feed imports the resource client directly rather than the barrel.
+vi.mock("@/lib/api/transcript", () => ({
+  getTranscriptUtterances: (...args: unknown[]) => getTranscriptUtterances(...args),
 }));
 
 // Heavy child components are stubbed so the tests pin the page's own
@@ -321,6 +340,14 @@ const buildUtteranceList = (
 const renderPage = () =>
   renderWithProviders(<RecordingPage params={Promise.resolve({ id: "rec-1" })} />);
 
+const linkedTask: UserTask = {
+  id: 7,
+  title: "Send the meeting follow-up",
+  created_at: "2026-10-29T09:00:00Z",
+  updated_at: "2026-10-29T09:00:00Z",
+  completed_at: null,
+};
+
 describe("RecordingPage (detail)", () => {
   beforeEach(() => {
     activePanel = "transcript";
@@ -336,9 +363,12 @@ describe("RecordingPage (detail)", () => {
     setActivePanel.mockReset();
     setSideTab.mockReset().mockImplementation((value: string) => { sideTab = value; });
     setSpeakerPanelCollapsed.mockReset().mockImplementation((value: boolean) => { speakerPanelCollapsed = value; });
+    setSpeakerReviewPending.mockReset();
     exportAudio.mockReset();
     exportContent.mockReset().mockResolvedValue(undefined);
     getRecording.mockReset();
+    getUserTasks.mockReset().mockResolvedValue([]);
+    updateUserTask.mockReset();
     getSettings.mockReset();
     getGlobalSpeakers.mockReset();
     getTranscriptUtterances.mockReset();
@@ -364,6 +394,89 @@ describe("RecordingPage (detail)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each([390, 1440])("hides Tasks with no linked tasks at width %s", async (width) => {
+    vi.stubGlobal("innerWidth", width);
+    sidePanelsCollapsed = false;
+    sideTab = "tasks";
+    renderPage();
+
+    await screen.findByRole("heading", { name: /Quarterly sync/ });
+    await waitFor(() => expect(getUserTasks).toHaveBeenCalledWith("all", { recordingId: "rec-1" }));
+    expect(screen.queryByRole("tab", { name: "Tasks" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show tasks" })).not.toBeInTheDocument();
+    if (width === 1440) expect(screen.getByRole("tab", { name: "Speakers" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it.each([RecordingStatus.PAUSED, RecordingStatus.PROCESSED].flatMap((status) => [390, 1440].map((width) => ({ status, width }))))(
+    "shows linked Tasks while $status at width $width", async ({ status, width }) => {
+      vi.stubGlobal("innerWidth", width);
+      sidePanelsCollapsed = false;
+      sideTab = "tasks";
+      activePanel = width === 390 ? "tasks" : "transcript";
+      getRecording.mockResolvedValue(buildRecording({ status }));
+      getUserTasks.mockResolvedValue([linkedTask]);
+      renderPage();
+
+      const tab = await screen.findByRole("tab", { name: "Tasks" });
+      // A capture on a phone opens on Transcript whatever tab was remembered (#848).
+      if (status === RecordingStatus.PAUSED && width === 390) fireEvent.click(tab);
+      expect(tab).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("checkbox", { name: "Mark Send the meeting follow-up complete" })).toBeVisible();
+      expect(screen.getByRole("link", { name: linkedTask.title })).toHaveAttribute("href", "/tasks?task=7");
+    },
+  );
+
+  it("completes a task through the shared update path and keeps it visible", async () => {
+    sidePanelsCollapsed = false;
+    sideTab = "tasks";
+    getUserTasks.mockResolvedValue([linkedTask]);
+    updateUserTask.mockResolvedValue({ ...linkedTask, completed_at: "2026-10-29T12:00:00Z" });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: /Mark Send the meeting follow-up complete/ }));
+
+    expect(await screen.findByRole("checkbox", { name: /Mark Send the meeting follow-up incomplete/ })).toBeChecked();
+    expect(updateUserTask).toHaveBeenCalledWith(7, { completed: true });
+    expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("link", { name: linkedTask.title })).toBeVisible();
+  });
+
+  it.each([true, false])("waits for linked tasks before restoring the phone's remembered tab (linked=%s)", async (linked) => {
+    vi.stubGlobal("innerWidth", 390);
+    activePanel = "tasks";
+    setActivePanel.mockImplementation((panel: string) => { activePanel = panel; });
+    let resolveTasks!: (tasks: UserTask[]) => void;
+    getUserTasks.mockReturnValue(new Promise<UserTask[]>((resolve) => { resolveTasks = resolve; }));
+    const params = Promise.resolve({ id: "rec-1" });
+    const page = renderWithProviders(<RecordingPage params={params} />);
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Loading linked tasks...");
+    expect(setActivePanel).not.toHaveBeenCalledWith("transcript");
+    await act(async () => resolveTasks(linked ? [linkedTask] : []));
+    page.rerender(<RecordingPage params={params} />);
+
+    if (linked) {
+      expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("checkbox", { name: /meeting follow-up complete/ })).toBeVisible();
+      expect(setActivePanel).not.toHaveBeenCalledWith("transcript");
+      expect(scrollIntoView.mock.contexts).toContain(screen.getByRole("tab", { name: "Tasks" }));
+    } else {
+      expect(screen.queryByRole("tab", { name: "Tasks" })).not.toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: "Transcript" })).toHaveAttribute("aria-selected", "true");
+    }
+  });
+
+  it("offers linked Tasks from the collapsed side rail", async () => {
+    getUserTasks.mockResolvedValue([linkedTask]);
+    const page = renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Show tasks" }));
+    expect(setSideTab).toHaveBeenCalledWith("tasks");
+    expect(setSpeakerPanelCollapsed).toHaveBeenCalledWith(false);
+    page.rerender(<RecordingPage params={Promise.resolve({ id: "rec-1" })} />);
+    expect(await screen.findByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("link", { name: linkedTask.title })).toBeVisible();
   });
 
   // Restored only once the block is done: a render still settling as a test
@@ -394,7 +507,7 @@ describe("RecordingPage (detail)", () => {
     await screen.findByRole("heading", { name: /Quarterly sync/ });
     expect(screen.getAllByRole("textbox", { name: "New note" })).toHaveLength(1);
     const tabs = within(screen.getByRole("tablist", { name: "Side panels" })).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Speakers", "My notes", "Captures", "Meeting Edge"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Speakers", "Your notes", "Captures", "Meeting Edge"]);
     expect(screen.getByTestId("speaker-panel")).toBeInTheDocument();
   });
 
@@ -423,7 +536,7 @@ describe("RecordingPage (detail)", () => {
     renderPage();
     const sideTabs = await screen.findByRole("tablist", { name: "Side panels" });
     await waitFor(() => expect(within(sideTabs).getAllByRole("tab").map((tab) => tab.textContent))
-      .toEqual(["Speakers", "My notes", "Captures"]));
+      .toEqual(["Speakers", "Your notes", "Captures"]));
     // The remembered Meeting Edge tab falls back to Speakers.
     expect(within(sideTabs).getByRole("tab", { name: "Speakers" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("speaker-panel")).toBeVisible();
@@ -434,7 +547,8 @@ describe("RecordingPage (detail)", () => {
     getSettings.mockResolvedValue({ enable_meeting_edge: false, meeting_edge_context_level: 2 });
     const tablist = await openTabs(360);
     await waitFor(() => expect(tabLabels(tablist)).not.toContain("Meeting Edge"));
-    expect(setActivePanel).toHaveBeenCalledWith("transcript");
+    // An effect falls back to the transcript, and can run after the tab goes.
+    await waitFor(() => expect(setActivePanel).toHaveBeenCalledWith("transcript"));
   });
 
   it("offers Meeting Edge only once settings say it is on, keeping a remembered tab", async () => {
@@ -531,7 +645,7 @@ describe("RecordingPage (detail)", () => {
       expect(screen.getByTestId("recording-capture-slot")).toBeInTheDocument();
       expect(screen.getByTestId("live-note-composer")).toBeInTheDocument();
       expect(screen.queryByTestId("audio-player")).not.toBeInTheDocument();
-      expect(screen.getByTestId("notes-view")).toHaveTextContent("Generated notes body");
+      expect(screen.queryByTestId("notes-view")).not.toBeInTheDocument();
       expect(screen.queryByTestId("export-modal")).not.toBeInTheDocument();
     } else {
       expect(screen.getByTestId("audio-player")).toBeInTheDocument();
@@ -586,7 +700,7 @@ describe("RecordingPage (detail)", () => {
       expect(screen.queryByRole("tablist", { name: "Side panels" })).not.toBeInTheDocument();
       expect(screen.getByTestId("chat-panel")).toBeInTheDocument();
 
-      fireEvent.click(screen.getByRole("button", { name: "Speakers, My notes, Captures and Meeting Edge" }));
+      fireEvent.click(screen.getByRole("button", { name: "Speakers, Your notes, Captures and Meeting Edge" }));
       expect(setSpeakerPanelCollapsed).toHaveBeenLastCalledWith(false);
       view.rerender(<RecordingPage params={params} />);
       fireEvent.click(screen.getByRole("tab", { name: "Captures" }));
@@ -632,7 +746,7 @@ describe("RecordingPage (detail)", () => {
     expect(screen.queryByTestId("audio-player")).not.toBeInTheDocument();
     expect(screen.getByTestId("transcript-tour")).toHaveAttribute("data-eligible", "false");
     expect(screen.queryByTestId("export-modal")).not.toBeInTheDocument();
-    expect(screen.getByTestId("notes-view")).toHaveTextContent("Generated notes body");
+    expect(screen.queryByTestId("notes-view")).not.toBeInTheDocument();
     expect(screen.getByTestId("chat-panel")).toBeInTheDocument();
   });
 
@@ -752,21 +866,121 @@ describe("RecordingPage (detail)", () => {
     });
   });
 
-  it("renames the recording through the title editor and refreshes the route", async () => {
-    renderPage();
-
-    const heading = await screen.findByRole("heading", { name: /Quarterly sync/ });
-    fireEvent.click(heading);
-
-    const input = screen.getByDisplayValue("Quarterly sync");
-    fireEvent.change(input, { target: { value: "Renamed sync" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-
-    await waitFor(() => {
-      expect(renameRecording).toHaveBeenCalledWith("rec-1", "Renamed sync");
+  describe("renaming from the title", () => {
+    let announced: unknown[] = [];
+    const listen = (event: Event) => announced.push((event as CustomEvent).detail);
+    beforeEach(() => {
+      announced = [];
+      window.addEventListener("recording-updated", listen);
     });
-    expect(routerRefresh).toHaveBeenCalled();
+    afterEach(() => window.removeEventListener("recording-updated", listen));
+
+    // The page's own reads are done once the transcript has loaded.
+    const openTitle = async () => {
+      const heading = await screen.findByRole("heading", { name: /Quarterly sync/ });
+      await waitFor(() => expect(getTranscriptUtterances).toHaveBeenCalled());
+      await act(async () => {});
+      return heading;
+    };
+    const rename = (value: string) => {
+      const input = screen.getByDisplayValue("Quarterly sync");
+      fireEvent.change(input, { target: { value } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    };
+
+    it("shows the new name and tells the lists before the save answers, then reads nothing again", async () => {
+      let finishRename!: () => void;
+      renameRecording.mockImplementationOnce(() => new Promise<void>((resolve) => { finishRename = resolve; }));
+      renderPage();
+      const heading = await openTitle();
+      const reads = getRecording.mock.calls.length;
+      const transcriptReads = getTranscriptUtterances.mock.calls.length;
+
+      fireEvent.click(heading);
+      rename("  Renamed sync ");
+
+      expect(screen.getByRole("heading", { name: /Renamed sync/ })).toBeInTheDocument();
+      expect(renameRecording).toHaveBeenCalledExactlyOnceWith("rec-1", "Renamed sync");
+      expect(announced).toEqual([{ id: "rec-1", name: "Renamed sync" }]);
+
+      await act(async () => finishRename());
+      expect(screen.getByRole("heading", { name: /Renamed sync/ })).toBeInTheDocument();
+      expect(getRecording).toHaveBeenCalledTimes(reads);
+      expect(getTranscriptUtterances).toHaveBeenCalledTimes(transcriptReads);
+      expect(routerRefresh).not.toHaveBeenCalled();
+      expect(addNotification).not.toHaveBeenCalled();
+    });
+
+    it("puts the old name back on the page and in the lists when the save fails", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      let failRename!: (error: Error) => void;
+      renameRecording.mockImplementationOnce(() => new Promise<void>((_, reject) => { failRename = reject; }));
+      renderPage();
+      fireEvent.click(await openTitle());
+      rename("Renamed sync");
+      expect(screen.getByRole("heading", { name: /Renamed sync/ })).toBeInTheDocument();
+
+      await act(async () => failRename(new Error("offline")));
+
+      expect(screen.getByRole("heading", { name: /Quarterly sync/ })).toBeInTheDocument();
+      expect(addNotification).toHaveBeenCalledWith({ type: "error", message: "Failed to rename recording." });
+      expect(announced).toEqual([
+        { id: "rec-1", name: "Renamed sync" },
+        { id: "rec-1", name: "Quarterly sync" },
+      ]);
+      // The field opens on the name the recording has.
+      fireEvent.click(screen.getByRole("heading", { name: /Quarterly sync/ }));
+      expect(screen.getByDisplayValue("Quarterly sync")).toBeInTheDocument();
+    });
+
+    it("reads nothing again when the field opens and closes unchanged", async () => {
+      renderPage();
+      const heading = await openTitle();
+      const reads = [getRecording, getGlobalSpeakers, getSettings].map((read) => read.mock.calls.length);
+
+      fireEvent.click(heading);
+      fireEvent.keyDown(screen.getByDisplayValue("Quarterly sync"), { key: "Escape" });
+      fireEvent.click(await screen.findByRole("heading", { name: /Quarterly sync/ }));
+      fireEvent.keyDown(screen.getByDisplayValue("Quarterly sync"), { key: "Enter" });
+      await act(async () => {});
+
+      expect(screen.getByRole("heading", { name: /Quarterly sync/ })).toBeInTheDocument();
+      expect([getRecording, getGlobalSpeakers, getSettings].map((read) => read.mock.calls.length)).toEqual(reads);
+      expect(renameRecording).not.toHaveBeenCalled();
+      expect(announced).toEqual([]);
+    });
+
+    it("takes a rename made in the recordings list", async () => {
+      renderPage();
+      await openTitle();
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent("recording-updated", { detail: { id: "rec-1", name: "Named in the list" } }));
+      });
+
+      expect(screen.getByRole("heading", { name: /Named in the list/ })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("heading", { name: /Named in the list/ }));
+      expect(screen.getByDisplayValue("Named in the list")).toBeInTheDocument();
+    });
   });
+
+  it.each(["recording-tag-editor", "linked-event-panel"])(
+    "reads the recording alone after a %s change, not its transcript",
+    async (action) => {
+      renderPage();
+      await screen.findByRole("heading", { name: /Quarterly sync/ });
+      await waitFor(() => expect(getTranscriptUtterances).toHaveBeenCalled());
+      await act(async () => {});
+      const reads = getRecording.mock.calls.length;
+      const transcriptReads = getTranscriptUtterances.mock.calls.length;
+
+      fireEvent.click(screen.getByTestId(action));
+
+      await waitFor(() => expect(getRecording).toHaveBeenCalledTimes(reads + 1));
+      await act(async () => {});
+      expect(getTranscriptUtterances).toHaveBeenCalledTimes(transcriptReads);
+    },
+  );
 
   it("says when renaming a speaker in the transcript did not save a voiceprint", async () => {
     updateSpeaker.mockResolvedValue([
@@ -924,7 +1138,7 @@ describe("RecordingPage (detail)", () => {
         message: expect.stringMatching(/audio is not available/),
       });
     });
-    expect(exportAudio).toHaveBeenCalledWith("rec-1", "Quarterly sync");
+    expect(exportAudio).toHaveBeenCalledWith("rec-1", "Quarterly sync", expect.stringMatching(/^\d{8}$/));
   });
 
   it("passes the dialog's choice to leave the reader's notes out on to the export", async () => {
@@ -967,17 +1181,36 @@ describe("RecordingPage (detail)", () => {
     const transcript = await screen.findByTestId("transcript-view");
     expect(screen.queryByRole("button", { name: "Open Meeting Chat" })).toBeNull();
     expect(clearanceAncestors(transcript)).toHaveLength(0);
+    expect(clearanceAncestors(transcript, "--floating-action-inline-clearance")).toHaveLength(0);
+  });
+
+  // The note box sits under the transcript in every state, level with the
+  // phone's floating chat button, so its Add note button was under it. Its
+  // region turns the page's inline clearance into right padding.
+  it("keeps the note box clear of the phone chat button", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    vi.stubGlobal("innerHeight", 844);
+    renderPage();
+
+    expect(
+      await screen.findByRole("button", { name: "Open Meeting Chat" }),
+    ).toBeInTheDocument();
+    const region = await screen.findByTestId("note-box-region");
+    expect(region).toContainElement(screen.getByRole("button", { name: "Add note" }));
+    expect(region.className).toMatch(/\bpr-clear-floating-\d/);
+    expect(region.className).toMatch(/\bpb-\d/);
+    expect(clearanceAncestors(region, "--floating-action-inline-clearance")).toHaveLength(1);
   });
 
   // On a phone the speaker panel opens in the tab area, so it has a tab of its
   // own: with none, no tab shows as current and nothing leads back (#650).
-  // My notes, in the desktop side column too, has one after Notes.
-  it("gives the speaker panel, My notes and Captures tabs on a phone, Speakers current while it is open", async () => {
+  // Your notes, in the desktop side column too, has one after Meeting notes.
+  it("gives the speaker panel, Your notes and Captures tabs on a phone, Speakers current while it is open", async () => {
     activePanel = "speakers";
     const tablist = await openTabs(360);
 
     expect(tabLabels(tablist)).toEqual([
-      "Transcript", "Notes", "My notes", "Captures", "Documents", "Analytics", "Speakers", "Meeting Edge",
+      "Transcript", "Meeting notes", "Your notes", "Captures", "Documents", "Analytics", "Speakers", "Meeting Edge",
     ]);
     expect(within(tablist).getAllByRole("tab", { selected: true })).toEqual([
       within(tablist).getByRole("tab", { name: "Speakers" }),
@@ -1056,7 +1289,7 @@ describe("RecordingPage (detail)", () => {
 
     fireEvent.click(within(tablist).getByRole("tab", { name: "Speakers" }));
     expect(setActivePanel).toHaveBeenLastCalledWith("speakers");
-    fireEvent.click(within(tablist).getByRole("tab", { name: "Notes" }));
+    fireEvent.click(within(tablist).getByRole("tab", { name: "Meeting notes" }));
     expect(setActivePanel).toHaveBeenLastCalledWith("notes");
 
     expect(fillMarkerViolations(document.querySelector("header")!)).toEqual([]);
@@ -1065,7 +1298,7 @@ describe("RecordingPage (detail)", () => {
     expect(screen.queryByRole("button", { name: "Speakers" })).toBeNull();
   });
 
-  it("opens the transcript from a note in My notes on a phone, and focus goes with it", async () => {
+  it("opens the transcript from a note in Your notes on a phone, and focus goes with it", async () => {
     activePanel = "my-notes";
     listTimelineNotes.mockResolvedValue([
       {
@@ -1112,7 +1345,23 @@ describe("RecordingPage (detail)", () => {
       listTimelineNotes.mockResolvedValue([POINT]);
     });
 
-    it("opens the transcript from a note in the side column's My notes", async () => {
+    // Desktop lists the user's notes in the side column alone, and a phone in
+    // its tab row alone (#960).
+    it.each([
+      [360, "panel-my-notes", "Meeting panels"],
+      [1440, "side-panel-my-notes", "Side panels"],
+    ])("shows Your notes in one place at %i px", async (width, panelId, tablistName) => {
+      await openTabs(width);
+
+      const lists = await screen.findAllByTestId("my-notes");
+      expect(lists).toHaveLength(1);
+      expect(document.getElementById(panelId)).toContainElement(lists[0]);
+      expect(screen.getAllByRole("tab", { name: "Your notes" })).toEqual([
+        within(screen.getByRole("tablist", { name: tablistName })).getByRole("tab", { name: "Your notes" }),
+      ]);
+    });
+
+    it("opens the transcript from a note in the side column's Your notes", async () => {
       activePanel = "notes";
       await openTabs(1440);
       const panel = await sideNotes();
@@ -1124,7 +1373,7 @@ describe("RecordingPage (detail)", () => {
       expect(setActivePanel).toHaveBeenLastCalledWith("transcript");
     });
 
-    it("shows an edit made in the side column's My notes in the transcript", async () => {
+    it("shows an edit made in the side column's Your notes in the transcript", async () => {
       updateTimelineNote.mockResolvedValue({ ...POINT, body: "Ask about lunch", revision: 2 });
       await openTabs(1440);
       const panel = await sideNotes();
@@ -1162,6 +1411,20 @@ describe("RecordingPage (detail)", () => {
 
     expect(setSideTab).toHaveBeenCalledWith("speakers");
     expect(setSpeakerPanelCollapsed).toHaveBeenCalledWith(false);
+    // The list then takes focus, so the link shows it did something even
+    // where Speakers was already the open tab.
+    expect(setSpeakerReviewPending).toHaveBeenCalledWith(true);
+    expect(setActivePanel).not.toHaveBeenCalledWith("speakers");
+  });
+
+  it("opens the Speakers tab from Analytics' link on a phone", async () => {
+    await openTabs(360);
+
+    fireEvent.click(screen.getByRole("button", { name: "Review speakers" }));
+
+    expect(setActivePanel).toHaveBeenCalledWith("speakers");
+    expect(setSpeakerReviewPending).toHaveBeenCalledWith(true);
+    expect(setSideTab).not.toHaveBeenCalled();
   });
 
   it.each([360, 1440])("matches the real Meeting panels tablist to Depth pane elevation at %i px", async (width) => {
@@ -1181,7 +1444,7 @@ describe("RecordingPage (detail)", () => {
     const tablist = await openTabs(1440);
 
     expect(tabLabels(tablist)).toEqual([
-      "Transcript", "Notes", "Documents", "Analytics",
+      "Transcript", "Meeting notes", "Documents", "Analytics",
     ]);
     expect(
       within(tablist).getByRole("tab", { name: "Transcript", selected: true }),
@@ -1287,10 +1550,10 @@ async function openTabs(width: number): Promise<HTMLElement> {
 const tabLabels = (tablist: HTMLElement) =>
   within(tablist).getAllByRole("tab").map((tab) => tab.textContent);
 
-function clearanceAncestors(element: HTMLElement): HTMLElement[] {
+function clearanceAncestors(element: HTMLElement, variable = "--floating-action-clearance"): HTMLElement[] {
   const found: HTMLElement[] = [];
   for (let node: HTMLElement | null = element; node; node = node.parentElement) {
-    if (/\[--floating-action-clearance:/.test(node.className)) found.push(node);
+    if (node.className.includes(`[${variable}:`)) found.push(node);
   }
   return found;
 }

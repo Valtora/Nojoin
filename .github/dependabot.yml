@@ -46,12 +46,18 @@ updates:
       # numpy 2.5 forces an ancient numba that breaks the openai-whisper resolve.
       - dependency-name: "numpy"
         versions: [">=2.5.0"]
-      # fastembed 0.9.0, the newest release, declares huggingface-hub<2.0. It is
-      # installed with --no-deps (requirements/worker-no-deps.txt), so pip no
-      # longer enforces that, but backend/tests/test_no_deps_requirements.py
-      # fails a 2.x pin. Remove when fastembed allows 2.x.
+      # pytorch-metric-learning 3.0 requires numpy>=2.5.3, so it follows the
+      # numpy hold above. Remove both together.
+      - dependency-name: "pytorch-metric-learning"
+        versions: [">=3.0.0"]
+      # fastembed 0.9.1, the newest release, declares huggingface-hub<2.0, so a
+      # 2.x pin cannot resolve in the worker. Remove when fastembed allows 2.x.
       - dependency-name: "huggingface-hub"
         versions: [">=2.0.0"]
+      # fastembed 0.9.1, the newest release, declares loguru<0.8, so a 0.8 pin
+      # cannot resolve in the worker. Remove when fastembed allows 0.8.
+      - dependency-name: "loguru"
+        versions: [">=0.8.0"]
 
   # --- Frontend npm dependencies ---
   - package-ecosystem: npm
@@ -80,6 +86,38 @@ updates:
       # until the lint and build toolchain supports TS 7.
       - dependency-name: "typescript"
         versions: [">=7.0.0"]
+
+  # --- Go module of the Proton Calendar helper (proton/) ---
+  - package-ecosystem: gomod
+    directory: /proton
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+    groups:
+      go-dependencies:
+        patterns:
+          - "*"
+    ignore:
+      # go-proton-api is pinned to a pseudo-version of its master branch. Its
+      # only tags (v0.4.0 and older, 2022) predate the API changes the helper
+      # relies on and can no longer sign in, yet semver ranks them above any
+      # v0.0.0 pseudo-version, so a version update would move it back to one.
+      # Move the pin by hand: `go get github.com/ProtonMail/go-proton-api@master`
+      # in proton/, then check the replace for Proton's resty fork still
+      # matches go-proton-api's own go.mod.
+      - dependency-name: "github.com/ProtonMail/go-proton-api"
+        versions: [">=0.1.0"]
+      # gluon is pinned to the master pseudo-version go-proton-api builds
+      # against; its v0.x tags are older but rank above a v0.0.0
+      # pseudo-version, so the same backwards move applies.
+      - dependency-name: "github.com/ProtonMail/gluon"
+        versions: [">=0.1.0"]
+      # v2.11.1-proton is Proton's own build, the one go-proton-api requires.
+      # Semver ranks the upstream v2.11.1 above it, so an update would swap
+      # Proton's build for upstream. Move both by hand with go-proton-api.
+      - dependency-name: "github.com/ProtonMail/gopenpgp/v2"
 
   # --- Container base images ---
   - package-ecosystem: docker

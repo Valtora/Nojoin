@@ -27,7 +27,8 @@ from backend.api.services import oauth_service
 from backend.api.services.oauth_service import OAuthError
 from backend.core.security import SigningKeyUnavailableError
 from backend.models.user import User
-from backend.utils.config_manager import is_mcp_enabled
+from backend.services.oauth_client_identity import identities_for_grants, identity_for
+from backend.utils.mcp_flags import is_mcp_enabled
 from backend.utils.rate_limit import enforce_rate_limit
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,12 @@ class AuthorizeInfoRead(BaseModel):
     scope: str
     scope_items: list[str]
     redirect_uri: str
+    # Where Allow and Deny send the browser. The consent page shows this host
+    # and names the app only when redirect_kind is "verified", so the
+    # client_name a client chose for itself never earns a product's logo.
+    redirect_host: str
+    redirect_kind: oauth_service.RedirectKind
+    verified_app: Optional[str] = None
 
 
 class AuthorizeInfoQuery(BaseModel):
@@ -129,11 +136,15 @@ async def authorize_info(
     except OAuthError as exc:
         return _oauth_error_response(exc)
 
+    destination = oauth_service.describe_redirect_uri(params.redirect_uri)
     return AuthorizeInfoRead(
         client_name=client.client_name or "Unnamed client",
         scope=normalised_scope,
         scope_items=normalised_scope.split(),
         redirect_uri=params.redirect_uri,
+        redirect_host=destination.host,
+        redirect_kind=destination.kind,
+        verified_app=destination.verified_app,
     )
 
 
@@ -298,7 +309,14 @@ async def token_endpoint(
 
 class ConnectedAppRead(BaseModel):
     grant_id: str
+    # The name the app registered with, which any app can choose. Settings
+    # names the app from redirect_kind and verified_app, worked out from its
+    # registered redirect URIs as the consent page does
+    # (services/oauth_client_identity.py).
     client_name: str
+    redirect_kind: oauth_service.RedirectKind
+    verified_app: Optional[str] = None
+    redirect_host: Optional[str] = None
     scope: str
     created_at: Any
     last_used_at: Any
@@ -310,7 +328,20 @@ async def list_grants(
     current_user: User = Depends(get_current_user),
 ):
     """List the current user's active connector grants."""
-    return await oauth_service.list_active_grants(db, user_id=current_user.id)
+    grants = await oauth_service.list_active_grants(db, user_id=current_user.id)
+    clients = await identities_for_grants(db, (g["grant_id"] for g in grants))
+    apps = []
+    for grant in grants:
+        client = identity_for(clients, grant["grant_id"])
+        apps.append(
+            ConnectedAppRead(
+                **grant,
+                redirect_kind=client.kind,
+                verified_app=client.verified_app,
+                redirect_host=client.host,
+            )
+        )
+    return apps
 
 
 @router.delete("/grants/{grant_id}", status_code=204)

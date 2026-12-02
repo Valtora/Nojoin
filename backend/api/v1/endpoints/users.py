@@ -1,14 +1,22 @@
 import logging
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from sqlalchemy import func, or_
+from pydantic import BaseModel
+from sqlalchemy import func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
+from sqlmodel import col, select
 
-from backend.api.deps import get_current_active_superuser, get_current_user, get_db
+from backend.api.deps import (
+    get_current_active_superuser,
+    get_current_session_id,
+    get_current_user,
+    get_db,
+)
 from backend.api.error_handling import sanitized_http_exception
+from backend.api.params import PageLimit, PageOffset, RowId
+from backend.core.oidc_config import PasswordLoginPolicy, get_password_login_policy
 from backend.core.security import hash_user_password, verify_password
 from backend.models.invitation import Invitation
 from backend.models.recording import Recording
@@ -21,8 +29,15 @@ from backend.models.user import (
     UserRole,
     UserUpdate,
 )
+from backend.models.user_identity import UserIdentity
 from backend.seed_demo import seed_demo_data
 from backend.services.jwt_revocation_service import bump_user_token_version
+from backend.services.user_identities import (
+    display_names,
+    groups_of,
+    has_no_password,
+    identity_of,
+)
 from backend.utils.document_storage import (
     delete_document_files,
     recording_document_paths,
@@ -34,6 +49,8 @@ from backend.utils.time import utc_now
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+SSO_ACCOUNT_PASSWORD_DETAIL = "sso_account_has_no_password"
 
 REGISTER_RATE_LIMIT = 10
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 60 * 60
@@ -164,6 +181,10 @@ async def register_user(
     """
     Register a new user with an invitation code.
     """
+    if get_password_login_policy() is not PasswordLoginPolicy.ENABLED:
+        # Accounts come from the identity provider; a password account made
+        # here could not sign in anyway.
+        raise HTTPException(status_code=403, detail="registration_disabled")
     await enforce_rate_limit(
         request,
         namespace="register",
@@ -230,10 +251,76 @@ async def register_user(
     return user
 
 
+class DirectoryUserRead(BaseModel):
+    id: int
+    username: str
+    display_name: Optional[str] = None
+
+
+class DirectoryGroupRead(BaseModel):
+    name: str
+    member_count: int
+
+
+@router.get("/directory", response_model=List[DirectoryUserRead])
+async def read_user_directory(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Active users other than the caller, for picking whom to share with.
+
+    Any signed-in user may read it: sharing a meeting needs to know who else
+    is on the install. It carries names only, never roles, emails or groups.
+    """
+    rows = (
+        await db.execute(
+            select(User.id, User.username)
+            .where(User.is_active == True, User.id != current_user.id)  # noqa: E712
+            .order_by(User.username)
+        )
+    ).all()
+    names = await display_names(db, [user_id for user_id, _ in rows])
+    return [
+        DirectoryUserRead(
+            id=user_id, username=username, display_name=names.get(user_id)
+        )
+        for user_id, username in rows
+    ]
+
+
+@router.get("/directory/groups", response_model=List[DirectoryGroupRead])
+async def read_group_directory(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """The identity-provider groups the caller belongs to, with member counts.
+
+    Only the caller's own groups: sharing with a group one is not in would
+    reveal meetings to people the sharer cannot see, and listing every group
+    would show the provider's group structure to anyone signed in.
+    """
+    own_groups = sorted(set(await groups_of(db, current_user)))
+    if not own_groups:
+        return []
+    rows = await db.execute(
+        select(UserIdentity.groups)
+        .join(User, col(User.id) == col(UserIdentity.user_id))
+        .where(User.is_active == True)  # noqa: E712
+    )
+    counts = dict.fromkeys(own_groups, 0)
+    for (groups,) in rows.all():
+        for group in set(groups or []):
+            if group in counts:
+                counts[group] += 1
+    return [
+        DirectoryGroupRead(name=name, member_count=counts[name]) for name in own_groups
+    ]
+
+
 @router.get("", response_model=UserList)
 async def read_users_root(
-    skip: int = 0,
-    limit: int = 100,
+    skip: PageOffset = 0,
+    limit: PageLimit = 100,
     search: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -253,8 +340,8 @@ async def read_users_root(
 
 @router.get("/", response_model=UserList)
 async def read_users(
-    skip: int = 0,
-    limit: int = 100,
+    skip: PageOffset = 0,
+    limit: PageLimit = 100,
     search: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -331,7 +418,7 @@ async def create_user(
 async def delete_user(
     *,
     db: AsyncSession = Depends(get_db),
-    user_id: int,
+    user_id: RowId,
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """
@@ -412,7 +499,7 @@ async def delete_user(
 async def update_user_role(
     *,
     db: AsyncSession = Depends(get_db),
-    user_id: int,
+    user_id: RowId,
     role: str = Body(..., embed=True),
     current_user: User = Depends(get_current_user),
 ) -> Any:
@@ -449,14 +536,63 @@ async def update_user_role(
     return user
 
 
-@router.get("/me", response_model=UserRead)
+class UserMeRead(UserRead):
+    """The signed-in user, with how they relate to the identity provider."""
+
+    auth_source: str = "local"
+    oidc_linked: bool = False
+    display_name: Optional[str] = None
+    email: Optional[str] = None
+    oidc_groups: List[str] = []
+
+
+@router.get("/me", response_model=UserMeRead)
 async def read_user_me(
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> Any:
     """
     Get current user.
     """
-    return current_user
+    assert current_user.id is not None
+    identity = await identity_of(db, current_user.id)
+    base = UserRead.model_validate(current_user).model_dump(
+        exclude={"legal_acceptance_required"}
+    )
+    if identity is None:
+        return UserMeRead(**base)
+    return UserMeRead(
+        **base,
+        auth_source="oidc" if identity.created_account else "local",
+        oidc_linked=True,
+        display_name=identity.display_name,
+        email=identity.email,
+        oidc_groups=list(identity.groups or []),
+    )
+
+
+async def _apply_username(
+    db: AsyncSession, user: User, username: Optional[str]
+) -> bool:
+    """Give ``user`` the username asked for, if any; True when it changed.
+
+    The caller bumps the account's ``token_version`` on a change. Tokens find
+    their account by id and would outlive a rename, so the bump makes a new
+    username a clean break: no session or connected app opened under the old
+    name carries on under the new one.
+    """
+    if not username:
+        return False
+    result = await db.execute(select(User).where(User.username == username))
+    existing_user = result.scalar_one_or_none()
+    if existing_user and existing_user.id != user.id:
+        raise HTTPException(
+            status_code=400,
+            detail="The user with this username already exists in the system.",
+        )
+    changed = username != user.username
+    user.username = username
+    return changed
 
 
 @router.put("/me", response_model=UserRead)
@@ -468,21 +604,58 @@ async def update_user_me(
 ) -> Any:
     """
     Update own user.
+
+    A new username signs the account out everywhere, as a password change does.
     """
-    if user_in.username:
-        query = select(User).where(User.username == user_in.username)
-        result = await db.execute(query)
-        existing_user = result.scalar_one_or_none()
-        if existing_user and existing_user.id != current_user.id:
-            raise HTTPException(
-                status_code=400,
-                detail="The user with this username already exists in the system.",
-            )
-        current_user.username = user_in.username
+    renamed = await _apply_username(db, current_user, user_in.username)
 
     db.add(current_user)
+    if renamed:
+        await bump_user_token_version(db, current_user, commit=False)
     await db.commit()
     await db.refresh(current_user)
+    return current_user
+
+
+LEGAL_ACCEPTANCE_SESSION_ONLY_DETAIL = (
+    "Accept the terms of use in the Nojoin web app, which shows them."
+)
+
+
+@router.post("/me/legal-acceptance", response_model=UserRead)
+async def accept_legal_terms(
+    *,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    session_id: Optional[str] = Depends(get_current_session_id),
+) -> Any:
+    """
+    Record that the signed-in user accepted the legal disclaimer (#1004).
+
+    For the caller alone: no route accepts for someone else, and no user update
+    sets or clears the time. Only a browser session may accept, from the page
+    that shows the terms; an API token gets 403. The time comes from the
+    server's clock, in UTC, and is written once. Accepting again changes nothing
+    and answers as the first time did.
+    """
+    if session_id is None:
+        raise HTTPException(
+            status_code=403, detail=LEGAL_ACCEPTANCE_SESSION_ONLY_DETAIL
+        )
+
+    if current_user.legal_accepted_at is None:
+        # Conditional on the time still being empty, so two tabs accepting at
+        # once cannot overwrite each other's time.
+        await db.execute(
+            update(User)
+            .where(
+                col(User.id) == current_user.id,
+                col(User.legal_accepted_at).is_(None),
+            )
+            .values(legal_accepted_at=utc_now())
+        )
+        await db.commit()
+        await db.refresh(current_user)
     return current_user
 
 
@@ -496,6 +669,9 @@ async def update_password_me(
     """
     Update own password.
     """
+    assert current_user.id is not None
+    if await has_no_password(db, current_user.id):
+        raise HTTPException(status_code=403, detail=SSO_ACCOUNT_PASSWORD_DETAIL)
     if not verify_password(body.current_password, current_user.hashed_password):
         raise HTTPException(status_code=400, detail="Incorrect password")
 
@@ -511,7 +687,7 @@ async def update_password_me(
 async def update_user(
     *,
     db: AsyncSession = Depends(get_db),
-    user_id: int,
+    user_id: RowId,
     user_in: UserUpdate,
     current_user: User = Depends(get_current_active_superuser),
 ) -> Any:
@@ -535,18 +711,10 @@ async def update_user(
         authorize_role_change(current_user, user, user_in.role)
     refuse_update_removing_access(accounts, current_user, user, user_in)
 
-    if user_in.username:
-        query = select(User).where(User.username == user_in.username)
-        result = await db.execute(query)
-        existing_user = result.scalar_one_or_none()
-        if existing_user and existing_user.id != user_id:
-            raise HTTPException(
-                status_code=400,
-                detail="The user with this username already exists in the system.",
-            )
-        user.username = user_in.username
+    bump_required = await _apply_username(db, user, user_in.username)
 
-    bump_required = False
+    if user_in.password and await has_no_password(db, user_id):
+        raise HTTPException(status_code=400, detail=SSO_ACCOUNT_PASSWORD_DETAIL)
     if user_in.password:
         user.hashed_password = hash_user_password(user_in.password)
         user.force_password_change = True
@@ -598,7 +766,7 @@ async def revoke_my_sessions(
 async def revoke_user_sessions(
     *,
     db: AsyncSession = Depends(get_db),
-    user_id: int,
+    user_id: RowId,
     current_user: User = Depends(get_current_user),
 ) -> Any:
     """

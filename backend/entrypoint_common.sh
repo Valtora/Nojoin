@@ -1,17 +1,15 @@
-# Shared bind-mount ownership repair, sourced by backend/entrypoint.sh and
-# backend/worker_entrypoint.sh while they are still root, immediately before they
-# drop to appuser via gosu. Sourced rather than duplicated: the api and worker
-# entrypoints previously carried their own copy of this logic and had already
-# started to drift.
+# Shared start-up for backend/entrypoint.sh and backend/worker_entrypoint.sh.
 #
-# Why this exists at all: Docker creates a missing bind-mount source on the host
-# as root:root, which the unprivileged runtime user (uid 1000) cannot then write
-# into. The containers therefore enter as root purely to correct that, and run
-# everything else as appuser.
+# The api and worker images run as uid 10001 (appuser) from the first process:
+# nothing in them starts as root, so nothing can repair the ownership of a
+# mounted directory either. These checks find a directory the service cannot
+# write and stop the container with the one command that fixes it, rather than
+# fail later on the first upload or model download.
+
+NOJOIN_UID=10001
 
 # The data root. NOJOIN_DATA_DIR is the same override the application honours
-# (backend/utils/path_manager.py::_get_container_data_directory), so a deployment
-# that relocates its data directory still gets it repaired.
+# (backend/utils/path_manager.py::_get_container_data_directory).
 nojoin_data_root() {
     if [ -n "${NOJOIN_DATA_DIR:-}" ]; then
         case "$NOJOIN_DATA_DIR" in
@@ -23,11 +21,9 @@ nojoin_data_root() {
     printf '/app/data\n'
 }
 
-# Every directory under the data root that a container must be able to write to.
-# Each is checked and repaired independently: a parent-only check cannot see a
-# child that was recreated as root under an already-correct parent, which is the
-# failure in issue #153. Keep this list in step with the paths the application
-# creates at runtime.
+# Every directory under the data root a container writes to. Missing ones are
+# created; one that exists but cannot be written stops the start, as the root
+# does. Keep this list in step with the paths the application creates.
 NOJOIN_WRITE_CRITICAL_DIRS="recordings
 recordings/temp
 recordings/failed
@@ -37,60 +33,67 @@ backups
 temp_uploads
 temp_restores
 restore_staging
-cli-oauth"
+cli-oauth
+tls"
 
-nojoin_owner_uid() {
-    stat -c %u "$1" 2>/dev/null || printf 'unknown\n'
+nojoin_writable_dir() {
+    [ -d "$1" ] && [ -w "$1" ] && [ -x "$1" ]
 }
 
-# chown is deliberately non-fatal. Both entrypoints run under `set -e`, and some
-# supported bind-mount backends (notably a Windows-drive mount under Docker
-# Desktop) either reject chown or silently ignore it. A container that refuses to
-# start there would be a worse outcome than one that starts and reports the
-# problem through the admin health surface, so failures warn and continue.
-nojoin_chown_tree() {
-    if chown -R appuser:appuser "$1" 2>/dev/null; then
-        return 0
-    fi
-    echo "nojoin: WARNING: could not take ownership of $1 (uid $(nojoin_owner_uid "$1"))." >&2
-    echo "nojoin: the runtime user is uid 1000; writes below this path will fail until it is chowned on the host." >&2
-    return 1
+nojoin_stop_data_unwritable() {
+    echo "nojoin: $1 is not writable by uid $NOJOIN_UID, the user Nojoin runs as." >&2
+    echo "nojoin: From the directory that holds docker-compose.yml, give the data directory to that user, then start Nojoin again:" >&2
+    echo "nojoin:   sudo chown -R $NOJOIN_UID:$NOJOIN_UID ./data" >&2
+    echo "nojoin: That is the host directory bound to $(nojoin_data_root); see \"Data Directory Ownership\" in docs/DEPLOYMENT.md." >&2
+    exit 1
 }
 
-nojoin_repair_data_ownership() {
+# The data root and every write-critical directory under it.
+nojoin_require_writable_data() {
     root="$(nojoin_data_root)"
-
-    mkdir -p "$root" 2>/dev/null || true
-    if [ ! -d "$root" ]; then
-        echo "nojoin: WARNING: data directory $root does not exist and could not be created." >&2
-        return 0
-    fi
-
-    # Create every write-critical directory before deciding what to repair, so
-    # one ownership pass covers them all.
+    nojoin_writable_dir "$root" || nojoin_stop_data_unwritable "$root"
     echo "$NOJOIN_WRITE_CRITICAL_DIRS" | while IFS= read -r relative; do
         [ -n "$relative" ] || continue
         mkdir -p "$root/$relative" 2>/dev/null || true
+        nojoin_writable_dir "$root/$relative" || nojoin_stop_data_unwritable "$root/$relative"
+    done || exit 1
+}
+
+# The model cache volume the workers download into ($XDG_CACHE_HOME).
+nojoin_require_writable_cache() {
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+    mkdir -p "$cache" 2>/dev/null || true
+    nojoin_writable_dir "$cache" && return 0
+    echo "nojoin: $cache, the model_cache volume, is not writable by uid $NOJOIN_UID, the user Nojoin runs as." >&2
+    echo "nojoin: From the directory that holds docker-compose.yml, run this once. It runs as root, for this one command only:" >&2
+    echo "nojoin:   docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --entrypoint chown worker-cpu -R $NOJOIN_UID:$NOJOIN_UID $cache" >&2
+    echo "nojoin: then start Nojoin again; see \"Data Directory Ownership\" in docs/DEPLOYMENT.md." >&2
+    exit 1
+}
+
+# Re-runs the entrypoint under backend.log_tee, which copies every line the
+# service prints into data/logs/<name>.log for the admin log viewer.
+# NOJOIN_LOG_NAME overrides the name. Returns only when already running under it.
+nojoin_run_with_log_file() {
+    name="$1"
+    shift
+    [ -z "${NOJOIN_LOG_TEE:-}" ] || return 0
+    export NOJOIN_LOG_TEE=1
+    exec python -m backend.log_tee "$(nojoin_data_root)/logs/${NOJOIN_LOG_NAME:-$name}.log" -- "$@"
+}
+
+# The log name of a worker started with "-Q <queue>": worker-<queue>, the
+# Compose lane's service name, or "worker" for several queues or none.
+nojoin_worker_log_name() {
+    queue=""
+    previous=""
+    for argument in "$@"; do
+        case "$previous" in -Q|--queues) queue="$argument" ;; esac
+        case "$argument" in --queues=*) queue="${argument#--queues=}" ;; esac
+        previous="$argument"
     done
-
-    # Whole-tree repair only when the root itself is mis-owned. That is the first
-    # boot on a fresh ./data, when the tree is empty and the recursive walk is
-    # cheap; on later restarts a large recordings library is never walked.
-    if [ "$(nojoin_owner_uid "$root")" != "1000" ]; then
-        nojoin_chown_tree "$root" || true
-        return 0
-    fi
-
-    # Root is already correct, so repair only the specific children that are not.
-    # This is the case a parent-only check misses.
-    echo "$NOJOIN_WRITE_CRITICAL_DIRS" | while IFS= read -r relative; do
-        [ -n "$relative" ] || continue
-        directory="$root/$relative"
-
-        [ -d "$directory" ] || continue
-        [ "$(nojoin_owner_uid "$directory")" = "1000" ] || {
-            echo "nojoin: repairing ownership of $directory" >&2
-            nojoin_chown_tree "$directory" || true
-        }
-    done
+    case "$queue" in
+        "" | *,*) printf 'worker\n' ;;
+        *) printf 'worker-%s\n' "$queue" ;;
+    esac
 }

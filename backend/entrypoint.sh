@@ -1,22 +1,18 @@
 #!/bin/bash
 set -e
 
-# The api/worker images intentionally default to root ONLY to repair ownership of
-# the ./data bind mount (Docker creates a missing bind source as root, which an
-# unprivileged process cannot then write into), after which they immediately drop
-# to the non-root appuser via gosu. This replaces the former one-shot init-perms
-# container. The long-running process runs as uid 1000; the release smoke test
-# asserts that dropped runtime uid.
-if [ "$(id -u)" = "0" ]; then
-    # Repair logic is shared with backend/worker_entrypoint.sh; it checks every
-    # write-critical directory independently rather than inferring the whole
-    # tree's state from the data root (issue #153).
-    . /app/backend/entrypoint_common.sh
-    # Never fatal: both entrypoints run under `set -e`, and a container that
-    # refuses to boot would hide the diagnostic it is trying to surface.
-    nojoin_repair_data_ownership || true
-    exec gosu appuser "$0" "$@"
+# The image runs as uid 10001 (appuser) from the start; nothing here is root.
+# backend/entrypoint_common.sh stops the start, with the command that fixes it,
+# when the data directory is not writable, and runs the rest of this script
+# under backend.log_tee so its output also reaches data/logs/api.log.
+. /app/backend/entrypoint_common.sh
+if [ -z "${NOJOIN_LOG_TEE:-}" ]; then
+    nojoin_require_writable_data
 fi
+nojoin_run_with_log_file api "$0" "$@"
+
+# The bundled nginx serves this certificate unless one is already in data/tls.
+python -m backend.utils.self_signed_tls "$(nojoin_data_root)/tls"
 
 # Run migrations
 echo "Running database migrations..."

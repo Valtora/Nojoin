@@ -491,7 +491,10 @@ export function normaliseComparableUrl(
 
 export function getAgendaEventPresentation(event: CalendarDashboardEvent) {
   const locationText = event.location?.trim() || null;
-  const meetingUrl = event.meeting_url?.trim() || null;
+  // The Join links open whatever the calendar holds, so only a web address
+  // becomes one, from any provider.
+  const storedMeetingUrl = event.meeting_url?.trim() || null;
+  const meetingUrl = isHttpUrl(storedMeetingUrl) ? storedMeetingUrl : null;
   const hasTrustedMeetingUrl = Boolean(
     meetingUrl && event.meeting_url_trusted,
   );

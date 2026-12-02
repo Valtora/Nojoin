@@ -6,7 +6,6 @@ from backend.processing.engines.errors import (
     transcription_error_from,
 )
 from backend.utils.import_audio import KEEPING_AUDIO_STEP
-from backend.utils.notes_generation import claim_notes_generation
 from backend.utils.reprocess_publication import restore_retained_publication
 from backend.utils.transcription_models import known_engine_override
 
@@ -22,8 +21,13 @@ from .final_publication import (
     staged_publication_required,
 )
 from .final_publication import persist_final_transcript as _persist_final_transcript
-from .final_segments import combine_and_consolidate_segments, drop_unheard_words
-from .notes_outputs import dispatch_automatic_notes
+from .final_segments import (
+    combine_and_consolidate_segments,
+    drop_unheard_words,
+    final_merge_config,
+)
+from .notes_handoff import defer_automatic_notes
+from .side_runs import release_holds_among
 from .speaker_assignment import assign_and_identify_speakers
 from .stage_vram import release_asr_vram, release_diarization_vram
 from .vad_stage import (
@@ -57,9 +61,6 @@ class _PipelineRunContext:
     # Set once the VAD stage picks the diarisation side's (16k mono) audio;
     # consumed by the speaker-assignment stage for voiceprints.
     diarization_audio_path: str | None = None
-    # (segment, track) of each turn the phantom filter confirmed as non-speech;
-    # the union file transcription reads keeps them muted (#678).
-    non_speech_turns: tuple = ()
     final_transcript_published: bool = False
     speaker_voiceprints: dict | None = None
 
@@ -383,6 +384,8 @@ def _finalize_transcript_and_notes(
     transcript_text = _build_automatic_meeting_intelligence_transcript(
         updated_segments, speaker_map, unresolved_speakers, timeline_notes
     )
+    # Preserve the final projection when the ownership lock refreshes this row.
+    session.flush()
 
     if transcript_text.strip() and _meeting_intelligence_runs_on_io(llm_config):
         # Non-local provider (cloud API or CLI OAuth subscription): the LLM call
@@ -390,23 +393,9 @@ def _finalize_transcript_and_notes(
         # the IO image. Free the GPU lane by generating notes on the IO worker.
         # The recording is otherwise finished; only notes remain pending, exactly
         # as in manual regeneration, so the GPU task still marks it Completed.
-        request_id = claim_notes_generation(session, transcript)
-        if not dispatch_automatic_notes(session, transcript, request_id):
-            return
-        logger.info(
-            "Deferred meeting intelligence for recording %s to the IO lane "
-            "(provider=%s)",
-            recording.id,
-            llm_config.provider,
-        )
+        defer_automatic_notes(session, recording.id, llm_config.provider)
         return
 
-    # The inline notes call can take minutes on a local model. The pipeline
-    # owns recording progress, so it reports the step rather than the stage.
-    recording.processing_step = f"{AUTOMATIC_MEETING_INTELLIGENCE_STEP}{device_suffix}"
-    recording.processing_progress = AUTOMATIC_MEETING_INTELLIGENCE_PROGRESS
-    session.add(recording)
-    session.commit()
     _run_automatic_meeting_intelligence_stage(
         session=session,
         task=ctx.task,
@@ -417,6 +406,7 @@ def _finalize_transcript_and_notes(
         unresolved_speakers=unresolved_speakers,
         llm_config=llm_config,
         prefer_short_titles=merged_config.get("prefer_short_titles", True),
+        device_suffix=device_suffix,
         timeline_notes=timeline_notes,
         detected_transcription_language=transcription_result.get("language"),
     )
@@ -632,7 +622,7 @@ def process_recording_task(
             diarization_result,
             enable_diarization=enable_diarization,
             recording_id=recording_id,
-            config=merged_config,
+            config=final_merge_config(merged_config, transcript, session, recording_id),
         )
 
         if not staged:
@@ -731,8 +721,9 @@ def process_recording_task(
                     recording_id,
                     rollback_exc,
                 )
-        if not interrupted:
-            restore_retained_publication(session, recording_id)
+        # An interrupted pass included: nothing retries it, and a Retry
+        # retains the completed transcript again.
+        restore_retained_publication(session, recording_id)
         recording = session.get(Recording, recording_id)
         if recording:
             recording.status = RecordingStatus.ERROR
@@ -806,11 +797,10 @@ def _live_task_ids() -> set[str] | None:
 def _reclaim_orphaned_processing(session) -> list[Recording]:
     """Return recordings left in PROCESSING by a worker that died mid-pipeline.
 
-    A recording only leaves PROCESSING when its task finishes, so one whose task is
-    no longer running is stranded: the reprocess endpoint refuses to touch a
-    PROCESSING recording, leaving no way back short of editing the database.
-    Reclaiming needs proof the task is gone, so this returns nothing when
-    liveness cannot be established.
+    One whose task is no longer running is stranded, as reprocess refuses a
+    PROCESSING recording. Reclaiming needs proof the task is gone, so this
+    returns nothing when liveness cannot be established. A finished meeting
+    held by a side run is handed back instead, not reprocessed (issue #828).
     """
     stuck = session.exec(
         select(Recording).where(Recording.status == RecordingStatus.PROCESSING)
@@ -827,7 +817,8 @@ def _reclaim_orphaned_processing(session) -> list[Recording]:
         )
         return []
 
-    orphaned = [r for r in stuck if r.celery_task_id not in live]
+    pipeline_runs = release_holds_among(session, stuck, live_task_ids=live)
+    orphaned = [r for r in pipeline_runs if r.celery_task_id not in live]
     for recording in orphaned:
         logger.warning(
             "Recording %s was left PROCESSING by task %s, which is no longer "
@@ -870,11 +861,11 @@ def _sweeps_recordings(sender, queue: str | None = None) -> bool:
 
 @worker_ready.connect
 def check_queued_recordings(sender, **kwargs):
-    """
-    On worker startup, re-queue recordings left QUEUED, and reclaim any left
-    PROCESSING by a worker that died mid-pipeline.
-    """
-    if not _sweeps_recordings(sender):
+    """On worker startup, re-queue recordings left QUEUED, and reclaim any left
+    PROCESSING by a worker that died mid-pipeline. An idle restart skips it."""
+    from backend.utils.worker_idle_recycle import skip_startup_sweep
+
+    if not _sweeps_recordings(sender) or skip_startup_sweep():
         return
 
     logger.info("Checking for pending QUEUED recordings...")

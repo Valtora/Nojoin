@@ -37,7 +37,6 @@ def load_asset_manifest() -> dict[str, Any]:
             "schema_version": 1,
             "repository": REPOSITORY,
             "revision": REVISION,
-            "transformers_version": "5.20.2",
         }
         if any(manifest[key] != value for key, value in expected.items()):
             raise ValueError("Unexpected manifest identity")

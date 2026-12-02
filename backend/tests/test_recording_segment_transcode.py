@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import time
 import wave
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ CREATE TABLE recordings (
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
     name VARCHAR(255) NOT NULL,
+    title_user_edited BOOLEAN NOT NULL DEFAULT 0,
     public_id VARCHAR(36) NOT NULL,
     meeting_uid VARCHAR(36) NOT NULL,
     audio_path VARCHAR(1024) NOT NULL,
@@ -43,6 +45,7 @@ CREATE TABLE recordings (
     processing_step VARCHAR(255),
     processing_started_at DATETIME,
     processing_completed_at DATETIME,
+    first_processed_at DATETIME,
     pipeline_generation VARCHAR(32) DEFAULT 'unified',
     is_archived BOOLEAN NOT NULL,
     is_deleted BOOLEAN NOT NULL,
@@ -56,7 +59,6 @@ CREATE TABLE recordings (
 
 TRANSCRIPTS_SCHEMA = """
 CREATE TABLE transcripts (
-    notes_generation_metadata JSON,
     change_sequence BIGINT NOT NULL DEFAULT 0,
     settling_state JSON,
     id INTEGER PRIMARY KEY,
@@ -76,6 +78,8 @@ CREATE TABLE transcripts (
     notes_template_id INTEGER,
     notes_template_sections TEXT,
     notes_status VARCHAR(32) NOT NULL,
+    notes_progress VARCHAR(255),
+    notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN DEFAULT 0,
     transcript_status VARCHAR(32) NOT NULL,
     error_message TEXT,
@@ -153,6 +157,8 @@ def build_test_user() -> SimpleNamespace:
         role="user",
         is_superuser=False,
         force_password_change=False,
+        # Accepted the terms of use, so a capture may start (#1004).
+        legal_accepted_at=datetime(2026, 11, 1),
         is_active=True,
         token_version=0,
         settings={},

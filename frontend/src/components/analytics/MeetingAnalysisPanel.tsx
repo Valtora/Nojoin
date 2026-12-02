@@ -24,13 +24,12 @@ interface MeetingAnalysisPanelProps {
   speakers: AnalyticsSpeaker[];
   /** This meeting's speaker colours, so a person is one colour throughout. */
   colors: Record<string, string>;
-  onGenerate: () => void;
+  /** Omitted when the viewer may not run it: only a meeting's owner can. */
+  onGenerate?: () => void;
   generating: boolean;
   onPlaySegment?: (startMs: number) => void;
   /** The user's daily budget for this tier; absent on older servers. */
   budget?: AnalyticsAiBudget | null;
-  /** Live snapshots may be rerun even before another utterance arrives. */
-  allowRegenerate?: boolean;
 }
 
 /** "14:00 UTC" from the budget's reset timestamp. */
@@ -87,18 +86,14 @@ export default function MeetingAnalysisPanel({
   generating,
   onPlaySegment,
   budget,
-  allowRegenerate = false,
 }: MeetingAnalysisPanelProps) {
   const exhausted = Boolean(
     budget && budget.limit !== null && budget.remaining !== null && budget.remaining <= 0,
   );
   const remainingLine = budgetRemainingMessage(budget);
-  const working = status === "generating" || generating;
-  // A rerun or its failure leaves the previous analysis readable below it.
-  const retaining = Boolean(ai);
 
   const body = () => {
-    if (working && !retaining) {
+    if (status === "generating" || generating) {
       // This run takes minutes and the request that starts it returns in
       // milliseconds, so without a visible working state the interface looks
       // as though nothing happened and invites a second click that would spend
@@ -117,7 +112,7 @@ export default function MeetingAnalysisPanel({
       );
     }
 
-    if (status === "error" && !retaining) {
+    if (status === "error") {
       return (
         <Prompt
           message={errorMessage || "This meeting could not be analysed."}
@@ -128,7 +123,7 @@ export default function MeetingAnalysisPanel({
       );
     }
 
-    if (!ai || (!retaining && status !== "completed")) {
+    if (!ai || status !== "completed") {
       if (exhausted && budget) {
         // The server would refuse the request with this same sentence; saying
         // it here spares the click and says when the button comes back.
@@ -158,15 +153,12 @@ export default function MeetingAnalysisPanel({
             {budgetExhaustedMessage(budget)}
           </p>
         )}
-        {stale && !exhausted && !working && (
+        {stale && !exhausted && (
           <StaleBanner
             message="The transcript has changed since this was written."
             actionLabel="Analyse again"
             onAction={onGenerate}
           />
-        )}
-        {allowRegenerate && !stale && !exhausted && !working && status !== "error" && (
-          <Prompt message="Analyse the transcript so far again." actionLabel="Analyse again" onAction={onGenerate} />
         )}
 
         {ai.transcript_truncated && (
@@ -221,11 +213,9 @@ export default function MeetingAnalysisPanel({
 
         <Note label="How to read this section">
           <p>
-            Unlike the rest of this tab, this section is an AI model&apos;s
-            reading of the transcript rather than a measurement, so treat it as
-            a starting point and check the quotes. Anything it could not
-            evidence with a quote from the transcript was discarded rather than
-            shown.
+            Treat this section as a starting point and check the quotes.
+            Anything the model could not back with a quote from the transcript
+            was left out.
           </p>
         </Note>
       </div>
@@ -247,16 +237,8 @@ export default function MeetingAnalysisPanel({
         </span>
       </div>
       <p className="mt-0.5 text-xs text-contrast-helper">
-        Read from the transcript by AI, with quotes you can check. Everything
-        above is measured; this is not.
+        Taken from the transcript, with quotes you can check.
       </p>
-      {retaining && working && <div className="mt-3">
-        <Working message="Analysing the latest transcript snapshot. Your previous analysis remains below." />
-      </div>}
-      {retaining && status === "error" && !working && <div className="mt-3">
-        <Prompt message={errorMessage || "This meeting could not be analysed. Your previous analysis remains below."}
-          actionLabel="Try again" onAction={onGenerate} />
-      </div>}
       <div className="mt-3">{body()}</div>
     </div>
   );

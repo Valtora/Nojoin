@@ -2,7 +2,6 @@ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
 
 import {
-  getRecordingIfChanged,
   getSettings,
   updateSettings,
   updateSpeaker,
@@ -11,11 +10,11 @@ import {
   updateTranscriptSegmentText,
   updateTranscriptUtteranceText,
   findAndReplace,
-  renameRecording,
   getGlobalSpeakers,
+  getSpeakerCandidates,
   updateSpeakerColor,
-  generateNotes,
   updateNotes,
+  notesConflictOf,
   updateMeetingEdgeFocus,
   exportContent,
   type ExportSelection,
@@ -24,17 +23,25 @@ import {
   clampMeetingEdgeContextLevel,
   DEFAULT_MEETING_EDGE_CONTEXT_LEVEL,
 } from "@/lib/meetingEdgeContext";
-import { getErrorDetail, getErrorMessage, getErrorStatus, isAbortError } from "@/lib/errors";
+import { getErrorDetail, getErrorStatus, isAbortError } from "@/lib/errors";
 import { notesErrorDetail } from "@/lib/transcriptErrors";
-import { subscribeRecordingRemoved } from "@/lib/recordingEvents";
+import { ownsRecording } from "@/lib/sharing/access";
+import {
+  RECORDING_UPDATED_EVENT,
+  dispatchRecordingRenamed,
+  recordingRenameOf,
+  subscribeRecordingRemoved,
+} from "@/lib/recordingEvents";
 import {
   Recording,
   TranscriptSegment,
   GlobalSpeaker,
   RecordingSpeaker,
   TranscriptSpeakerAssignment,
+  NotesLifecycle,
 } from "@/types";
 import { useNotificationStore } from "@/lib/notificationStore";
+import type { NotesConflictChoice, NotesSaveOutcome } from "@/lib/notesSave";
 import { useSessionStore } from "@/lib/session";
 import { libraryVoiceprintNotices } from "@/lib/libraryVoiceprint";
 import { useNavigationStore } from "@/lib/store";
@@ -60,21 +67,25 @@ import { useRecordingActions } from "@/components/recordings/_hooks/useRecording
 
 import {
   cloneTranscriptSegments,
+  getAutoSpeakerReplacementName,
   hasPolledRecordingChanged,
   isAudioUnavailable,
   isRecordingInFlight,
+  keepTranscriptCounter,
   noteFilesBeingRead,
   pollFailureMeansRemoved,
   recordingPollIntervalMs,
   shouldPollRecordingUpdates,
 } from "./recordingDetailUtils";
+import { useLiveAiNotices } from "./useLiveAiNotices";
 import { useRecordingNotFound } from "./useRecordingNotFound";
+import { useRecordingPanel } from "./useRecordingPanel";
 import { useRecordingTranscript } from "./useRecordingTranscript";
 import { createRecordingMetadataReader } from "./recordingMetadataReader";
 
 interface UseRecordingDetailParams {
   params: Promise<{ id: string }>;
-  capture?: { recordingId: string | null; status: string };
+  capture?: { ownedRecordingId: string | null; status: string };
 }
 
 // A finished page still notices changes made from another tab or device: a
@@ -89,6 +100,23 @@ export const IDLE_RECORDING_POLL_INTERVAL_MS = 15_000;
  */
 export function useRecordingDetail({ params, capture }: UseRecordingDetailParams) {
   const [recording, setRecording] = useState<Recording | null>(null);
+  // For a read that returns after the recording on screen has changed.
+  const recordingRef = useRef(recording);
+  // The revision of the notes this tab last read or saved, sent as the base of
+  // the next save (saveNotes). Saves queue on the chain so they run in order.
+  const notesRevisionRef = useRef<string | undefined>(undefined);
+  const notesSaveChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  // How many of this tab's saves are queued or running, and the revision the
+  // last of them left (saveNotes).
+  const notesSavesQueuedRef = useRef(0);
+  const notesOwnRevisionRef = useRef<string | undefined>(undefined);
+  const loadedNotesRevision = recording?.transcript?.notes_revision;
+  useEffect(() => {
+    notesRevisionRef.current = loadedNotesRevision;
+  }, [loadedNotesRevision]);
+  useEffect(() => {
+    recordingRef.current = recording;
+  }, [recording]);
   // Fed every read of the recording, changed or not: `recording` ignores
   // `live_audio_ms`, which changes on every poll.
   const [audioClock] = useState(() => new AudioClock());
@@ -103,7 +131,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     recording,
     recording ? shouldPollRecordingUpdates(recording) : false,
   );
-  // Edits and deletes of saved notes, shared by the transcript and My notes.
+  // Edits and deletes of saved notes, shared by the transcript and Your notes.
   const noteEdits = useNoteEdits(recording?.id ?? null);
   // A note's file switched on keeps the recording polled until it is read.
   const filesBeingRead = noteFilesBeingRead(timelineNotes);
@@ -122,7 +150,10 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   const audioRef = useRef<HTMLAudioElement>(null);
   const { addNotification } = useNotificationStore();
   const recordingActions = useRecordingActions();
-  const { chatPanelHeight, setChatPanelHeight, activePanel, setActivePanel } = useNavigationStore();
+  const { generateNotes: generateNotesAction, cancelNotes: cancelNotesAction } = recordingActions;
+  const {
+    chatPanelHeight, setChatPanelHeight, activePanel: rememberedPanel, setActivePanel: rememberPanel,
+  } = useNavigationStore();
 
   // Player State
   const [currentTime, setCurrentTime] = useState(0);
@@ -132,6 +163,14 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   // Title Editing State
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [titleValue, setTitleValue] = useState("");
+  // Read wherever a newer name arrives, so the field keeps what is being
+  // typed. A ref, so opening or closing the field reads nothing again.
+  const isEditingTitleRef = useRef(isEditingTitle);
+  useEffect(() => {
+    isEditingTitleRef.current = isEditingTitle;
+  }, [isEditingTitle]);
+  // Numbers the title saves, so a late answer to an earlier one cannot undo a later one.
+  const titleSaveRef = useRef(0);
 
   // Speaker Colors State
   const [speakerColors, setSpeakerColors] = useState<Record<string, string>>(
@@ -139,6 +178,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   );
 
   const [isGeneratingNotes, setIsGeneratingNotes] = useState(false);
+  const notesMutation = useRef(0);
 
   // Export Modal State
   const [showExportModal, setShowExportModal] = useState(false);
@@ -158,14 +198,24 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   // The notes error already showing when a recording opens is not news: only a
   // change after that raises a toast. Keyed by recording so each one primes.
   const lastNotesErrorRef = useRef<{ recordingId: string; error: string | null } | null>(null);
-  const meetingEdgeErrorsShownRef = useRef(new Set<string>());
   // When the page first saw the audio as unavailable. It bounds how long the
   // page keeps re-checking for it.
   const audioUnavailableSinceRef = useRef<number | null>(null);
   const idleEtagRef = useRef<string | null>(null);
   const isInFlightRecording = isRecordingInFlight(recording);
-  const localCaptureActive = !!recording && capture?.recordingId === recording.id &&
+  // Only this tab's runtime, a failed stop's included, keeps a recording in
+  // flight here ahead of the server. A stored ID outlives a reload after which
+  // another device may have finished the recording, and a recovery offer alone
+  // has nothing to play back from either.
+  const localCaptureActive = !!recording && capture?.ownedRecordingId === recording.id &&
     (capture.status === "recording" || capture.status === "paused" || capture.status === "finalizing");
+  const { activePanel, setActivePanel } = useRecordingPanel(
+    recording?.id ?? null,
+    !!recording && (isLiveCaptureInProgress(recording) || localCaptureActive),
+    rememberedPanel,
+    rememberPanel,
+    isMobile,
+  );
   const canPlayback = !!recording && !isInFlightRecording && !localCaptureActive;
   const canExport = canPlayback;
   const {
@@ -206,11 +256,16 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       ({ id } = await params);
       const speakersAndSettings = Promise.all([getGlobalSpeakers().catch(() => []), getSettings().catch(() => null)]);
       const recData = await metadataReader.read(id);
-      if (!recData || !metadataReader.isActive()) return null;
+      if (!recData || !metadataReader.isCurrent(recData)) return null;
       recordingNotFound.loaded(id);
       recordingNotFound.found();
       setRecording(recData);
-      void speakersAndSettings.then(([gsData, settingsData]) => {
+      // Someone the meeting is shared with picks from the owner's people in
+      // it, not from their own library.
+      const speakerChoices = ownsRecording(recData)
+        ? speakersAndSettings.then(([gsData]) => gsData)
+        : getSpeakerCandidates(recData.id).catch(() => []);
+      void Promise.all([speakerChoices, speakersAndSettings]).then(([gsData, [, settingsData]]) => {
         if (!metadataReader.isActive()) return;
         setGlobalSpeakers(gsData);
         // Settings that cannot load leave Meeting Edge on.
@@ -219,8 +274,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
           setMeetingEdgeContextLevel(clampMeetingEdgeContextLevel(settingsData.meeting_edge_context_level));
         }
       });
-      // Only set title if not editing, or on first load
-      if (!isEditingTitle) {
+      if (!isEditingTitleRef.current) {
         setTitleValue(recData.name);
       }
       return recData;
@@ -243,9 +297,10 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     } finally {
       if (metadataReader.isActive()) setLoading(false);
     }
-  }, [addNotification, metadataReader, params, isEditingTitle, router, recordingNotFound]);
+  }, [addNotification, metadataReader, params, router, recordingNotFound]);
 
   const refreshRecordingView = useCallback(async () => {
+    const shown = recordingRef.current;
     const refreshedRecording = await fetchRecording();
 
     if (!refreshedRecording?.id || (isRecordingInFlight(refreshedRecording) && !hasRetainedPublication)) {
@@ -255,8 +310,55 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
 
     await syncTranscriptState("full").catch((e) => {
       console.error("Failed to refresh transcript state:", e);
+      // Not caught up, so the next poll loads it.
+      if (!metadataReader.isCurrent(refreshedRecording)) return;
+      setRecording((current) => current && keepTranscriptCounter(current, shown));
     });
-  }, [fetchRecording, syncTranscriptState, refreshInFlightTranscript, hasRetainedPublication]);
+  }, [fetchRecording, syncTranscriptState, refreshInFlightTranscript, hasRetainedPublication, metadataReader]);
+
+  // Stores a fresh read of the recording, taking its transcript change counter
+  // only once the transcript has caught up with it, as the idle poll does. A
+  // moved counter loads the transcript first when `loadTranscript` is set;
+  // otherwise, or when that load fails, the read keeps the page's counter and
+  // the next poll loads the change rather than take it as seen.
+  const storeRecordingRead = useCallback(async (updated: Recording, loadTranscript: boolean) => {
+    if (!metadataReader.isCurrent(updated)) return;
+    const shown = recordingRef.current;
+    const transcriptMoved = shown?.id === updated.id &&
+      updated.transcript?.change_sequence !== shown.transcript?.change_sequence;
+    // In flight, the live feed shows the transcript and reads it itself.
+    if (!transcriptMoved || (isRecordingInFlight(updated) && !hasRetainedPublication)) {
+      setRecording(updated);
+      return;
+    }
+    if (loadTranscript) {
+      try {
+        await syncTranscriptState("full");
+        if (!metadataReader.isCurrent(updated)) return;
+        setRecording(updated);
+        return;
+      } catch (e: unknown) {
+        console.error("Failed to refresh transcript state:", e);
+      }
+    }
+    if (!metadataReader.isCurrent(updated)) return;
+    setRecording((current) => keepTranscriptCounter(updated, current));
+  }, [hasRetainedPublication, syncTranscriptState, metadataReader]);
+
+  // Tags and the calendar link change the recording but not its transcript,
+  // so after them the transcript is read only if it changed elsewhere.
+  const refreshRecordingMetadata = useCallback(async () => {
+    try {
+      const { id } = await params;
+      const updated = await metadataReader.read(id);
+      if (!updated) return;
+      await storeRecordingRead(updated, true);
+      if (!metadataReader.isCurrent(updated)) return;
+      if (!isEditingTitleRef.current) setTitleValue(updated.name);
+    } catch (e: unknown) {
+      console.error("Failed to refresh recording:", e);
+    }
+  }, [metadataReader, params, storeRecordingRead]);
 
   useEffect(() => {
     fetchRecording();
@@ -271,14 +373,14 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   // Meeting Edge shows while it is switched on, and afterwards wherever it left guidance.
   const showMeetingEdge = meetingEdgeEnabled === true || Boolean(recording?.transcript?.meeting_edge_payload);
 
-  // The "speakers", "my-notes", "captures" and "meeting-edge" panels exist only on mobile,
+  // The "speakers", "my-notes", "captures", "meeting-edge" and "tasks" panels exist only on mobile,
   // where they have tabs; desktop shows them in the side column. Leaving
   // mobile while one is active, or a remembered Meeting Edge panel that is not
   // shown, would blank the main content, so fall back to the transcript.
   useEffect(() => {
     if (
       (!isMobile &&
-        (activePanel === "speakers" || activePanel === "my-notes" || activePanel === "captures" || activePanel === "meeting-edge")) ||
+        ["speakers", "my-notes", "captures", "meeting-edge", "tasks"].includes(activePanel)) ||
       (meetingEdgeEnabled !== null && !showMeetingEdge && activePanel === "meeting-edge")
     ) {
       setActivePanel("transcript");
@@ -319,9 +421,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
         const { id } = await params;
         let polled: { recording: Recording; etag: string | null } | null;
         if (idle) {
-          const sentAt = audioClock.stamp();
-          polled = await getRecordingIfChanged(id, idleEtagRef.current);
-          if (polled) audioClock.observe(polled.recording, sentAt);
+          polled = await metadataReader.readIfChanged(id, idleEtagRef.current);
         } else {
           const read = await metadataReader.read(id);
           polled = read && { recording: read, etag: idleEtagRef.current };
@@ -330,15 +430,18 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
         if (!polled) return;
         const data = polled.recording;
 
-        const transcriptMoved = idle &&
+        // A recording that changes by itself has its transcript polled as
+        // well. Any other, a note's file being read included, loads it here.
+        const transcriptMoved = !shouldPollRecordingUpdates(recording) &&
           data.transcript?.change_sequence !== recording.transcript?.change_sequence;
         // Taken as seen only once the transcript has caught up: a failed read
         // keeps the old ETag and counter, so the next check tries again.
         if (transcriptMoved) await syncTranscriptState("full");
+        if (!metadataReader.isCurrent(data)) return;
         idleEtagRef.current = polled.etag;
         if (transcriptMoved || hasPolledRecordingChanged(recording, data)) {
           setRecording(data);
-          if (!isEditingTitle) setTitleValue(data.name);
+          if (!isEditingTitleRef.current) setTitleValue(data.name);
         }
 
             } catch (e: unknown) {
@@ -358,30 +461,30 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     }, pollIntervalMs);
 
     return () => clearInterval(interval);
-  }, [params, recording, isEditingTitle, audioClock, metadataReader, recordingNotFound, filesBeingRead,
+  }, [params, recording, audioClock, metadataReader, recordingNotFound, filesBeingRead,
     syncTranscriptState]);
 
-  // Listen for recording updates (e.g. from Sidebar retry or rename)
+  // Updates announced for this recording, by this page or elsewhere: a rename
+  // (this page's title, the rail's menu) is applied as it is, and anything
+  // else, such as a retry or a speaker inference, reads the recording again.
   useEffect(() => {
-    const handleUpdate = (e: Event) => {
-      const customEvent = e as CustomEvent;
-      if (recording && customEvent.detail?.id === recording.id) {
-        if (customEvent.detail.name) {
-          // Optimistic update
-          setRecording((prev) =>
-            prev ? { ...prev, name: customEvent.detail.name } : null,
-          );
-          if (!isEditingTitle) setTitleValue(customEvent.detail.name);
-        } else {
-          // Force refresh for other updates (like status change or speaker inference)
-          refreshRecordingView().catch(console.error);
-        }
+    const handleUpdate = (event: Event) => {
+      if (!recording) return;
+      const rename = recordingRenameOf(event);
+      if (rename) {
+        if (rename.id !== recording.id) return;
+        setRecording((prev) =>
+          prev && prev.id === rename.id && prev.name !== rename.name ? { ...prev, name: rename.name } : prev,
+        );
+        if (!isEditingTitleRef.current) setTitleValue(rename.name);
+      } else if ((event as CustomEvent<{ id?: string } | null>).detail?.id === recording.id) {
+        refreshRecordingView().catch(console.error);
       }
     };
 
-    window.addEventListener("recording-updated", handleUpdate);
-    return () => window.removeEventListener("recording-updated", handleUpdate);
-  }, [recording, isEditingTitle, refreshRecordingView]);
+    window.addEventListener(RECORDING_UPDATED_EVENT, handleUpdate);
+    return () => window.removeEventListener(RECORDING_UPDATED_EVENT, handleUpdate);
+  }, [recording, refreshRecordingView]);
 
   // Discarding the open recording deletes it, so this page has nothing left to
   // show. Leaving centrally means every discard surface gets the redirect.
@@ -394,23 +497,6 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       }),
     [navigateToRecordings, recording],
   );
-
-  // Listen for tour events to switch panels
-  useEffect(() => {
-    const handleTourSwitch = (e: Event) => {
-      const customEvent = e as CustomEvent;
-      if (
-        customEvent.detail === "notes" ||
-        customEvent.detail === "transcript"
-      ) {
-        setActivePanel(customEvent.detail);
-      }
-    };
-
-    window.addEventListener("tour:switch-panel", handleTourSwitch);
-    return () =>
-      window.removeEventListener("tour:switch-panel", handleTourSwitch);
-  }, [setActivePanel]);
 
   // Initialize speaker colors
   useEffect(() => {
@@ -444,25 +530,9 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     }
   }, [addNotification, recording]);
 
-  useEffect(() => {
-    if (!recording || !isLiveCaptureInProgress(recording)) return;
-    const meetingEdgeError =
-      recording?.transcript?.meeting_edge_status === "error"
-        ? recording.transcript?.meeting_edge_error_message ||
-          "Meeting Edge is temporarily unavailable."
-        : null;
-
-    const errorKey = JSON.stringify([recording.id, meetingEdgeError]);
-    if (meetingEdgeError && !meetingEdgeErrorsShownRef.current.has(errorKey)) {
-      meetingEdgeErrorsShownRef.current.add(errorKey);
-      addNotification({ type: "error", message: meetingEdgeError });
-    }
-  }, [
-    addNotification,
-    recording,
-    recording?.transcript?.meeting_edge_error_message,
-    recording?.transcript?.meeting_edge_status,
-  ]);
+  // A live AI provider failing during capture: one toast per notice (#994).
+  // Meeting Edge's own state is the line in its panel.
+  useLiveAiNotices(recording);
 
   // Player Handlers
   const handleTimeUpdate = () => {
@@ -522,8 +592,16 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       accepted = true;
       const updated = await metadataReader.read(recording.id);
       if (!updated) return true;
+      // The read's change counter is taken only once the transcript has
+      // caught up, so after a failed load the next poll tries again.
+      await syncTranscriptState("full").catch((e: unknown) => {
+        if (metadataReader.isCurrent(updated)) {
+          setRecording((current) => keepTranscriptCounter(updated, current));
+        }
+        throw e;
+      });
+      if (!metadataReader.isCurrent(updated)) return true;
       setRecording(updated);
-      await syncTranscriptState("full");
       for (const message of libraryVoiceprintNotices(renamed)) {
         addNotification({ type: "info", message });
       }
@@ -622,7 +700,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
         );
         accepted = true;
         const updated = await metadataReader.read(recording.id);
-        if (!updated) return true;
+        if (!updated || !metadataReader.isCurrent(updated)) return true;
         setRecording(updated);
         const nextSegments = sortTranscriptSegments(updated.transcript?.segments || []);
         setTranscriptState({
@@ -694,7 +772,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       await updateTranscriptSegmentText(recording.id, segmentIndex, text);
       accepted = true;
       const updated = await metadataReader.read(recording.id);
-      if (!updated) return true;
+      if (!updated || !metadataReader.isCurrent(updated)) return true;
       setRecording(updated);
       const nextSegments = sortTranscriptSegments(updated.transcript?.segments || []);
       setTranscriptState({
@@ -733,7 +811,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
 
       await syncTranscriptState("full");
       const updated = await metadataReader.read(recording.id);
-      if (updated) setRecording(updated);
+      if (updated) await storeRecordingRead(updated, false);
 
         } catch (error: unknown) {
       console.error("Failed to find and replace:", error);
@@ -741,30 +819,42 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     }
   };
 
-  const handleTitleSubmit = async () => {
-    if (!recording || !titleValue.trim()) {
-      setIsEditingTitle(false);
-      setTitleValue(recording?.name || "");
-      return;
-    }
-
-    if (titleValue.trim() === recording.name) {
-      setIsEditingTitle(false);
-      return;
-    }
-
+  // A speaker renamed or merged in the speaker panel takes its new name into
+  // the notes. The panel reads the recording and its transcript again straight
+  // after, so this asks only for the replacement, rather than reading both
+  // first as the find-and-replace bar does.
+  const handleSpeakerRenamed = async (oldName: string, newName: string) => {
+    if (!recording?.transcript?.notes) return;
     try {
-      await renameRecording(recording.id, titleValue.trim());
-      const updated = await metadataReader.read(recording.id);
-      if (!updated) return;
-      setRecording(updated);
-      setIsEditingTitle(false);
-      router.refresh();
-
-        } catch (e: unknown) {
-      console.error("Failed to rename recording:", e);
-      addNotification({ type: "error", message: "Failed to rename recording." });
+      await findAndReplace(recording.id, oldName, getAutoSpeakerReplacementName(newName), {
+        caseSensitive: true,
+      });
+    } catch (error: unknown) {
+      console.error("Failed to find and replace:", error);
+      addNotification({ type: "error", message: getErrorDetail(error) ?? "Failed to find and replace." });
     }
+  };
+
+  const handleTitleSubmit = () => {
+    setIsEditingTitle(false);
+    if (!recording) return;
+    const { id, name: previousName } = recording;
+    const name = titleValue.trim();
+    if (!name || name === previousName) {
+      setTitleValue(previousName);
+      return;
+    }
+
+    const save = ++titleSaveRef.current;
+    const announce = (value: string) => {
+      if (save === titleSaveRef.current) dispatchRecordingRenamed(id, value);
+    };
+    setTitleValue(name);
+    // The page's own listener above applies it with the rail and the
+    // dashboard, now rather than after the save, and a refusal (which the
+    // shared action reports) puts the old name back in all of them.
+    announce(name);
+    void recordingActions.rename(id, name, { onError: () => announce(previousName) });
   };
 
   const handleColorChange = async (speakerLabel: string, colorKey: string) => {
@@ -792,10 +882,11 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     if (recording) {
       try {
         await updateSpeakerColor(recording.id, targetLabel, colorKey);
-        // Refresh recording to get updated speaker data
+        // Refresh recording to get updated speaker data. The colour moves the
+        // transcript change counter itself, so the next poll loads the transcript.
         const updated = await metadataReader.read(recording.id);
         if (!updated) return;
-        setRecording(updated);
+        await storeRecordingRead(updated, false);
 
             } catch (e: unknown) {
         console.error("Failed to update speaker color", e);
@@ -805,56 +896,158 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   };
 
   // Notes Handlers
-  const handleGenerateNotes = async (notesTemplateId?: number | null) => {
-    if (!recording) return;
+  const applyNotesLifecycle = useCallback((id: string, state: NotesLifecycle, order: number) => {
+    if (notesMutation.current !== order || !metadataReader.isActive()) return;
+    metadataReader.invalidate();
+    setRecording((current) => {
+      if (!current?.transcript || current.id !== id || notesMutation.current !== order) return current;
+      const updated = { ...current, transcript: { ...current.transcript,
+        notes_status: state.notes_status, notes_run_id: state.notes_run_id, notes_progress: state.notes_progress,
+        error_message: state.error_message ?? undefined, notes: state.notes ?? undefined,
+        // The notes come from this answer, so the next save builds on their revision.
+        notes_revision: state.notes_revision ?? current.transcript.notes_revision } };
+      recordingRef.current = updated;
+      return updated;
+    });
+  }, [metadataReader]);
+
+  const handleGenerateNotes = useCallback(async (notesTemplateId?: number | null) => {
+    const current = recordingRef.current;
+    if (!current) return;
+    const order = ++notesMutation.current;
+    metadataReader.invalidate();
     setIsGeneratingNotes(true);
     try {
-      // Undefined means "use my default"; an id regenerates with that structure
-      // for this run only, without changing the user's default.
-      await generateNotes(recording.id, notesTemplateId ?? null);
-      const updated = await metadataReader.read(recording.id);
-      if (!updated) return;
-      setRecording(updated);
-      setActivePanel("notes"); // Switch to notes panel after generation
-
-        } catch (e: unknown) {
-      console.error("Failed to generate notes:", e);
-      try {
-        const updated = await metadataReader.read(recording.id);
-        if (!updated) return;
-        setRecording(updated);
-        setActivePanel("notes");
-
-            } catch (refreshError: unknown) {
-        console.error("Failed to refresh recording after notes error:", refreshError);
+      const state = await generateNotesAction(current.id, notesTemplateId ?? null);
+      if (state) applyNotesLifecycle(current.id, state, order);
+      else if (notesMutation.current === order) {
+        // Refused, by a run another tab started or by settings the run needs,
+        // which the server has recorded: show its state now, not at the next poll.
+        try {
+          const updated = await metadataReader.read(current.id);
+          if (updated && notesMutation.current === order) await storeRecordingRead(updated, true);
+        } catch (refreshError: unknown) {
+          console.error("Failed to refresh recording after notes error:", refreshError);
+        }
       }
-      addNotification({
-        type: "error",
-        message:
-          getErrorMessage(e, "Failed to generate notes. Configure an AI provider and model in Settings, then try again."),
-      });
+      if (notesMutation.current === order) setActivePanel("notes");
     } finally {
+      if (notesMutation.current === order) {
+        metadataReader.invalidate();
+        setIsGeneratingNotes(false);
+      }
+    }
+  }, [generateNotesAction, metadataReader, applyNotesLifecycle, storeRecordingRead, setActivePanel]);
+
+  const handleCancelNotes = useCallback(async (notesRunId: string) => {
+    const current = recordingRef.current;
+    if (!current) return;
+    const order = ++notesMutation.current;
+    metadataReader.invalidate();
+    const state = await cancelNotesAction(current.id, notesRunId);
+    if (notesMutation.current === order) {
+      metadataReader.invalidate();
+      if (state) applyNotesLifecycle(current.id, state, order);
       setIsGeneratingNotes(false);
     }
+  }, [cancelNotesAction, metadataReader, applyNotesLifecycle]);
+
+  /**
+   * Saves notes one at a time, each from the revision it was edited from.
+   *
+   * A shared meeting's notes can be edited by several people. Every save sends
+   * the revision its text was based on (``baseRevision``, read when the save
+   * runs), and the server refuses it with 409 if someone else saved since. A
+   * save queued behind this tab's own earlier save builds on that save's
+   * result instead, so quick successive saves are not each other's conflicts.
+   *
+   * On a real conflict nothing is saved, and the user chooses between the other
+   * version and theirs. The outcome's ``resolution`` settles with that choice,
+   * so the editor can hold the refused text until then.
+   */
+  const saveNotes = (
+    notes: string,
+    failureMessage: string,
+    baseRevision: () => string | undefined = () => notesRevisionRef.current,
+  ): Promise<NotesSaveOutcome> => {
+    const recordingId = recording?.id;
+    if (!recordingId) return Promise.resolve({ status: "failed" });
+    const followsOwnSave = notesSavesQueuedRef.current > 0;
+    notesSavesQueuedRef.current += 1;
+    const run = async (): Promise<NotesSaveOutcome> => {
+      const base = followsOwnSave ? notesOwnRevisionRef.current : baseRevision();
+      // A save behind a refused one is refused too: it builds on the same text.
+      notesOwnRevisionRef.current = base;
+      try {
+        const saved = await updateNotes(recordingId, notes, base);
+        const revision = saved?.notes_revision;
+        if (revision) {
+          notesRevisionRef.current = revision;
+          notesOwnRevisionRef.current = revision;
+        }
+        // A notes save moves the transcript change counter itself, so the read
+        // keeps the page's and the next poll loads the transcript once, rather
+        // than after every save.
+        const updated = await metadataReader.read(recordingId);
+        if (updated) await storeRecordingRead(updated, false);
+        return { status: "saved", revision };
+      } catch (e: unknown) {
+        const conflict = notesConflictOf(e);
+        if (conflict) {
+          notesRevisionRef.current = conflict.notes_revision;
+          const resolution = new Promise<NotesConflictChoice>((resolve) => {
+            addNotification({
+              type: "warning",
+              persistent: true,
+              message:
+                "Someone else changed these notes while you were editing, so your last change was not saved.",
+              actions: [
+                {
+                  label: "Show their version",
+                  variant: "primary",
+                  onClick: () => {
+                    void metadataReader.read(recordingId).then(async (updated) => {
+                      if (updated) await storeRecordingRead(updated, false);
+                      resolve({ choice: "theirs" });
+                    });
+                  },
+                },
+                {
+                  label: "Keep mine",
+                  onClick: () => {
+                    void saveNotes(notes, failureMessage, () => conflict.notes_revision).then(
+                      (outcome) => resolve({ choice: "mine", outcome }),
+                    );
+                  },
+                },
+              ],
+            });
+          });
+          return { status: "conflict", resolution };
+        }
+        console.error(failureMessage, e);
+        addNotification({ type: "error", message: failureMessage });
+        return { status: "failed" };
+      } finally {
+        notesSavesQueuedRef.current -= 1;
+      }
+    };
+    const next = notesSaveChainRef.current.then(run, run);
+    notesSaveChainRef.current = next;
+    return next;
   };
 
-  const handleNotesChange = async (notes: string) => {
-    if (!recording) return;
+  const handleNotesChange = async (
+    notes: string,
+    baseRevision?: () => string | undefined,
+  ): Promise<NotesSaveOutcome> => {
+    if (!recording) return { status: "failed" };
 
     // Always push current notes to history (even if null) before making changes
     setNotesHistory((prev) => [...prev, recording.transcript?.notes ?? null]);
     setNotesFuture([]); // Clear redo stack
 
-    try {
-      await updateNotes(recording.id, notes);
-      const updated = await metadataReader.read(recording.id);
-      if (!updated) return;
-      setRecording(updated);
-
-        } catch (e: unknown) {
-      console.error("Failed to update notes:", e);
-      addNotification({ type: "error", message: "Failed to update notes." });
-    }
+    return saveNotes(notes, "Failed to update notes.", baseRevision);
   };
 
   const handleNotesUndo = async () => {
@@ -866,16 +1059,13 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     setNotesFuture((prev) => [currentNotes, ...prev]);
     setNotesHistory((prev) => prev.slice(0, -1));
 
-    try {
-      await updateNotes(recording.id, previousNotes || "");
-      const updated = await metadataReader.read(recording.id);
-      if (!updated) return;
-      setRecording(updated);
-
-        } catch (e: unknown) {
-      console.error("Notes undo failed:", e);
-      addNotification({ type: "error", message: "Failed to undo notes changes." });
-    }
+    // Checked against the revision this tab's own last save left, not a later
+    // poll's: restoring older text over someone else's edit is a conflict.
+    await saveNotes(
+      previousNotes || "",
+      "Failed to undo notes changes.",
+      () => notesOwnRevisionRef.current,
+    );
   };
 
   const handleNotesRedo = async () => {
@@ -887,16 +1077,11 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     setNotesHistory((prev) => [...prev, currentNotes]);
     setNotesFuture((prev) => prev.slice(1));
 
-    try {
-      await updateNotes(recording.id, nextNotes || "");
-      const updated = await metadataReader.read(recording.id);
-      if (!updated) return;
-      setRecording(updated);
-
-        } catch (e: unknown) {
-      console.error("Notes redo failed:", e);
-      addNotification({ type: "error", message: "Failed to redo notes changes." });
-    }
+    await saveNotes(
+      nextNotes || "",
+      "Failed to redo notes changes.",
+      () => notesOwnRevisionRef.current,
+    );
   };
 
   const handleMeetingEdgeFocusChange = useCallback(async (focus: string) => {
@@ -925,7 +1110,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     if (!recording) return;
     if (selection.kind === "audio") {
       // Reports its own failures, with what went wrong.
-      await recordingActions.exportAudio(recording.id, recording.name);
+      await recordingActions.exportAudio(recording);
       return;
     }
     try {
@@ -951,7 +1136,14 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     return { ...transcriptSpeakerNames, ...speakers };
   }, [globalSpeakerById, transcriptSpeakers, transcriptSpeakerNames]);
   const refreshPeople = useCallback(async () => {
-    try { setGlobalSpeakers(await getGlobalSpeakers()); }
+    const current = recordingRef.current;
+    try {
+      setGlobalSpeakers(
+        current && !ownsRecording(current)
+          ? await getSpeakerCandidates(current.id)
+          : await getGlobalSpeakers(),
+      );
+    }
     catch (error) { console.error("Failed to refresh People after speaker naming", error); }
   }, []);
   const presentedRecording = useMemo(() => recording && hasRetainedPublication
@@ -1020,6 +1212,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     // Handlers
     fetchRecording,
     refreshRecordingView,
+    refreshRecordingMetadata,
     handleTimeUpdate,
     handlePlaySegment,
     handlePause,
@@ -1030,9 +1223,11 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     handleUpdateSegmentSpeaker,
     handleUpdateSegmentText,
     handleGlobalFindAndReplace,
+    handleSpeakerRenamed,
     handleTitleSubmit,
     handleColorChange,
     handleGenerateNotes,
+    handleCancelNotes,
     handleNotesChange,
     handleNotesUndo,
     handleNotesRedo,

@@ -2,9 +2,10 @@
 
 import { ButtonBase, InputBase } from '@/components/ui/nativeBases';
 import { SurfaceBase } from '@/components/ui/SurfaceBase';
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useRef, memo } from "react";
 
 import { DEMO_MODE } from "@/lib/demo";
+import { isImeComposing } from "@/lib/imeComposition";
 import {
   Search,
   ArrowRightLeft,
@@ -26,7 +27,7 @@ import {
 import { Editor } from "@tiptap/react";
 import RichTextEditor from "./RichTextEditor";
 import LinkModal from "./LinkModal";
-import NotesTemplatePicker from "./NotesTemplatePicker";
+import NotesGenerationControl from "./NotesGenerationControl";
 import TableMenu from "./TableMenu";
 import SpellCheckContextMenu from "./SpellCheckContextMenu";
 import Fuse from "fuse.js";
@@ -34,13 +35,36 @@ import { spellCheckService } from "@/lib/spellCheckService";
 import { getSpellCheckErrorAtPos } from "@/lib/SpellCheckExtension";
 import { getSettings } from "@/lib/api";
 import type { RecordingId } from "@/types";
+import type { NotesSaveOutcome } from "@/lib/notesSave";
 import { loadingButtonProps } from "@/components/ui/loadingButton";
+import { useStableCallback } from "./transcript/_hooks/useStableCallback";
+
+// Memoised so a poll or a notes step that changes nothing it shows does not
+// redraw the editor.
+const NotesEditor = memo(RichTextEditor);
+
+/** Notes as the editor is given them: without the generated title, trimmed. */
+function toDisplayNotes(notes: string | null): string | null {
+  return notes ? notes.replace(/^#+\s*Meeting Notes\s*/i, "").trim() : null;
+}
 
 export interface NotesViewProps {
   recordingId: RecordingId;
   notes: string | null;
-  onNotesChange: (notes: string) => void;
+  /** Revision of ``notes``, the base a save of the edited text is checked against. */
+  notesRevision?: string;
+  /**
+   * Saves the edited notes. ``baseRevision`` is read when the save runs: the
+   * revision this text was edited from. A conflict's outcome settles once the
+   * user has chosen between the other version and theirs.
+   */
+  onNotesChange: (
+    notes: string,
+    baseRevision: () => string | undefined,
+  ) => Promise<NotesSaveOutcome> | void;
   onGenerateNotes: (notesTemplateId?: number | null) => Promise<void>;
+  onCancelNotes?: (notesRunId: string) => Promise<void>;
+  notesRunId?: string | null;
   /** Template that produced the current notes, for the picker's tick. */
   activeTemplateId?: number | null;
   onFindAndReplace: (
@@ -53,17 +77,30 @@ export interface NotesViewProps {
   canUndo: boolean;
   canRedo: boolean;
   isGenerating: boolean;
+  /** The step a long meeting's notes are on while they generate, if any. */
+  generatingStep?: string | null;
   onExport: () => void;
   disableExport?: boolean;
-  toolbarActions?: ReactNode;
+  /**
+   * Whether generating notes with AI is offered. Off for a meeting shared
+   * with the caller to view; an editor generates on their own AI settings.
+   */
+  canGenerate?: boolean;
+  /** Notes are shown but not edited: a meeting shared with the caller to view. */
+  readOnly?: boolean;
   fixedTemplate?: boolean;
   localHistory?: boolean;
+  /** Lets a notes-set tab keep its editor mounted until pending edits are saved. */
+  onFlushReady?: (flush: (() => boolean | Promise<boolean>) | null) => void;
 }
 
 export default function NotesView({
   notes,
+  notesRevision,
   onNotesChange,
   onGenerateNotes,
+  onCancelNotes,
+  notesRunId,
   activeTemplateId = null,
   onFindAndReplace,
   onUndo,
@@ -71,15 +108,17 @@ export default function NotesView({
   canUndo,
   canRedo,
   isGenerating,
+  generatingStep = null,
   onExport,
   disableExport = false,
-  toolbarActions,
+  canGenerate = true,
+  readOnly = false,
   fixedTemplate = false,
   localHistory = false,
+  onFlushReady,
 }: NotesViewProps) {
-  const displayNotes = notes
-    ? notes.replace(/^#+\s*Meeting Notes\s*/i, "").trim()
-    : null;
+  const editingDisabled = readOnly || fixedTemplate && isGenerating;
+  const displayNotes = toDisplayNotes(notes);
   const generateNotesLabel = displayNotes
     ? "Regenerate Notes"
     : "Generate Notes";
@@ -90,7 +129,8 @@ export default function NotesView({
   const [editor, setEditor] = useState<Editor | null>(null);
   const lastSavedNotes = useRef(displayNotes || "");
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const pendingSaveRef = useRef<(() => void) | null>(null);
+  const pendingSaveRef = useRef<(() => Promise<NotesSaveOutcome | void>) | null>(null);
+  const latestSaveRef = useRef<Promise<NotesSaveOutcome | void> | null>(null);
 
   // Switching output tabs must save a pending edit to the tab it came from.
   useEffect(() => () => {
@@ -128,39 +168,121 @@ export default function NotesView({
   >([]);
   const [currentMatchIndex, setCurrentMatchIndex] = useState(-1);
 
+  // Several people may edit a shared meeting's notes. The editor's text keeps
+  // the revision it was edited from, and a save is checked against it. While
+  // the text holds changes not yet saved, or a save the server refused, notes
+  // arriving from a poll wait rather than replace it, and do not move the base:
+  // otherwise a stale save would pass the check and drop someone's edit.
+  const baseRevisionRef = useRef(notesRevision);
+  const holdRef = useRef(false);
+  const savesInFlightRef = useRef(0);
+  const incomingRef = useRef({ displayNotes, notesRevision });
+  incomingRef.current = { displayNotes, notesRevision };
+
+  useEffect(() => {
+    if (!holdRef.current) baseRevisionRef.current = notesRevision;
+  }, [notesRevision]);
+
   // Update localNotes when notes prop changes externally
   useEffect(() => {
+    if (holdRef.current) return;
     const normalizedProp = displayNotes || "";
     // Updates local state if prop differs from local and last saved value.
-    if (normalizedProp !== lastSavedNotes.current) {
+    // A save comes back here in its display form, while lastSavedNotes holds
+    // the editor's own Markdown, which ends in a newline after a table. Compare
+    // like with like, or a save's echo replaces what was typed while it was in
+    // flight (#1074).
+    if (normalizedProp !== (toDisplayNotes(lastSavedNotes.current) ?? "")) {
       setLocalNotes(normalizedProp);
       lastSavedNotes.current = normalizedProp;
     }
   }, [displayNotes]);
+
+  /** Let go of the held text and show the notes as they are now. */
+  const adoptIncoming = () => {
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = null;
+    pendingSaveRef.current = null;
+    holdRef.current = false;
+    const { displayNotes: incoming, notesRevision: revision } = incomingRef.current;
+    setLocalNotes(incoming || "");
+    lastSavedNotes.current = incoming || "";
+    baseRevisionRef.current = revision;
+  };
+
+  const releaseIfSettled = () => {
+    if (savesInFlightRef.current === 0 && !saveTimeoutRef.current) {
+      holdRef.current = false;
+    }
+  };
+
+  const followOutcome = (outcome: NotesSaveOutcome | void) => {
+    if (!outcome) {
+      releaseIfSettled();
+      return;
+    }
+    if (outcome.status === "saved") {
+      if (outcome.revision) baseRevisionRef.current = outcome.revision;
+      releaseIfSettled();
+    } else if (outcome.status === "conflict") {
+      // Keep holding the refused text until the user chooses.
+      void outcome.resolution.then((resolved) => {
+        if (resolved.choice === "theirs") {
+          adoptIncoming();
+        } else {
+          followOutcome(resolved.outcome);
+        }
+      });
+    }
+    // A failed save keeps the text held; the next edit saves it again.
+  };
 
   const handleEditorChange = (newContent: string) => {
     setLocalNotes(newContent);
 
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
     }
 
     // The editor can report the notes exactly as they were saved: on load, or
     // after an edit is undone. Saving that would rewrite them for nothing.
     if (newContent === lastSavedNotes.current) {
       pendingSaveRef.current = null;
+      releaseIfSettled();
       return;
     }
 
+    holdRef.current = true;
     pendingSaveRef.current = () => {
-      lastSavedNotes.current = newContent;
-      onNotesChange(newContent);
-    };
-    saveTimeoutRef.current = setTimeout(() => {
-      pendingSaveRef.current?.();
       pendingSaveRef.current = null;
-    }, 1000); // 1 second debounce
+      saveTimeoutRef.current = null;
+      lastSavedNotes.current = newContent;
+      savesInFlightRef.current += 1;
+      const request = Promise.resolve(onNotesChange(newContent, () => baseRevisionRef.current))
+        .finally(() => {
+          savesInFlightRef.current -= 1;
+        });
+      latestSaveRef.current = request;
+      void request.then(followOutcome, () => releaseIfSettled());
+      return request;
+    };
+    saveTimeoutRef.current = setTimeout(() => pendingSaveRef.current?.(), 1000);
   };
+  const onEditorChange = useStableCallback(handleEditorChange);
+  const flushSave = useStableCallback((): boolean | Promise<boolean> => {
+    if (!holdRef.current && !pendingSaveRef.current && savesInFlightRef.current === 0) return true;
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    return Promise.resolve(pendingSaveRef.current?.() ?? latestSaveRef.current)
+      .then((outcome) => !outcome || outcome.status === "saved", () => false);
+  });
+  useEffect(() => {
+    onFlushReady?.(flushSave);
+    return () => onFlushReady?.(null);
+  }, [onFlushReady, flushSave]);
 
   // Initialise spell check service from user settings
   useEffect(() => {
@@ -176,7 +298,7 @@ export default function NotesView({
 
   // Handle right-click on misspelt words
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editingDisabled) return;
 
     const handleContextMenu = (event: MouseEvent) => {
       const view = editor.view;
@@ -204,7 +326,7 @@ export default function NotesView({
     editorDom.addEventListener("contextmenu", handleContextMenu);
     return () =>
       editorDom.removeEventListener("contextmenu", handleContextMenu);
-  }, [editor]);
+  }, [editor, editingDisabled]);
 
   // Calculate matches when findText or editor content changes
   useEffect(() => {
@@ -426,7 +548,7 @@ export default function NotesView({
         <div className="px-3 md:px-6 py-3 flex flex-wrap items-center justify-between gap-2">
           {/* Formatting Toolbar */}
           <div className="flex flex-wrap items-center gap-1">
-            {editor && (
+            {editor && !editingDisabled && (
               <>
                 <ButtonBase
                   onClick={() => editor.chain().focus().toggleBold().run()}
@@ -494,32 +616,20 @@ export default function NotesView({
             {/* Segmented control. items-stretch so the picker matches the main
                 button's height: its icon is shorter than the button's text line,
                 so equal padding alone leaves the two a few pixels apart. */}
-            <div className="flex items-stretch">
-              <ButtonBase
-                data-ui-fill="action"
-                data-ui-hover="action-hover" chrome="action"
-                {...loadingButtonProps(isGenerating, undefined, () => onGenerateNotes())}
-                className={`flex items-center gap-1.5 px-3 py-1.5 bg-action text-action-on text-sm ${fixedTemplate ? "rounded-md" : "rounded-l-md"} hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed transition-colors aria-disabled:opacity-50 aria-disabled:cursor-not-allowed`}
-                title="Generate Notes with AI"
-              >
-                {isGenerating ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Sparkles className="w-4 h-4" />
-                )}
-                {isGenerating ? "Generating..." : generateNotesLabel}
-              </ButtonBase>
-              {/* Structure picker: the plain button uses the default structure.
-                  An extra set has none: it always reruns its own. */}
-              {!fixedTemplate && <NotesTemplatePicker
-                disabled={isGenerating}
+            {canGenerate ? (
+              <NotesGenerationControl
+                label={generateNotesLabel}
+                isGenerating={isGenerating}
+                step={generatingStep}
+                onGenerate={onGenerateNotes}
+                onCancel={onCancelNotes}
+                notesRunId={notesRunId}
                 activeTemplateId={activeTemplateId}
-                onSelect={(templateId) => onGenerateNotes(templateId)}
-              />}
-            </div>
-            {toolbarActions}
+                fixedTemplate={fixedTemplate}
+              />
+            ) : null}
             <div className="w-px h-4 bg-surface-card mx-1" />
-            <ButtonBase
+            {!editingDisabled && <><ButtonBase
               onClick={localHistory ? () => editor?.chain().focus().undo().run() : onUndo}
               disabled={localHistory ? !editor?.can().undo() : !canUndo}
               className="p-2 text-contrast-helper hover:text-contrast-muted rounded-md hover:bg-surface-inset transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
@@ -534,7 +644,7 @@ export default function NotesView({
               title="Redo"
             >
               <Redo2 className="w-4 h-4" />
-            </ButtonBase>
+            </ButtonBase></>}
             <div className="w-px h-4 bg-surface-card mx-1" />
             <ButtonBase
               onClick={() => {
@@ -557,7 +667,7 @@ export default function NotesView({
             >
               <Search className="w-4 h-4" />
             </ButtonBase>
-            <ButtonBase
+            {!editingDisabled && <ButtonBase
               onClick={() => {
                 if (showReplace) {
                   setShowReplace(false);
@@ -571,7 +681,7 @@ export default function NotesView({
               title="Find & Replace"
             >
               <ArrowRightLeft className="w-4 h-4" />
-            </ButtonBase>
+            </ButtonBase>}
           </div>
         </div>
 
@@ -587,7 +697,7 @@ export default function NotesView({
                 value={findText}
                 onChange={(e) => setFindText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
                     if (e.shiftKey) prevMatch();
                     else nextMatch();
                   }
@@ -731,21 +841,24 @@ export default function NotesView({
       </SurfaceBase>
 
       {/* Notes Content */}
-      <div className="flex-1 overflow-y-auto min-h-0">
+      <div className="relative flex-1 overflow-y-auto min-h-0">
         {localNotes || isGenerating ? (
           <div className="relative h-full">
-            <RichTextEditor
+            <NotesEditor
               content={localNotes}
-              onChange={handleEditorChange}
+              onChange={onEditorChange}
               onEditorReady={setEditor}
-              // The public demo cannot save, so its notes are read-only.
-              editable={!DEMO_MODE && !isGenerating}
+              // The public demo cannot save, so its notes are read-only, as
+              // they are for someone the meeting is shared with to view.
+              editable={!DEMO_MODE && !editingDisabled}
             />
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center h-full text-center text-contrast-helper">
             <Sparkles className="w-12 h-12 mb-4 opacity-20" />
             <p className="text-lg mb-2">No meeting notes yet</p>
+            {canGenerate ? (
+            <>
             <p className="text-sm mb-4">
               Click &quot;Generate Notes&quot; to create AI-powered meeting
               notes from the transcript.
@@ -763,12 +876,16 @@ export default function NotesView({
               )}
               {isGenerating ? "Generating..." : generateNotesLabel}
             </ButtonBase>
+            </>
+            ) : (
+              <p className="text-sm mb-4">The meeting&apos;s owner has not generated notes yet.</p>
+            )}
           </div>
         )}
       </div>
 
       <LinkModal
-        isOpen={isLinkModalOpen}
+        isOpen={isLinkModalOpen && !editingDisabled}
         onClose={() => setIsLinkModalOpen(false)}
         initialUrl={linkModalUrl}
         onSubmit={(url) => {
@@ -787,7 +904,7 @@ export default function NotesView({
       />
 
       {/* Spell Check Context Menu */}
-      {spellCheckMenu && (
+      {!editingDisabled && spellCheckMenu && (
         <SpellCheckContextMenu
           x={spellCheckMenu.x}
           y={spellCheckMenu.y}
