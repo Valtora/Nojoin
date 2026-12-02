@@ -126,12 +126,8 @@ def test_a_failed_transcription_keeps_its_own_message() -> None:
 
 def test_the_etag_moves_when_a_notes_claim_is_lost() -> None:
     """A finished page polls with If-None-Match; it must hear of the expiry."""
-    live = _recording_etag(
-        RecordingStatus.PROCESSED, 4, "generating", utc_now(), True
-    )
-    lost = _recording_etag(
-        RecordingStatus.PROCESSED, 4, "generating", _ago(LOST), True
-    )
+    live = _recording_etag(RecordingStatus.PROCESSED, 4, "generating", utc_now(), True)
+    lost = _recording_etag(RecordingStatus.PROCESSED, 4, "generating", _ago(LOST), True)
 
     assert live != lost
     assert lost == 'W/"PROCESSED-4-error-p"'

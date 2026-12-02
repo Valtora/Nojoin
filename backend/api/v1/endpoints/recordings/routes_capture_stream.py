@@ -26,7 +26,7 @@ from .router import router
 
 
 @router.get("/{recording_id}/capture-stream")
-async def stream_capture(
+async def stream_capture(  # noqa: PLR0913 - FastAPI dependencies are parameters
     recording_id: str,
     request: Request,
     sequence: int = Query(..., ge=0),
