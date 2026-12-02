@@ -150,6 +150,25 @@ describe("DocumentUploadModal", () => {
     await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(3));
   });
 
+  it("closes at once when it unmounts before its success auto-close", async () => {
+    uploadDocument.mockResolvedValue({ id: 1 });
+    const onClose = vi.fn();
+    const { unmount } = renderWithProviders(
+      <DocumentUploadModal isOpen onClose={onClose} recordingId="rec_1" />,
+    );
+    selectFiles([makeFile("deck.pdf")]);
+    fireEvent.click(screen.getByRole("button", { name: "Upload document" }));
+    await screen.findByText(/uploaded successfully/i);
+    // Enabled again once the upload has ended, when the auto-close is set.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled());
+    expect(onClose).not.toHaveBeenCalled();
+
+    unmount();
+
+    // Not left to a timer that would outlive the dialog (#1023).
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("retries only what failed, so a success is never uploaded twice", async () => {
     uploadDocument
       .mockResolvedValueOnce({ id: 1 })

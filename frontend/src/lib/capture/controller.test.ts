@@ -809,6 +809,7 @@ describe("capture controller", () => {
     await controller.start("Test meeting");
 
     expect(controller.getState().status).toBe("recording");
+    await controller.destroy();
   });
 
   it("cleans up display track listeners on disposeRuntime", async () => {
@@ -1427,6 +1428,7 @@ describe("audio a closed tab recorded but never uploaded", () => {
     ]);
     expect(vi.mocked(createBrowserRecorder).mock.calls[0][0].startSequence).toBe(7);
     await vi.waitFor(async () => expect(await storedSequences(controller)).toEqual([5, 6]));
+    await controller.destroy();
   });
 
   it("moves the resume's line break to its first new segment (issue #815)", async () => {
@@ -1439,6 +1441,7 @@ describe("audio a closed tab recorded but never uploaded", () => {
     const uploaderOptions = vi.mocked(createSegmentUploader).mock.calls[0][0];
     expect(uploaderOptions.resumeMark).toEqual({ sequence: 7, mark: 5 });
     expect(apiMocks.resumeRecordingCapture.mock.calls[0][1]?.nextSequence).toBeUndefined();
+    await controller.destroy();
   });
 
   it("leaves the resume's break alone when it restored nothing", async () => {
@@ -1447,6 +1450,7 @@ describe("audio a closed tab recorded but never uploaded", () => {
     await controller.resume("rec-1");
 
     expect(vi.mocked(createSegmentUploader).mock.calls[0][0].resumeMark).toBeUndefined();
+    await controller.destroy();
   });
 
   it("uploads it before finalizing a stop with no live capture", async () => {

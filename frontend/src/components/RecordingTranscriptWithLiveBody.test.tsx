@@ -10,6 +10,9 @@ const getDocuments = vi.fn();
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   getDocuments: (...args: unknown[]) => getDocuments(...args),
+  // Refused rather than sent over the network. The user's time zone falls
+  // back to the browser's, as it did when the real request failed (#1023).
+  getSettings: () => Promise.reject(new Error("No settings in this test.")),
 }));
 vi.mock("./MeetingEdgePanel", () => ({
   default: () => <div data-testid="meeting-edge-panel" />,

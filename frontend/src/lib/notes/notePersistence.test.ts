@@ -93,7 +93,7 @@ const watchWrites = (store: NoteStore) => {
       running -= 1;
     }
   });
-  return { writes, seen };
+  return { writes, seen, writing: () => running > 0 };
 };
 
 /** A page as alice with one note whose create failed, one whose answer was lost, and text in the box. */
@@ -372,7 +372,7 @@ describe("a note outbox kept in the browser", () => {
   });
 
   it("never keeps a sent note together with the text it was sent from", async () => {
-    const { writes } = watchWrites(store);
+    const { writes, writing } = watchWrites(store);
     const outbox = await openPageAndRead(store);
     outbox.setDraft({ ...DRAFT, text: "Budget agreed", mode: "tail" });
     await vi.waitFor(() => expect(writes).toHaveLength(1));
@@ -380,7 +380,11 @@ describe("a note outbox kept in the browser", () => {
     outbox.submit({ kind: "tail", body: "Budget agreed", anchorMs: null }, { clearDraft: true });
     expect(outbox.getSnapshot().draft).toEqual({ text: "", mode: "tail", typingStartMs: null });
     await vi.waitFor(() => expect(server.notes.size).toBe(1));
-    await vi.waitFor(async () => expect(await stored(store)).toBeUndefined());
+    // Nothing kept, and no write still on its way to keep something.
+    await vi.waitFor(async () => {
+      expect(writing()).toBe(false);
+      expect(await stored(store)).toBeUndefined();
+    });
 
     expect(writes.some((record) => record.notes.length > 0 && record.draft !== null)).toBe(false);
   });

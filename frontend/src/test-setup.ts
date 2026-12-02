@@ -3,6 +3,11 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 
+import { installPendingTimerCheck } from "./test/pendingTimers";
+
+// First, so that its afterEach runs after every other one (#1023).
+installPendingTimerCheck();
+
 // jsdom does not implement ResizeObserver, which Headless UI anchored
 // popovers require for floating positioning.
 class ResizeObserverStub {

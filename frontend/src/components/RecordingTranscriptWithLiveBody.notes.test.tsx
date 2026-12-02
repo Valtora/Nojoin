@@ -33,6 +33,9 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   getDocuments: () => Promise.resolve([]),
   createTimelineNote: (...args: unknown[]) => createTimelineNote(...args),
   deleteTimelineNote: () => Promise.resolve(),
+  // Refused rather than sent over the network. The user's time zone falls
+  // back to the browser's, as it did when the real request failed (#1023).
+  getSettings: () => Promise.reject(new Error("No settings in this test.")),
 }));
 
 vi.mock("./Workspace", () => ({
