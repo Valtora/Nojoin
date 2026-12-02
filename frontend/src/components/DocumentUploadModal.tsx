@@ -1,7 +1,7 @@
 'use client';
 
 import { ButtonBase, InputBase } from '@/components/ui/nativeBases';
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import {
     Upload,
     FileText,
@@ -102,6 +102,19 @@ export default function DocumentUploadModal({ isOpen, onClose, onSuccess, record
     // Ids are only ever compared against each other, so a counter is enough and
     // avoids depending on crypto.randomUUID being present.
     const nextIdRef = useRef(0);
+    const autoClose = useRef<{ timer: ReturnType<typeof setTimeout>; run: () => void } | null>(null);
+
+    // A dialog unmounted while its success auto-close waits runs it at once,
+    // so the caller still hears of the close, and no timer outlives the dialog.
+    useEffect(
+        () => () => {
+            const pending = autoClose.current;
+            if (!pending) return;
+            clearTimeout(pending.timer);
+            pending.run();
+        },
+        [],
+    );
 
     const resetState = useCallback(() => {
         setQueue([]);
@@ -296,10 +309,12 @@ export default function DocumentUploadModal({ isOpen, onClose, onSuccess, record
         // Everything landed, so the dialog has nothing left to say. A partial
         // failure keeps it open with the failed rows in place to retry.
         if (failures === 0) {
-            setTimeout(() => {
+            const run = () => {
+                autoClose.current = null;
                 resetState();
                 onClose();
-            }, 1500);
+            };
+            autoClose.current = { timer: setTimeout(run, 1500), run };
         }
     };
 
