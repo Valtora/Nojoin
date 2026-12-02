@@ -636,16 +636,6 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     keywords: ["language", "notes language", "british english", "american english", "localisation", "translation", "style"],
   },
   {
-    id: "notes-live-title-delay",
-    label: "Live title and summary",
-    description: "After a chosen number of minutes of a live meeting, generate a title and a short summary so far.",
-    category: "notes",
-    access: "all",
-    settingsKeys: ["live_title_delay_minutes"],
-    defaultValue: DEFAULT_LIVE_TITLE_DELAY_MINUTES,
-    keywords: ["live", "title", "naming", "delay", "automatic", "minutes", "gist", "summary"],
-  },
-  {
     id: "notes-short-titles",
     label: "Short titles",
     description: "Prefer concise generated titles over descriptive ones.",
@@ -698,6 +688,16 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     settingsKeys: ["voiceprint_learning"],
     defaultValue: "confirmed",
     keywords: ["voiceprint", "learning", "voice match", "people", "speakers", "confirm", "automatic"],
+  },
+  {
+    id: "notes-live-title-delay",
+    label: "Live title and summary",
+    description: "After a chosen number of minutes of a live meeting, give it a title and a summary of the transcript so far.",
+    category: "notes",
+    access: "all",
+    settingsKeys: ["live_title_delay_minutes"],
+    defaultValue: DEFAULT_LIVE_TITLE_DELAY_MINUTES,
+    keywords: ["live", "title", "naming", "delay", "automatic", "minutes", "gist", "summary"],
   },
   {
     id: "notes-meeting-edge-context",
