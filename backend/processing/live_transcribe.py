@@ -4,7 +4,6 @@ import logging
 import os
 from typing import Any
 
-from kombu.exceptions import OperationalError
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.celery_app import celery_app
@@ -54,10 +53,10 @@ from backend.processing.live_state import (
     LIVE_INITIAL_SEQUENCE,
     _live_lane_has_consumed,
     _record_live_sequence_outcome,
-    claim_live_title_attempt,
     read_live_state,
     write_live_state,
 )
+from backend.processing.live_title_dispatch import dispatch_live_title_when_due
 from backend.processing.pipeline_metrics import (
     pipeline_metric_timer,
     record_pipeline_metric,
@@ -505,16 +504,6 @@ def _transcribe_live_regions(
     return new_segments
 
 
-def _dispatch_live_title_best_effort(recording_id: int) -> None:
-    """Keep optional live intelligence dispatch independent of audio publication."""
-    try:
-        from backend.worker.tasks import generate_live_title_task
-
-        generate_live_title_task.delay(recording_id)
-    except (OperationalError, ConnectionError, OSError, RuntimeError):
-        logger.exception("Failed to dispatch live title for recording %s", recording_id)
-
-
 def _dispatch_meeting_edge_refresh_best_effort(recording_id: int) -> None:
     """Enqueue a Meeting Edge refresh, swallowing dispatch failures.
 
@@ -930,12 +919,10 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
             _dispatch_meeting_edge_refresh_best_effort(recording_id)
         if publication.queue_live_naming:
             _queue_live_naming_check(recording_id)
-        if claim_live_title_attempt(
-            state,
-            publication.live_title_delay_minutes,
-            audio_end_s=combined_abs_start + combined_len,
-        ):
-            _dispatch_live_title_best_effort(recording_id)
+        title_delay = publication.live_title_delay_minutes
+        dispatch_live_title_when_due(
+            recording_id, state, title_delay, combined_abs_start + combined_len
+        )
 
         for consumed_sequence in run:
             _record_live_sequence_outcome(

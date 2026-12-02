@@ -41,4 +41,3 @@ async def test_gist_and_its_live_marker_are_visible_in_detail_and_list(
     assert rows[0]["gist"] == "The team reviewed the release plan."
     assert rows[0]["gist_live"] is True
     assert "title_user_edited" not in rows[0]
-

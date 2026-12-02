@@ -97,7 +97,8 @@ def _persist_live_run(
     resume use; finalize holds both to its commit. Writes only while the capture is
     UPLOADING/PAUSED, so a late status flip rejects the result without advancing
     the obsolete lane checkpoint. Returns acceptance, whether to refresh
-    Meeting Edge, and whether a live naming check should be queued.
+    Meeting Edge, whether a live naming check should be queued, and the owner's
+    live title delay while the recording has no gist.
     """
     from backend.core.db import get_sync_session
 
