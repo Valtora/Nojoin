@@ -127,6 +127,25 @@ describe("recording detail current metadata and capabilities", () => {
     },
   );
 
+  it("keeps watching playback once the capture's final audio exists before processing ends", async () => {
+    mocks.getRecording.mockResolvedValue(recording({
+      status: RecordingStatus.QUEUED, has_proxy: true, capture_playback_sequence: null, discardable: true,
+    }));
+    const { result } = renderHook(() => useRecordingDetail({ params }));
+    await advance();
+    expect(result.current.canPlayback).toBe(true);
+    expect(result.current.canExport).toBe(false);
+  });
+
+  it("leaves playback off while a finished meeting is reprocessed", async () => {
+    mocks.getRecording.mockResolvedValue(recording({
+      status: RecordingStatus.PROCESSING, has_proxy: true, capture_playback_sequence: null, discardable: false,
+    }));
+    const { result } = renderHook(() => useRecordingDetail({ params }));
+    await advance();
+    expect(result.current.canPlayback).toBe(false);
+  });
+
   it("notices newly playable chunks without another metadata change", async () => {
     const before = recording({
       status: RecordingStatus.UPLOADING, client_status: ClientStatus.RECORDING,

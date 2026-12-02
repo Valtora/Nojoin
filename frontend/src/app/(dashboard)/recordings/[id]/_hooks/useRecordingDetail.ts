@@ -69,6 +69,7 @@ import { pauseAudioPlayback, seekAudioPlayback } from "@/components/useAudioPlay
 import {
   cloneTranscriptSegments,
   getAutoSpeakerReplacementName,
+  hasInFlightPlayback,
   hasPolledRecordingChanged,
   isAudioUnavailable,
   isRecordingInFlight,
@@ -218,7 +219,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     isMobile,
   );
   const canPlayback = !!recording && !localCaptureActive &&
-    (!isInFlightRecording || (recording.capture_playback_sequence ?? -1) >= 0);
+    (!isInFlightRecording || hasInFlightPlayback(recording));
   const canExport = !!recording && !isInFlightRecording && !localCaptureActive;
   const {
     transcriptStateRef, setTranscriptState, transcriptSegments, deferredTranscriptUtteranceIds,

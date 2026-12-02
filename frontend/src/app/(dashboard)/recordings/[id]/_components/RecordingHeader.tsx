@@ -25,6 +25,7 @@ import {
   ownsRecording,
 } from "@/lib/sharing/access";
 import { Recording, RecordingStatus } from "@/types";
+import { hasInFlightPlayback } from "../_hooks/recordingDetailUtils";
 
 interface RecordingHeaderProps {
   recording: Recording;
@@ -322,7 +323,7 @@ export default function RecordingHeader({
 
       {/* Audio Player in Header */}
       {playerSlot}
-      {!hidePlayer && (recording.capture_playback_sequence != null || (
+      {!hidePlayer && (recording.capture_playback_sequence != null || hasInFlightPlayback(recording) || (
         recording.status !== RecordingStatus.PAUSED &&
        recording.status !== RecordingStatus.UPLOADING &&
        recording.status !== RecordingStatus.PROCESSING &&
