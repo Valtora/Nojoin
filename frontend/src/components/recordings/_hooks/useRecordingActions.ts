@@ -32,7 +32,7 @@ import { forgetRecordingNotes } from "@/lib/notes/noteOutboxes";
 import { dispatchRecordingRemoved } from "@/lib/recordingEvents";
 import { parseServerTimestamp } from "@/lib/serverTimestamp";
 import { formatTimeZoneDate, getBrowserTimeZone, getUserTimeZone } from "@/lib/timezone";
-import { LanguageNotice, Recording, RecordingId, NotesLifecycle, NotesOutput } from "@/types";
+import { LanguageNotice, Recording, RecordingId, NotesLifecycle, NotesOutput, GenerateNotesRequest } from "@/types";
 
 import {
   NOTHING_TO_UNDO,
@@ -122,7 +122,7 @@ export interface MoveToBinCallbacks extends RecordingListActionCallbacks {
 }
 
 export interface RecordingActions extends TranscriptRecordingActions {
-  generateNotesOutput: (id: RecordingId, templateId: number | null, output?: { create_output?: boolean; output_id?: number }) => Promise<NotesOutput>;
+  generateNotesOutput: (id: RecordingId, templateId: number | null, output?: Parameters<typeof generateNotes>[2]) => Promise<NotesOutput>;
   cancelNotesOutput: (id: RecordingId, outputId: number, notesRunId: string) => Promise<NotesOutput>;
   saveNotesOutput: (id: RecordingId, outputId: number, notes: string, baseRevision: string) => Promise<NotesOutput>;
   deleteNotesOutput: (id: RecordingId, outputId: number) => Promise<void>;
@@ -225,7 +225,8 @@ interface UndoOutcome {
 /** Notes sets need no capture subscription; both consumers share these actions. */
 export const notesOutputActions = {
   generateNotesOutput: async (
-    id: RecordingId, templateId: number | null, output?: { create_output?: boolean; output_id?: number },
+    id: RecordingId, templateId: number | null,
+    output?: Pick<GenerateNotesRequest, "create_output" | "output_id" | "kind" | "extract_more">,
   ): Promise<NotesOutput> => {
     const response = await generateNotes(id, templateId, output);
     if (!response.output) throw new Error("The notes set could not be started. Please try again.");

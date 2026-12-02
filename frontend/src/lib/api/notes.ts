@@ -202,7 +202,7 @@ export const updateMeetingEdgeFocus = async (
 export const generateNotes = async (
   recordingId: RecordingId,
   notesTemplateId?: number | null,
-  output?: { create_output?: boolean; output_id?: number },
+  output?: Pick<GenerateNotesRequest, "create_output" | "output_id" | "kind" | "extract_more">,
 ): Promise<GenerateNotesResponse> => {
   const body: GenerateNotesRequest = {
     // null when no template was picked, so the backend falls through to the

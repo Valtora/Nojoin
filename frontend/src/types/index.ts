@@ -597,6 +597,8 @@ export interface GenerateNotesRequest {
   notes_template_id?: number | null;
   create_output?: boolean;
   output_id?: number;
+  kind?: "notes" | "glossary";
+  extract_more?: boolean;
 }
 
 export interface CancelNotesRequest {
@@ -974,6 +976,8 @@ export interface Settings {
   install_notes_template_id?: number | null;
   glossary_terms?: string;
   install_glossary_terms?: string;
+  glossary_suggestions_enabled?: boolean;
+  glossary_suggestions_limit?: number;
   enable_vad?: boolean;
   // "Faster speaker separation": with VAD on, whether speaker separation hears
   // the muted audio. Default false. Transcription always does (#961).

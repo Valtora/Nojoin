@@ -7,8 +7,8 @@ from sqlmodel import Field
 
 from .base import BaseDBModel
 
-# A set generated from a notes template. Other kinds of output need no template,
-# which is why the template columns are nullable.
+# Template notes and glossary suggestions share this row's independent run and
+# content. Glossary sets need no template, so the template columns are nullable.
 NOTES_OUTPUT_KIND_NOTES = "notes"
 
 

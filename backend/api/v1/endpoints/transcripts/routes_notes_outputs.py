@@ -1,5 +1,8 @@
 """Additional notes sets, with independent generation claims and edit revisions."""
 
+import asyncio
+from typing import Literal
+
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,7 +10,6 @@ from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
 from backend.api.params import RowId
-from backend.core.task_dispatch import dispatch_task
 from backend.models.notes_output import NotesOutput
 from backend.models.notes_output_public import NotesOutputRead, notes_output_state
 from backend.models.notes_public import CancelNotesRequest, GenerateNotesResponse
@@ -21,11 +23,15 @@ from backend.services.recording_access import (
 )
 from backend.utils.generation_claim import (
     NOTES_RUN,
-    claim_generation,
     generation_active,
 )
 from backend.utils.generation_run import lock_row, retire_row, row_run_predicate
+from backend.utils.glossary_suggestions import GLOSSARY_OUTPUT_KIND
 from backend.utils.llm_config import resolve_llm_config_async
+from backend.utils.notes_output_generation import (
+    OutputRunUnavailable,
+    prepare_output_run,
+)
 from backend.utils.notes_revision import NOTES_CONFLICT_CODE, notes_revision
 from backend.utils.notes_templates import (
     ResolvedNotesTemplate,
@@ -42,6 +48,8 @@ class NotesGenerationRequest(BaseModel):
     notes_template_id: RowId | None = None
     create_output: bool = False
     output_id: RowId | None = None
+    kind: Literal["notes", "glossary"] = "notes"
+    extract_more: bool = False
 
     @property
     def is_output(self) -> bool:
@@ -74,7 +82,12 @@ async def _new_output(
     transcript: Transcript,
     user: User,
     template_id: int | None,
+    kind: str = "notes",
 ) -> NotesOutput:
+    if kind == GLOSSARY_OUTPUT_KIND:
+        return NotesOutput(
+            recording_id=transcript.recording_id, kind=kind, name="Glossary"
+        )
     if template_id is None:
         raise HTTPException(
             status_code=400, detail="Choose a notes template for the new set."
@@ -130,7 +143,9 @@ async def generate_output(
     output = (
         await _locked_output(db, transcript.recording_id, output_id)
         if output_id is not None
-        else await _new_output(db, transcript, user, request.notes_template_id)
+        else await _new_output(
+            db, transcript, user, request.notes_template_id, request.kind
+        )
     )
     _refuse_active_output(output)
     config = await resolve_llm_config_async(db, user.settings or {}, user_id=user.id)
@@ -140,9 +155,14 @@ async def generate_output(
             status_code=400,
             detail=f"{missing}. Configure an AI provider and model in Settings.",
         )
-    claim_generation(output, NOTES_RUN)
-    db.add(output)
-    await db.flush()
+    try:
+        dispatch = await db.run_sync(
+            lambda session: prepare_output_run(
+                session, output, user.id, extract_more=request.extract_more
+            )
+        )
+    except OutputRunUnavailable as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     state = notes_output_state(output)
     response = GenerateNotesResponse(
         notes_status=state.notes_status,
@@ -153,12 +173,15 @@ async def generate_output(
         error_message=state.error_message,
         output=state,
     )
-    recording_id, requester_id = transcript.recording_id, user.id
+    requester_id = user.id
     await db.commit()
-    task = await dispatch_task(
-        "backend.worker.tasks.generate_notes_output_task",
-        args=[recording_id, state.id, requester_id, str(state.notes_run_id)],
-    )
+    try:
+        task = await asyncio.to_thread(dispatch.publish)
+    except Exception as error:
+        await db.run_sync(dispatch.fail)
+        raise HTTPException(
+            status_code=503, detail="This set could not be started. Try again."
+        ) from error
     from backend.models.task import register_task_ownership
 
     await register_task_ownership(db, task.id, requester_id)

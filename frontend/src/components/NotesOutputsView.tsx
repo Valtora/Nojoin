@@ -3,6 +3,7 @@
 import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import NotesView, { type NotesViewProps } from "./NotesView";
 import NotesTemplatePicker from "./NotesTemplatePicker";
+import GlossaryOutputView from "./GlossaryOutputView";
 import ConfirmationModal from "./ConfirmationModal";
 import Button from "./ui/Button";
 import { ButtonBase } from "./ui/nativeBases";
@@ -80,7 +81,7 @@ export default function NotesOutputsView(props: NotesViewProps & { onPrimarySele
     } catch (cause) { console.error("Failed to load notes sets", cause); }
   }, [recordingId]);
 
-  useEffect(() => { void load(); }, [load, primaryNotes]);
+  useEffect(() => { void load(); }, [load, primaryNotes, props.isGenerating]);
   // Poll running sets; focus refresh picks up changes made in another tab.
   const hasOutputs = outputs.length > 0;
   const hasGeneratingOutput = outputs.some((output) => output.notes_status === "generating");
@@ -115,11 +116,12 @@ export default function NotesOutputsView(props: NotesViewProps & { onPrimarySele
     finally { mutation.current += 1; setBusy(false); }
   };
 
-  const generate = (templateId: number | null, outputId?: number) => run(async () => {
+  const generate = (templateId: number | null, outputId?: number, kind: "notes" | "glossary" = "notes", extractMore = false) => run(async () => {
     if (!canWrite) return;
     if (flushEditor.current && !await flushEditor.current()) return;
     const output = await actions.generateNotesOutput(recordingId, templateId,
-      outputId === undefined ? { create_output: true } : { output_id: outputId });
+      outputId === undefined ? { create_output: true, ...(kind === "glossary" ? { kind } : {}) }
+        : { output_id: outputId, ...(extractMore ? { extract_more: true } : {}) });
     adoptOutput(output);
     setSelectedId(output.id);
   });
@@ -220,7 +222,9 @@ export default function NotesOutputsView(props: NotesViewProps & { onPrimarySele
       </div>}
       {canWrite && <div className="flex gap-2">
         {primaryNotes && <NotesTemplatePicker label="Add notes set" disabled={busy}
-          isTemplateUsed={isTemplateUsed} onSelect={(id) => void generate(id)} />}
+          isTemplateUsed={isTemplateUsed} onSelect={(id) => void generate(id)}
+          onSelectGlossary={() => void generate(null, undefined, "glossary")}
+          glossaryUsed={outputs.some((output) => output.kind === "glossary")} />}
         {selected && <Button size="sm" variant="ghost" disabled={busy || selected.notes_status === "generating"}
           onClick={() => setConfirmDelete(true)}>Delete set</Button>}
       </div>}
@@ -239,7 +243,13 @@ export default function NotesOutputsView(props: NotesViewProps & { onPrimarySele
     </div>}
     <div className="min-h-0 flex-1" role={hasOutputs ? "tabpanel" : undefined} id="notes-output-panel"
       aria-labelledby={hasOutputs ? `notes-output-${selected?.id ?? "primary"}` : undefined}>
-      {selected ? <NotesView {...props} key={selected.id} notes={selected.notes} notesRevision={selected.notes_revision}
+      {selected?.kind === "glossary" ? <GlossaryOutputView key={selected.id} notes={selected.notes}
+        canWrite={canWrite} busy={busy} isGenerating={selected.notes_status === "generating"}
+        progress={selected.notes_progress} runId={selected.notes_run_id} onCancel={cancel}
+        failed={Boolean(error || selected.error_message)}
+        onRegenerate={() => void generate(null, selected.id)}
+        onExtractMore={() => void generate(null, selected.id, "glossary", true)} />
+        : selected ? <NotesView {...props} key={selected.id} notes={selected.notes} notesRevision={selected.notes_revision}
         onFlushReady={registerFlush}
         localHistory fixedTemplate activeTemplateId={selected.notes_template_id}
         isGenerating={selected.notes_status === "generating"} generatingStep={selected.notes_progress}

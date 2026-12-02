@@ -22,7 +22,7 @@ class NotesOutputRead(BaseModel):
     recording_id: RowId
     created_at: datetime
     updated_at: datetime
-    kind: str
+    kind: str  # "notes" for template notes; "glossary" for Term: meaning lines.
     name: str
     notes: str | None = None
     notes_revision: str

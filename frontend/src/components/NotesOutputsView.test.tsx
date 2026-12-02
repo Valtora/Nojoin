@@ -46,7 +46,9 @@ const adapter: AxiosAdapter = async (config) => {
   if (url.endsWith("/notes/generate")) {
     if (generateError) return refuse(config, generateError);
     const existing = sets.find((item) => item.id === data.output_id);
-    const output = { ...(existing ?? extra), notes: existing?.notes ?? null, notes_status: "generating",
+    const output = { ...(existing ?? extra), ...(data.kind === "glossary" ? {
+      kind: "glossary", name: "Glossary", notes_template_id: null, notes_template_sections: null,
+    } : {}), notes: existing?.notes ?? null, notes_status: "generating",
       notes_run_id: "set-run", notes_progress: "Drafting this set" };
     sets = [...sets.filter((item) => item.id !== output.id), output];
     return response(config, { output });
@@ -110,6 +112,67 @@ async function editNotes(text: string) {
 }
 
 describe("notes sets through the API", () => {
+  it("creates glossary suggestions through generation and polling, then appends, regenerates and cancels its run", async () => {
+    vi.useFakeTimers();
+    const primary = props();
+    render(<NotesOutputsView {...primary} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    fireEvent.click(screen.getByRole("button", { name: "Add notes set" }));
+    fireEvent.click(screen.getByRole("button", { name: /Glossary suggestions/ }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(requests.find((request) => request.url.endsWith("/generate"))?.data)
+      .toEqual({ notes_template_id: null, create_output: true, kind: "glossary" });
+    expect(screen.getByRole("tab", { name: "Glossary", selected: true })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    const finish = async (notes: string) => {
+      sets = sets.map((set) => ({ ...set, notes, notes_status: "completed", notes_run_id: null, notes_progress: null }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    };
+    await finish("ARR: annual recurring revenue");
+    expect(screen.getByRole("checkbox", { name: "ARR: annual recurring revenue" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Extract more" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(requests.filter((request) => request.url.endsWith("/generate")).at(-1)?.data)
+      .toEqual({ notes_template_id: null, output_id: 11, extract_more: true });
+    await finish("ARR: annual recurring revenue\nKafka: event streaming");
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate suggestions" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(requests.filter((request) => request.url.endsWith("/generate")).at(-1)?.data)
+      .toEqual({ notes_template_id: null, output_id: 11 });
+    await finish("SLA: replacement suggestion");
+    expect(screen.getByRole("checkbox", { name: "SLA: replacement suggestion" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "ARR: annual recurring revenue" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate suggestions" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(requests.find((request) => request.url.endsWith("/outputs/11/cancel"))?.data)
+      .toEqual({ notes_run_id: "set-run" });
+    expect(primary.onCancelNotes).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Add notes set" }));
+    expect(screen.getByRole("button", { name: /Glossary suggestions Already in this meeting/ })).toBeDisabled();
+    const outputReads = () => requests.filter((request) => request.url.endsWith("/notes/outputs") && request.method === "get").length;
+    const reads = outputReads();
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    expect(outputReads()).toBe(reads);
+  });
+
+  it("discovers an automatic glossary when primary generation finishes and gives view-only access", async () => {
+    const primary = props();
+    const { rerender } = render(<NotesOutputsView {...primary} isGenerating readOnly canGenerate={false} />);
+    await waitFor(() => expect(requests.some((request) => request.url.endsWith("/notes/outputs"))).toBe(true));
+    sets = [{ ...extra, kind: "glossary", name: "Glossary", notes: "ARR: annual recurring revenue" }];
+    rerender(<NotesOutputsView {...primary} isGenerating={false} readOnly canGenerate={false} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Glossary" }));
+    expect(await screen.findByText("ARR: annual recurring revenue")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Extract more" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Regenerate suggestions" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add notes set" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete set" })).not.toBeInTheDocument();
+  });
+
   it("creates, regenerates and deletes a set while keeping the main notes", async () => {
     render(<NotesOutputsView {...props()} />);
     fireEvent.click(screen.getByRole("button", { name: "Add notes set" }));

@@ -38,6 +38,21 @@ const listResponse = (isInstallDefault: boolean) => ({
 });
 
 describe("NotesTemplatesSection install default", () => {
+  it("defaults glossary suggestions off and persists the automatic choice and limit", async () => {
+    listNotesTemplates.mockResolvedValue(listResponse(false));
+    const onPersist = vi.fn();
+    render(<NotesTemplatesSection settings={{}} onPersist={onPersist} />);
+    await screen.findByText("Board pack");
+    const automatic = screen.getByRole("switch", { name: "Suggest glossary terms automatically" });
+    expect(automatic).not.toBeChecked();
+    fireEvent.click(automatic);
+    expect(onPersist).toHaveBeenLastCalledWith({ glossary_suggestions_enabled: true });
+    const limit = screen.getByRole("combobox", { name: "Maximum glossary suggestions" });
+    expect(limit).toHaveValue("15");
+    fireEvent.change(limit, { target: { value: "50" } });
+    expect(onPersist).toHaveBeenLastCalledWith({ glossary_suggestions_limit: 50 });
+  });
+
   beforeEach(() => {
     listNotesTemplates.mockReset();
   });
