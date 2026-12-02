@@ -26,6 +26,7 @@ from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
     RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
     RECORDING_AUDIO_CHUNKS_SCHEMA,
+    SHARING_SCHEMAS,
     TIMELINE_NOTES_SCHEMA,
 )
 from backend.tests.test_recording_pause_resume import (
@@ -60,6 +61,7 @@ async def session_maker() -> AsyncIterator[sessionmaker]:
             TAGS_SCHEMA,
             TIMELINE_NOTES_SCHEMA,
             DOCUMENTS_SCHEMA,
+            *SHARING_SCHEMAS,
         ):
             await connection.execute(text(schema))
     maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -270,19 +272,54 @@ async def test_empty_unplaced_missing_and_foreign_audio_are_unavailable(
     assert detail.json()["capture_playback_sequence"] is None
 
 
+async def share_with(maker: sessionmaker, user_id: int, level: str) -> None:
+    async with maker() as session:
+        await session.execute(
+            text(
+                "INSERT INTO recording_shares"
+                " (created_at, updated_at, recording_id, user_id, level)"
+                " VALUES (CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 1, :user, :level)"
+            ),
+            {"user": user_id, "level": level},
+        )
+        await session.commit()
+
+
 @pytest.mark.anyio
-async def test_endpoint_requires_stream_auth_and_the_recording_owner(
+async def test_endpoint_follows_the_final_streams_access_rule(
     app: FastAPI,
     client: AsyncClient,
     session_maker: sessionmaker,
     tmp_path: Path,
 ) -> None:
+    """Whoever may play /stream may play the snapshot: the owner and any sharee."""
     await append_chunk(session_maker, tmp_path, 0, bytes(128))
     app.dependency_overrides[get_current_user_stream] = lambda: SimpleNamespace(id=2)
-    assert (await client.get(URL, params={"sequence": 0})).status_code == 404
+    stranger = await client.get(URL, params={"sequence": 0})
+    assert stranger.status_code == 404
+    assert stranger.json()["detail"] == "Recording not found"
     assert (
         await client.get(URL.replace("rec-1", "absent"), params={"sequence": 0})
     ).status_code == 404
+
+    await share_with(session_maker, 2, "view")
+    viewer = await client.get(URL, params={"sequence": 0})
+    assert viewer.status_code == 200
+    assert viewer.content == expected_wav(bytes(128))
+
+    # A meeting its owner put in the bin stays readable for its sharees.
+    async with session_maker() as session:
+        recording = await session.get(Recording, 1)
+        recording.is_deleted = True
+        await session.commit()
+    assert (await client.get(URL, params={"sequence": 0})).status_code == 200
+
+    # Once the share goes, so does the audio: the next range read is refused.
+    async with session_maker() as session:
+        await session.execute(text("DELETE FROM recording_shares"))
+        await session.commit()
+    assert (await client.get(URL, params={"sequence": 0})).status_code == 404
+
     del app.dependency_overrides[get_current_user_stream]
     assert (await client.get(URL, params={"sequence": 0})).status_code == 401
 

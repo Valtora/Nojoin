@@ -1,4 +1,4 @@
-"""Owner-checked playback of a fixed prefix of uploaded browser audio."""
+"""Playback of a fixed prefix of uploaded browser audio, under /stream's access rule."""
 
 import asyncio
 
@@ -8,6 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.deps import get_current_user_stream, get_db
 from backend.models.user import User
+from backend.services.recording_access import (
+    Access,
+    RecordingGrant,
+    require_recording,
+    resolve_grant,
+)
 from backend.utils.capture_playback import (
     load_capture_snapshot,
     snapshot_range,
@@ -26,10 +32,17 @@ async def stream_capture(
     sequence: int = Query(..., ge=0),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user_stream),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ) -> StreamingResponse:
-    """Serve one WAV representation whose length is pinned by its sequence."""
-    assert current_user.id is not None
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    """Serve one WAV representation whose length is pinned by its sequence.
+
+    Whoever may play the finished audio from ``/stream`` may play this: the
+    owner, and anyone the meeting is shared with at any level.
+    """
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    recording = grant.recording
     assert recording.id is not None
     snapshot = await load_capture_snapshot(db, recording.id, sequence)
     # All subsequent work uses detached metadata. A slow player must not hold
