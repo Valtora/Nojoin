@@ -15,7 +15,7 @@ from __future__ import annotations
 import fcntl
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -309,6 +309,38 @@ def run_live_speaker_labels(run: LiveLabelRun) -> bool:
         log=logger,
     )
     return False
+
+
+def seal_decisions(
+    recording_id: int, live_dir: Path
+) -> Callable[[int, int], LiveLabelDecision] | None:
+    """Label decisions for everything heard so far, for the seal at Pause.
+
+    The saved engines are loaded afresh and stepped through the audio they
+    have not decided yet, as at the end of a capture (``look_ahead``): the
+    second the clustering engine holds back, a partial packet and Nemotron's
+    right context. They are never saved, so the capture's own cursors stay at
+    the end of its real audio, which the audio after a Resume continues, and
+    a retry computes the same decisions. None when labels are off, disabled,
+    busy or have no state; the seal then guesses as before.
+    """
+    device = live_speaker_labels_device()
+    if device is None or (live_dir / DISABLED_FILENAME).exists():
+        return None
+    with _recording_lock(live_dir) as held:
+        if not held:
+            return None
+        engine = load_hybrid(live_dir, CONFIG, recording_id=recording_id)
+        if engine is None:
+            return None
+        bind_capture(engine, device=device)
+        engine.look_ahead(_load_model(device, CONFIG))
+        label_line = prepare_label_line(engine)
+
+    def decide(start_ms: int, end_ms: int) -> LiveLabelDecision:
+        return label_line(ms_to_seconds(start_ms), ms_to_seconds(end_ms))
+
+    return decide
 
 
 def _run_is_current(run: LiveLabelRun) -> bool:

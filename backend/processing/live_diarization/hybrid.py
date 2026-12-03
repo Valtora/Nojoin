@@ -24,7 +24,7 @@ from .hybrid_lines import label_line
 from .hybrid_overlap import add_overlap
 from .hybrid_stretches import StretchTracker
 from .nemotron import NemotronStream
-from .recluster import UnitBank, UnitTable
+from .recluster import MemoryBank, UnitBank, UnitTable
 
 PACKET_N = 32000
 NATIVE_ERRORS = (RuntimeError, ValueError, TypeError, ImportError, OSError, MemoryError)
@@ -143,6 +143,40 @@ class HybridLiveState:
             self._source_tail().tobytes()
         ).hexdigest()
         return result
+
+    def look_ahead(self, model: ModelFn) -> None:
+        """Decide all the audio fed so far, as if the capture ended here.
+
+        For the seal at Pause, on an engine loaded for it from the saved state
+        and then thrown away. The shadow takes the partial packet it has not
+        had and steps on through silence past its emit delay, and Nemotron
+        takes that packet and finishes as at the end of a capture. The cursors
+        move past the real audio, so nothing here may be saved; the shadow's
+        new turn units stay in memory.
+        """
+        self.shadow.bank = MemoryBank(self.shadow.bank)
+        pending, start_n = self.pending, self.packet_cursor_n
+        self.pending = np.empty(0, np.float32)
+        if len(pending):
+            self.shadow.feed(pending, start_n, model)
+        self.shadow.emit_all(model)
+        reason = None
+        if self.stream is not None:
+            try:
+                if len(pending):
+                    self.stream.feed(pending, start_n)
+                self.accept_blocks(
+                    self.stream.flush(audio_end_n=self.stream.consumed_n)
+                )
+            except NATIVE_ERRORS as exc:
+                reason = failure_reason(exc)
+        if reason is not None:
+            self.fallback(reason, self.consumed_n)
+            from .hybrid_runtime import release_native
+
+            release_native()
+        if self.route != "nemotron":
+            self._allocate_labels()
 
     def _source_tail(self) -> np.ndarray:
         if not self.consumed_n:

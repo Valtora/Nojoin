@@ -8,9 +8,11 @@ least settled part of a window: a voice that has just started has had little
 time to show who it is, and the model has no audio after it. So the edge is
 provisional and emits nothing; a later window, in which that audio sits
 further from the edge, emits it (#813). Lines wait that much longer for a
-label, at no extra inference. A held voice's piece shows no label; while it is
-still inside the window, a later step labels it once a confidently assigned
-local speaker covers at least ``backfill_cover`` of its frames (back-fill).
+label, at no extra inference. Before a Pause locks the words, a throwaway copy
+steps on through silence to label that second (``emit_all``). A held voice's
+piece shows no label; while it is still inside the window, a later step labels
+it once a confidently assigned local speaker covers at least
+``backfill_cover`` of its frames (back-fill).
 Every ``packet_s`` the engine checks whether a re-cluster is due
 (``recluster.py``).
 
@@ -258,6 +260,19 @@ class LiveLabelEngine:
             # until the audio before the gap has been emitted.
             self._run(np.zeros(self._flush_n(), np.float32), model, result)
         self._run(self._align_to(start_n, audio), model, result)
+        return result
+
+    def emit_all(self, model: ModelFn) -> FeedResult:
+        """Step on through silence until every slice of the audio fed so far is emitted.
+
+        What ``feed`` does before a long gap, for a seal at Pause. It moves the
+        cursor past the real audio, and the audio after a Resume starts where
+        the real audio ended, so only an engine loaded for the look-ahead and
+        then thrown away may do it (``HybridLiveState.look_ahead``).
+        """
+        result = FeedResult()
+        if self.origin_n is not None:
+            self._run(np.zeros(self._flush_n(), np.float32), model, result)
         return result
 
     def _flush_n(self) -> int:
