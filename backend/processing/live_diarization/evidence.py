@@ -18,7 +18,7 @@ from .engine import LiveLabelConfig
 from .files import DISABLED_FILENAME
 from .hybrid_stretches import StretchView, saved_view, stretch_line
 from .lines import LabelTimeline
-from .state import LiveLabelStateError, _validate, read_snapshot
+from .state import LiveLabelStateError, _validate, read_snapshot, snapshot_config
 
 
 @dataclass(frozen=True)
@@ -103,7 +103,9 @@ def _from_snapshot(meta: dict[str, Any], arrays: dict[str, Any]) -> SpeakerEvide
         end=arrays["piece_end"],
         label=np.where(arrays["unit_label"][units] == held_slot, -1, labels),
         locked=arrays["unit_locked"][units],
-        complete_until_s=(int(meta["next_end_n"]) - LiveLabelConfig().step_n) / 16000,
+        complete_until_s=snapshot_config(meta, LiveLabelConfig()).emitted_until_s(
+            int(meta["next_end_n"])
+        ),
     )
     return SpeakerEvidence(
         timeline,

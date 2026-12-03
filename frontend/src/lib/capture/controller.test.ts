@@ -2112,6 +2112,27 @@ describe("an outage that outlasts the upload retries (issue #568)", () => {
     expect(controller.getState().elapsedSeconds).toBe(elapsed);
   });
 
+  it("counts the short segment a pause ends at its real length", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const { controller, uploaderOptions, recorder } = await startCapture();
+    const { onChunk } = vi.mocked(createBrowserRecorder).mock.calls[0][0];
+    const record = (sequence: number, durationSeconds: number) => {
+      onChunk({ sequence, blob: new Blob(), durationSeconds });
+      uploaderOptions.onUploaded?.(sequence);
+    };
+    await vi.advanceTimersByTimeAsync(4_500);
+    record(0, 2);
+    record(1, 2);
+    // The pause ends the third segment half a second in, where counting every
+    // segment as 2 s made the elapsed time 6 s (#881).
+    vi.mocked(recorder.pause).mockImplementation(async () => record(2, 0.5));
+    apiMocks.pauseRecordingCapture.mockResolvedValue(paused(2));
+
+    await controller.pause();
+
+    expect(controller.getState().elapsedSeconds).toBe(4.5);
+  });
+
   it("tells the server once the API answers again, after sending the audio it kept", async () => {
     const { controller, uploaderOptions, uploader } = await startCapture();
     await stallWithServerUnreachable(uploaderOptions);

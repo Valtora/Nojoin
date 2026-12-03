@@ -11,6 +11,7 @@ from typing import Any, Sequence, TypeVar
 from backend.models.pipeline import TranscriptUtterance, TranscriptUtteranceState
 from backend.utils.final_word_boundaries import final_words
 from backend.utils.live_speaker_labels import live_speaker_display_name
+from backend.utils.time_units import seconds_to_ms
 from backend.utils.word_text import reconstruct_text_from_words
 from backend.utils.word_times import has_word_timing
 
@@ -124,7 +125,12 @@ def _with_final_review(
 
 
 def _middle_ms(word: dict[str, Any]) -> float:
-    return (float(word["start"]) + float(word["end"])) * 500
+    """A timed word's midpoint, exact to the half millisecond.
+
+    The ends are converted to whole milliseconds first, so a midpoint on a line
+    boundary compares equal to it wherever in the meeting the word falls.
+    """
+    return (seconds_to_ms(float(word["start"])) + seconds_to_ms(float(word["end"]))) / 2
 
 
 def timed_word_owners(
