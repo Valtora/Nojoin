@@ -35,6 +35,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - An import the server refuses with a coded error shows the server's message in the import dialog, where the page fell to "This page couldn't load". Elsewhere, an error the server explains, such as a recording already in progress, shows its message in place of a generic one (#1015).
 
+- After a pause, the elapsed time counts the short last segment at its real length rather than as 2 s, so a meeting paused many times no longer shows more time than it recorded, or warns that audio is missing when it is not (#881).
+
 ### Transcription and speakers
 
 - **Max Speakers** reads the same in the live recording toolbar, the import dialog and the reprocess dialog: its hint sits behind an "i" beside the box, which opens on hover, on keyboard focus or with a tap, and a rejected entry's message still shows under the box (#1014).
@@ -72,6 +74,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - A link in **Meeting notes** or a **Meeting Chat** answer always opens in a new tab with no access to the Nojoin page, whatever the notes' HTML asked for, and only web and email addresses become links; any other address stays as text (#1112).
 - While a long meeting's notes are written in parts on Ollama, **Regenerate Notes** reads the step they are on in place of "Generating...", such as "Drafting notes, part 2 of 5" or "Combining notes", and so does the processing view while the meeting is still processing (#939).
 - While notes generate, **Cancel** beside the busy button stops the run, for **Regenerate Notes** and for the automatic notes written during processing. The notes you had stay, with your edits, and **Generate Notes** is offered again at once. A model request already under way may finish, and its answer is discarded. Cancelled during processing, the meeting also keeps its name and gets no AI speaker name suggestions, which come from the same request (#939).
+
+- A note made on one of several repeated words, such as the second "yes" in "yes yes yes", now highlights that word rather than the first, on recordings using word settling (#881).
 
 ### People, tasks and calendar
 
