@@ -25,7 +25,7 @@ EXPORT_BRANDING_KEY = "export_branding"
 
 # Past eight voices, keep Nemotron finding where speakers change while
 # clustering names them (#888); False hands the capture to clustering. Off by
-# default: on our replay it left settled wrong-speaker words level. Install-wide
+# default: on our replay it did not lower settled wrong-speaker words. Install-wide
 # and admin-only, read when a capture's labels start.
 LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_KEY = "live_speaker_labels_keep_nemotron"
 LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_DEFAULT = False
