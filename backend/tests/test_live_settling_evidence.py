@@ -10,6 +10,7 @@ from backend.processing.live_diarization import evidence
 from backend.processing.live_diarization.engine import LiveLabelConfig
 from backend.processing.live_diarization.files import BANK_FILENAME, STATE_FILENAME
 from backend.processing.live_diarization.state import (
+    STATE_VERSION,
     encode_shadow,
     new_engine,
     write_snapshot,
@@ -28,7 +29,11 @@ def _snapshot(*, native: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     }
     arrays["hybrid_posteriors"][100:200, 3] = 0.8
     meta = {
-        "next_end_n": 56000,
+        # Pieces emitted to 3 s: the next window ends a step and the emit
+        # delay later.
+        "next_end_n": 72000,
+        "config": LiveLabelConfig().fingerprint(),
+        "version": STATE_VERSION,
         "hybrid": {
             "route": "nemotron" if native else "clustering",
             "translation": [[0, 5], [1, 6]],
