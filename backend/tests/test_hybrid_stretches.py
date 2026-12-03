@@ -72,7 +72,10 @@ class TrackRuntime(ObservedRuntime):
 
 
 class SwapModel(SpeakerTrackModel):
-    """Clustering that hears speaker 1 for speaker 9 in windows ending 52-53 s."""
+    """Clustering that hears speaker 1 for speaker 9 in the steps labelling 52-53 s.
+
+    Each step labels the half-second ``emit_delay_s`` inside its window's edge.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -82,7 +85,7 @@ class SwapModel(SpeakerTrackModel):
         windows = windows.copy()
         for index in range(len(windows)):
             self.end_s += 0.5
-            if 52.0 < self.end_s <= 53.0:
+            if 52.0 < self.end_s - CONFIG.emit_delay_s <= 53.0:
                 windows[index][windows[index] == 9] = 1
         return super().__call__(windows)
 
