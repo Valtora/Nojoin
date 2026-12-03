@@ -16,6 +16,7 @@ from backend.utils.time_units import NATIVE_FRAME_MS, frame_range, ms_to_seconds
 
 from .engine import LiveLabelConfig
 from .files import DISABLED_FILENAME
+from .hybrid_stretches import StretchView, saved_view, stretch_line
 from .lines import LabelTimeline
 from .state import LiveLabelStateError, _validate, read_snapshot
 
@@ -30,6 +31,7 @@ class SpeakerEvidence:
     native_complete_frame: int
     native: bool
     switch_frame: int | None
+    stretches: StretchView | None = None
 
     def decide(self, start_ms: int, end_ms: int) -> LiveLabelDecision:
         """Resolve a word against the same route as normal live labels."""
@@ -37,6 +39,10 @@ class SpeakerEvidence:
             self.switch_frame is not None
             and end_ms <= self.native_complete_frame * NATIVE_FRAME_MS
         ):
+            if self.stretches is not None:
+                return stretch_line(
+                    self.stretches, ms_to_seconds(start_ms), ms_to_seconds(end_ms)
+                )
             return self.timeline.label_line(
                 ms_to_seconds(start_ms), ms_to_seconds(end_ms)
             )
@@ -106,6 +112,9 @@ def _from_snapshot(meta: dict[str, Any], arrays: dict[str, Any]) -> SpeakerEvide
         int(hybrid.get("native_complete_frame", 0)),
         hybrid.get("route") == "nemotron",
         hybrid.get("switch_emitted_at_n"),
+        saved_view(meta, arrays, timeline)
+        if hybrid.get("route") == "stretches"
+        else None,
     )
 
 

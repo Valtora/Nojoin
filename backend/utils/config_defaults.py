@@ -23,6 +23,13 @@ AI_ANALYSIS_DAILY_LIMIT_KEY = "ai_analysis_daily_limit"
 # whether a deployment's documents advertise Nojoin is the operator's call.
 EXPORT_BRANDING_KEY = "export_branding"
 
+# Past eight voices, keep Nemotron finding where speakers change while
+# clustering names them (#888); False hands the capture to clustering. Off by
+# default: on our replay it left settled wrong-speaker words level. Install-wide
+# and admin-only, read when a capture's labels start.
+LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_KEY = "live_speaker_labels_keep_nemotron"
+LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_DEFAULT = False
+
 
 MEETING_EDGE_CONTEXT_LEVEL_DEFAULT = 2
 
@@ -55,6 +62,7 @@ DEFAULT_SYSTEM_CONFIG = {
     # Provisional speaker labels in the live transcript: "off", or "auto" to run
     # them when the live lane is on CUDA. See docs/DEPLOYMENT.md.
     "live_speaker_labels": "auto",
+    LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_KEY: LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_DEFAULT,
     **LIVE_SETTLING_DEFAULTS,
     "speaker_engine": "auto",
     "vad_parameters": {

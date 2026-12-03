@@ -144,7 +144,7 @@ With an AI provider set up, Nojoin also asks the AI whether it can name an unnam
 
 On recordings using word settling, a correction or name refused by the server keeps its text so you can try again; Stop closes an open line editor.
 
-The automatic speaker engine favours small meetings. In larger meetings, or if the engine becomes unavailable, Nojoin can switch to clustering. Unsettled labels may change, and matching earlier voices is best-effort. Names and speaker assignments you gave by hand remain authoritative. If the model isn't on the server yet, this meeting uses clustering throughout, and a later meeting can use the model once processing has downloaded it. Your administrator controls this for the installation, and can download the model ahead of time ([Live Speaker Labels](DEPLOYMENT.md#live-speaker-labels)).
+The automatic speaker engine tracks eight voices at a time. In larger meetings, or if the engine becomes unavailable, Nojoin switches to clustering; an administrator can instead keep the engine finding where one speaker stops while clustering decides who each speaker is ([ADMIN.md](ADMIN.md#transcription)). Live labels can show more speakers than **Max Speakers**. Unsettled labels may change, and matching earlier voices is best-effort. Names and speaker assignments you gave by hand remain authoritative. If the model isn't on the server yet, this meeting uses clustering throughout, and a later meeting can use the model once processing has downloaded it. Your administrator controls this for the installation, and can download the model ahead of time ([Live Speaker Labels](DEPLOYMENT.md#live-speaker-labels)).
 
 ### Live Notes
 

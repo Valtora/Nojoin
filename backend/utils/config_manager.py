@@ -27,6 +27,9 @@ from backend.utils.config_defaults import (
     EXPORT_BRANDING_KEY as _EXPORT_BRANDING_KEY,
 )
 from backend.utils.config_defaults import (
+    LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_KEY as _KEEP_NEMOTRON_KEY,
+)
+from backend.utils.config_defaults import (
     MEETING_EDGE_CONTEXT_LEVEL_DEFAULT as _MEETING_EDGE_CONTEXT_LEVEL_DEFAULT,
 )
 from backend.utils.languages import (
@@ -157,6 +160,7 @@ INSTALL_WIDE_AI_SETTING_KEYS = (
     # Not an AI setting: listed for the same admin-only, install-wide handling.
     _EXPORT_BRANDING_KEY,
     "live_speaker_labels",
+    _KEEP_NEMOTRON_KEY,
     SENTENCE_START_CORRECTION_KEY,
     *LIVE_SETTLING_KEYS,
     "speaker_engine",
@@ -470,6 +474,7 @@ class ConfigManager:
             "telemetry_enabled",
             "telemetry_notice_acknowledged",
             _EXPORT_BRANDING_KEY,
+            _KEEP_NEMOTRON_KEY,
             SENTENCE_START_CORRECTION_KEY,
         }:
             return isinstance(value, bool)
