@@ -23,6 +23,15 @@ from backend.processing.nemotron_types import (
 )
 
 
+def _same_kind(previous: Any, array: np.ndarray) -> Any:
+    """Store ``array`` as the cache stored ``previous``: numpy, or a CPU tensor."""
+    if isinstance(previous, np.ndarray):
+        return array
+    import torch
+
+    return torch.from_numpy(array)
+
+
 class NemotronStream:
     """Consume contiguous PCM, trim duplicate prefixes and emit packet-timed frames."""
 
@@ -158,6 +167,52 @@ class NemotronStream:
                 "Nemotron inference returned frames without a streaming cache"
             )
         validate_cache(result.speaker_cache, self.geometry)
+
+    def forget_channel(self, channel: int) -> bool:
+        """Remove one channel's voice from a compressed speaker cache.
+
+        A compressed cache holds each channel's frames as one group, in channel
+        order, each group ending in a silence frame whose probabilities are all
+        zero. The channel's group goes and the later groups move up one
+        channel, as the model numbers voices in the order the cache holds them;
+        a silence frame then stands for an empty last channel. The FIFO is left
+        alone: a voice quiet for longer than it spans has no frames there.
+        Returns False, changing nothing, while the cache is not compressed.
+        """
+        self._check_open()
+        cache = self.speaker_cache
+        if cache is None or not cache.is_compressed:
+            return False
+        channels = self.geometry.num_speakers
+        if not 0 <= channel < channels:
+            raise NemotronStateError(f"Nemotron has no channel {channel}")
+        count = cache.num_cache_frames
+        embeds = np.asarray(cache.embeds)[0, :count]
+        probs = np.asarray(cache.probs)[0, :count]
+        groups: list[list[int]] = [[] for _ in range(channels)]
+        tail: list[int] = []
+        group = 0
+        for index in range(count):
+            if group == channels:
+                tail.append(index)
+                continue
+            groups[group].append(index)
+            if not probs[index].any():
+                group += 1
+        if group < channels:
+            raise NemotronStateError("Nemotron cache groups are incomplete")
+        order = [i for g, rows in enumerate(groups) if g != channel for i in rows]
+        order = [*order, groups[channel][-1], *tail]
+        kept = np.zeros((len(order), channels), np.float32)
+        kept[:, : channels - 1] = np.delete(probs[order], channel, axis=1)
+        new_embeds = np.zeros(np.shape(cache.embeds), np.float32)
+        new_probs = np.zeros(np.shape(cache.probs), np.float32)
+        new_embeds[0, : len(order)] = embeds[order]
+        new_probs[0, : len(order)] = kept
+        cache.embeds = _same_kind(cache.embeds, new_embeds)
+        cache.probs = _same_kind(cache.probs, new_probs)
+        cache.num_cache_frames = len(order)
+        return True
 
     def flush(self, *, audio_end_n: int) -> list[ProbabilityBlock]:
         """Deliver the final partial packet and EOF once, preserving the true end."""

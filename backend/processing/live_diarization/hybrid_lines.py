@@ -1,4 +1,4 @@
-"""Read-only native argmax and translated shadow line decisions."""
+"""Read-only native argmax, stretch and translated shadow line decisions."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from backend.utils.canonical_pipeline.live_labels import LiveLabelDecision
 from backend.utils.live_speaker_labels import live_speaker_label
 from backend.utils.time_units import NATIVE_FRAME_MS, frame_range, seconds_to_ms
 
+from .hybrid_stretches import StretchView, stretch_line, stretch_view
 from .lines import LabelTimeline
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ def label_line(
     end_s: float,
     *,
     shadow_timeline: LabelTimeline | None = None,
+    stretches: StretchView | None = None,
 ) -> LiveLabelDecision:
     if engine.route == "nemotron" or (
         engine.switch_emitted_at_n is not None
@@ -35,6 +37,15 @@ def label_line(
         if shadow_timeline is not None
         else LabelTimeline.from_engine(engine.shadow)
     )
+    if engine.stretches is not None:
+        view = (
+            stretches
+            if stretches is not None
+            else stretch_view(
+                engine.stretches, engine.shadow, timeline, engine.translation
+            )
+        )
+        return stretch_line(view, start_s, end_s)
     decision = timeline.label_line(start_s, end_s)
     if not decision.speaker.startswith("LIVE_PROVISIONAL_"):
         return decision
@@ -55,6 +66,11 @@ def prepare_label_line(
     if engine.route == "nemotron":
         return partial(native_line, engine)
     timeline = LabelTimeline.from_engine(engine.shadow)
+    if engine.stretches is not None:
+        view = stretch_view(
+            engine.stretches, engine.shadow, timeline, engine.translation
+        )
+        return partial(label_line, engine, shadow_timeline=timeline, stretches=view)
     if engine.switch_emitted_at_n is None and all(
         slot == display for slot, display in engine.translation.items()
     ):
