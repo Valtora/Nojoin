@@ -995,6 +995,6 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         if paused_tail:
             # After the labels, so the tail locks with the speaker they decided.
             try:
-                close_paused_tail(recording_id, expected_token)
+                close_paused_tail(recording_id, expected_token, live_dir)
             except SQLAlchemyError:
                 logger.exception("Locking the paused tail failed for %s", recording_id)

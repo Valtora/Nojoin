@@ -1,7 +1,7 @@
 """Fenced rolling word publication without a growing compatibility JSON write."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -306,14 +306,17 @@ def _project(
         decisions,
         closing=context.closing is not None,
         barriers=[row.start_ms for row in rows if not mutable_row(row)],
-        boundaries=_line_boundaries(
-            mutable,
-            {
-                **state,
-                "resume_boundaries_ms": resume_boundaries,
-            },
-            context.silence_start_ms,
-            words,
+        boundaries=replace(
+            _line_boundaries(
+                mutable,
+                {
+                    **state,
+                    "resume_boundaries_ms": resume_boundaries,
+                },
+                context.silence_start_ms,
+                words,
+            ),
+            hold_pending=context.closing is not None and context.closing.hold_pending,
         ),
     )
     for partition in partitions:
@@ -618,8 +621,20 @@ def project_live_settling_speakers(
     )
 
 
-def close_live_settling(session: Session, *, recording_id: int) -> bool:
-    """Lock the last accepted hypothesis and materialise one compatibility snapshot."""
+def close_live_settling(
+    session: Session,
+    *,
+    recording_id: int,
+    decide: DecideSpeaker | None = None,
+    hold_pending: bool = False,
+) -> bool:
+    """Lock the last accepted hypothesis and materialise one compatibility snapshot.
+
+    ``decide`` labels the words still open first (the paused tail's
+    look-ahead, ``close_paused_tail``). ``hold_pending`` is Pause's: the
+    trailing words with no label decision stay pending on an open line for
+    the paused tail's run to label and seal.
+    """
     from .core import refresh_transcript_projection_from_canonical
 
     transcript, _ = load_capture_publication(session, recording_id)
@@ -632,7 +647,10 @@ def close_live_settling(session: Session, *, recording_id: int) -> bool:
         _Projection(
             transcript,
             rows,
-            closing=Closing(lead_speaker(session, recording_id, rows)),
+            decide,
+            closing=Closing(
+                lead_speaker(session, recording_id, rows), hold_pending=hold_pending
+            ),
         ),
         words,
     )
