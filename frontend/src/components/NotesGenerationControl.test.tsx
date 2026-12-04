@@ -14,12 +14,16 @@ describe("Cancel in the notes generation control", () => {
     const props = { label: "Regenerate Notes", step: "Drafting notes, part 2 of 5", onGenerate: vi.fn(), onCancel };
     const view = render(<NotesGenerationControl {...props} isGenerating notesRunId="run-a" />);
 
-    const cancel = screen.getByRole("button", { name: "Cancel" });
+    // Named for what it cancels, and named the same while it waits, so moving
+    // to "Cancelling..." is not read out as a new button (#1116).
+    const cancel = screen.getByRole("button", { name: "Cancel generating notes" });
+    expect(cancel).toHaveTextContent(/^Cancel$/);
     cancel.focus();
     fireEvent.click(cancel);
 
     // Busy rather than disabled, which in Chrome would drop focus on the page body.
-    const waiting = screen.getByRole("button", { name: "Cancelling..." });
+    const waiting = screen.getByRole("button", { name: "Cancel generating notes" });
+    expect(waiting).toHaveTextContent(/^Cancelling\.\.\.$/);
     expect(waiting).toHaveAttribute("aria-disabled", "true");
     expect(waiting).not.toBeDisabled();
     expect(waiting).toHaveFocus();
@@ -39,7 +43,7 @@ describe("Cancel in the notes generation control", () => {
     const view = render(<><NotesGenerationControl {...props} isGenerating notesRunId="run-a" />
       <input aria-label="Title" /></>);
 
-    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const cancel = screen.getByRole("button", { name: "Cancel generating notes" });
     cancel.focus();
     await act(async () => { fireEvent.click(cancel); });
     screen.getByRole("textbox", { name: "Title" }).focus();
