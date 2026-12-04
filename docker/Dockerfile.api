@@ -2,8 +2,9 @@
 # Pinned by digest for reproducible builds; Dependabot keeps the tag comment current.
 #
 # The Python minor MUST stay 3.12, matching the worker image, CI, and the mypy
-# target. The worker's interpreter is not freely choosable: it comes from the
-# PyTorch base image, which ships 3.12. Running the API on a different minor
+# target. The worker's Python minor is not freely choosable: it inherits that
+# minor from the PyTorch base image, which ships 3.12, so the base's packages
+# load into its interpreter. Running the API on a different minor
 # means the interpreter serving every HTTP request is the one the test suite
 # never runs on. Both stages below must move together, or the venv is built on a
 # different interpreter than it executes on. scripts/check_held_pins.py enforces
