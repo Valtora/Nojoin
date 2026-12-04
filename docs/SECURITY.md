@@ -248,6 +248,13 @@ The server makes these outbound connections:
 - **Calendar providers:** only when a user connects a Google, Microsoft or Proton account. Proton's API is reached by the `nojoin-proton` helper in the `api` and `worker-io` images, at `mail.proton.me` only.
 - **Anonymous telemetry:** a daily heartbeat (a random install ID and the version), and optional diagnostics every six hours, sent from `worker-io` to `telemetry.nojoin.co.uk`. Neither contains meeting content, names, hostnames, URLs, credentials or model names, and the collector stores nothing derived from the connection. `NOJOIN_TELEMETRY_ENABLED=false` or a network block stops both without affecting anything else. [TELEMETRY.md](TELEMETRY.md) lists every field and opt-out.
 
+## Encryption in Transit
+
+The api and worker images run Python against OpenSSL 3.5 or later, so the TLS connections they open to AI providers, calendar providers, Hugging Face and the telemetry collector offer the hybrid post-quantum key exchange X25519MLKEM768 by default, and use it with any server that supports it. Nojoin sets no TLS group or cipher list of its own, so the library's defaults apply.
+
+- **Browser to server.** The proxy that terminates HTTPS in front of Nojoin chooses this key exchange. The bundled nginx is built against OpenSSL 3.5 and names no group list, so it offers X25519MLKEM768. So do Cloudflare, Caddy 2.10 or later (built with Go 1.24 or later) and nginx built against OpenSSL 3.5 or later, unless their configuration sets its own list of groups, such as nginx's `ssl_ecdh_curve`.
+- **Inside the stack.** The api and workers reach PostgreSQL and Redis without TLS, over the Compose network on one host. If you move either to another host, add TLS to that connection.
+
 ## Vulnerability Scanning and Severity Policy
 
 `scripts/release.py` scans every image with [Trivy](https://github.com/aquasecurity/trivy), for vulnerabilities and embedded secrets, before anything is pushed to the registry.
