@@ -1,6 +1,7 @@
 """Live calls make one request, within their timeout (#994).
 
-Meeting Edge and the live naming ask run on a copy of each backend made by
+Meeting Edge, the live naming ask and the live title run on a copy of each
+backend made by
 ``for_live_calls``: no SDK retries, no waiting out a ``Retry-After`` inside the
 call, OpenAI's second request only after a refusal, and Ollama's repair call
 only inside the first call's deadline. Every other call keeps the backend's
@@ -40,6 +41,7 @@ from backend.tests.test_meeting_edge_toggle import (
     _run_live_edge_refresh,
 )
 from backend.utils.meeting_edge import MeetingEdgeRequest
+from backend.utils.speaker_name_suggestions import SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS
 
 TIMEOUT = 90
 MEETING_EDGE_REPLY = json.dumps(
@@ -286,8 +288,17 @@ def _read_timeout(sent: Any) -> Any:
     return sent.get("read") if isinstance(sent, dict) else sent
 
 
+def _generate_text(backend: Any) -> Any:
+    """The live title's call (backend/worker/tasks/live_title.py)."""
+    return backend.generate_text("Describe the main topic.", timeout=TIMEOUT)
+
+
 PROVIDERS = ["anthropic", "openai", "gemini", "ollama"]
-CALLS = {"meeting_edge": _meeting_edge, "speaker_suggestions": _speaker_suggestions}
+CALLS = {
+    "meeting_edge": _meeting_edge,
+    "speaker_suggestions": _speaker_suggestions,
+    "generate_text": _generate_text,
+}
 
 
 @pytest.mark.parametrize("call", list(CALLS))
@@ -360,16 +371,23 @@ def test_a_live_ollama_call_with_no_time_left_sends_no_repair(monkeypatch):
     [
         # The SDK's two retries, each request held to the call's timeout.
         ("anthropic", "meeting_edge", 3, TIMEOUT),
-        # No timeout passed: the SDK's own 600 s, and its two retries.
-        ("anthropic", "speaker_suggestions", 3, 600),
+        # The SDK's two retries, each held to at least five minutes (#1026).
+        ("anthropic", "speaker_suggestions", 3, SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS),
         # Three attempts in JSON mode, then three more without it.
         ("openai", "meeting_edge", 6, TIMEOUT),
         ("openai", "speaker_suggestions", 3, TIMEOUT),
-        # google-genai makes one attempt; speaker suggestions set no timeout.
+        # google-genai makes one attempt; speaker suggestions get at least
+        # five minutes (#1026).
         ("gemini", "meeting_edge", 1, TIMEOUT),
-        ("gemini", "speaker_suggestions", 1, None),
+        ("gemini", "speaker_suggestions", 1, SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS),
         ("ollama", "meeting_edge", 1, TIMEOUT),
         ("ollama", "speaker_suggestions", 1, TIMEOUT),
+        # Notes and chat text: Anthropic streams with the SDK's own timeout
+        # and retries, and Gemini sets no timeout.
+        ("anthropic", "generate_text", 3, 600),
+        ("openai", "generate_text", 3, TIMEOUT),
+        ("gemini", "generate_text", 1, None),
+        ("ollama", "generate_text", 1, TIMEOUT),
     ],
 )
 def test_a_call_that_is_not_live_behaves_as_before(
@@ -393,6 +411,26 @@ def test_an_ollama_repair_outside_a_live_call_gets_a_full_timeout(monkeypatch):
     _meeting_edge(backend)
 
     assert fake.timeouts == [TIMEOUT, TIMEOUT]
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+def test_speaker_suggestions_after_processing_have_a_timeout(provider, monkeypatch):
+    """Retry Speaker Inference, which passes no timeout (#1026).
+
+    Gemini sent none, so a stalled call never returned and held an io worker
+    slot, and Anthropic left each of its three attempts the SDK's 600 s.
+    """
+    backend, transport = _backend(provider, "quick-500", monkeypatch)
+
+    with pytest.raises(RuntimeError):
+        backend.infer_speaker_suggestions(
+            "[00:01] SPEAKER_00: I'm Alex.", eligible_labels=["SPEAKER_00"]
+        )
+
+    assert transport.requests >= 1
+    assert {_read_timeout(sent) for sent in transport.timeouts} == {
+        SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS
+    }
 
 
 # -- the chain and the two live callers -------------------------------------

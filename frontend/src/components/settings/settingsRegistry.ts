@@ -1,6 +1,7 @@
 import { getSecondaryProviderGap } from "@/lib/aiAvailability";
 import { DEFAULT_MEETING_EDGE_CONTEXT_LEVEL } from "@/lib/meetingEdgeContext";
 import { DEFAULT_CAPTURE_SETTINGS } from "@/lib/capture/shared";
+import { DEFAULT_LIVE_TITLE_DELAY_MINUTES } from "@/lib/recordingPresentation";
 import { getMatchScore } from "@/lib/searchUtils";
 
 import type { Settings } from "@/types";
@@ -126,9 +127,9 @@ export function usesParakeet(settings: Settings): boolean {
  *  - theme is written by ThemeProvider into local storage, not through settings;
  *  - processing_tuning_install is read-only context the API supplies (the
  *    installation's tuning values) for validation, not a value anyone sets;
- *  - live_speaker_labels, speaker_engine and sentence_start_correction are
- *    install-wide settings managed through config.json or the administrator
- *    API, without frontend controls;
+ *  - live_speaker_labels, live_speaker_labels_keep_nemotron, speaker_engine
+ *    and sentence_start_correction are install-wide settings managed through
+ *    config.json or the administrator API, without frontend controls;
  *  - the rest are read by the backend and have never had a frontend control.
  */
 export const UNSURFACED_SETTINGS_KEYS = [
@@ -136,6 +137,7 @@ export const UNSURFACED_SETTINGS_KEYS = [
   "enable_auto_voiceprints",
   "enable_live_transcription",
   "live_speaker_labels",
+  "live_speaker_labels_keep_nemotron",
   "speaker_engine",
   "sentence_start_correction",
   "processing_device",
@@ -687,6 +689,16 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     settingsKeys: ["voiceprint_learning"],
     defaultValue: "confirmed",
     keywords: ["voiceprint", "learning", "voice match", "people", "speakers", "confirm", "automatic"],
+  },
+  {
+    id: "notes-live-title-delay",
+    label: "Live title and summary",
+    description: "After a chosen number of minutes of a live meeting, give it a title and a summary of the transcript so far.",
+    category: "notes",
+    access: "all",
+    settingsKeys: ["live_title_delay_minutes"],
+    defaultValue: DEFAULT_LIVE_TITLE_DELAY_MINUTES,
+    keywords: ["live", "title", "naming", "delay", "automatic", "minutes", "gist", "summary"],
   },
   {
     id: "notes-meeting-edge-context",

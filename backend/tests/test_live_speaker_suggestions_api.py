@@ -12,6 +12,7 @@ from backend.models.transcript import Transcript
 from backend.tests.live_naming_fixtures import ONE, TWO
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
+    RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
     RECORDING_TAGS_SCHEMA,
     TAGS_SCHEMA,
     USERS_SCHEMA,
@@ -218,6 +219,7 @@ async def test_after_stop_the_transcript_read_drops_pending_live_proposals(
             DOCUMENTS_SCHEMA,
             TAGS_SCHEMA,
             RECORDING_TAGS_SCHEMA,
+            RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
         ):
             await db.execute(text(schema))
         await db.execute(text("UPDATE recordings SET status = 'PROCESSED'"))

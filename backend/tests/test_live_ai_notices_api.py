@@ -18,6 +18,7 @@ from backend.processing.live_ai_backoff import EPOCH_KEY, LiveAIChain
 from backend.processing.llm_backends.base import LLMBackend
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
+    RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
     RECORDING_TAGS_SCHEMA,
     TAGS_SCHEMA,
 )
@@ -56,7 +57,12 @@ def _stop_the_provider() -> None:
 async def _detail_tables(session_maker: Any, status: str = "UPLOADING") -> None:
     await _seed(session_maker)
     async with session_maker() as db:
-        for schema in (DOCUMENTS_SCHEMA, TAGS_SCHEMA, RECORDING_TAGS_SCHEMA):
+        for schema in (
+            DOCUMENTS_SCHEMA,
+            TAGS_SCHEMA,
+            RECORDING_TAGS_SCHEMA,
+            RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
+        ):
             await db.execute(text(schema))
         await db.execute(text("UPDATE recordings SET status = :s"), {"s": status})
         await db.commit()

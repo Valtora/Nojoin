@@ -20,9 +20,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # fails here instead of passing unexamined.
 STAGES = {
     "docker/Dockerfile.api": ["builder", "proton-helper", "runtime"],
-    "docker/Dockerfile.worker": ["builder", "runtime"],
+    "docker/Dockerfile.worker": ["uv", "builder", "runtime"],
 }
 DOCKERFILES = tuple(STAGES)
+# Stages that only hand files to a later one, such as the distroless uv image
+# the worker builder mounts. They run nothing, so there is nothing to upgrade,
+# and the test holds them to that.
+DONORS = {"docker/Dockerfile.worker": ["uv"]}
 
 
 def _stages(dockerfile: str) -> list[str]:
@@ -38,6 +42,9 @@ def test_every_stage_upgrades_os_packages_before_installing(dockerfile: str) -> 
     names = [stage.split("\n", 1)[0].split()[-1] for stage in stages]
     assert names == STAGES[dockerfile]
     for name, stage in zip(names, stages):
+        if name in DONORS.get(dockerfile, ()):
+            assert "\nRUN " not in stage, f"{dockerfile} {name} stage runs a command"
+            continue
         upgrade = stage.find("apt-get upgrade -y")
         install = stage.find("apt-get install")
         assert upgrade != -1, f"{dockerfile} {name} stage never runs apt-get upgrade"

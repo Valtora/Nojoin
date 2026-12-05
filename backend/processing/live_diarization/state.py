@@ -178,12 +178,17 @@ def read_snapshot(
     meta = json.loads(str(data.pop("meta")))
     if not isinstance(meta, dict):
         raise ValueError("state metadata is not an object")
-    if (
-        meta.get("version") != STATE_VERSION
-        or meta.get("config") != config.fingerprint()
-    ):
-        raise LiveLabelStateError("Live label state from another version")
+    snapshot_config(meta, config)
     return meta, data
+
+
+def snapshot_config(meta: dict[str, Any], config: LiveLabelConfig) -> LiveLabelConfig:
+    """The configuration a saved state was written with, among those it resumes."""
+    if meta.get("version") == STATE_VERSION:
+        for candidate in config.resumable_configs():
+            if meta.get("config") == candidate.fingerprint():
+                return candidate
+    raise LiveLabelStateError("Live label state from another version")
 
 
 def _check(condition: bool, what: str) -> None:
@@ -288,6 +293,7 @@ def _restore(
     data: dict[str, np.ndarray],
 ) -> LiveLabelEngine:
     """Rebuild the engine from a state that ``_validate`` accepted."""
+    config = snapshot_config(meta, config)
     _validate(live_dir, config, meta, data)
     slots = config.clustering.max_speakers
     dim = config.embedding_dim

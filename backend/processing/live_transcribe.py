@@ -43,6 +43,10 @@ from backend.processing.live_persistence import (
     live_naming_wanted_after_labels,
     logger,
 )
+from backend.processing.live_publication_dispatch import (
+    dispatch_after_publication,
+    queue_live_naming,
+)
 from backend.processing.live_settling import (
     SettlingStep,
     close_paused_tail,
@@ -71,7 +75,7 @@ from backend.utils.audio_windows import infer_resume_state_from_manifests
 from backend.utils.capture_resume import load_resume_boundaries, split_resume_regions
 from backend.utils.config_manager import config_manager
 from backend.utils.recording_storage import recording_upload_temp_dir
-from backend.utils.time_units import seconds_to_samples
+from backend.utils.time_units import seconds_to_ms, seconds_to_samples
 from backend.utils.transcript_settling import capture_publication_token
 
 # Tolerance (seconds) for treating a speech region as touching the buffer end.
@@ -147,9 +151,15 @@ def classify_speech(
         return [], combined_len
 
     last = speech[-1]
-    trailing_incomplete = last["end"] >= combined_len - TRAIL_EPS
+    # In whole milliseconds, so a region exactly on the tolerance or the forced
+    # limit meets it wherever in the buffer it falls (#881).
+    buffer_end_ms = seconds_to_ms(combined_len)
+    trailing_incomplete = seconds_to_ms(last["end"]) >= buffer_end_ms - seconds_to_ms(
+        TRAIL_EPS
+    )
+    forced = buffer_end_ms - seconds_to_ms(last["start"]) >= seconds_to_ms(forced_max_s)
 
-    if trailing_incomplete and (combined_len - last["start"]) >= forced_max_s:
+    if trailing_incomplete and forced:
         # Trailing utterance has run too long; treat it as complete now.
         complete_regions = speech
         cut_point = combined_len
@@ -501,30 +511,6 @@ def _transcribe_live_regions(
                 )
 
     return new_segments
-
-
-def _dispatch_meeting_edge_refresh_best_effort(recording_id: int) -> None:
-    """Enqueue a Meeting Edge refresh, swallowing dispatch failures.
-
-    Best-effort: a broker/dispatch failure must not crash the live task. The
-    final pipeline still drives downstream diarisation/edge work regardless.
-    """
-    try:
-        from backend.worker.tasks import refresh_meeting_edge_task
-
-        refresh_meeting_edge_task.delay(recording_id)
-    except Exception as exc:  # noqa: BLE001 -- boundary: dispatch is best-effort
-        logger.warning(
-            "Failed to dispatch Meeting Edge refresh for recording %s: %s",
-            recording_id,
-            exc,
-        )
-
-
-def _queue_live_naming_check(recording_id: int) -> None:
-    from backend.worker.tasks.live_naming_stage import queue_live_naming_check
-
-    queue_live_naming_check(recording_id)
 
 
 @celery_app.task(bind=True, max_retries=None)
@@ -913,11 +899,9 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         if not publication.accepted:
             return
 
-        # --- Diarisation dispatch (best-effort Meeting Edge refresh) ---
-        if publication.dispatch_meeting_edge:
-            _dispatch_meeting_edge_refresh_best_effort(recording_id)
-        if publication.queue_live_naming:
-            _queue_live_naming_check(recording_id)
+        dispatch_after_publication(
+            recording_id, state, publication, combined_abs_start + combined_len
+        )
 
         for consumed_sequence in run:
             _record_live_sequence_outcome(
@@ -983,12 +967,12 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                     )
                 )
                 if labels_changed and live_naming_wanted_after_labels(recording_id):
-                    _queue_live_naming_check(recording_id)
+                    queue_live_naming(recording_id)
         except Exception:  # noqa: BLE001 -- boundary: labels are best-effort
             logger.exception("Live speaker labels failed for %s", recording_id)
         if paused_tail:
             # After the labels, so the tail locks with the speaker they decided.
             try:
-                close_paused_tail(recording_id, expected_token)
+                close_paused_tail(recording_id, expected_token, live_dir)
             except SQLAlchemyError:
                 logger.exception("Locking the paused tail failed for %s", recording_id)

@@ -46,6 +46,7 @@ ROUTE_ACCESS = {
     ("POST", "/recordings/{recording_id}/archive"): OWNER_ONLY,
     ("PUT", "/recordings/{recording_id}/calendar-event"): OWNER_ONLY,
     ("GET", "/recordings/{recording_id}/calendar-event/candidates"): OWNER_ONLY,
+    ("GET", "/recordings/{recording_id}/capture-stream"): VIEW,
     ("POST", "/recordings/{recording_id}/capture-source-report"): OWNER_ONLY,
     ("PUT", "/recordings/{recording_id}/client_status"): OWNER_ONLY,
     ("POST", "/recordings/{recording_id}/discard"): OWNER_ONLY,
@@ -261,6 +262,7 @@ _UPLOAD = {"files": {"file": ("agenda.txt", b"Agenda", "text/plain")}}
 REQUESTS: dict[tuple[str, str], dict] = {
     ("PATCH", "/recordings/{recording_id}"): {"json": {"name": "Renamed"}},
     ("PUT", "/recordings/{recording_id}/calendar-event"): {"json": {}},
+    ("GET", "/recordings/{recording_id}/capture-stream"): {"params": {"sequence": 0}},
     ("POST", "/recordings/{recording_id}/capture-source-report"): {
         "json": {"attempt_kind": "start", "outcome": "ok", "mode": "microphone"}
     },

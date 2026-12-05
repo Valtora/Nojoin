@@ -12,6 +12,7 @@ from backend.utils.config_manager import config_manager
 from .engine import LiveLabelConfig
 from .hybrid import NATIVE_ERRORS, HybridLiveState, failure_reason
 from .nemotron import NemotronStream
+from .setting import keep_nemotron_past_cap
 from .state import new_engine
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,7 @@ def start_capture(
             fingerprints=(runtime.asset_fingerprint, runtime.runtime_fingerprint),
         )
         engine.recording_id = recording_id
+        engine.keep_native = keep_nemotron_past_cap()
     except NATIVE_ERRORS as exc:
         reason = failure_reason(exc)
     if reason is not None:

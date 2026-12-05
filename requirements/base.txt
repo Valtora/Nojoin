@@ -15,7 +15,7 @@ argon2-cffi==25.1.0
 python-multipart==0.0.34
 aiofiles==25.1.0
 requests==2.34.2
-httpx==0.28.1
+httpx==0.29.0
 # Security pins: force patched transitive dependencies across both images.
 # urllib3 (via requests/httpx): CVE-2026-44431 (sensitive header leak on
 #   cross-origin redirect), CVE-2026-44432 (DoS via response decompression).

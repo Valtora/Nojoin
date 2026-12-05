@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -139,12 +140,21 @@ def _episode_snapshot(step: SettlingStep) -> EpisodeSnapshot | SettlingStepResul
 
 
 def close_paused_tail(
-    recording_id: int, expected_token: CapturePublicationToken
+    recording_id: int,
+    expected_token: CapturePublicationToken,
+    live_dir: Path | None = None,
 ) -> None:
-    """Lock the tail a paused episode published, as the pause locked the rest."""
+    """Lock the tail a paused episode published, as the pause locked the rest.
+
+    Words the labels have not reached yet, which Pause left pending, first
+    take the label step's look-ahead decision (``seal_decisions``), so a reply
+    just before Pause keeps its own speaker rather than the one before it.
+    """
     from backend.core.db import get_sync_session
     from backend.utils.canonical_pipeline.live_settling import close_live_settling
 
+    # Inference, so before the publication fence.
+    decide = _seal_decisions(recording_id, live_dir) if live_dir else None
     session = get_sync_session()
     try:
         transcript, recording = load_capture_publication(session, recording_id)
@@ -154,10 +164,30 @@ def close_paused_tail(
             publication_is_current(recording, transcript, expected_token)
             and state.get("phase") == "paused"
         ):
-            close_live_settling(session, recording_id=recording_id)
+            close_live_settling(session, recording_id=recording_id, decide=decide)
             session.commit()
     finally:
         session.close()
+
+
+def _seal_decisions(
+    recording_id: int, live_dir: Path
+) -> Callable[[int, int], LiveLabelDecision] | None:
+    """The label step's look-ahead for a seal, or None to seal as before."""
+    from backend.processing.live_diarization.setting import (
+        live_speaker_labels_requested,
+    )
+
+    if not live_speaker_labels_requested():
+        return None
+    try:
+        # Imported here, as in ``_speaker_evidence``: the step pulls in SciPy.
+        from backend.processing.live_diarization.step import seal_decisions
+
+        return seal_decisions(recording_id, live_dir)
+    except Exception:  # noqa: BLE001 -- boundary: labels are best-effort; the tail still locks
+        logger.exception("Live speaker look-ahead failed for %s", recording_id)
+        return None
 
 
 def _disable_cpu_episode(step: SettlingStep) -> None:

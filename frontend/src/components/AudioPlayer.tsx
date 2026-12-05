@@ -3,7 +3,7 @@
 import { ButtonBase, InputBase } from '@/components/ui/nativeBases';
 import { SurfaceBase } from '@/components/ui/SurfaceBase';
 import { Recording, RecordingStatus } from "@/types";
-import { getRecordingStreamUrl } from "@/lib/api";
+import { useAudioPlayback } from "./useAudioPlayback";
 import {
   Play,
   Pause,
@@ -11,7 +11,9 @@ import {
   VolumeX,
   Loader2,
 } from "lucide-react";
-import { useState, useEffect } from "react";
+import { useState } from "react";
+
+const CAUGHT_UP_TEXT = "Caught up, waiting for new audio";
 
 interface AudioPlayerProps {
   recording: Recording;
@@ -41,64 +43,14 @@ export default function AudioPlayer({
   onPause,
   compact = false,
 }: AudioPlayerProps) {
-  const [hasError, setHasError] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [duration, setDuration] = useState(recording.duration_seconds || 0);
+  const { hasError, isPlaying, duration, togglePlay, growing, waiting, caughtUp } = useAudioPlayback(recording, audioRef, {
+    onTimeUpdate, onEnded, onPlay, onPause,
+  });
+  // A snapshot is replaced as capture grows, so buffering it ahead is wasted.
+  const preload = growing ? "metadata" : "auto";
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
-
-  // Sync local playing state with audio element events
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    const handlePlay = () => {
-      setIsPlaying(true);
-      onPlay?.();
-    };
-    const handlePause = () => {
-      setIsPlaying(false);
-      onPause?.();
-    };
-    const handleLoadedMetadata = () => {
-      if (audio.duration && !isNaN(audio.duration)) {
-        setDuration(audio.duration);
-      }
-      setHasError(false);
-    };
-    const handleError = () => {
-      console.warn("Audio file failed to load:", audio.src);
-      setHasError(true);
-      setIsPlaying(false);
-    };
-
-    audio.addEventListener("play", handlePlay);
-    audio.addEventListener("pause", handlePause);
-    audio.addEventListener("loadedmetadata", handleLoadedMetadata);
-    audio.addEventListener("error", handleError);
-    audio.addEventListener("timeupdate", onTimeUpdate);
-    if (onEnded) audio.addEventListener("ended", onEnded);
-
-    return () => {
-      audio.removeEventListener("play", handlePlay);
-      audio.removeEventListener("pause", handlePause);
-      audio.removeEventListener("loadedmetadata", handleLoadedMetadata);
-      audio.removeEventListener("error", handleError);
-      audio.removeEventListener("timeupdate", onTimeUpdate);
-      if (onEnded) audio.removeEventListener("ended", onEnded);
-    };
-  }, [audioRef, onTimeUpdate, onEnded, onPlay, onPause]);
-
-  const togglePlay = () => {
-    if (audioRef.current && !hasError) {
-      if (isPlaying) {
-        audioRef.current.pause();
-      } else {
-        audioRef.current.play();
-      }
-    }
-  };
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const time = parseFloat(e.target.value);
@@ -149,13 +101,24 @@ export default function AudioPlayer({
     recording.status === RecordingStatus.PAUSED ||
     recording.status === RecordingStatus.PROCESSING ||
     recording.status === RecordingStatus.QUEUED;
-  const audioMissing = recording.has_audio === false && !inFlight && !isDemo;
+  const audioMissing = recording.has_audio === false && !inFlight && !isDemo &&
+    (recording.capture_playback_sequence ?? -1) < 0;
   const proxyUnavailable =
-    recording.has_proxy === false &&
-    recording.status !== RecordingStatus.UPLOADING &&
+    waiting &&
     !isDemo &&
     !audioMissing;
   const silent = isMuted || volume === 0;
+  // Always rendered, so screen readers hear the hint when its text appears.
+  const caughtUpStatus = (
+    <span
+      role="status"
+      aria-live="polite"
+      data-testid="audio-caught-up"
+      className="min-w-0 truncate text-center text-xs font-medium text-contrast-helper"
+    >
+      {caughtUp ? CAUGHT_UP_TEXT : ""}
+    </span>
+  );
   const playLabel = isPlaying ? "Pause" : "Play";
   const muteLabel = silent ? "Unmute" : "Mute";
   const shellClassName = compact
@@ -191,10 +154,12 @@ export default function AudioPlayer({
         id="audio-player"
         className={`${shellClassName} relative overflow-hidden`}
       >
+        <audio ref={audioRef} preload={preload} />
         <SurfaceBase data-ui-fill="card" kind="pane" className="absolute inset-0 bg-surface-card z-10 flex items-center justify-center">
           <span className={`flex items-center gap-2 rounded-pill border border-status-info-border bg-status-info-bg px-3 py-1 font-medium text-status-info-fg ${compact ? "text-xs" : "text-sm"}`}>
             <Loader2 className="w-4 h-4 animate-spin" />
-            Audio is being processed, please wait...
+            {recording.capture_playback_sequence === -1
+              ? "Waiting for uploaded audio..." : "Audio is being processed, please wait..."}
           </span>
         </SurfaceBase>
 
@@ -227,6 +192,7 @@ export default function AudioPlayer({
         id="audio-player"
         className={`${shellClassName} relative overflow-hidden`}
       >
+        {!isDemo && !audioMissing && <audio ref={audioRef} preload={preload} />}
         {/* Blurred background visual effect */}
         <SurfaceBase data-ui-fill="card" kind="pane" className="absolute inset-0 bg-surface-card z-10 flex items-center justify-center">
           <span className={`flex items-center gap-2 rounded-pill border border-action-border bg-action-tint px-3 py-1 font-medium text-action-tint-fg ${compact ? "text-xs" : "text-sm"}`}>
@@ -258,14 +224,6 @@ export default function AudioPlayer({
         </div>
         )}
 
-        {!isDemo && !audioMissing && (
-          <audio
-            ref={audioRef}
-            src={getRecordingStreamUrl(recording.id)}
-            preload="auto"
-            className="hidden"
-          />
-        )}
       </SurfaceBase>
     );
   }
@@ -279,8 +237,7 @@ export default function AudioPlayer({
     >
       <audio
         ref={audioRef}
-        src={getRecordingStreamUrl(recording.id)}
-        preload="auto"
+        preload={preload}
       />
 
       {compact ? (
@@ -300,6 +257,8 @@ export default function AudioPlayer({
                 <Play aria-hidden="true" className="ml-0.5 h-5 w-5 fill-current" />
               )}
             </ButtonBase>
+
+            {caughtUpStatus}
 
             <ButtonBase
               onClick={toggleMute}
@@ -360,8 +319,9 @@ export default function AudioPlayer({
 
           {/* Time & Progress */}
           <div className="w-full md:w-auto md:flex-1 flex flex-col justify-center gap-1 order-3 md:order-2 mt-1 md:mt-0">
-            <div className="flex justify-between text-xs font-medium text-contrast-helper">
+            <div className="flex justify-between gap-2 text-xs font-medium text-contrast-helper">
               <span>{formatTime(currentTime)}</span>
+              {caughtUpStatus}
               <span>{formatTime(duration)}</span>
             </div>
             <div className="w-full">
