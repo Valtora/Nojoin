@@ -465,7 +465,29 @@ describe("RecordingPage (detail)", () => {
     } else {
       expect(screen.queryByRole("tab", { name: "Tasks" })).not.toBeInTheDocument();
       expect(screen.getByRole("tab", { name: "Transcript" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByTestId("transcript-view")).toBeVisible();
+      // Tasks stays remembered for the next meeting that has some, as the
+      // desktop side column's tab does (#973).
+      expect(setActivePanel).not.toHaveBeenCalledWith("transcript");
     }
+  });
+
+  it.each([390, 1440])("shows a failed linked-tasks load in the Tasks tab, with Try again, at width %s", async (width) => {
+    vi.stubGlobal("innerWidth", width);
+    sidePanelsCollapsed = false;
+    sideTab = "tasks";
+    activePanel = width === 390 ? "tasks" : "transcript";
+    getUserTasks.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValueOnce([linkedTask]);
+    renderPage();
+
+    const tab = await screen.findByRole("tab", { name: "Tasks" });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("The tasks linked to this meeting could not be loaded.")).toBeVisible();
+    expect(addNotification).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByRole("link", { name: linkedTask.title })).toBeVisible();
+    expect(getUserTasks).toHaveBeenCalledTimes(2);
   });
 
   it("offers linked Tasks from the collapsed side rail", async () => {

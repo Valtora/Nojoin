@@ -1,4 +1,4 @@
-"""Integer request parameters bounded to what Postgres accepts for them.
+"""Request parameters bounded to what Postgres accepts for them.
 
 FastAPI parses an integer parameter into a Python ``int`` of any size, and
 Postgres refuses a value beyond the type it binds the parameter as only when
@@ -12,12 +12,18 @@ type in its own signature, where the MCP SDK validates it.
 
 ``RowId`` and the two maxima come from ``backend/models/int_bounds.py``, where
 request models the worker imports can use them too.
+
+Text has a limit of the same kind: Postgres cannot hold a NUL character, and
+refuses one in a query parameter when the query runs, which answered 500 from
+the recordings list's search (#973). ``SearchText`` refuses it in validation.
 """
 
 from typing import Annotated
 
 from annotated_types import Ge, Le
 from fastapi import Query
+from pydantic import AfterValidator
+from pydantic_core import PydanticCustomError
 
 from backend.models.int_bounds import BIGINT_MAX, INTEGER_MAX, RowId
 
@@ -29,6 +35,7 @@ __all__ = [
     "RevisionCursor",
     "RowId",
     "RowIdsQuery",
+    "SearchText",
 ]
 
 RowIdsQuery = Annotated[list[RowId] | None, Query()]
@@ -42,3 +49,15 @@ PageOffset = Annotated[int, Ge(0), Le(INTEGER_MAX)]
 
 PageLimit = Annotated[int, Ge(0), Le(INTEGER_MAX)]
 """The most rows a list returns, its ``limit``."""
+
+
+def _refuse_nul(value: str) -> str:
+    if "\x00" in value:
+        raise PydanticCustomError(
+            "nul_character", "Text must not contain a NUL character"
+        )
+    return value
+
+
+SearchText = Annotated[str, AfterValidator(_refuse_nul)]
+"""Free text a route searches for, such as the recordings list's ``q``."""

@@ -93,7 +93,11 @@ export default function AiTranscriptionSection({
     <SettingsCard
       id="transcription-model"
       title="Transcription model"
-      description="The speech-to-text engine every recording on this installation uses, live and after it ends. Choosing one that is not on the server asks whether to download it now."
+      description={
+        settings.transcription_endpoint_enabled
+          ? "The speech-to-text engine this server runs. While the transcription endpoint below is on, it writes live captions only. Choosing one that is not on the server asks whether to download it now."
+          : "The speech-to-text engine every recording on this installation uses, live and after it ends. Choosing one that is not on the server asks whether to download it now."
+      }
     >
       <SettingsRow
         id="transcription-engine"

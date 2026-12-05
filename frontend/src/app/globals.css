@@ -8,6 +8,15 @@
 /* Enable class-based dark mode for manual theme switching */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* A screen too small for a stack of toasts: a phone either way up. There
+   NotificationToast shows only the newest and folds the rest behind a button,
+   since two persistent toasts covered close to half of a 390px phone (#973). */
+@custom-variant toast-compact {
+  @media (max-width: 639.98px), (max-height: 499.98px) {
+    @slot;
+  }
+}
+
 /* Bottom padding for a scroll region that a floating button can cover:
    pb-clear-floating-3 is pb-3 plus --floating-action-clearance.
 

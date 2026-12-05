@@ -1871,20 +1871,116 @@ async def test_recording_tasks_preserve_multiple_links_through_completion_and_re
                     "rec-402",
                 }
 
-    # An archived linked task stays on the recording view and keeps its archive
-    # state when it is completed there.
+    # An archived linked task stays on the recording view, read-only there: the
+    # route refuses to complete it (#973), and the archive state is kept.
     archived = await client.patch(f"/api/v1/tasks/{task_id}", json={"archived": True})
     assert archived.status_code == 200
     archived_at = archived.json()["archived_at"]
     assert archived_at is not None
     completed = await client.patch(f"/api/v1/tasks/{task_id}", json={"completed": True})
-    assert completed.status_code == 200
-    assert completed.json()["completed_at"] is not None
-    assert completed.json()["archived_at"] == archived_at
+    assert completed.status_code == 409
     tasks = await listed_for("rec-401", "all")
-    assert [(task["id"], task["archived_at"]) for task in tasks] == [
-        (task_id, archived_at)
-    ]
+    assert [
+        (task["id"], task["completed_at"], task["archived_at"]) for task in tasks
+    ] == [(task_id, None, archived_at)]
+
+
+ARCHIVED_AT = datetime(2026, 4, 13, 9, 0, 0)
+COMPLETED_AT = datetime(2026, 4, 12, 18, 0, 0)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("completed_at", "change"),
+    [
+        (None, {"completed": True}),
+        (COMPLETED_AT, {"completed": False}),
+        (COMPLETED_AT, {"completed": None}),
+        # Archiving again does not make the change a restore.
+        (None, {"completed": True, "archived": True}),
+        (COMPLETED_AT, {"completed": False, "title": "Renamed"}),
+    ],
+)
+async def test_update_task_refuses_completion_change_on_archived_task(
+    client: AsyncClient,
+    override_current_user: Callable[[int], None],
+    test_session_maker: sessionmaker,
+    completed_at: datetime | None,
+    change: dict,
+) -> None:
+    await seed_task(
+        test_session_maker,
+        task_id=201,
+        user_id=1,
+        title="Book the venue",
+        completed_at=completed_at,
+        archived_at=ARCHIVED_AT,
+    )
+    override_current_user(1)
+
+    refused = await client.patch("/api/v1/tasks/201", json=change)
+
+    assert refused.status_code == 409
+    assert refused.json() == {
+        "detail": "An archived task cannot be completed or reopened. Restore it first."
+    }
+    [task] = (await client.get("/api/v1/tasks/", params={"status": "all"})).json()
+    # Nothing in the refused request was applied, the title included.
+    assert (task["title"], task["completed_at"] is not None, task["archived_at"]) == (
+        "Book the venue",
+        completed_at is not None,
+        "2026-04-13T09:00:00Z",
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("completed_at", "archived_at", "change", "expected"),
+    [
+        # Restoring in the same request lifts the refusal.
+        (None, ARCHIVED_AT, {"archived": False, "completed": True}, (True, False)),
+        (
+            COMPLETED_AT,
+            ARCHIVED_AT,
+            {"completed": False, "archived": False},
+            (False, False),
+        ),
+        # Asking for the state it already has changes nothing.
+        (COMPLETED_AT, ARCHIVED_AT, {"completed": True}, (True, True)),
+        (None, ARCHIVED_AT, {"completed": False}, (False, True)),
+        # Other edits to an archived task are allowed.
+        (None, ARCHIVED_AT, {"title": "Book a bigger venue"}, (False, True)),
+        # An open task may be completed and archived at once.
+        (None, None, {"completed": True, "archived": True}, (True, True)),
+    ],
+)
+async def test_update_task_allows_archived_task_changes_that_keep_completion(
+    client: AsyncClient,
+    override_current_user: Callable[[int], None],
+    test_session_maker: sessionmaker,
+    completed_at: datetime | None,
+    archived_at: datetime | None,
+    change: dict,
+    expected: tuple[bool, bool],
+) -> None:
+    await seed_task(
+        test_session_maker,
+        task_id=201,
+        user_id=1,
+        title="Book the venue",
+        completed_at=completed_at,
+        archived_at=archived_at,
+    )
+    override_current_user(1)
+
+    updated = await client.patch("/api/v1/tasks/201", json=change)
+
+    assert updated.status_code == 200, updated.text
+    saved = updated.json()
+    assert (saved["completed_at"] is not None, saved["archived_at"] is not None) == (
+        expected
+    )
+    assert saved["title"] == change.get("title", "Book the venue")
 
 
 @pytest.mark.anyio

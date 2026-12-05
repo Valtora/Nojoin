@@ -29,13 +29,19 @@ def validate_ollama_api_url(
     *,
     allow_private: bool = False,
     trusted_url: str | None = None,
+    service: str = "Ollama",
 ) -> str:
-    """Validate and normalise an Ollama base URL."""
-    if not url:
-        raise OllamaURLValidationError("Ollama API URL is required.")
+    """Validate and normalise an Ollama base URL.
 
-    normalised_url, hostname = _normalise_url(url)
-    trusted_normalised = _normalise_optional_url(trusted_url)
+    ``service`` names the server in the messages. The transcription endpoint
+    (backend/utils/transcription_endpoint.py) applies the same policy under its
+    own name.
+    """
+    if not url:
+        raise OllamaURLValidationError(f"{service} API URL is required.")
+
+    normalised_url, hostname = _normalise_url(url, service)
+    trusted_normalised = _normalise_optional_url(trusted_url, service)
 
     if trusted_normalised and normalised_url == trusted_normalised:
         return normalised_url
@@ -43,66 +49,66 @@ def validate_ollama_api_url(
     lowered_hostname = hostname.lower()
     if lowered_hostname in FORBIDDEN_INTERNAL_HOSTNAMES:
         raise OllamaURLValidationError(
-            "Internal Nojoin service hostnames are not allowed for Ollama."
+            f"Internal Nojoin service hostnames are not allowed as the {service} address."
         )
 
     if lowered_hostname in LOCALHOST_HOSTNAMES:
-        raise OllamaURLValidationError("Loopback Ollama hostnames are not allowed.")
+        raise OllamaURLValidationError(f"Loopback {service} hostnames are not allowed.")
 
     if lowered_hostname in SPECIAL_LOCAL_HOSTNAMES:
         if allow_private:
             return normalised_url
         raise OllamaURLValidationError(
-            "This Ollama hostname is only allowed when explicitly configured installation-wide."
+            f"This {service} hostname is only allowed when explicitly configured installation-wide."
         )
 
-    addresses = _resolve_hostname(hostname)
+    addresses = _resolve_hostname(hostname, service)
     if not addresses:
-        raise OllamaURLValidationError("Could not resolve Ollama hostname.")
+        raise OllamaURLValidationError(f"Could not resolve {service} hostname.")
 
     for address in addresses:
         ip_obj = ipaddress.ip_address(address)
         if allow_private:
             if _is_never_allowed_address(ip_obj):
                 raise OllamaURLValidationError(
-                    "Loopback, link-local, multicast, unspecified, and reserved Ollama addresses are not allowed."
+                    f"Loopback, link-local, multicast, unspecified, and reserved {service} addresses are not allowed."
                 )
             continue
 
         if not ip_obj.is_global:
             raise OllamaURLValidationError(
-                "Private or reserved Ollama addresses are not allowed."
+                f"Private or reserved {service} addresses are not allowed."
             )
 
     return normalised_url
 
 
-def _normalise_optional_url(url: str | None) -> str | None:
+def _normalise_optional_url(url: str | None, service: str = "Ollama") -> str | None:
     if not url:
         return None
-    normalised_url, _ = _normalise_url(url)
+    normalised_url, _ = _normalise_url(url, service)
     return normalised_url
 
 
-def _normalise_url(url: str) -> tuple[str, str]:
+def _normalise_url(url: str, service: str = "Ollama") -> tuple[str, str]:
     try:
         # urlparse raises a plain ValueError for an unbalanced or invalid
         # bracketed host and for a netloc that NFKC normalisation changes.
         parsed = urlparse(url)
         raw_hostname = parsed.hostname
     except ValueError as exc:
-        raise OllamaURLValidationError("Invalid Ollama API URL format.") from exc
+        raise OllamaURLValidationError(f"Invalid {service} API URL format.") from exc
     if parsed.scheme not in {"http", "https"} or not parsed.netloc or not raw_hostname:
-        raise OllamaURLValidationError("Invalid Ollama API URL format.")
+        raise OllamaURLValidationError(f"Invalid {service} API URL format.")
 
     hostname = raw_hostname.strip()
     if not hostname:
-        raise OllamaURLValidationError("Invalid Ollama API URL format.")
+        raise OllamaURLValidationError(f"Invalid {service} API URL format.")
 
     return url.rstrip("/"), hostname
 
 
-def _resolve_hostname(hostname: str) -> list[str]:
+def _resolve_hostname(hostname: str, service: str = "Ollama") -> list[str]:
     try:
         ip_obj = ipaddress.ip_address(hostname)
     except ValueError:
@@ -111,7 +117,7 @@ def _resolve_hostname(hostname: str) -> list[str]:
         except (socket.gaierror, UnicodeError) as exc:
             # UnicodeError: the IDNA codec refuses an empty or overlong label.
             raise OllamaURLValidationError(
-                "Could not resolve Ollama hostname."
+                f"Could not resolve {service} hostname."
             ) from exc
         addresses = {item[4][0] for item in addr_info if item[4]}
         return sorted(addresses)

@@ -8,14 +8,62 @@ such a failure when a later run finds no speech at all.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from sqlmodel import select
 
 from backend.models.transcript import Transcript
 from backend.processing.engines.errors import TranscriptionError
+from backend.utils.transcription_endpoint import (
+    ENDPOINT_ENGINE,
+    SETTING_KEYS,
+    endpoint_enabled,
+)
+from backend.utils.transcription_models import known_engine_override
 
 logger = logging.getLogger(__name__)
+
+# The processing step shown while the endpoint transcribes. The device suffix
+# is left off: the work is not done on this server's GPU or CPU.
+ENDPOINT_PROCESSING_STEP = "Transcribing audio through the transcription endpoint..."
+
+
+def choose_final_engine(
+    config: dict,
+    engine_override: Mapping[str, Any] | None,
+    install: Mapping[str, Any],
+) -> bool:
+    """Set the final pass's engine in ``config``, in place; True for the endpoint.
+
+    A reprocess's engine override wins. Otherwise the transcription endpoint
+    (#1086), when an administrator has turned it on, replaces the local engine
+    for the final transcript; live captions never come here and keep the local
+    engine. The endpoint's settings are copied from ``install`` (config.json),
+    over anything a user's settings row holds, so only an administrator
+    decides where meeting audio goes. An override that names the endpoint after
+    it was turned off falls back to the local engine: audio leaves the server
+    only while the endpoint is on.
+    """
+    for key in SETTING_KEYS:
+        config[key] = install.get(key)
+    local_engine = config.get("transcription_backend")
+    enabled = endpoint_enabled(install)
+    if engine_override:
+        config.update(known_engine_override(engine_override))
+    elif enabled:
+        config["transcription_backend"] = ENDPOINT_ENGINE
+    if config.get("transcription_backend") != ENDPOINT_ENGINE:
+        return False
+    if not enabled:
+        logger.warning(
+            "The reprocess asked for the transcription endpoint, which is turned "
+            "off now; the local engine (%s) transcribes instead.",
+            local_engine,
+        )
+        config["transcription_backend"] = local_engine
+        return False
+    return True
 
 
 def transcribe_with_gpu_oom_retry(

@@ -291,6 +291,8 @@ OLLAMA_API_URL=http://agent-e2e-fakellm:11434
 
 A URL set in the environment is the install's configured Ollama URL, which the URL check accepts on a private network. `docker logs agent-e2e-fakellm` lists every call the stack made. To tear down, stop `agent-e2e-fakellm` and the stack's other containers, then run `docker network rm agent-e2e-net`.
 
+The [transcription endpoint](ADMIN.md#transcription-endpoint) has a sibling, [scripts/dev/fake_stt_server.py](../scripts/dev/fake_stt_server.py), which answers `POST /v1/audio/transcriptions` and `GET /v1/models` as an OpenAI-compatible speech-to-text service does, also from the standard library alone. It reads the uploaded WAV's length and answers one canned sentence every 5 s, and no speech for a WAV of exact zeros, such as the second of silence **Test connection** sends. It logs each request's model, size and outcome, never its text or key. Its models cover each answer Nojoin must read: `fake-stt` gives OpenAI's top-level word list, `fake-stt-segment-words` a faster-whisper server's words inside segments, `fake-stt-no-words` segments with no words (the forced aligner's case), `fake-stt-no-granularities` refuses `timestamp_granularities[]` with a 400, and `fake-stt-text` answers text with no timestamps. `fake-stt-401`, `fake-stt-429` (with `--retry-after`), `fake-stt-500` and `fake-stt-slow` (with `--slow-seconds`) fail every request, and an upload over 25 MiB gets 413. `--api-key` makes it refuse a request without that bearer key. Run it on the stack's network as the fake LLM server runs, with `/fake/fake_stt_server.py --host 0.0.0.0 --port 8000`, set `TRANSCRIPTION_ENDPOINT_API_KEY` in the API's and workers' environment if you gave it a key, and enter `http://agent-e2e-fakestt:8000/v1` and a model under **Settings > Transcription > Transcription endpoint**. [test_fake_stt_server.py](../backend/tests/test_fake_stt_server.py) runs the real engine against it on loopback.
+
 ## Backend Development Notes
 
 ```bash
@@ -779,6 +781,7 @@ x-shared-app-environment: &shared-app-environment
   SECONDARY_ANTHROPIC_API_KEY: ${SECONDARY_ANTHROPIC_API_KEY:-}
   SECONDARY_OLLAMA_API_URL: ${SECONDARY_OLLAMA_API_URL:-http://host.docker.internal:11434}
   SECONDARY_OLLAMA_CONTEXT_WINDOW: ${SECONDARY_OLLAMA_CONTEXT_WINDOW:-}
+  TRANSCRIPTION_ENDPOINT_API_KEY: ${TRANSCRIPTION_ENDPOINT_API_KEY:-}
   DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
   GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
   GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
