@@ -9,6 +9,7 @@ from .documents import *
 from .embeddings import *
 from .imported_audio import *
 from .intelligence import *
+from .joined_import import *
 from .live_naming_stage import *
 from .live_title import *
 from .meeting_edge_stage import *

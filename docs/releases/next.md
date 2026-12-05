@@ -33,6 +33,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Recording and capture
 
+- **Import Audio** takes several files at once, up to 20 and 5 GB: each becomes its own recording, or turn on **Join into one recording** to join them in the order you set, with a note where each file begins. The meeting name, which can carry `{file}`, `{n}` and `{date}`, and new **Tags** apply to every recording, each file is dated by its own date, and a file that fails is left out alone. A single file imported on its own is now dated by its file too, and the date can still be changed before the import (#993).
 - A meeting that is still recording, uploading or processing can be played back from another tab or device, by its owner or anyone it is shared with: the player covers the audio uploaded so far, moves on to newer audio as you listen, says when you have caught up with it, and switches to the final audio once it is ready. The tab doing the recording keeps its player off, and export still waits for processing (#806).
 - An import the server refuses with a coded error shows the server's message in the import dialog, where the page fell to "This page couldn't load". Elsewhere, an error the server explains, such as a recording already in progress, shows its message in place of a generic one (#1015).
 
@@ -129,7 +130,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - `POST /api/v1/recordings/import` takes the limits of `/upload`: it refuses a file over 250 MB with 413, a third upload at once from the same user, counted across both routes, with 429, and, like `/upload` now, an upload that would leave less than 2 GB free on the recordings volume with 507. Send larger files through the chunked import, as the web app does (#1113).
 - `POST /api/v1/transcripts/{id}/notes/cancel` with a `notes_run_id` ends that notes run, and answers 409 with the current run's state when another run has replaced it. It takes the level `POST .../notes/generate` does, so someone a meeting is shared with to view gets 403. Both answer with the notes and their `notes_revision`, and while notes generate, they and the recording's `transcript` carry `notes_run_id` and `notes_progress` (#939).
 - `PATCH /api/v1/tasks/{id}` answers 409 to completing or reopening an archived task, unless the same request restores it with `"archived": false`; MCP's `update_task` refuses it the same way. Neither the **Tasks** page nor a meeting's **Tasks** tab offers it (#973).
-- A NUL character in the tasks list's `recording_id` answers 404, as an unknown meeting does, and one in the recordings list's search `q` or MCP's `list_recordings` `query` answers 422. Each answered 500 (#973).
+- A NUL character anywhere in a request's text, whether a path or query parameter, a JSON body, a form field or an uploaded file's name, answers 422 naming where it is, and an MCP tool refuses one in any argument. A task's title, a tag's name and the users list's `search` were among the many that answered 500 (#973, #1137).
 
 ### Deployment and dependencies
 

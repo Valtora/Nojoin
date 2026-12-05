@@ -15,7 +15,10 @@ request models the worker imports can use them too.
 
 Text has a limit of the same kind: Postgres cannot hold a NUL character, and
 refuses one in a query parameter when the query runs, which answered 500 from
-the recordings list's search (#973). ``SearchText`` refuses it in validation.
+the recordings list's search (#973). ``backend/api/nul_text.py`` now refuses a
+NUL in any request text and any MCP tool argument (#1137), so no parameter
+needs a type for it. ``SearchText`` came first and still refuses one in
+validation, for a caller that reaches its route by neither of those paths.
 """
 
 from typing import Annotated
@@ -25,6 +28,7 @@ from fastapi import Query
 from pydantic import AfterValidator
 from pydantic_core import PydanticCustomError
 
+from backend.api.nul_text import NUL, NUL_ERROR_MESSAGE, NUL_ERROR_TYPE
 from backend.models.int_bounds import BIGINT_MAX, INTEGER_MAX, RowId
 
 __all__ = [
@@ -52,10 +56,8 @@ PageLimit = Annotated[int, Ge(0), Le(INTEGER_MAX)]
 
 
 def _refuse_nul(value: str) -> str:
-    if "\x00" in value:
-        raise PydanticCustomError(
-            "nul_character", "Text must not contain a NUL character"
-        )
+    if NUL in value:
+        raise PydanticCustomError(NUL_ERROR_TYPE, NUL_ERROR_MESSAGE)
     return value
 
 

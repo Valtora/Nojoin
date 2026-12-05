@@ -1,14 +1,14 @@
 """Add extra notes outputs without moving the primary notes.
 
 Revision ID: a8d3e6b1c942
-Revises: ca93f15bd027
+Revises: e374cb9154c9
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "a8d3e6b1c942"
-down_revision = "ca93f15bd027"
+down_revision = "e374cb9154c9"
 branch_labels = None
 depends_on = None
 
