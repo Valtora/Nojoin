@@ -43,6 +43,10 @@ from backend.processing.live_persistence import (
     live_naming_wanted_after_labels,
     logger,
 )
+from backend.processing.live_publication_dispatch import (
+    dispatch_after_publication,
+    queue_live_naming,
+)
 from backend.processing.live_settling import (
     SettlingStep,
     close_paused_tail,
@@ -56,7 +60,6 @@ from backend.processing.live_state import (
     read_live_state,
     write_live_state,
 )
-from backend.processing.live_title_dispatch import dispatch_live_title_when_due
 from backend.processing.pipeline_metrics import (
     pipeline_metric_timer,
     record_pipeline_metric,
@@ -510,30 +513,6 @@ def _transcribe_live_regions(
     return new_segments
 
 
-def _dispatch_meeting_edge_refresh_best_effort(recording_id: int) -> None:
-    """Enqueue a Meeting Edge refresh, swallowing dispatch failures.
-
-    Best-effort: a broker/dispatch failure must not crash the live task. The
-    final pipeline still drives downstream diarisation/edge work regardless.
-    """
-    try:
-        from backend.worker.tasks import refresh_meeting_edge_task
-
-        refresh_meeting_edge_task.delay(recording_id)
-    except Exception as exc:  # noqa: BLE001 -- boundary: dispatch is best-effort
-        logger.warning(
-            "Failed to dispatch Meeting Edge refresh for recording %s: %s",
-            recording_id,
-            exc,
-        )
-
-
-def _queue_live_naming_check(recording_id: int) -> None:
-    from backend.worker.tasks.live_naming_stage import queue_live_naming_check
-
-    queue_live_naming_check(recording_id)
-
-
 @celery_app.task(bind=True, max_retries=None)
 def transcribe_segment_live_task(self, recording_id: int, sequence: int) -> None:
     """Serialise drains across workers sharing the recording's audio."""
@@ -920,14 +899,8 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         if not publication.accepted:
             return
 
-        # --- Diarisation dispatch (best-effort Meeting Edge refresh) ---
-        if publication.dispatch_meeting_edge:
-            _dispatch_meeting_edge_refresh_best_effort(recording_id)
-        if publication.queue_live_naming:
-            _queue_live_naming_check(recording_id)
-        title_delay = publication.live_title_delay_minutes
-        dispatch_live_title_when_due(
-            recording_id, state, title_delay, combined_abs_start + combined_len
+        dispatch_after_publication(
+            recording_id, state, publication, combined_abs_start + combined_len
         )
 
         for consumed_sequence in run:
@@ -994,7 +967,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                     )
                 )
                 if labels_changed and live_naming_wanted_after_labels(recording_id):
-                    _queue_live_naming_check(recording_id)
+                    queue_live_naming(recording_id)
         except Exception:  # noqa: BLE001 -- boundary: labels are best-effort
             logger.exception("Live speaker labels failed for %s", recording_id)
         if paused_tail:
