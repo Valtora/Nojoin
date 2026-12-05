@@ -8,6 +8,7 @@ import type {
 } from "@/types";
 import { discardRecordingCapture } from "./capture";
 import api, { API_BASE_URL } from "./client";
+import { appendImportOptions, type ImportInitOptions, sendImportParts } from "./importParts";
 
 export interface RecordingFilters {
   /** Rows to pass over, for the next page of the list. */
@@ -179,13 +180,7 @@ export const getRecordingInfo = async (
   return response.data;
 };
 
-export interface ImportAudioOptions {
-  name?: string;
-  recordedAt?: Date;
-  /** Optional upper bound on speakers. Omit for auto-detect (the default). */
-  maxSpeakers?: number | null;
-  /** "auto" or a listed code. Omit to follow the owner's setting (the default). */
-  transcriptionLanguage?: string | null;
+export interface ImportAudioOptions extends ImportInitOptions {
   onUploadProgress?: (progress: number) => void;
 }
 
@@ -193,19 +188,12 @@ export const importAudio = async (
   file: File,
   options?: ImportAudioOptions,
 ): Promise<Recording> => {
-  // Use chunked upload for all files to ensure reliability and bypass Cloudflare limits
-  const CHUNK_SIZE = 10 * 1024 * 1024;
-  const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-
-  const initParams = new URLSearchParams();
-  initParams.append("filename", file.name);
-  if (options?.name) initParams.append("name", options.name);
-  if (options?.recordedAt)
-    initParams.append("recorded_at", options.recordedAt.toISOString());
-  if (options?.maxSpeakers != null)
-    initParams.append("max_speakers", String(options.maxSpeakers));
-  if (options?.transcriptionLanguage != null)
-    initParams.append("transcription_language", options.transcriptionLanguage);
+  // Every file goes in parts, which passes proxies' request size limits
+  // (Cloudflare's included) and survives a dropped connection between parts.
+  const initParams = appendImportOptions(
+    new URLSearchParams({ filename: file.name }),
+    options,
+  );
 
   const initResponse = await api.post<Recording>(
     `/recordings/import/chunked/init?${initParams.toString()}`,
@@ -213,29 +201,10 @@ export const importAudio = async (
   const recording = initResponse.data;
 
   try {
-    for (let i = 0; i < totalChunks; i++) {
-      const start = i * CHUNK_SIZE;
-      const end = Math.min(start + CHUNK_SIZE, file.size);
-      const chunk = file.slice(start, end);
-
-      const formData = new FormData();
-      formData.append("file", chunk);
-
-      // Chunked imports keep their existing import-part sequence; browser live capture uses 0-based segments.
-      await api.post(
-        `/recordings/import/chunked/segment?recording_id=${recording.id}&sequence=${i + 1}`,
-        formData,
-        {
-          headers: { "Content-Type": "multipart/form-data" },
-        },
-      );
-
-      if (options?.onUploadProgress) {
-        const progress = Math.round(((i + 1) / totalChunks) * 100);
-        // Cap at 99% until finalized
-        options.onUploadProgress(Math.min(progress, 99));
-      }
-    }
+    await sendImportParts(recording.id, file, 1, (progress) =>
+      // Short of 100% until finalized.
+      options?.onUploadProgress?.(Math.min(progress, 99)),
+    );
   } catch (error: unknown) {
     // Nothing can finish this import now, and trying again starts a new one,
     // so the parts that arrived would otherwise sit in the list as an import
