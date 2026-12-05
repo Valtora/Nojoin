@@ -143,6 +143,30 @@ async def _get_owned_task(
     return task
 
 
+def _refuse_completion_change_while_archived(
+    task: UserTask, task_update: UserTaskUpdate
+) -> None:
+    """Keep an archived task's completion as it was when it was archived.
+
+    Neither the Tasks page nor a meeting's Tasks tab offers Complete or Reopen
+    on an archived task, so the route refuses the change as well (#973). A
+    request that also restores the task may change it, as may one that
+    completes and archives an open task together. Asking for the state the
+    task already has changes nothing and is not refused.
+    """
+    fields = task_update.model_fields_set
+    if "completed" not in fields or task.archived_at is None:
+        return
+    if "archived" in fields and not task_update.archived:
+        return
+    if bool(task_update.completed) == (task.completed_at is not None):
+        return
+    raise HTTPException(
+        status_code=409,
+        detail="An archived task cannot be completed or reopened. Restore it first.",
+    )
+
+
 async def _replace_task_tags(
     task: UserTask,
     tag_ids: list[int],
@@ -363,6 +387,7 @@ async def update_task(
     current_user: User = Depends(get_current_user),
 ):
     task = await _get_owned_task(task_id, db=db, current_user=current_user)
+    _refuse_completion_change_while_archived(task, task_update)
     user_timezone = get_user_timezone_name(current_user.settings or {})
 
     if "title" in task_update.model_fields_set:

@@ -59,9 +59,11 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Notifications rise above the recordings list's batch bar rather than cover its buttons, on a phone or wherever the two meet, and a recording's **⋯** menu opens over a notification rather than under it (#974).
 - **Share** in a meeting's header gives other people on the installation access to it, to view or to edit, one by one or through a single sign-on group you are in. Editors change the transcript, speakers, notes and documents with you, and can generate notes and analyses on their own AI settings. A new speaker name an editor types stays in that meeting rather than joining the owner's **People**. Deleting, reprocessing, voiceprints and sharing stay with the owner. Documents and note pictures an editor adds are read with the editor's own AI settings. A meeting shared with you shows who shared it, and **Leave** removes it from your list when it was shared with you by name. While its owner has it archived or in the bin it is read-only for you, with a button that asks the owner to bring it back. When two people save the meeting notes at once, the second gets **Show their version** and **Keep mine** instead of overwriting the first (#1088).
 - An ask to bring back a shared meeting is completed, with a note on the owner's task, when the owner deletes the meeting for good. It is withdrawn the same way once the person who asked can no longer open the meeting: their share removed, the meeting left, their group dropped at a sign-in, or their account deleted (#1093).
+- When a meeting's side panels are collapsed above **Chat**, their bar shows each panel's icon, with the names in its tooltip, where the names had been cut short. On a phone, or a screen too short for a stack of notifications, only the newest notification shows, with a button for the others, so two that stay until dismissed no longer cover close to half the screen (#973).
 
 ### Notes and AI providers
 
+- A meeting has a one- or two-sentence summary, shown under its title, in the agenda, and when you point at it in the recordings list, **Recent Meetings** or the calendar. It comes from the same call as the title and notes. **Live title and summary** under **Settings > Notes and live assistance** also titles a live meeting and summarises it so far after 5 minutes of recording by default, with one extra call to your AI provider. Choose **Off** to keep titles for final processing. A name you chose stays either way (#771).
 - **Test connection** under **Settings > AI providers** with no model selected says the provider is reachable and asks you to choose a model, in grey, where it read as a passed test (#1009).
 - With AI on a Claude or ChatGPT subscription, the live speaker naming ask stops after 90 s and **Generate structure** after 180 s, where both ran for up to 300 s (#1013).
 - A slow AI provider no longer lets a second Meeting Edge refresh or live speaker naming ask start for a meeting while the first is still waiting on the provider and its fallback (#1010, #1011).
@@ -97,6 +99,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Calendar events keep the time zone they were written in, the organiser, each attendee's answer and your own, whether they show as busy or free, and their series. An Outlook event you organise that shows as tentative is now a hold (#1094).
 - A task linked to a meeting that is no longer shared with you keeps the name the meeting had when your access ended, marked **No longer shared with you**, and no longer opens it. Editing the task keeps the link (#1093).
 - The dashboard's **Join** and **Join meeting** appear only for a web (`http` or `https`) meeting link, and a Proton event's link is cleaned on sync as Google and Outlook ones are (#1112).
+- A task title in a meeting's **Tasks** tab opens the task in **Tasks** scrolled into view and highlighted, and when the tags selected in the navigation hide it the page says so, with **Clear tag filters**. A long task title on the **Tasks** page wraps instead of running out of its card (#973).
+- In a meeting's **Tasks** tab, a task being saved shows **Saving...**, and a click on another task's checkbox meanwhile no longer drops keyboard focus to the page. The checkboxes are larger targets on a touch screen. When the tasks cannot be loaded, the tab says so with **Try again**, where it was hidden behind a notification. On a phone, a meeting without tasks no longer makes the next meeting with tasks forget that **Tasks** was the tab you chose, as on desktop (#973).
 
 ### Settings and administration
 
@@ -123,6 +127,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - `POST /api/v1/recordings/import` takes the limits of `/upload`: it refuses a file over 250 MB with 413, a third upload at once from the same user, counted across both routes, with 429, and, like `/upload` now, an upload that would leave less than 2 GB free on the recordings volume with 507. Send larger files through the chunked import, as the web app does (#1113).
 - `POST /api/v1/transcripts/{id}/notes/cancel` with a `notes_run_id` ends that notes run, and answers 409 with the current run's state when another run has replaced it. It takes the level `POST .../notes/generate` does, so someone a meeting is shared with to view gets 403. Both answer with the notes and their `notes_revision`, and while notes generate, they and the recording's `transcript` carry `notes_run_id` and `notes_progress` (#939).
+- `PATCH /api/v1/tasks/{id}` answers 409 to completing or reopening an archived task, unless the same request restores it with `"archived": false`; MCP's `update_task` refuses it the same way. Neither the **Tasks** page nor a meeting's **Tasks** tab offers it (#973).
+- A NUL character in the tasks list's `recording_id` answers 404, as an unknown meeting does, and one in the recordings list's search `q` or MCP's `list_recordings` `query` answers 422. Each answered 500 (#973).
 
 ### Deployment and dependencies
 
@@ -272,6 +278,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - `6e20171d1ef9` adds the nullable `calendar_sources.sender_email`, with no backfill: each calendar gains its address at its account's next sync, and `sends_from` is null until then. Backups carry it (#1100).
 - `9287d5e583ea` adds the nullable `user_task_recordings.recording_name`, backfilled with each linked meeting's current name, which a task shows once its meeting is no longer shared with its user. Backups carry it (#1093).
 - Two revisions run last, after `9be1af9ef3f5`. `e3c9a7b15d42` adds the nullable `transcripts.notes_progress`, and `f1a6c9d2e743` the nullable `transcripts.notes_run_id`. The second ends any notes run still marked generating: its meeting keeps the notes it had and reads as completed, or as pending without notes (#939).
+- `ca93f15bd027` adds the nullable `recordings.gist` and the boolean `recordings.gist_live`, false by default, with no backfill: a meeting gets its summary when it is next processed. Backups carry both (#771).
 
 ## Rollback
 
@@ -285,6 +292,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The downgrade also drops `recording_restore_requests`, `recording_shares` and `user_identities`: every share goes, the asks to bring a meeting back become ordinary tasks, and accounts created through single sign-on are left without a way to sign in until an administrator gives them a password (#1088).
 - Downgrading past `9be1af9ef3f5` drops the calendar sends waiting for approval, which are then never sent. Downgrading past `ac4dec3c4483` deletes Proton connections, with their calendars and events, and drops the change log and the invite records (#1094).
 - Downgrading past `9287d5e583ea` drops `user_task_recordings.recording_name`, so tasks show each linked meeting's current name again (#1093).
+- Downgrading past `ca93f15bd027` drops `recordings.gist` and `recordings.gist_live`, and every meeting's summary with them (#771).
 
 ## Known issues
 

@@ -140,6 +140,8 @@ SCHEMA_STATEMENTS = [
     """,
     """
     CREATE TABLE recordings (
+        gist TEXT,
+        gist_live BOOLEAN NOT NULL DEFAULT 0,
         max_speakers INTEGER,
         id INTEGER PRIMARY KEY,
         created_at DATETIME NOT NULL,
@@ -2064,6 +2066,14 @@ async def test_task_tools_roundtrip(session_maker, test_user: User, mcp_context)
     assert any(
         task["id"] == created["id"] for task in await list_tasks(status="archived")
     )
+
+    # An archived task keeps its completion until it is restored (#973), and
+    # the assistant reads the route's reason.
+    with pytest.raises(ToolError, match="^An archived task cannot be completed"):
+        await update_task(created["id"], completed=False)
+    reopened = await update_task(created["id"], completed=False, archived=False)
+    assert reopened["completed_at"] is None
+    assert reopened["archived_at"] is None
 
 
 @pytest.mark.anyio

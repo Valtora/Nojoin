@@ -720,6 +720,9 @@ export interface Recording extends Omit<BaseDBModel, "id"> {
   /** Shared with the caller by name, so they can leave it; a group share cannot be left. */
   can_leave?: boolean;
   name: string;
+  gist?: string | null;
+  /** The gist was written during capture, so it summarises the transcript so far. */
+  gist_live?: boolean;
   meeting_uid: string;
   audio_path: string;
   has_proxy?: boolean;
@@ -971,6 +974,8 @@ export interface Settings {
   worker_url?: string;
   enable_auto_voiceprints?: boolean;
   prefer_short_titles?: boolean;
+  /** Minutes into a live meeting to generate its title and summary so far; 0 is off. */
+  live_title_delay_minutes?: number;
   // Notes structure and vocabulary. The install_* keys are admin-managed and are
   // read-only for everyone else; the API drops writes to them from non-admins.
   notes_template_id?: number | null;
@@ -1351,6 +1356,8 @@ export interface CalendarDashboardTag {
 export interface CalendarDashboardRecording {
   id: RecordingId;
   name: string;
+  gist?: string | null;
+  gist_live?: boolean;
   starts_at: string;
   ends_at?: string | null;
   duration_seconds?: number | null;

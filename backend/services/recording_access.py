@@ -177,6 +177,18 @@ async def access_levels_for(
     return levels
 
 
+def _refuse_impossible_id(public_id: str) -> None:
+    """404 for an id no recording can have, before it reaches a query.
+
+    Postgres text cannot hold a NUL character, so no public id contains one,
+    and a query that binds one fails when it runs, which answered 500 (#973).
+    """
+    if "\x00" in public_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=NOT_FOUND_DETAIL
+        )
+
+
 async def get_recording_for(
     db: AsyncSession,
     public_id: str,
@@ -191,6 +203,7 @@ async def get_recording_for(
     recording gets, so sharing reveals nothing to strangers), 403 when they
     may see it but ``need`` is above their level.
     """
+    _refuse_impossible_id(public_id)
     statement = select(Recording).where(Recording.public_id == public_id)
     for option in options or ():
         statement = statement.options(option)
@@ -296,6 +309,7 @@ async def resolve_grant(
         need = getattr(getattr(grant, "dependency", None), "required_access", None)
     if not isinstance(need, Access):
         raise TypeError("grant must come from require_recording")
+    _refuse_impossible_id(recording_id)
     if owned is not None:
         try:
             recording = await owned(db, recording_id, user.id)
