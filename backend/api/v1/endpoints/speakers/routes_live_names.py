@@ -32,6 +32,9 @@ from backend.models.recording_public import LiveSpeakerSuggestionsRead
 from backend.models.speaker import GlobalSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.user import User
+from backend.utils.canonical_pipeline.notes_propagation import (
+    propagate_speaker_rename_to_notes,
+)
 from backend.utils.live_speaker_labels import live_speaker_display_name
 from backend.utils.speaker_name_suggestions import (
     MAX_PERSONAL_NAME_LENGTH,
@@ -164,6 +167,10 @@ async def name_live_speaker(
     def _record(
         sync_session: Session,
     ) -> tuple[dict[str, Any], LiveSpeakerNamesRead] | None:
+        head = live_speaker_groups(sync_session, recording.id).get(label, label)
+        old_name = live_speaker_names(sync_session, recording.id).get(
+            head
+        ) or live_speaker_display_name(head)
         event = record_live_speaker_name(
             sync_session,
             recording.id,
@@ -179,6 +186,12 @@ async def name_live_speaker(
             return None
         if update.create_person and person_id is None:
             _create_person_for_event(sync_session, event)
+        propagate_speaker_rename_to_notes(
+            sync_session,
+            recording_id=recording.id,
+            old_names=[old_name],
+            new_name=name,
+        )
         metric = {
             "event_id": event.id,
             "label": label,
@@ -249,6 +262,10 @@ async def merge_live_speaker(
         groups = live_speaker_groups(sync_session, recording.id)
         if groups.get(label, label) == groups.get(into, into):
             return SAME_SPEAKER_DETAIL
+        head = groups.get(label, label)
+        old_name = live_speaker_names(sync_session, recording.id).get(
+            head
+        ) or live_speaker_display_name(head)
         event = record_live_speaker_merge(
             sync_session, recording.id, label, into, current_user.id
         )
@@ -260,6 +277,12 @@ async def merge_live_speaker(
             str((event.evidence or {}).get("into_label")),
         )
         sync_session.add(transcript)
+        propagate_speaker_rename_to_notes(
+            sync_session,
+            recording_id=recording.id,
+            old_names=[old_name],
+            new_name=event.name,
+        )
         metric = {
             "event_id": event.id,
             "label": event.anchor_label,

@@ -389,6 +389,7 @@ export default function RecordingMainContent({
           inFlight={inFlight}
           isGenerating={isGeneratingNotes}
           hasRetainedPublication={hasRetainedPublication}
+          hasTranscriptText={Boolean(transcriptSegments?.some((segment) => segment.text.trim()))}
           canUndo={notesCanUndo}
           canRedo={notesCanRedo}
           onNotesChange={onNotesChange}
