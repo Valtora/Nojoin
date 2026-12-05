@@ -125,6 +125,31 @@ describe("TranscriptionEndpointSection", () => {
     expect(button("Test connection").disabled).toBe(true);
   });
 
+  it("cannot test while a save is still on its way to the server", async () => {
+    let finish = () => {};
+    const onPersist = vi.fn(
+      () => new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const onRevert = vi.fn();
+    const { rerender } = render(
+      <TranscriptionEndpointSection settings={SAVED} onPersist={onPersist} onRevert={onRevert} />,
+    );
+
+    type("Model", "whisper-2");
+    fireEvent.click(button("Save"));
+    // The page takes the new values before the server answers.
+    const next = { ...SAVED, transcription_endpoint_model: "whisper-2" };
+    rerender(
+      <TranscriptionEndpointSection settings={next} onPersist={onPersist} onRevert={onRevert} />,
+    );
+    expect(button("Test connection").disabled).toBe(true);
+
+    finish();
+    await waitFor(() => expect(button("Test connection").disabled).toBe(false));
+  });
+
   it("cannot test before an address and a model are saved", () => {
     renderSection();
 
@@ -198,6 +223,74 @@ describe("TranscriptionEndpointSection", () => {
     expect(screen.getByText("Add a model to turn the endpoint on.")).toBeTruthy();
     expect(button("Save").disabled).toBe(true);
   });
+
+  it.each([
+    ["Account ID", "0123-not-an-id", "The account ID is 32 characters of 0-9 and a-f."],
+    ["Model", "whisper-large-v3-turbo", "The model is a Workers AI model ID starting with @cf/."],
+  ])(
+    "keeps a Cloudflare %s the server would refuse from Save, and keeps what was typed",
+    (label, value, reason) => {
+      const { onPersist } = renderSection({
+        transcription_endpoint_provider: "cloudflare",
+        transcription_endpoint_cloudflare_account_id: "0123456789abcdef0123456789abcdef",
+        transcription_endpoint_cloudflare_model: "@cf/openai/whisper-large-v3-turbo",
+      });
+
+      type(label, value);
+
+      expect(screen.getByText(reason)).toBeTruthy();
+      expect(button("Save").disabled).toBe(true);
+      fireEvent.click(button("Save"));
+      expect(onPersist).not.toHaveBeenCalled();
+      expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe(value);
+
+      // Under another provider the field is hidden but still sent, so the
+      // reason names Cloudflare.
+      fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "ovh" } });
+      expect(screen.getByText(reason.replace("The ", "The Cloudflare "))).toBeTruthy();
+      expect(button("Save").disabled).toBe(true);
+    },
+  );
+
+  it("drops the last test's result when the provider changes", async () => {
+    mocks.checkTranscriptionEndpoint.mockResolvedValue({
+      ok: true,
+      message: "The endpoint answered with word timings.",
+      word_timestamps: true,
+    });
+    renderSection(SAVED);
+    fireEvent.click(button("Test connection"));
+    await screen.findByRole("status");
+
+    fireEvent.change(screen.getByLabelText("Provider"), {
+      target: { value: "cloudflare" },
+    });
+
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it.each([
+    ["ovh", {}, "OVH_AI_ENDPOINTS_TOKEN is not set"],
+    ["cloudflare", {}, "CF_WORKERS_AI_TOKEN is not set"],
+    ["cloudflare", { cf_workers_ai_token: "cf-...abcd" }, null],
+    ["openai_compatible", {}, null],
+  ] as const)(
+    "warns while %s is on without its token: %j",
+    (provider, keys, warning) => {
+      renderSection({ transcription_endpoint_provider: provider, ...keys });
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      fireEvent.click(screen.getByRole("switch"));
+
+      const alert = screen.queryByRole("alert");
+      if (warning) {
+        expect(alert?.textContent).toContain(warning);
+        expect(alert?.textContent).toContain("every final transcript would fail");
+      } else {
+        expect(alert).toBeNull();
+      }
+    },
+  );
 
   it("follows the saved values when they change and drops a stale result", async () => {
     mocks.checkTranscriptionEndpoint.mockResolvedValue({

@@ -272,7 +272,7 @@ def test_server_errors_back_off_then_fail_the_recording_clearly(tmp_path):
     assert sleeps == [2.0, 10.0, 30.0]
     assert len(endpoint.requests) == MAX_ATTEMPTS
     assert str(caught.value) == (
-        "Transcription failed (OpenAI-compatible endpoint): the endpoint failed "
+        "Transcription failed (OpenAI-compatible service): the endpoint failed "
         "(4 attempts) (HTTP 503) (window 1 of 1). Retry processing later."
     )
 
@@ -314,7 +314,7 @@ def test_a_proxy_that_gets_no_answer_is_named_with_its_time_limit(tmp_path):
 
     assert len(endpoint.requests) == MAX_ATTEMPTS
     assert str(caught.value) == (
-        "Transcription failed (OpenAI-compatible endpoint): a proxy in front of "
+        "Transcription failed (OpenAI-compatible service): a proxy in front of "
         "the endpoint got no answer from it (4 attempts) (HTTP 524) (window 1 of "
         "1). Check that the server is running and that it answers a five-minute "
         "window within the proxy's time limit, 100 s on Cloudflare."
@@ -579,7 +579,8 @@ def test_ovh_without_its_key_fails_before_any_request(tmp_path, _public_resolver
 
     assert str(caught.value) == (
         "Transcription failed (OVHcloud AI Endpoints): OVH_AI_ENDPOINTS_TOKEN is "
-        "not set. Put the OVHcloud AI Endpoints token in .env and restart Nojoin."
+        "not set. Put the OVHcloud AI Endpoints token in .env and run "
+        "docker compose up -d."
     )
     assert endpoint.requests == []
     assert _probe(endpoint, OVH_CONFIG)["message"].startswith(

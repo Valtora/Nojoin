@@ -86,7 +86,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
         help="The model; OVHcloud and Cloudflare default to the ones Settings offers.",
     )
     parser.add_argument(
-        "--url", help="The OpenAI-compatible provider's base address, ending in /v1."
+        "--url", help="The OpenAI-compatible service's base address, ending in /v1."
     )
     parser.add_argument(
         "--language", default="auto", help="A language code such as en (default auto)."
@@ -166,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.provider == CLOUDFLARE and not os.environ.get(ACCOUNT_ENV):
         return _usage(f"{ACCOUNT_ENV} is not set in this environment.")
     if args.provider == OPENAI_COMPATIBLE and not (args.url and args.model):
-        return _usage("the OpenAI-compatible provider needs --url and --model.")
+        return _usage("the OpenAI-compatible service needs --url and --model.")
     if not args.audio.is_file():
         return _usage(f"{args.audio} is not a file.")
     if args.seconds <= 0:

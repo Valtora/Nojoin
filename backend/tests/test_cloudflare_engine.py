@@ -267,6 +267,12 @@ def test_a_used_up_daily_allowance_fails_at_once_and_says_when_it_resets(tmp_pat
             "(code 10000) (window 1 of 1). Check CF_WORKERS_AI_TOKEN in .env",
         ),
         (
+            _error(403, 5035, "This model requires a Workers Paid plan"),
+            "Cloudflare runs this model on the Workers Paid plan only (HTTP 403, "
+            "code 5035) (window 1 of 1). Move the Cloudflare account to the "
+            "Workers Paid plan, or choose another model",
+        ),
+        (
             _error(404, 7003, "Could not route to /accounts"),
             "Cloudflare does not know the account or the model (HTTP 404): Could "
             "not route to /accounts (code 7003) (window 1 of 1). Check the "
@@ -290,6 +296,7 @@ def test_a_used_up_daily_allowance_fails_at_once_and_says_when_it_resets(tmp_pat
     ],
     ids=[
         "token",
+        "paid-plan-model",
         "account",
         "model",
         "envelope",
@@ -381,6 +388,6 @@ def test_the_probe_names_the_missing_token_and_the_missing_account(monkeypatch):
     monkeypatch.delenv(CLOUDFLARE_KEY_ENV)
     assert _probe(cloudflare)["message"] == (
         "CF_WORKERS_AI_TOKEN is not set. Put the Cloudflare Workers AI token in "
-        ".env and restart Nojoin."
+        ".env and run docker compose up -d."
     )
     assert cloudflare.requests == []

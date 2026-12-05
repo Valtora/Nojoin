@@ -150,12 +150,12 @@ The transcription engine and model, under **Advanced** in **Settings > Transcrip
 | Cloudflare Workers AI | `api.cloudflare.com` | Account ID and model | `CF_WORKERS_AI_TOKEN` | 30 seconds |
 | OpenAI-compatible service | The address you enter | Address and model | `TRANSCRIPTION_ENDPOINT_API_KEY` | 5 minutes |
 
-The OpenAI-compatible provider is the default. A key is set only in `.env`, followed by a restart, and the card shows whether the chosen provider's key is set, masked as the AI provider keys are. It is sent as a bearer token and is never logged or written to `data/config.json`. OVHcloud's and Cloudflare's addresses are fixed: Nojoin sends their audio nowhere else.
+The OpenAI-compatible service is the default. A key is set only in `.env`, followed by `docker compose up -d` (a plain restart does not read `.env` again), and the card shows whether the chosen provider's key is set, masked as the AI provider keys are. It is sent as a bearer token and is never logged or written to `data/config.json`. OVHcloud's and Cloudflare's addresses are fixed: Nojoin sends their audio nowhere else.
 
 Every provider shares two controls:
 
 - **Send final transcripts to the endpoint** turns it on, once the provider's settings are filled in. The card saves with its **Save** button rather than as you type.
-- **Test connection** sends one second of silence to the saved provider and says whether it answered and whether it gave word timings. A key that is not set is named by its variable. It tests what is saved, whether the endpoint is on or off. It runs in the API with a 30-second limit and no retry, so the page does not wait behind a meeting on the GPU queue.
+- **Test connection** sends one second of silence to the saved provider and says whether it answered. Silence often comes back with no words, so it cannot always tell whether the provider gives word timings. A key that is not set is named by its variable. While the endpoint is on and the chosen provider's token is not set, the card warns that every final transcript would fail. It tests what is saved, whether the endpoint is on or off. It runs in the API with a 30-second limit and no retry, so the page does not wait behind a meeting on the GPU queue.
 
 Each provider's key reaches the containers only if your `docker-compose.yml` passes it, with `OVH_AI_ENDPOINTS_TOKEN: ${OVH_AI_ENDPOINTS_TOKEN:-}`, `CF_WORKERS_AI_TOKEN: ${CF_WORKERS_AI_TOKEN:-}` and `TRANSCRIPTION_ENDPOINT_API_KEY: ${TRANSCRIPTION_ENDPOINT_API_KEY:-}` in the shared `x-shared-app-environment` block that the api and the workers use, as `docker-compose.example.yml` has them. A `docker-compose.yml` copied before 3.2.0 lacks those lines ([DEPLOYMENT.md](DEPLOYMENT.md#upgrading-from-before-320)).
 
@@ -164,7 +164,7 @@ Each provider's key reaches the containers only if your `docker-compose.yml` pas
 1. Create an AI Endpoints access token in the OVHcloud Control Panel, under **Public Cloud > AI Endpoints**.
 2. Put it in `.env` as `OVH_AI_ENDPOINTS_TOKEN=<token>` and run `docker compose up -d`.
 3. Choose **OVHcloud AI Endpoints** as the **Provider**. **Model** starts as `whisper-large-v3-turbo`; another speech-to-text model from the [AI Endpoints catalogue](https://endpoints.ai.cloud.ovh.net/) works too. Press **Save**.
-4. Press **Test connection**. It should say that OVHcloud answered with word timings.
+4. Press **Test connection**. It should say that OVHcloud answered.
 5. Turn on **Send final transcripts to the endpoint** and save. The next recording to finish processing uses it, and so does **Retry processing** on an earlier one.
 
 OVHcloud returned word timings for every word when it was checked, so the forced aligner was not needed.
@@ -174,10 +174,10 @@ OVHcloud returned word timings for every word when it was checked, so the forced
 1. In the Cloudflare dashboard, create an API token from the **Workers AI** template, which grants Workers AI Read and Edit, and copy the **Account ID** shown on the Workers AI page ([Cloudflare's guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)).
 2. Put the token in `.env` as `CF_WORKERS_AI_TOKEN=<token>` and run `docker compose up -d`.
 3. Choose **Cloudflare Workers AI** as the **Provider** and enter the **Account ID**, 32 characters of 0-9 and a-f. **Model** starts as `@cf/openai/whisper-large-v3-turbo`. Another Workers AI model must answer with segments as that one does, or each recording fails with that reason. Press **Save**.
-4. Press **Test connection**. It should say that Cloudflare Workers AI answered with word timings.
+4. Press **Test connection**. It should say that Cloudflare Workers AI answered.
 5. Turn on **Send final transcripts to the endpoint** and save.
 
-Cloudflare charges $0.000513 per audio minute for [Whisper large v3 turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/), about 3 cents an hour, at its [published prices](https://developers.cloudflare.com/workers-ai/platform/pricing/) when this was written. Every account has a free allocation of 10,000 neurons a day, about 3.5 hours of audio at 46.63 neurons a minute. On the Workers Free plan Cloudflare refuses requests once that is used up, until it resets at 00:00 UTC: the recording fails at once with that reason instead of retrying, and **Retry processing** runs it again after the reset. The Workers Paid plan bills the audio beyond the allocation instead. Nojoin sends the recording's language when it has one, and leaves the model's other options (`vad_filter`, `beam_size` and the decoding thresholds) at Cloudflare's defaults. Cloudflare's [error codes](https://developers.cloudflare.com/workers-ai/platform/errors/) explain the code a failed recording's reason quotes.
+Cloudflare charges $0.000513 per audio minute for [Whisper large v3 turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/), about 3 cents an hour, at its [published prices](https://developers.cloudflare.com/workers-ai/platform/pricing/) when this was written. Every account has a free allocation of 10,000 neurons a day, about 3.5 hours of audio at 46.63 neurons a minute. On the Workers Free plan Cloudflare refuses requests once that is used up, until it resets at 00:00 UTC: the recording fails at once with that reason instead of retrying, and **Retry processing** runs it again after the reset. The Workers Paid plan bills the audio beyond the allocation instead. A model that Cloudflare runs on the Workers Paid plan only fails each recording on the Free plan with that reason. Nojoin sends the recording's language when it has one, and leaves the model's other options (`vad_filter`, `beam_size` and the decoding thresholds) at Cloudflare's defaults. Cloudflare's [error codes](https://developers.cloudflare.com/workers-ai/platform/errors/) explain the code a failed recording's reason quotes.
 
 ##### Any OpenAI-Compatible Service
 

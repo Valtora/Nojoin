@@ -45,7 +45,7 @@ ENDPOINT_ENGINES = PROVIDERS
 ENDPOINT_ENGINE = OPENAI_COMPATIBLE
 
 PROVIDER_LABELS = {
-    OPENAI_COMPATIBLE: "OpenAI-compatible endpoint",
+    OPENAI_COMPATIBLE: "OpenAI-compatible service",
     OVH: "OVHcloud AI Endpoints",
     CLOUDFLARE: "Cloudflare Workers AI",
 }
@@ -331,7 +331,7 @@ def endpoint_provider(config: Mapping[str, Any]) -> str:
 def _missing_key_message(provider: str) -> str:
     return (
         f"{KEY_ENVS[provider]} is not set. Put the {PROVIDER_LABELS[provider]} "
-        "token in .env and restart Nojoin."
+        "token in .env and run docker compose up -d."
     )
 
 

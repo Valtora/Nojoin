@@ -48,9 +48,10 @@ WINDOW_S = 30.0
 # Whisper turns 30 seconds round in a few; this leaves room for a queue.
 READ_TIMEOUT_S = 120.0
 
-# Workers AI's error code for a used-up free daily allowance
-# (developers.cloudflare.com/workers-ai/platform/errors/).
+# Workers AI's error codes (developers.cloudflare.com/workers-ai/platform/errors/):
+# a used-up free daily allowance, and a model the Workers Free plan cannot run.
 DAILY_ALLOWANCE_USED = 3036
+PAID_PLAN_MODEL = 5035
 
 WHO = "Cloudflare"
 
@@ -106,10 +107,22 @@ def _allowance_used(response: Any) -> bool:
 
 
 def _status_failure(
-    settings: EndpointSettings, status: int, detail: str, upload_bytes: int
+    settings: EndpointSettings,
+    status: int,
+    detail: str,
+    upload_bytes: int,
+    codes: set[int],
 ) -> EndpointFailure:
     """The failure for an answer that is neither a success nor worth retrying."""
     suffix = f": {detail}" if detail else ""
+    if PAID_PLAN_MODEL in codes:
+        # A 403 like a refused token's, so it is told apart by its code.
+        return EndpointFailure(
+            f"{WHO} runs this model on the Workers Paid plan only (HTTP {status}, "
+            f"code {PAID_PLAN_MODEL})",
+            "Move the Cloudflare account to the Workers Paid plan, or choose "
+            "another model in Settings > Transcription.",
+        )
     if status == 429:
         # Only a used-up daily allowance is not retried.
         return EndpointFailure(
@@ -199,6 +212,7 @@ class _CloudflareClient:
                 response.status_code,
                 detail,
                 len(request["audio"]),
+                _error_codes(_body(response)),
             )
         body = _body(response)
         if body is None:

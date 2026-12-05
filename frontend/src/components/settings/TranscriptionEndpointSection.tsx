@@ -82,6 +82,30 @@ const complete = (form: EndpointForm): boolean => {
   }
 };
 
+// The server's rules for Cloudflare's fields (backend/utils/transcription_endpoint.py),
+// so Save never sends a value the server refuses: a refused save puts the
+// card back to the saved values, and what was typed would be lost.
+const CLOUDFLARE_ACCOUNT_ID = /^[0-9a-f]{32}$/;
+const CLOUDFLARE_MODEL_ID = /^@cf(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)+$/;
+const MAX_MODEL_LENGTH = 200;
+
+/** Why the server would refuse the form, or null. */
+const invalidReason = (form: EndpointForm): string | null => {
+  // Hidden fields are sent too, so their reason names the provider.
+  const subject = form.provider === "cloudflare" ? "The" : "The Cloudflare";
+  if (form.cloudflareAccount && !CLOUDFLARE_ACCOUNT_ID.test(form.cloudflareAccount)) {
+    return `${subject} account ID is 32 characters of 0-9 and a-f.`;
+  }
+  if (
+    form.cloudflareModel &&
+    (form.cloudflareModel.length > MAX_MODEL_LENGTH ||
+      !CLOUDFLARE_MODEL_ID.test(form.cloudflareModel))
+  ) {
+    return `${subject} model is a Workers AI model ID starting with @cf/.`;
+  }
+  return null;
+};
+
 const MISSING: Record<TranscriptionEndpointProvider, string> = {
   ovh: "Add a model to turn the endpoint on.",
   cloudflare: "Add the account ID and a model to turn the endpoint on.",
@@ -91,16 +115,24 @@ const MISSING: Record<TranscriptionEndpointProvider, string> = {
 /** Each provider's key: the masked setting, and where it comes from. */
 const KEYS: Record<
   TranscriptionEndpointProvider,
-  { setting: keyof Settings; label: string; description: string }
+  {
+    setting: keyof Settings;
+    label: string;
+    description: string;
+    /** The variable a provider cannot run without; the generic one may need no key. */
+    required?: string;
+  }
 > = {
   ovh: {
     setting: "ovh_ai_endpoints_token",
+    required: "OVH_AI_ENDPOINTS_TOKEN",
     label: "Access token",
     description:
       "Set by OVH_AI_ENDPOINTS_TOKEN in .env: an AI Endpoints access token from the OVHcloud Control Panel.",
   },
   cloudflare: {
     setting: "cf_workers_ai_token",
+    required: "CF_WORKERS_AI_TOKEN",
     label: "API token",
     description:
       "Set by CF_WORKERS_AI_TOKEN in .env: a Cloudflare API token with Workers AI Read and Edit.",
@@ -153,9 +185,12 @@ export default function TranscriptionEndpointSection({
   useSettingsDraft("transcription-endpoint", dirty);
 
   const ready = complete(candidate);
+  const invalid = invalidReason(candidate);
   const key = KEYS[candidate.provider];
   const keyValue = settings[key.setting];
-  const keyStatus = typeof keyValue === "string" && keyValue ? `Set (${keyValue})` : "Not set";
+  const keySet = typeof keyValue === "string" && Boolean(keyValue);
+  const keyStatus = keySet ? `Set (${keyValue})` : "Not set";
+  const notice = invalid ?? (candidate.enabled && !ready ? MISSING[candidate.provider] : null);
 
   const field = (name: TextField) => ({
     value: form[name],
@@ -261,7 +296,7 @@ export default function TranscriptionEndpointSection({
       <SettingsRow
         label="Provider"
         controlId="transcription-endpoint-provider"
-        description="OVHcloud and Cloudflare need only a model and a token. Any other service that follows OpenAI's audio/transcriptions API needs its address."
+        description="OVHcloud needs a model and a token, and Cloudflare an account ID, a model and a token. Any other service that follows OpenAI's audio/transcriptions API needs its address."
         controlClassName={SETTINGS_CONTROL_COLUMN_WIDE}
       >
         <SelectBase
@@ -271,12 +306,14 @@ export default function TranscriptionEndpointSection({
           id="transcription-endpoint-provider"
           aria-describedby="transcription-endpoint-provider-help"
           value={form.provider}
-          onChange={(event) =>
+          onChange={(event) => {
             setForm({
               ...form,
               provider: event.target.value as TranscriptionEndpointProvider,
-            })
-          }
+            });
+            // A result for another provider would read as this one's.
+            setCheck(null);
+          }}
           className={SETTINGS_SELECT_CLASS}
         >
           {ENDPOINT_PROVIDERS.map((provider) => (
@@ -351,6 +388,14 @@ export default function TranscriptionEndpointSection({
       <SettingsRow label={key.label} description={key.description}>
         <p className={`${SETTINGS_VALUE_CLASS} font-mono`}>{keyStatus}</p>
       </SettingsRow>
+      {candidate.enabled && key.required && !keySet && (
+        <SettingsBlock>
+          <p role="alert" className="text-sm text-status-warning-fg">
+            {key.required} is not set, so every final transcript would fail. Put
+            the token in .env and run docker compose up -d.
+          </p>
+        </SettingsBlock>
+      )}
 
       <SettingsBlock className="space-y-3">
         <div className="flex flex-wrap items-center justify-end gap-3">
@@ -364,7 +409,13 @@ export default function TranscriptionEndpointSection({
             data-ui-border="full"
             chrome="action"
             type="button"
-            {...loadingButtonProps(testing, dirty || !complete(saved), () => void runCheck())}
+            // The page shows a save before the server has it, so a test
+            // started during one would run on the old values.
+            {...loadingButtonProps(
+              testing,
+              saving || dirty || !complete(saved),
+              () => void runCheck(),
+            )}
             className={SETTINGS_BUTTON_SECONDARY}
           >
             {testing ? "Testing..." : "Test connection"}
@@ -378,7 +429,7 @@ export default function TranscriptionEndpointSection({
             type="button"
             {...loadingButtonProps(
               saving,
-              !dirty || (candidate.enabled && !ready),
+              !dirty || invalid !== null || (candidate.enabled && !ready),
               () => void save(),
             )}
             className={SETTINGS_BUTTON_PRIMARY}
@@ -386,10 +437,8 @@ export default function TranscriptionEndpointSection({
             {saving ? "Saving..." : "Save"}
           </ButtonBase>
         </div>
-        {candidate.enabled && !ready && (
-          <p className="text-right text-sm text-status-warning-fg">
-            {MISSING[candidate.provider]}
-          </p>
+        {notice && (
+          <p className="text-right text-sm text-status-warning-fg">{notice}</p>
         )}
         {check && (
           <div role="status">
