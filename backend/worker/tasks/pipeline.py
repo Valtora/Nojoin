@@ -7,10 +7,11 @@ from backend.processing.engines.errors import (
 )
 from backend.utils.import_audio import KEEPING_AUDIO_STEP
 from backend.utils.reprocess_publication import restore_retained_publication
-from backend.utils.transcription_models import known_engine_override
 
 from .constants import *
 from .final_asr import (
+    ENDPOINT_PROCESSING_STEP,
+    choose_final_engine,
     mark_transcript_failed,
     transcribe_with_gpu_oom_retry,
 )
@@ -184,13 +185,17 @@ def _run_final_asr_stage(
     ctx.task.update_state(
         state="PROCESSING", meta={"progress": 70, "stage": "Transcription"}
     )
-    recording.processing_step = f"Transcribing audio...{ctx.device_suffix}"
+    endpoint = choose_final_engine(
+        merged_config, engine_override, config_manager.get_all()
+    )
+    recording.processing_step = (
+        ENDPOINT_PROCESSING_STEP
+        if endpoint
+        else f"Transcribing audio...{ctx.device_suffix}"
+    )
     recording.processing_progress = 70
     session.add(recording)
     session.commit()
-
-    if engine_override:
-        merged_config.update(known_engine_override(engine_override))
 
     with pipeline_metric_timer(
         stage="final_asr_invocation",

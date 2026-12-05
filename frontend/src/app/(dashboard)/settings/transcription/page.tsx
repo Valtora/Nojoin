@@ -6,6 +6,7 @@ import GlossarySection from "@/components/settings/GlossarySection";
 import LineBreakPauseSettings from "@/components/settings/LineBreakPauseSettings";
 import SettingsAdvancedSection from "@/components/settings/SettingsAdvancedSection";
 import SettingsCategoryLayout from "@/components/settings/SettingsCategoryLayout";
+import TranscriptionEndpointSection from "@/components/settings/TranscriptionEndpointSection";
 import { useSettingsContext } from "@/components/settings/SettingsProvider";
 import { useAISettingsModels } from "@/components/settings/useAISettingsModels";
 
@@ -36,6 +37,11 @@ export default function TranscriptionSettingsPage() {
             onPersist={persistNow}
             isAdmin={isAdmin}
             models={models}
+          />
+          <TranscriptionEndpointSection
+            settings={settings}
+            onPersist={persistNow}
+            onRevert={updateSetting}
           />
         </SettingsAdvancedSection>
       )}

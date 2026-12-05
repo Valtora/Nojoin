@@ -85,7 +85,7 @@ One `POST` every six hours to `https://telemetry.nojoin.co.uk/v1/ping`, while di
 | `recordings_24h` | Recordings made in the last 24 hours, a measure of how often an installation is used |
 | `llm_provider` | The install-wide AI provider *family*: `gemini`, `openai`, `anthropic` or `ollama`. Never the key, the endpoint or the model name |
 | `secondary_configured`, `cli_oauth_in_use`, `meeting_edge_enabled` | Whether a fallback provider is set, whether any user has connected a CLI OAuth subscription, and whether Meeting Edge is on for the installation |
-| `asr_engine`, `whisper_model_size`, `gpu` | The transcription engine (`whisper`, `parakeet` or `canary`), the Whisper model size setting, and whether a GPU is configured or detected |
+| `asr_engine`, `whisper_model_size`, `gpu` | The transcription engine (`whisper`, `parakeet` or `canary`), or `openai_compatible` while the [transcription endpoint](ADMIN.md#transcription-endpoint) writes final transcripts, the Whisper model size setting, and whether a GPU is configured or detected. For the endpoint it says only that one is in use, never its address, model or key |
 | `calendar_connected`, `mcp_in_use`, `chat_used_28d`, `documents_used`, `tasks_used`, `people_library_used` | Whether each feature is in use. Yes or no only, never contents |
 
 Neither payload carries a timestamp. The receiving service uses its own clock to decide which day a request belongs to, so a wrong clock on your server cannot corrupt the data.
@@ -100,7 +100,7 @@ Nothing about your meetings, your people, or your server's identity leaves your 
 - **No people.** No usernames, email addresses, display names, speaker names, voiceprints, or calendar attendees.
 - **No identity.** No hostname, domain, URL, IP address, or TLS certificate details.
 - **No secrets.** No API keys, tokens, passwords, OAuth credentials, or encryption keys.
-- **No configuration detail.** No `.env` contents, no Ollama URL, no model names, no file paths.
+- **No configuration detail.** No `.env` contents, no Ollama URL, no transcription endpoint address, no model names, no file paths.
 
 The receiving service also stores **nothing derived from the connection**. Your server's IP address is used only to decide whether a request is part of a flood, and is never written to the database. No User-Agent or geolocation is recorded.
 

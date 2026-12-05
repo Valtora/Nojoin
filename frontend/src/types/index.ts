@@ -870,11 +870,27 @@ export interface ActiveRecordingConflictDetail {
 /** "Refine live words": off; auto, on with a GPU (the default); always, also without one. */
 export type LiveTextSettlingMode = "off" | "auto" | "always";
 
+/** What Test connection found at the transcription endpoint (#1086). */
+export interface TranscriptionEndpointCheck {
+  ok: boolean;
+  message: string;
+  /** True: word timings came back. False: the endpoint refused them. Null: unknown. */
+  word_timestamps: boolean | null;
+}
+
 export interface Settings {
   whisper_model_size?: string;
+  /** The local engine: live captions always, and the final pass unless the endpoint is on. */
   transcription_backend?: string;
   parakeet_model?: string;
   canary_model?: string;
+  /** Install-wide, admin-only: final transcripts go to the transcription endpoint (#1086). */
+  transcription_endpoint_enabled?: boolean;
+  /** The endpoint's base address, such as https://api.openai.com/v1. */
+  transcription_endpoint_url?: string;
+  transcription_endpoint_model?: string;
+  /** Masked: TRANSCRIPTION_ENDPOINT_API_KEY from .env, read-only here. */
+  transcription_endpoint_api_key?: string;
   transcription_language?: string;
   notes_language?: string;
   notes_language_custom_instruction?: string;
@@ -1668,8 +1684,15 @@ export interface SegmentSelection {
   end: number;
 }
 
+/** The final pass's engines: the local three, and the transcription endpoint. */
+export type FinalTranscriptionEngine =
+  | "whisper"
+  | "parakeet"
+  | "canary"
+  | "openai_compatible";
+
 export interface ReprocessRequest {
-  transcription_backend: "whisper" | "parakeet" | "canary";
+  transcription_backend: FinalTranscriptionEngine;
   whisper_model_size?: string;
   parakeet_model?: string;
   canary_model?: string;

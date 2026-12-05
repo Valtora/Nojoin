@@ -10,9 +10,15 @@ import SpeakerCapField from "@/components/SpeakerCapField";
 import RecordingLanguageField from "@/components/RecordingLanguageField";
 import { getRecording, getSettings, reprocessRecording } from "@/lib/api";
 import { useNotificationStore } from "@/lib/notificationStore";
-import { Recording, RecordingId, ReprocessRequest } from "@/types";
+import { ENDPOINT_ENGINE } from "@/lib/transcriptionEngines";
+import {
+  FinalTranscriptionEngine,
+  Recording,
+  RecordingId,
+  ReprocessRequest,
+} from "@/types";
 
-type TranscriptionBackend = "whisper" | "parakeet" | "canary";
+type TranscriptionBackend = FinalTranscriptionEngine;
 
 const WHISPER_MODEL_SIZES = [
   "turbo",
@@ -32,6 +38,7 @@ interface ReprocessDialogProps {
   recordingId: RecordingId;
   isOpen: boolean;
   onClose: () => void;
+  /** The engine the dialog opens on, unless the transcription endpoint is on. */
   defaultBackend?: TranscriptionBackend;
   /** The recording's current speaker cap, so the field opens showing it. */
   currentMaxSpeakers?: number | null;
@@ -76,7 +83,12 @@ export default function ReprocessDialog({
   failed = false,
   hasTranscript,
 }: ReprocessDialogProps) {
-  const [backend, setBackend] = useState<TranscriptionBackend>(defaultBackend);
+  // The engine picked in this dialog; null follows the default, which is the
+  // transcription endpoint while an administrator has it on (#1086).
+  const [pickedBackend, setPickedBackend] = useState<TranscriptionBackend | null>(
+    null,
+  );
+  const [endpointModel, setEndpointModel] = useState<string | null>(null);
   // The size picked in this dialog; null follows the install's (issue #839).
   const [whisperModelSize, setWhisperModelSize] = useState<string | null>(null);
   const [installModelSize, setInstallModelSize] = useState<string | null>(null);
@@ -96,7 +108,7 @@ export default function ReprocessDialog({
     [isOpen, defaultBackend, currentMaxSpeakers, currentTranscriptionLanguage],
     () => {
       if (isOpen) {
-        setBackend(defaultBackend);
+        setPickedBackend(null);
         setWhisperModelSize(null);
         setMaxSpeakers(currentMaxSpeakers);
         setLanguage(currentTranscriptionLanguage);
@@ -131,10 +143,16 @@ export default function ReprocessDialog({
     let active = true;
     getSettings()
       .then((settings) => {
+        if (!active) return;
         const size = settings.whisper_model_size;
-        if (active && size && WHISPER_MODEL_SIZES.includes(size)) {
+        if (size && WHISPER_MODEL_SIZES.includes(size)) {
           setInstallModelSize(size);
         }
+        setEndpointModel(
+          settings.transcription_endpoint_enabled
+            ? settings.transcription_endpoint_model || ""
+            : null,
+        );
       })
       .catch(console.error);
     return () => {
@@ -144,6 +162,9 @@ export default function ReprocessDialog({
 
   const shownModelSize =
     whisperModelSize ?? installModelSize ?? DEFAULT_WHISPER_MODEL_SIZE;
+  const endpointOn = endpointModel !== null;
+  const backend: TranscriptionBackend =
+    pickedBackend ?? (endpointOn ? ENDPOINT_ENGINE : defaultBackend);
 
   if (!isOpen) return null;
 
@@ -151,7 +172,9 @@ export default function ReprocessDialog({
     setIsSubmitting(true);
 
     let body: ReprocessRequest;
-    if (backend === "whisper") {
+    if (backend === ENDPOINT_ENGINE) {
+      body = { transcription_backend: ENDPOINT_ENGINE };
+    } else if (backend === "whisper") {
       body = {
         transcription_backend: "whisper",
         whisper_model_size: shownModelSize,
@@ -233,16 +256,35 @@ export default function ReprocessDialog({
         <Select
           label="Transcription engine"
           value={backend}
-          onChange={(e) => setBackend(e.target.value as TranscriptionBackend)}
+          onChange={(e) =>
+            setPickedBackend(e.target.value as TranscriptionBackend)
+          }
           disabled={isSubmitting}
         >
+          {endpointOn && (
+            <option value={ENDPOINT_ENGINE}>Transcription endpoint</option>
+          )}
           <option value="whisper">Whisper</option>
           <option value="parakeet">Parakeet (NVIDIA)</option>
           <option value="canary">Canary 1B (NVIDIA)</option>
         </Select>
 
         {/* Model selection */}
-        {backend === "whisper" ? (
+        {backend === ENDPOINT_ENGINE ? (
+          <div className="flex gap-3 rounded-lg border border-status-info-border bg-status-info-bg p-4">
+            <Info aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-status-info-fg" />
+            <p className="text-sm text-status-info-fg">
+              This recording&apos;s audio is sent to the transcription endpoint
+              your administrator set up
+              {endpointModel ? (
+                <>
+                  {" "}(model <span className="font-mono">{endpointModel}</span>)
+                </>
+              ) : null}
+              , outside this server. Speakers are still found on this server.
+            </p>
+          </div>
+        ) : backend === "whisper" ? (
           <Select
             label="Whisper Model Size"
             value={shownModelSize}
@@ -276,7 +318,7 @@ export default function ReprocessDialog({
         <RecordingLanguageField
           value={language}
           onChange={setLanguage}
-          backend={backend}
+          backend={backend === ENDPOINT_ENGINE ? "whisper" : backend}
           disabled={isSubmitting}
           idPrefix="reprocess-language"
         />
