@@ -1,5 +1,5 @@
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useNavigationStore } from "@/lib/store";
@@ -43,8 +43,12 @@ const tasks = [
   }),
 ];
 
+const scrollIntoView = vi.fn();
+
 beforeEach(() => {
   vi.clearAllMocks();
+  // jsdom has no layout, so no scrollIntoView; a linked task is scrolled to.
+  Element.prototype.scrollIntoView = scrollIntoView;
   useNavigationStore.setState({ selectedTagIds: [] });
   setCachedUserTimeZone("UTC");
   api.getUserTasks.mockResolvedValue(tasks);
@@ -108,5 +112,63 @@ describe("task links", () => {
   it.each(["bad", "0"])("ignores invalid task query %s", async (task) => {
     render(await TasksPage({ searchParams: Promise.resolve({ task }) }));
     expect(await screen.findByRole("heading", { name: "Unrelated open task" })).toBeInTheDocument();
+  });
+
+  const card = (title: string) => screen.getByRole("heading", { name: title }).closest("article")!;
+
+  it("scrolls to the linked task, focuses it and keeps it highlighted", async () => {
+    render(<TasksWorkspace initialTaskId={7} />);
+    await screen.findByRole("heading", { name: "Completed meeting follow-up" });
+    const linked = card("Completed meeting follow-up");
+
+    await waitFor(() => expect(linked).toHaveFocus());
+    expect(scrollIntoView).toHaveBeenCalledOnce();
+    expect(scrollIntoView.mock.contexts[0]).toBe(linked);
+    expect(linked).toHaveAttribute("aria-current", "true");
+    expect(linked).toHaveClass("ring-2", "ring-action");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // Moving between views keeps the highlight and does not scroll again.
+    fireEvent.click(screen.getByRole("button", { name: "open" }));
+    expect(card("Unrelated open task")).not.toHaveAttribute("aria-current");
+    fireEvent.click(screen.getByRole("button", { name: "completed" }));
+    expect(card("Completed meeting follow-up")).toHaveAttribute("aria-current", "true");
+    expect(scrollIntoView).toHaveBeenCalledOnce();
+  });
+
+  it("says when the selected tags hide the linked task, and clearing them shows it", async () => {
+    useNavigationStore.setState({ selectedTagIds: [3] });
+    api.getUserTasks.mockImplementation(async (_status: string, options?: { tagIds?: number[] }) =>
+      options?.tagIds?.length ? [tasks[0]] : tasks);
+    render(<TasksWorkspace initialTaskId={7} />);
+
+    const notice = await screen.findByRole("status");
+    expect(notice).toHaveTextContent("The task you opened does not match the selected tags.");
+    expect(api.getUserTasks).toHaveBeenCalledWith("all");
+    fireEvent.click(within(notice).getByRole("button", { name: "Clear tag filters" }));
+
+    expect(useNavigationStore.getState().selectedTagIds).toEqual([]);
+    await waitFor(() => expect(card("Completed meeting follow-up")).toHaveFocus());
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it.each([[[]], [[3]]])("says when the linked task cannot be found (tags %j)", async (selectedTagIds) => {
+    useNavigationStore.setState({ selectedTagIds });
+    render(<TasksWorkspace initialTaskId={999} />);
+
+    expect(await screen.findByRole("status")).toHaveTextContent("The task you opened could not be found.");
+    expect(screen.queryByRole("button", { name: "Clear tag filters" })).not.toBeInTheDocument();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("lets a long unbroken title wrap rather than overflow the card", async () => {
+    render(<TasksWorkspace />);
+
+    const title = await screen.findByRole("heading", { name: "Unrelated open task" });
+
+    expect(title).toHaveClass("min-w-0", "break-words");
+    // An implicit grid column is as wide as its longest word, so the list
+    // names its column for the cards to wrap at the page's width.
+    expect(title.closest("section")).toHaveClass("grid-cols-1");
   });
 });

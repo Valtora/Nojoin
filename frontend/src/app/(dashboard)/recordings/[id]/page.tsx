@@ -41,7 +41,9 @@ export default function RecordingPage({ params }: PageProps) {
   const liveNoteBoxRef = useRef<HTMLTextAreaElement>(null);
   const capture = useCapture();
   const detail = useRecordingDetail({ params, capture });
-  const { tasks, loading: tasksLoading, busyTaskId, toggleTask } = useRecordingTasks(detail.recording?.id);
+  const {
+    tasks, loading: tasksLoading, failed: tasksFailed, retrying: tasksRetrying, retry: retryTasks, busyTaskId, toggleTask,
+  } = useRecordingTasks(detail.recording?.id);
   const isSpeakerPanelCollapsed = useNavigationStore(
     (state) => state.isSpeakerPanelCollapsed,
   );
@@ -145,8 +147,11 @@ export default function RecordingPage({ params }: PageProps) {
   }
 
   const showCaptureSlot = isInFlightRecording || localCaptureActive;
-  const tasksContent = tasks.length > 0
-    ? <RecordingTasks tasks={tasks} busyTaskId={busyTaskId} onToggle={toggleTask} /> : undefined;
+  // A failed load shows the Tasks tab too, to say so and offer a retry.
+  const showTasks = tasks.length > 0 || tasksFailed;
+  const tasksContent = showTasks
+    ? <RecordingTasks tasks={tasks} busyTaskId={busyTaskId} onToggle={toggleTask}
+      failed={tasksFailed} retrying={tasksRetrying} onRetry={retryTasks} /> : undefined;
   // Chat answers from the transcript so far only while it is still being
   // produced, not while a finished one's notes or speakers are regenerated.
   const transcriptInProgress = showCaptureSlot && recording.transcript?.transcript_status !== "completed";
@@ -403,7 +408,7 @@ export default function RecordingPage({ params }: PageProps) {
               )}
             </PanelGroup>}
 
-            {sideColumnCollapsed && <RecordingSideRail showMeetingEdge={showMeetingEdge} showTasks={tasks.length > 0} />}
+            {sideColumnCollapsed && <RecordingSideRail showMeetingEdge={showMeetingEdge} showTasks={showTasks} />}
           </div>
         )}
       </div>

@@ -38,6 +38,7 @@ import type { Tag, UserTask } from "@/types";
 import TaskDeadlineModal from "./ui/TaskDeadlineModal";
 import TaskRecordingPicker, { type TaskRecordingChoice } from "./TaskRecordingPicker";
 import { loadingButtonProps } from "@/components/ui/loadingButton";
+import Button from "@/components/ui/Button";
 import RecordingAttentionBadge from "./RecordingAttentionBadge";
 
 type TaskView = "open" | "completed" | "archived";
@@ -113,6 +114,24 @@ function sortTasks(tasks: UserTask[]): UserTask[] {
 
     return new Date(right.created_at).getTime() - new Date(left.created_at).getTime();
   });
+}
+
+/**
+ * Why a linked task is missing from the list: the selected tags leave it out,
+ * or it is gone. With no tags selected the list holds every task, so only a
+ * filtered list needs asking. A failed check says nothing.
+ */
+async function linkedTaskNotice(
+  taskId: number,
+  tagIds: number[],
+): Promise<"filtered" | "missing" | null> {
+  if (tagIds.length === 0) return "missing";
+  try {
+    const everyTask = await getUserTasks("all");
+    return everyTask.some((task) => task.id === taskId) ? "filtered" : "missing";
+  } catch {
+    return null;
+  }
 }
 
 function TagSelector({
@@ -220,6 +239,11 @@ export default function TasksWorkspace({ initialTaskId }: { initialTaskId?: numb
   const toggleTagFilter = useNavigationStore((state) => state.toggleTagFilter);
   const clearTagFilters = useNavigationStore((state) => state.clearTagFilters);
   const viewPickedForTaskId = useRef<number | undefined>(undefined);
+  // Why a linked task is not in the list, until it is first shown.
+  const [linkNotice, setLinkNotice] = useState<"filtered" | "missing" | null>(null);
+  // The linked task, once the list has shown it.
+  const [linkedTaskId, setLinkedTaskId] = useState<number | undefined>(undefined);
+  const scrolledToTaskId = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
@@ -237,6 +261,11 @@ export default function TasksWorkspace({ initialTaskId }: { initialTaskId?: numb
           if (target && viewPickedForTaskId.current !== initialTaskId) {
             viewPickedForTaskId.current = initialTaskId;
             setView(target.archived_at ? "archived" : target.completed_at ? "completed" : "open");
+            setLinkedTaskId(initialTaskId);
+            setLinkNotice(null);
+          } else if (!target && initialTaskId !== undefined && viewPickedForTaskId.current !== initialTaskId) {
+            const notice = await linkedTaskNotice(initialTaskId, selectedTagIds);
+            if (!cancelled) setLinkNotice(notice);
           }
         }
       } catch (error: unknown) {
@@ -304,6 +333,17 @@ export default function TasksWorkspace({ initialTaskId }: { initialTaskId?: numb
   }, [tasks]);
 
   const visibleTasks = taskGroups[view];
+  const linkedTaskVisible = !loading && visibleTasks.some((task) => task.id === linkedTaskId);
+
+  // A linked task is scrolled to and given focus once it first shows, as a
+  // link to a heading would be, and stays highlighted (#973).
+  useEffect(() => {
+    if (!linkedTaskVisible || linkedTaskId === undefined || scrolledToTaskId.current === linkedTaskId) return;
+    scrolledToTaskId.current = linkedTaskId;
+    const card = document.getElementById(`task-${linkedTaskId}`);
+    card?.scrollIntoView({ block: "center" });
+    card?.focus({ preventScroll: true });
+  }, [linkedTaskVisible, linkedTaskId]);
 
   const upsertTask = (updatedTask: UserTask) => {
     setTasks((currentTasks) =>
@@ -601,7 +641,20 @@ export default function TasksWorkspace({ initialTaskId }: { initialTaskId?: numb
         )}
       </SurfaceBase>
 
-      <section className="grid gap-4">
+      {/* grid-cols-1 for the reason the create form gives: a long word in a
+          task title would otherwise widen every card past a phone screen. */}
+      <section className="grid grid-cols-1 gap-4">
+        {!loading && linkNotice && (
+          <SurfaceBase data-ui-fill="card" data-ui-border="full" kind="card" role="status"
+            className="density-surface-subtle flex flex-wrap items-center justify-between gap-3 border border-status-info-border bg-surface-card p-4 text-sm text-foreground shadow-card">
+            {linkNotice === "filtered"
+              ? "The task you opened does not match the selected tags."
+              : "The task you opened could not be found."}
+            {linkNotice === "filtered" && (
+              <Button size="sm" onClick={clearTagFilters}>Clear tag filters</Button>
+            )}
+          </SurfaceBase>
+        )}
         {loading ? (
           <SurfaceBase data-ui-fill="card" data-ui-border="full" kind="card" className="density-surface-subtle border border-surface-border bg-surface-card p-6 text-sm text-contrast-helper shadow-card">
             <Loader2 className="mr-2 inline h-4 w-4 animate-spin" />
@@ -617,6 +670,7 @@ export default function TasksWorkspace({ initialTaskId }: { initialTaskId?: numb
           visibleTasks.map((task) => {
             const isEditing = editingTaskId === task.id;
             const isBusy = busyTaskId === task.id;
+            const isLinked = linkedTaskId === task.id;
             const dueLabel = formatTaskDate(task.due_at, timeZone);
             const archivedLabel = formatTaskDate(task.archived_at, timeZone);
 
@@ -625,7 +679,12 @@ export default function TasksWorkspace({ initialTaskId }: { initialTaskId?: numb
                 data-ui-fill="card"
                 data-ui-border="full" as="article" kind="card"
                 key={task.id}
-                className="density-surface-subtle border border-surface-border bg-surface-card p-5 shadow-card"
+                id={`task-${task.id}`}
+                tabIndex={isLinked ? -1 : undefined}
+                aria-current={isLinked || undefined}
+                className={`density-surface-subtle border bg-surface-card p-5 shadow-card ${
+                  isLinked ? "border-action outline-none ring-2 ring-action" : "border-surface-border"
+                }`}
               >
                 {isEditing ? (
                   // grid-cols-1 for the reason the create form gives.
@@ -706,7 +765,7 @@ export default function TasksWorkspace({ initialTaskId }: { initialTaskId?: numb
                   <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-lg font-semibold text-foreground">
+                        <h2 className="min-w-0 break-words text-lg font-semibold text-foreground">
                           {task.title}
                         </h2>
                         {task.completed_at && !task.archived_at && (
@@ -722,7 +781,7 @@ export default function TasksWorkspace({ initialTaskId }: { initialTaskId?: numb
                       </div>
 
                       {task.body && (
-                        <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-contrast-helper">
+                        <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-contrast-helper">
                           {task.body}
                         </p>
                       )}

@@ -36,7 +36,7 @@ from sqlmodel import col, select
 from starlette.applications import Starlette
 from starlette.types import ASGIApp
 
-from backend.api.params import PageOffset, RevisionCursor
+from backend.api.params import PageOffset, RevisionCursor, SearchText
 from backend.core.security import MCP_READ_SCOPE, MCP_WRITE_SCOPE
 from backend.mcp_server.access import recording_for
 from backend.mcp_server.auth import (
@@ -316,7 +316,7 @@ def _compact_recording(  # noqa: PLR0913 - one keyword per optional field
 async def list_recordings(
     limit: int = 20,
     skip: PageOffset = 0,
-    query: Optional[str] = None,
+    query: Optional[SearchText] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ) -> list[dict[str, Any]]:

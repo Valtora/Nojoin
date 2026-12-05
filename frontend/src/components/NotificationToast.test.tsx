@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useNotificationStore } from "@/lib/notificationStore";
@@ -84,5 +84,50 @@ describe("NotificationToast", () => {
     fireEvent.click(screen.getByRole("button", { name: "Skip Update" }));
 
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  // jsdom has no layout, so these read the toast-compact classes that apply
+  // only on a small screen; the real sizes were checked in a browser (#973).
+  const folded = (message: string) =>
+    screen.getByText(message).closest(".shadow-float")!.classList.contains("toast-compact:hidden");
+
+  it("on a small screen shows only the newest toast, with the rest behind a button", () => {
+    add({ type: "info", message: "Update available", persistent: true });
+    add({ type: "warning", message: "Import did not finish", persistent: true });
+    add({ type: "error", message: "Backup failed", persistent: true });
+    render(<NotificationToast />);
+
+    expect([folded("Update available"), folded("Import did not finish"), folded("Backup failed")])
+      .toEqual([true, true, false]);
+    const more = screen.getByRole("button", { name: "2 more notifications" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    expect(more.parentElement).toHaveClass("hidden", "toast-compact:flex");
+
+    fireEvent.click(more);
+    expect([folded("Update available"), folded("Import did not finish")]).toEqual([false, false]);
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(folded("Update available")).toBe(true);
+  });
+
+  it("folds the older toasts away again when a newer one arrives", () => {
+    add({ type: "info", message: "Update available", persistent: true });
+    add({ type: "warning", message: "Import did not finish", persistent: true });
+    render(<NotificationToast />);
+    fireEvent.click(screen.getByRole("button", { name: "1 more notification" }));
+    expect(folded("Update available")).toBe(false);
+
+    act(() => { add({ type: "info", message: "Calendar connected", persistent: true }); });
+
+    expect([folded("Update available"), folded("Import did not finish"), folded("Calendar connected")])
+      .toEqual([true, true, false]);
+    expect(screen.getByRole("button", { name: "2 more notifications" })).toBeInTheDocument();
+  });
+
+  it("offers no button for a single toast", () => {
+    add({ type: "info", message: "Update available", persistent: true });
+    render(<NotificationToast />);
+
+    expect(folded("Update available")).toBe(false);
+    expect(screen.queryByRole("button", { name: /more notification/ })).not.toBeInTheDocument();
   });
 });
