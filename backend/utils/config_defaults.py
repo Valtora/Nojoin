@@ -12,6 +12,9 @@ from backend.utils.sentence_start_settings import (
     SENTENCE_START_CORRECTION_DEFAULT,
     SENTENCE_START_CORRECTION_KEY,
 )
+from backend.utils.transcription_endpoint import (
+    DEFAULTS as TRANSCRIPTION_ENDPOINT_DEFAULTS,
+)
 
 # Install-wide cap on AI analysis runs per user per UTC day. Null or 0 means
 # no cap. An administrator may override it per user on the user record.
@@ -45,6 +48,9 @@ DEFAULT_SYSTEM_CONFIG = {
     "transcription_backend": "whisper",  # "whisper" | "parakeet" | "canary"
     "parakeet_model": "parakeet-tdt-0.6b-v3",
     "canary_model": "nemo-canary-1b-v2",
+    # The OpenAI-compatible transcription endpoint (#1086): off, with no address
+    # or model. Its key comes from TRANSCRIPTION_ENDPOINT_API_KEY in .env only.
+    **TRANSCRIPTION_ENDPOINT_DEFAULTS,
     # Ollama num_ctx, sized for consumer GPUs: a 14B model's KV cache is ~190 KiB
     # a token, so 32768 (~6 GB) fits beside quantised weights on a 16 GB card and
     # covers a two-hour meeting (~25-30k tokens). 131072 would need ~24 GB.

@@ -1,0 +1,175 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Settings } from "@/types";
+
+const mocks = vi.hoisted(() => ({
+  checkTranscriptionEndpoint: vi.fn(),
+  addNotification: vi.fn(),
+}));
+vi.mock("@/lib/api", () => ({
+  checkTranscriptionEndpoint: mocks.checkTranscriptionEndpoint,
+}));
+vi.mock("@/lib/notificationStore", () => ({
+  useNotificationStore: () => ({ addNotification: mocks.addNotification }),
+}));
+
+import TranscriptionEndpointSection from "./TranscriptionEndpointSection";
+
+const SAVED: Settings = {
+  transcription_backend: "whisper",
+  transcription_endpoint_enabled: true,
+  transcription_endpoint_url: "http://stt.example.test/v1",
+  transcription_endpoint_model: "whisper-1",
+  transcription_endpoint_api_key: "sk-...wxyz",
+};
+
+const renderSection = (settings: Settings = {}) => {
+  const onPersist = vi.fn().mockResolvedValue(undefined);
+  const onRevert = vi.fn();
+  const view = render(
+    <TranscriptionEndpointSection
+      settings={settings}
+      onPersist={onPersist}
+      onRevert={onRevert}
+    />,
+  );
+  return { ...view, onPersist, onRevert };
+};
+
+const button = (name: string) =>
+  screen.getByRole("button", { name }) as HTMLButtonElement;
+const type = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("TranscriptionEndpointSection", () => {
+  it("says plainly that meeting audio leaves the server", () => {
+    renderSection();
+
+    expect(screen.getByText("Meeting audio leaves this server")).toBeTruthy();
+    expect(screen.getByText("Off")).toBeTruthy();
+    expect(screen.getByText("Not set")).toBeTruthy();
+  });
+
+  it("shows the key only masked, as the server sends it", () => {
+    renderSection(SAVED);
+
+    expect(screen.getByText("On")).toBeTruthy();
+    expect(screen.getByText("Set (sk-...wxyz)")).toBeTruthy();
+  });
+
+  it("will not turn on without an address and a model", () => {
+    renderSection();
+
+    fireEvent.click(screen.getByRole("switch"));
+
+    expect(screen.getByText("Add an address and a model to turn the endpoint on.")).toBeTruthy();
+    expect(button("Save").disabled).toBe(true);
+  });
+
+  it("saves the address as the server stores it, on Save only", async () => {
+    const { onPersist } = renderSection({ transcription_backend: "whisper" });
+
+    type("Address", "  http://stt.example.test/v1/ ");
+    type("Model", " whisper-1 ");
+    fireEvent.click(screen.getByRole("switch"));
+    expect(onPersist).not.toHaveBeenCalled();
+    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    fireEvent.click(button("Save"));
+
+    await waitFor(() => expect(onPersist).toHaveBeenCalledTimes(1));
+    expect(onPersist).toHaveBeenCalledWith({
+      transcription_backend: "whisper",
+      transcription_endpoint_enabled: true,
+      transcription_endpoint_url: "http://stt.example.test/v1",
+      transcription_endpoint_model: "whisper-1",
+    });
+    await waitFor(() =>
+      expect(mocks.addNotification).toHaveBeenCalledWith({
+        type: "success",
+        message: "Transcription endpoint saved.",
+      }),
+    );
+  });
+
+  it("puts the saved settings back and says why when the server refuses", async () => {
+    const { onPersist, onRevert } = renderSection(SAVED);
+    onPersist.mockRejectedValue({
+      response: { data: { detail: "The transcription endpoint address cannot be loopback." } },
+    });
+
+    type("Address", "http://127.0.0.1:8000/v1");
+    fireEvent.click(button("Save"));
+
+    await waitFor(() => expect(onRevert).toHaveBeenCalledWith(SAVED));
+    expect(mocks.addNotification).toHaveBeenCalledWith({
+      type: "error",
+      message: "The transcription endpoint address cannot be loopback.",
+    });
+  });
+
+  it("tests only the saved values", () => {
+    renderSection(SAVED);
+    expect(button("Test connection").disabled).toBe(false);
+
+    type("Model", "whisper-2");
+
+    expect(button("Test connection").disabled).toBe(true);
+  });
+
+  it("cannot test before an address and a model are saved", () => {
+    renderSection();
+
+    expect(button("Test connection").disabled).toBe(true);
+  });
+
+  it("shows what the test found", async () => {
+    mocks.checkTranscriptionEndpoint.mockResolvedValue({
+      ok: true,
+      message: "The endpoint answered with word timings.",
+      word_timestamps: true,
+    });
+    renderSection(SAVED);
+
+    fireEvent.click(button("Test connection"));
+
+    expect((await screen.findByRole("status")).textContent).toContain(
+      "The endpoint answered with word timings.",
+    );
+  });
+
+  it("shows why a test could not run", async () => {
+    mocks.checkTranscriptionEndpoint.mockRejectedValue(new Error("Network Error"));
+    renderSection(SAVED);
+
+    fireEvent.click(button("Test connection"));
+
+    expect((await screen.findByRole("status")).textContent).toContain("Network Error");
+  });
+
+  it("follows the saved values when they change and drops a stale result", async () => {
+    mocks.checkTranscriptionEndpoint.mockResolvedValue({
+      ok: false,
+      message: "Could not reach the endpoint.",
+      word_timestamps: null,
+    });
+    const { rerender, onPersist, onRevert } = renderSection(SAVED);
+    fireEvent.click(button("Test connection"));
+    await screen.findByRole("status");
+
+    rerender(
+      <TranscriptionEndpointSection
+        settings={{ ...SAVED, transcription_endpoint_model: "whisper-large" }}
+        onPersist={onPersist}
+        onRevert={onRevert}
+      />,
+    );
+
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("whisper-large");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+});

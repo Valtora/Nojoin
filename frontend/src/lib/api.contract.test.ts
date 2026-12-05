@@ -55,6 +55,7 @@ describe("api public surface", () => {
         "cancelNotes",
         "cancelNotesOutput",
         "checkFFmpeg",
+        "checkTranscriptionEndpoint",
         "clearChatHistory",
         "confirmSpeakerName",
         "connectProton",
