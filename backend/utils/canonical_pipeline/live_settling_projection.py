@@ -318,9 +318,15 @@ LeadSpeaker = Callable[[str | None], str | None]
 
 @dataclass(frozen=True)
 class Closing:
-    """A close seals the tail; pending words continue ``lead_speaker`` if no word does."""
+    """A close seals the tail; pending words continue ``lead_speaker`` if no word does.
+
+    ``hold_pending`` is Pause's: the trailing words that have no label
+    decision yet stay pending, on a line left open, because the paused tail's
+    live run labels them before it seals them (``close_paused_tail``).
+    """
 
     lead_speaker: LeadSpeaker
+    hold_pending: bool = False
 
 
 def lead_speaker(
@@ -497,8 +503,16 @@ def _sealed(
     """
     latest: dict[str | None, str] = {}
     sealed: list[LiveLabelDecision] = []
-    for (pending, _), group in groupby(zip(words, decisions, strict=True), key=_run):
-        run = list(group)
+    runs = [
+        (pending, list(group))
+        for (pending, _), group in groupby(zip(words, decisions, strict=True), key=_run)
+    ]
+    for index, (pending, run) in enumerate(runs):
+        if pending and closing.hold_pending and index == len(runs) - 1:
+            sealed.extend(
+                LiveLabelDecision("UNKNOWN", False, item.share, True) for _, item in run
+            )
+            continue
         channel = words_source_channel([word for word, _ in run])
         if pending:
             speaker = latest.get(channel) or closing.lead_speaker(channel) or "UNKNOWN"

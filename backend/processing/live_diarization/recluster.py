@@ -81,6 +81,36 @@ class UnitBank:
         return data.reshape(self.rows, self.dim)
 
 
+class MemoryBank(UnitBank):
+    """A bank's saved rows, read from its file, with new rows kept in memory.
+
+    For an engine that is thrown away after a look-ahead: the turn units it
+    closes on audio that is not the capture's must never reach the file.
+    """
+
+    def __init__(self, bank: UnitBank) -> None:
+        # Not UnitBank.__init__, which can truncate the file.
+        self.path = bank.path
+        self.dim = bank.dim
+        self.rows = bank.rows
+        self._saved = bank.rows
+        self._added: list[np.ndarray] = []
+
+    def append(self, vector: np.ndarray) -> int:
+        # A copy: the caller resets the open unit's sums it passes a view of.
+        self._added.append(np.array(vector, np.float32).reshape(self.dim))
+        self.rows += 1
+        return self.rows - 1
+
+    def read(self) -> np.ndarray:
+        saved = np.zeros((0, self.dim), np.float32)
+        if self._saved:
+            saved = np.fromfile(
+                self.path, dtype=np.float32, count=self._saved * self.dim
+            ).reshape(self._saved, self.dim)
+        return np.concatenate([saved, *(row[None] for row in self._added)])
+
+
 @dataclass
 class UnitTable:
     """Open units (one per slot) and every unit's label, age and lock.

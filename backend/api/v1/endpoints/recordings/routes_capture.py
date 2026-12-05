@@ -191,7 +191,7 @@ async def pause_upload(
         )
 
     if recording.status != RecordingStatus.PAUSED:
-        await close_live_words(db, transcript, recording.id)
+        await close_live_words(db, transcript, recording.id, hold_pending=True)
         update_capture_settling_state(
             transcript,
             capture_epoch=recording.capture_epoch,

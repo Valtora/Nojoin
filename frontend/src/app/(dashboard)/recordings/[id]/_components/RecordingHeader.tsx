@@ -25,12 +25,14 @@ import {
   ownsRecording,
 } from "@/lib/sharing/access";
 import { Recording, RecordingStatus } from "@/types";
+import { hasInFlightPlayback } from "../_hooks/recordingDetailUtils";
 
 import RecordingGistLine from "./RecordingGistLine";
 
 interface RecordingHeaderProps {
   recording: Recording;
   playerSlot?: ReactNode;
+  hidePlayer?: boolean;
   isMobile: boolean;
   isEditingTitle: boolean;
   titleValue: string;
@@ -53,6 +55,7 @@ interface RecordingHeaderProps {
 export default function RecordingHeader({
   recording,
   playerSlot,
+  hidePlayer = false,
   isMobile,
   isEditingTitle,
   titleValue,
@@ -323,11 +326,12 @@ export default function RecordingHeader({
       {putAwayNotice}
 
       {/* Audio Player in Header */}
-      {playerSlot ?? (recording &&
+      {playerSlot}
+      {!hidePlayer && (recording.capture_playback_sequence != null || hasInFlightPlayback(recording) || (
         recording.status !== RecordingStatus.PAUSED &&
        recording.status !== RecordingStatus.UPLOADING &&
        recording.status !== RecordingStatus.PROCESSING &&
-       recording.status !== RecordingStatus.QUEUED && (
+       recording.status !== RecordingStatus.QUEUED)) && (
           <AudioPlayer
             recording={recording}
             audioRef={audioRef}
@@ -337,7 +341,7 @@ export default function RecordingHeader({
             onPause={onPause}
             compact={isMobile}
           />
-        ))}
+        )}
       {owner ? (
         <ShareRecordingDialog
           recordingId={recording.id}

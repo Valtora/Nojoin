@@ -51,7 +51,7 @@ describe("the notes tab while a long meeting's notes generate", () => {
       onNotesChange={vi.fn()} onGenerateNotes={vi.fn()} onCancelNotes={vi.fn()} onFindAndReplace={vi.fn()}
       onUndo={vi.fn()} onRedo={vi.fn()} onExport={vi.fn()} />);
 
-    expect(screen.queryByRole("button", { name: "Cancel" }) !== null).toBe(offered);
+    expect(screen.queryByRole("button", { name: "Cancel generating notes" }) !== null).toBe(offered);
     expect(screen.queryByRole("button", { name: "Drafting notes, part 2 of 5" }) !== null).toBe(offered);
   });
 
@@ -72,7 +72,7 @@ describe("the notes tab while a long meeting's notes generate", () => {
       onNotesChange={vi.fn()} onGenerateNotes={vi.fn()} onCancelNotes={vi.fn()} onFindAndReplace={vi.fn()}
       onUndo={vi.fn()} onRedo={vi.fn()} onExport={vi.fn()} />);
 
-    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cancel generating notes" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Generating..." })).not.toBeInTheDocument();
   });
 });

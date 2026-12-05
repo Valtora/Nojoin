@@ -26,6 +26,7 @@ from backend.api.v1.endpoints.recordings import helpers, routes_query
 from backend.models.recording import Recording, RecordingStatus
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
+    RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
     SHARING_SCHEMAS,
     TIMELINE_NOTES_SCHEMA,
 )
@@ -196,6 +197,7 @@ async def session_maker() -> AsyncIterator[sessionmaker]:
             TAGS_SCHEMA,
             TIMELINE_NOTES_SCHEMA,
             DOCUMENTS_SCHEMA,
+            RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
         ):
             await connection.execute(text(schema))
     try:

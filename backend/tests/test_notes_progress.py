@@ -36,6 +36,7 @@ from backend.models.transcript import Transcript
 from backend.services.timeline_note_service import load_recording_timeline_notes
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
+    RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
     TIMELINE_NOTES_SCHEMA,
     TRANSCRIPT_UTTERANCES_SCHEMA,
 )
@@ -533,6 +534,7 @@ async def session_maker() -> AsyncIterator[sessionmaker]:
             TIMELINE_NOTES_SCHEMA,
             DOCUMENTS_SCHEMA,
             TRANSCRIPT_UTTERANCES_SCHEMA,
+            RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
         ):
             await connection.execute(text(schema))
     try:

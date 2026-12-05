@@ -114,6 +114,7 @@ describe("api public surface", () => {
         "getCalendarOverview",
         "getCalendarProviderStatuses",
         "getCalendarSendApprovals",
+        "getCapturePlaybackUrl",
         "getChatHistory",
         "getConnectedApps",
         "getCurrentUser",

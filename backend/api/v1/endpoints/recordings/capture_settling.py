@@ -26,16 +26,27 @@ async def lock_capture_publication(
 
 
 async def close_live_words(
-    db: AsyncSession, transcript: Transcript | None, recording_id: int
+    db: AsyncSession,
+    transcript: Transcript | None,
+    recording_id: int,
+    *,
+    hold_pending: bool = False,
 ) -> None:
-    """Lock the last accepted hypothesis inside the lifecycle transaction."""
+    """Lock the last accepted hypothesis inside the lifecycle transaction.
+
+    ``hold_pending`` is Pause's: the newest words the live labels have not
+    reached stay pending on an open line, and the paused tail's live run
+    labels them before it locks them. The API runs no model to label them.
+    """
     state = getattr(transcript, "settling_state", None) or {}
     if not state.get("last_decode_id") or state.get("phase") != "live":
         return
     from backend.utils.canonical_pipeline.live_settling import close_live_settling
 
     await db.run_sync(
-        lambda session: close_live_settling(session, recording_id=recording_id)
+        lambda session: close_live_settling(
+            session, recording_id=recording_id, hold_pending=hold_pending
+        )
     )
 
 

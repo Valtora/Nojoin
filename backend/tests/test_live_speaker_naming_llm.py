@@ -27,6 +27,7 @@ from backend.processing import live_ai_backoff
 from backend.tests.live_naming_fixtures import LIVE_LINES, ONE, THREE, TWO
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
+    RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
     RECORDING_TAGS_SCHEMA,
     TAGS_SCHEMA,
     USERS_SCHEMA,
@@ -674,6 +675,7 @@ async def test_the_finished_transcript_read_leaves_out_ask_records(
             DOCUMENTS_SCHEMA,
             TAGS_SCHEMA,
             RECORDING_TAGS_SCHEMA,
+            RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
         ):
             await db.execute(text(schema))
         await db.execute(text("UPDATE recordings SET status = 'PROCESSED'"))

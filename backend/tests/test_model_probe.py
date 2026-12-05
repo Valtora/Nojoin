@@ -244,6 +244,45 @@ def test_a_failed_probe_logs_only_the_redacted_detail(monkeypatch) -> None:
     assert result.message.endswith("(401 {'x-api-key': '[redacted]'} for [redacted])")
 
 
+# What requests 2.34 and urllib3 2.8 say when an Ollama server is down, cannot
+# be found or does not answer in time: each names the server (#1047).
+SERVER_ADDRESS_SHAPES = [
+    pytest.param(
+        "HTTPConnectionPool(host='10.0.0.5', port=11434): Read timed out. "
+        "(read timeout=90)",
+        "HTTPConnectionPool([address]): Read timed out. (read timeout=90)",
+        id="read timeout",
+    ),
+    pytest.param(
+        "HTTPConnectionPool(host='10.0.0.5', port=11434): Max retries exceeded "
+        'with url: /api/chat (Caused by NewConnectionError("HTTPConnection('
+        "host='10.0.0.5', port=11434): Failed to establish a new connection: "
+        '[Errno 111] Connection refused"))',
+        "HTTPConnectionPool([address]): Max retries exceeded with url: /api/chat "
+        '(Caused by NewConnectionError("HTTPConnection([address]): Failed to '
+        'establish a new connection: [Errno 111] Connection refused"))',
+        id="refused",
+    ),
+    pytest.param(
+        "HTTPConnectionPool(host='ollama.lan', port=11434): Max retries exceeded "
+        'with url: /api/chat (Caused by NameResolutionError("HTTPConnection('
+        "host='ollama.lan', port=11434): Failed to resolve 'ollama.lan' "
+        '([Errno -2] Name or service not known)"))',
+        "HTTPConnectionPool([address]): Max retries exceeded with url: /api/chat "
+        '(Caused by NameResolutionError("HTTPConnection([address]): Failed to '
+        'resolve [address] ([Errno -2] Name or service not known)"))',
+        id="unresolved",
+    ),
+]
+
+
+@pytest.mark.parametrize(("raw", "expected"), SERVER_ADDRESS_SHAPES)
+def test_provider_detail_carries_no_server_address(raw, expected) -> None:
+    detail = safe_provider_detail(RuntimeError(raw), max_chars=500)
+
+    assert detail == expected
+
+
 def test_a_timeout_anywhere_in_the_chain_is_a_timeout() -> None:
     try:
         try:

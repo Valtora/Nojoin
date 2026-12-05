@@ -116,4 +116,48 @@ describe("recording detail current metadata and capabilities", () => {
     await result.current.handleExport({ kind: "audio" });
     expect(mocks.exportAudio).toHaveBeenCalledWith(expect.objectContaining({ id: "rec-1", name: "Meeting" }));
   });
+
+  it.each([RecordingStatus.UPLOADING, RecordingStatus.PAUSED, RecordingStatus.PROCESSING])(
+    "enables watching playback while %s without enabling export", async (status) => {
+      mocks.getRecording.mockResolvedValue(recording({ status, has_proxy: false, capture_playback_sequence: 0 }));
+      const { result } = renderHook(() => useRecordingDetail({ params }));
+      await advance();
+      expect(result.current.canPlayback).toBe(true);
+      expect(result.current.canExport).toBe(false);
+    },
+  );
+
+  it("keeps watching playback once the capture's final audio exists before processing ends", async () => {
+    mocks.getRecording.mockResolvedValue(recording({
+      status: RecordingStatus.QUEUED, has_proxy: true, capture_playback_sequence: null, discardable: true,
+    }));
+    const { result } = renderHook(() => useRecordingDetail({ params }));
+    await advance();
+    expect(result.current.canPlayback).toBe(true);
+    expect(result.current.canExport).toBe(false);
+  });
+
+  it("leaves playback off while a finished meeting is reprocessed", async () => {
+    mocks.getRecording.mockResolvedValue(recording({
+      status: RecordingStatus.PROCESSING, has_proxy: true, capture_playback_sequence: null, discardable: false,
+    }));
+    const { result } = renderHook(() => useRecordingDetail({ params }));
+    await advance();
+    expect(result.current.canPlayback).toBe(false);
+  });
+
+  it("notices newly playable chunks without another metadata change", async () => {
+    const before = recording({
+      status: RecordingStatus.UPLOADING, client_status: ClientStatus.RECORDING,
+      has_proxy: false, capture_playback_sequence: -1,
+    });
+    mocks.getRecording.mockResolvedValue(before);
+    const { result } = renderHook(() => useRecordingDetail({ params }));
+    await advance();
+    expect(result.current.canPlayback).toBe(false);
+    mocks.getRecording.mockResolvedValue({ ...before, capture_playback_sequence: 0 });
+    await advance(1_000);
+    expect(result.current.recording?.capture_playback_sequence).toBe(0);
+    expect(result.current.canPlayback).toBe(true);
+  });
 });
