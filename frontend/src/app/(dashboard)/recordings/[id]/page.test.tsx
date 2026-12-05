@@ -664,6 +664,63 @@ describe("RecordingPage (detail)", () => {
     expect(routerPush).not.toHaveBeenCalled();
   });
 
+  it.each(["recording", "paused", "finalizing", "idle"])(
+    "shows uploaded audio only outside the owning capture tab (%s)", async (captureStatus) => {
+      localCaptureId = captureStatus === "idle" ? null : "rec-1";
+      localCaptureStatus = captureStatus;
+      getRecording.mockResolvedValue(buildRecording({
+        status: RecordingStatus.UPLOADING, has_proxy: false, capture_playback_sequence: 2,
+      }));
+      renderPage();
+      await screen.findByTestId("recording-capture-slot");
+      expect(!!screen.queryByTestId("audio-player")).toBe(captureStatus === "idle");
+      expect(screen.queryByTestId("export-modal")).not.toBeInTheDocument();
+    },
+  );
+
+  it("retains the watching player through processing and final proxy publication", async () => {
+    const snapshot = buildRecording({
+      status: RecordingStatus.UPLOADING, has_proxy: false, capture_playback_sequence: 2, discardable: true,
+    });
+    getRecording.mockResolvedValue(snapshot);
+    renderPage();
+    const player = await screen.findByTestId("audio-player");
+    getRecording.mockResolvedValue({ ...snapshot, status: RecordingStatus.QUEUED });
+    fireEvent.click(screen.getByTestId("recording-tag-editor"));
+    await waitFor(() => expect(getRecording).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("audio-player")).toBe(player);
+    // Finalise makes the proxy beside processing, so it usually exists while
+    // the meeting is still queued, and the server stops advertising the snapshot.
+    getRecording.mockResolvedValue({
+      ...snapshot, status: RecordingStatus.QUEUED, has_proxy: true, capture_playback_sequence: null,
+    });
+    fireEvent.click(screen.getByTestId("recording-tag-editor"));
+    await waitFor(() => expect(getRecording).toHaveBeenCalledTimes(3));
+    expect(screen.getByTestId("audio-player")).toBe(player);
+    getRecording.mockResolvedValue({
+      ...snapshot, status: RecordingStatus.PROCESSING, has_proxy: true, capture_playback_sequence: null,
+    });
+    fireEvent.click(screen.getByTestId("recording-tag-editor"));
+    await waitFor(() => expect(getRecording).toHaveBeenCalledTimes(4));
+    expect(screen.getByTestId("audio-player")).toBe(player);
+    getRecording.mockResolvedValue({
+      ...snapshot, status: RecordingStatus.PROCESSED, has_proxy: true, capture_playback_sequence: null,
+      discardable: false,
+    });
+    fireEvent.click(screen.getByTestId("recording-tag-editor"));
+    await waitFor(() => expect(screen.queryByTestId("recording-capture-slot")).not.toBeInTheDocument());
+    expect(screen.getByTestId("audio-player")).toBe(player);
+  });
+
+  it("keeps the player hidden while a finished meeting is reprocessed", async () => {
+    getRecording.mockResolvedValue(buildRecording({
+      status: RecordingStatus.PROCESSING, has_proxy: true, capture_playback_sequence: null, discardable: false,
+    }));
+    renderPage();
+    await screen.findByTestId("recording-capture-slot");
+    expect(screen.queryByTestId("audio-player")).not.toBeInTheDocument();
+  });
+
   it.each([
     ["recording", RecordingStatus.UPLOADING, ClientStatus.RECORDING],
     ["paused", RecordingStatus.PAUSED, ClientStatus.PAUSED],
