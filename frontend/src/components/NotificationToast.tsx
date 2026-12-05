@@ -43,6 +43,9 @@ export default function NotificationToast() {
   const bars = useToastClearanceStore((state) => state.bars);
   // How far the stack rises to clear a bar at the foot of the screen (#974).
   const [lift, setLift] = useState(0);
+  // On a small screen only the newest toast shows until the rest are asked
+  // for, and a newer toast folds them away again (#973).
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
 
   const measure = useCallback(() => {
     const stack = stackRef.current;
@@ -77,6 +80,10 @@ export default function NotificationToast() {
 
   if (!mounted) return null;
 
+  const newest = activeNotifications.at(-1);
+  const folded = activeNotifications.length - 1;
+  const expanded = newest !== undefined && expandedFor === newest.id;
+
   const runAction = (notification: Notification, action: NotificationAction) => {
     action.onClick();
     if (action.dismisses !== false) {
@@ -96,6 +103,18 @@ export default function NotificationToast() {
       style={{ bottom: TOAST_REST_PX + lift }}
       className="fixed left-4 right-4 z-[var(--z-toast)] flex flex-col gap-2 pointer-events-none transition-[bottom] duration-200 motion-reduce:transition-none sm:left-auto sm:w-full sm:max-w-md"
     >
+      {newest && folded > 0 && (
+        <div className="hidden justify-end toast-compact:flex">
+          <Button
+            size="sm"
+            aria-expanded={expanded}
+            onClick={() => setExpandedFor(expanded ? null : newest.id)}
+            className="pointer-events-auto shadow-float"
+          >
+            {expanded ? 'Show fewer' : `${folded} more ${folded === 1 ? 'notification' : 'notifications'}`}
+          </Button>
+        </div>
+      )}
       {activeNotifications.map((notification) => (
         // The status tints are translucent in dark mode, so the tint sits on
         // an opaque float surface rather than being the fill: a toast must
@@ -105,7 +124,9 @@ export default function NotificationToast() {
           data-ui-border="full" kind="float"
           key={notification.id}
           role={notification.type === 'error' ? 'alert' : undefined}
-          className={`pointer-events-auto overflow-hidden rounded-lg border bg-surface-float shadow-float ${borders[notification.type]}`}
+          className={`pointer-events-auto overflow-hidden rounded-lg border bg-surface-float shadow-float ${borders[notification.type]}${
+            notification === newest || expanded ? '' : ' toast-compact:hidden'
+          }`}
         >
           <div className={`flex items-start gap-3 p-4 ${tints[notification.type]}`}>
             <div className="flex-shrink-0 mt-0.5">

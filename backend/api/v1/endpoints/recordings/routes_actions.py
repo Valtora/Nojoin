@@ -243,34 +243,13 @@ def _ensure_reprocessable(
         )
 
 
-@router.post("/{recording_id}/reprocess", response_model=RecordingPublicRead)
-async def reprocess_recording(
-    recording_id: str,
-    body: ReprocessRequest,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    """
-    Re-run the full processing pipeline with a caller-chosen transcription engine.
-    """
-    from backend.utils.config_manager import TRANSCRIPTION_BACKENDS
-    from backend.utils.transcription_models import ENGINE_OVERRIDE_CHOICES
-
-    recording = await _get_owned_recording(db, recording_id, current_user.id)
-    # Transcript before the row, the order a live capture's publisher takes:
-    # a changed speaker cap or language below dirties the row, which the
-    # reset's first query would otherwise flush ahead of the Transcript
-    # update (issue #816). Read under that lock, the notes claim also fences
-    # this reprocess (issue #828).
-    transcript = await db.run_sync(
-        lambda session: _load_transcript(session, recording.id, lock=True)
-    )
-    _ensure_reprocessable(recording, transcript)
+async def _lock_notes_sets_for_reprocess(db: AsyncSession, recording_id: str) -> None:
+    """Lock notes sets, refuse active runs and retire expired claims."""
     outputs = (
         (
             await db.execute(
                 select(NotesOutput)
-                .where(NotesOutput.recording_id == recording.id)
+                .where(NotesOutput.recording_id == recording_id)
                 .order_by(NotesOutput.id)
                 .with_for_update()
                 .execution_options(populate_existing=True)
@@ -288,7 +267,43 @@ async def reprocess_recording(
             retire_row(output, NOTES_RUN)
             db.add(output)
 
-    if body.transcription_backend not in TRANSCRIPTION_BACKENDS:
+
+@router.post("/{recording_id}/reprocess", response_model=RecordingPublicRead)
+async def reprocess_recording(
+    recording_id: str,
+    body: ReprocessRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Re-run the full processing pipeline with a caller-chosen transcription engine.
+    """
+    from backend.utils.config_manager import TRANSCRIPTION_BACKENDS, config_manager
+    from backend.utils.transcription_endpoint import ENDPOINT_ENGINE, endpoint_enabled
+    from backend.utils.transcription_models import ENGINE_OVERRIDE_CHOICES
+
+    recording = await _get_owned_recording(db, recording_id, current_user.id)
+    # Transcript before the row, the order a live capture's publisher takes:
+    # a changed speaker cap or language below dirties the row, which the
+    # reset's first query would otherwise flush ahead of the Transcript
+    # update (issue #816). Read under that lock, the notes claim also fences
+    # this reprocess (issue #828).
+    transcript = await db.run_sync(
+        lambda session: _load_transcript(session, recording.id, lock=True)
+    )
+    _ensure_reprocessable(recording, transcript)
+    await _lock_notes_sets_for_reprocess(db, recording.id)
+
+    if body.transcription_backend == ENDPOINT_ENGINE:
+        # Only an administrator decides whether meeting audio leaves the server.
+        config_manager.reload()
+        if not endpoint_enabled(config_manager.get_all()):
+            raise HTTPException(
+                status_code=400,
+                detail="The transcription endpoint is not turned on for this "
+                "installation.",
+            )
+    elif body.transcription_backend not in TRANSCRIPTION_BACKENDS:
         raise HTTPException(
             status_code=400,
             detail=f"Unknown transcription backend: {body.transcription_backend}",
@@ -314,7 +329,12 @@ async def reprocess_recording(
         recording.transcription_language = body.transcription_language
         db.add(recording)
 
-    queued_step = f"Queued for reprocessing with {body.transcription_backend}..."
+    engine_name = (
+        "the transcription endpoint"
+        if body.transcription_backend == ENDPOINT_ENGINE
+        else body.transcription_backend
+    )
+    queued_step = f"Queued for reprocessing with {engine_name}..."
     await _requeue_for_processing(
         db, recording, engine_override=engine_override, queued_step=queued_step
     )

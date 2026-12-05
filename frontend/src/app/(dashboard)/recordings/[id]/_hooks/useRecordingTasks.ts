@@ -5,9 +5,23 @@ import { getErrorMessage } from "@/lib/errors";
 import { useNotificationStore } from "@/lib/notificationStore";
 import type { RecordingId, UserTask } from "@/types";
 
-/** Linked tasks share the Tasks workspace's persistence and completion path. */
+interface LoadedTasks {
+  recordingId: RecordingId;
+  tasks: UserTask[];
+  failed: boolean;
+  /** The attempt that produced this result. */
+  attempt: number;
+}
+
+/**
+ * Linked tasks share the Tasks workspace's persistence and completion path.
+ * A failed load leaves `failed` set, so the meeting shows the Tasks tab with
+ * the failure and **Try again** in place of the list, rather than hiding the
+ * tab behind a toast (#973).
+ */
 export function useRecordingTasks(recordingId: RecordingId | undefined) {
-  const [loaded, setLoaded] = useState<{ recordingId: RecordingId; tasks: UserTask[] } | null>(null);
+  const [loaded, setLoaded] = useState<LoadedTasks | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [busyTaskId, setBusyTaskId] = useState<number | null>(null);
   const addNotification = useNotificationStore((state) => state.addNotification);
 
@@ -15,15 +29,12 @@ export function useRecordingTasks(recordingId: RecordingId | undefined) {
     if (!recordingId) return;
     let cancelled = false;
     void getUserTasks("all", { recordingId }).then((tasks) => {
-      if (!cancelled) setLoaded({ recordingId, tasks });
-    }).catch((error: unknown) => {
-      if (!cancelled) {
-        setLoaded({ recordingId, tasks: [] });
-        addNotification({ type: "error", message: getErrorMessage(error, "Failed to load linked tasks.") });
-      }
+      if (!cancelled) setLoaded({ recordingId, tasks, failed: false, attempt });
+    }).catch(() => {
+      if (!cancelled) setLoaded({ recordingId, tasks: [], failed: true, attempt });
     });
     return () => { cancelled = true; };
-  }, [recordingId, addNotification]);
+  }, [recordingId, attempt]);
 
   const toggleTask = async (task: UserTask) => {
     if (busyTaskId !== null) return;
@@ -41,6 +52,17 @@ export function useRecordingTasks(recordingId: RecordingId | undefined) {
     }
   };
 
-  const loading = Boolean(recordingId) && loaded?.recordingId !== recordingId;
-  return { tasks: loaded?.recordingId === recordingId ? loaded?.tasks ?? [] : [], loading, busyTaskId, toggleTask };
+  const current = loaded?.recordingId === recordingId ? loaded : null;
+  const loading = Boolean(recordingId) && current === null;
+  const failed = current?.failed ?? false;
+  return {
+    tasks: current?.tasks ?? [],
+    loading,
+    failed,
+    // A failed load stays on screen while its retry runs.
+    retrying: failed && current?.attempt !== attempt,
+    retry: () => setAttempt((value) => value + 1),
+    busyTaskId,
+    toggleTask,
+  };
 }

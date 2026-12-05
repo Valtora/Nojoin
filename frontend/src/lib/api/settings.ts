@@ -1,4 +1,8 @@
-import type { LanguageRegistry, Settings } from "@/types";
+import type {
+  LanguageRegistry,
+  Settings,
+  TranscriptionEndpointCheck,
+} from "@/types";
 import api from "./client";
 
 export const getSettings = async (): Promise<Settings> => {
@@ -10,6 +14,15 @@ export const updateSettings = async (settings: Settings): Promise<Settings> => {
   const response = await api.post<Settings>("/settings", settings);
   return response.data;
 };
+
+/** Send a second of silence to the saved transcription endpoint (admin only). */
+export const checkTranscriptionEndpoint =
+  async (): Promise<TranscriptionEndpointCheck> => {
+    const response = await api.post<TranscriptionEndpointCheck>(
+      "/settings/transcription-endpoint/test",
+    );
+    return response.data;
+  };
 
 export const getLanguageOptions = async (): Promise<LanguageRegistry> => {
   const response = await api.get<LanguageRegistry>("/settings/languages");

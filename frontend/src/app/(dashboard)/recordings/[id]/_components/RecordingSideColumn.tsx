@@ -232,22 +232,26 @@ export default function RecordingSideColumn({
 
   if (isSpeakerPanelCollapsed) {
     const offered = sidePanelNodes({ speakers, myNotes, captures, meetingEdge, tasks });
+    const shown = SIDE_TABS.filter(({ tab }) => offered[tab] !== undefined);
+    // The bar shows each panel's icon, as the rail does, and names them all
+    // for screen readers and in its tooltip: written out, five names no
+    // longer fit the column's usual width (#973).
+    const names = sidePanelsPhrase(shown.map(({ tab }) => tab));
     return (
       <div className="flex h-full flex-col">
         <ButtonBase
           data-ui-fill="card"
           onClick={() => setSpeakerPanelCollapsed(false)}
-          className="flex h-9 w-full shrink-0 items-center gap-2 border-b border-surface-border bg-surface-card px-3 text-xs font-medium text-contrast-helper transition-colors hover:bg-surface-inset hover:text-foreground"
+          className="flex h-9 w-full shrink-0 items-center gap-2.5 border-b border-surface-border bg-surface-card px-3 text-xs font-medium text-contrast-helper transition-colors hover:bg-surface-inset hover:text-foreground"
+          aria-label={names}
+          title={names}
           aria-expanded={false}
           aria-controls="side-tabs"
         >
-          <Users className="h-3.5 w-3.5" />
-          <span className="truncate">
-            {sidePanelsPhrase(
-              SIDE_TABS.map(({ tab }) => tab).filter((tab) => offered[tab] !== undefined),
-            )}
-          </span>
-          <ChevronDown className="ml-auto h-3.5 w-3.5" />
+          {shown.map(({ tab, icon: Icon }) => (
+            <Icon key={tab} aria-hidden="true" data-side-panel-icon={tab} className="h-3.5 w-3.5 shrink-0" />
+          ))}
+          <ChevronDown aria-hidden="true" className="ml-auto h-3.5 w-3.5 shrink-0" />
         </ButtonBase>
         {allowChat && <div className="min-h-0 flex-1">
           <ChatPanel

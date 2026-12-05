@@ -180,7 +180,7 @@ export default function RecordingMainContent({
   timelineNotes,
   noteEdits,
   isMobile,
-  activePanel,
+  activePanel: chosenPanel,
   setActivePanel,
   isEditingTitle,
   titleValue,
@@ -233,6 +233,10 @@ export default function RecordingMainContent({
   const tabsOutOfView = useScrollEdges(tablistRef, isMobile);
   const hasTasks = Boolean(tasksContent);
   const hasMeetingEdge = Boolean(meetingEdgeContent);
+  // A phone's remembered Tasks tab waits for the tasks. A meeting without any
+  // shows its transcript and leaves Tasks remembered for the next meeting that
+  // has some, as the desktop side column does (#973).
+  const activePanel = chosenPanel === "tasks" && !hasTasks && !tasksLoading ? "transcript" : chosenPanel;
   const tabs = !isMobile ? TABS : MOBILE_TABS.filter(({ panel }) =>
     (panel !== "meeting-edge" || hasMeetingEdge) && (panel !== "tasks" || hasTasks));
   // The tab that Tab and the arrow keys start from: the current panel's, or the
@@ -241,11 +245,6 @@ export default function RecordingMainContent({
   const current = tabs.some(({ panel }) => panel === activePanel)
     ? activePanel
     : tabs[0].panel;
-
-  // A phone's remembered Tasks tab waits for the tasks, then falls back if there are none.
-  useEffect(() => {
-    if (isMobile && activePanel === "tasks" && !tasksLoading && !tasksContent) setActivePanel("transcript");
-  }, [activePanel, isMobile, tasksContent, tasksLoading, setActivePanel]);
 
   // Arrow keys move between tabs and open them, wrapping at the ends; Home and
   // End jump to the first and last (the WAI-ARIA tabs pattern).

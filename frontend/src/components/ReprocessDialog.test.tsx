@@ -240,3 +240,46 @@ describe("ReprocessDialog for a failed recording", () => {
     window.removeEventListener("recording-updated", updated);
   });
 });
+
+describe("ReprocessDialog with the transcription endpoint", () => {
+  const engine = () => screen.getByLabelText("Transcription engine") as HTMLSelectElement;
+  const endpointOn = {
+    transcription_endpoint_enabled: true,
+    transcription_endpoint_model: "whisper-1",
+  };
+
+  it("offers no endpoint while it is off", async () => {
+    await openDialog(null);
+    await vi.waitFor(() => expect(getSettings).toHaveBeenCalled());
+
+    const values = Array.from(engine().options).map((option) => option.value);
+    expect(values).toEqual(["whisper", "parakeet", "canary"]);
+  });
+
+  it("opens on the endpoint while it is on, and says the audio leaves the server", async () => {
+    vi.mocked(getSettings).mockResolvedValue(endpointOn);
+    await openDialog("fr");
+
+    await vi.waitFor(() => expect(engine().value).toBe("openai_compatible"));
+    expect(screen.getByText(/outside this server/)).toBeInTheDocument();
+    expect(screen.getByText("whisper-1")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Whisper Model Size")).toBeNull();
+
+    expect(await submit()).toEqual({
+      transcription_backend: "openai_compatible",
+      max_speakers: null,
+      transcription_language: "fr",
+    });
+  });
+
+  it("still lets one recording go to a local engine", async () => {
+    vi.mocked(getSettings).mockResolvedValue(endpointOn);
+    await openDialog(null);
+    await vi.waitFor(() => expect(engine().value).toBe("openai_compatible"));
+
+    fireEvent.change(engine(), { target: { value: "whisper" } });
+
+    expect(screen.queryByText(/outside this server/)).toBeNull();
+    expect(await submit()).toMatchObject({ transcription_backend: "whisper" });
+  });
+});
