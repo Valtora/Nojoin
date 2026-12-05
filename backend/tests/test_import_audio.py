@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.tests.media_tools import FFMPEG, FFPROBE
 from backend.utils import import_audio
 from backend.utils.audio import get_audio_duration
 from backend.utils.import_audio import (
@@ -42,12 +43,12 @@ _SCREEN = [*_VIDEO, *_TONE, "-c:v", "mpeg4", "-c:a", "aac"]
 
 
 def _ffmpeg(*args: str) -> None:
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True)
+    subprocess.run([FFMPEG, "-y", "-loglevel", "error", *args], check=True)
 
 
 def _streams(path: Path | str) -> list[dict]:
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries"]
+        [FFPROBE, "-v", "error", "-show_entries"]
         + ["stream=codec_type,codec_name,channels:format=duration"]
         + ["-of", "json", str(path)],
         capture_output=True,
@@ -223,7 +224,7 @@ def _unfinalised_mkv(path: Path) -> None:
     no duration, no cues, no DURATION tags."""
     with path.open("wb") as out:
         subprocess.run(
-            ["ffmpeg", "-loglevel", "error", *_SCREEN, "-f", "matroska", "pipe:1"],
+            [FFMPEG, "-loglevel", "error", *_SCREEN, "-f", "matroska", "pipe:1"],
             stdout=out,
             check=True,
         )
@@ -236,7 +237,7 @@ def test_a_file_that_reports_no_length_is_measured_from_its_packets(
     source = tmp_path / "crashed.mkv"
     _unfinalised_mkv(source)
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream_tags"]
+        [FFPROBE, "-v", "error", "-show_entries", "format=duration:stream_tags"]
         + ["-of", "json", str(source)],
         capture_output=True,
         check=True,
@@ -611,7 +612,7 @@ def test_a_crash_is_the_files_fault_and_a_kill_is_the_servers(
 def _decoded_bytes(path: Path) -> int:
     """How much 16-bit mono PCM the file's audio decodes to."""
     decoded = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a"]
+        [FFMPEG, "-v", "error", "-i", str(path), "-map", "0:a"]
         + ["-ac", "1", "-f", "s16le", "-"],
         capture_output=True,
         check=True,

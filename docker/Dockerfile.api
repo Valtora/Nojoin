@@ -68,6 +68,147 @@ RUN go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -buildid=" 
         -o /out/nojoin-proton ./cmd/nojoin-proton \
     && printf '{"v":1,"op":"version"}' | /out/nojoin-proton | grep -q '"ok":true'
 
+# --- FFmpeg stage ---
+# ffmpeg, ffprobe and the FFmpeg libraries, compiled from a pinned upstream
+# release with only what Nojoin reads and writes (#1055). Debian's and Ubuntu's
+# ffmpeg packages pull in Mesa and LLVM, which an audio transcode never loads.
+# docker/Dockerfile.api and docker/Dockerfile.worker carry this same stage, so a
+# build outside bake needs nothing extra and BuildKit's cache shares one build
+# between them; keep the two identical (backend/tests/test_ffmpeg_build.py
+# checks). docker/release.hcl builds it once as its ffmpeg target and hands
+# that build to both images in place of this stage.
+#
+# The tarball must carry a valid signature by FFmpeg's release signing key,
+# named here by fingerprint, and match the pinned SHA-256. To move the pin, take
+# the newest point release of a branch torchcodec supports and change the
+# version and its hash together; docs/DEVELOPMENT.md has the steps.
+#
+# Built on Debian bookworm, whose glibc (2.36) is older than either runtime's,
+# Debian trixie's in the api image and Ubuntu 24.04's in the worker, so the
+# binaries run on both. libopus, libmp3lame and zlib are linked dynamically,
+# and each runtime installs its own distribution's build, which apt-get upgrade
+# patches (zlib is already in both bases).
+#
+# The worker needs the shared libraries as well as the two programs:
+# torchcodec, which pyannote decodes audio with, links all seven by soname.
+# There is no network protocol, device or hardware acceleration in the build.
+# Decoders, demuxers and parsers cover every format import accepts
+# (backend/api/v1/endpoints/recordings/routes_import_upload.py), and the
+# encoders, muxers and filters are the ones backend/ and Whisper run. The only
+# video codecs are the image ones for the cover art an MP3 or FLAC upload can
+# carry into its playback proxy: JPEG, PNG, BMP and GIF in, PNG out.
+FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS ffmpeg
+
+ARG FFMPEG_VERSION=8.1.4
+ARG FFMPEG_SHA256=8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
+ARG FFMPEG_SIGNER_FINGERPRINT=FCF986EA15E6E293A5644F10B4322F04D67658D8
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Every stage upgrades the base's packages (#585): curl verifies ffmpeg.org
+# against the OS trust store.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    curl \
+    gnupg \
+    libmp3lame-dev \
+    libopus-dev \
+    nasm \
+    pkg-config \
+    xz-utils \
+    zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+# The key comes from ffmpeg.org with the tarball; only the fingerprint above
+# makes it trusted. gpg's status output names the primary key that made a
+# valid signature, so any other key, or a bad signature, fails the build.
+RUN set -eu; \
+    base="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o ffmpeg.tar.xz "$base"; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o ffmpeg.tar.xz.asc "$base.asc"; \
+    curl --proto '=https' --tlsv1.2 -fsSL -o release-key.asc https://ffmpeg.org/ffmpeg-devel.asc; \
+    export GNUPGHOME="$(mktemp -d)"; \
+    gpg --batch --quiet --import release-key.asc; \
+    gpg --batch --status-fd 1 --verify ffmpeg.tar.xz.asc ffmpeg.tar.xz > verify.status 2>/dev/null || true; \
+    if ! grep -Eq "^\[GNUPG:\] VALIDSIG .* ${FFMPEG_SIGNER_FINGERPRINT}\$" verify.status; then \
+        cat verify.status; echo "ffmpeg-${FFMPEG_VERSION}.tar.xz is not signed by ${FFMPEG_SIGNER_FINGERPRINT}" >&2; exit 1; \
+    fi; \
+    actual="$(sha256sum ffmpeg.tar.xz | cut -d' ' -f1)"; \
+    if [ "$actual" != "$FFMPEG_SHA256" ]; then \
+        echo "ffmpeg-${FFMPEG_VERSION}.tar.xz has SHA-256 $actual, not the pinned $FFMPEG_SHA256" >&2; exit 1; \
+    fi; \
+    tar -xJf ffmpeg.tar.xz --strip-components=1; \
+    rm -rf "$GNUPGHOME" ffmpeg.tar.xz ffmpeg.tar.xz.asc release-key.asc verify.status
+
+# --disable-autodetect links nothing configure happens to find; every library
+# is named. configure warns, rather than fails, on an --enable list in which no
+# name matches, and says nothing when only some do, so each component goes in
+# as its own option. That warning fails the build, as does one that a named
+# component was dropped for a missing dependency. set -f keeps the adpcm_* and
+# pcm_* patterns for configure to expand; the few they match that need
+# --enable-gpl (game-console ADPCM variants) or macOS's AudioToolbox are
+# expected to drop.
+#
+# Beyond the containers import accepts, the demuxers include the raw formats
+# FFmpeg identifies an unlabelled stream with: MPEG-PS video, and private
+# streams in MPEG-TS, AVI and S/PDIF-in-WAV, are typed by probing their packets
+# against these. Without mpegvideo, an .mpg's video probes as MP3 audio and
+# becomes the track import extracts.
+RUN set -euf; \
+    components=" \
+        protocol=file,pipe \
+        demuxer=aac,ac3,asf,avi,concat,eac3,flac,matroska,mov,mp3,mpegps,mpegts,ogg,wav \
+        demuxer=dts,dvbsub,dvbtxt,h264,hevc,loas,m4v,mjpeg_2000,mpegvideo,spdif,truehd \
+        muxer=flac,ipod,mp3,ogg,opus,pcm_s16le,wav,webm \
+        decoder=aac,aac_fixed,aac_latm,ac3,ac3_fixed,adpcm_*,alac,als,amrnb,amrwb,ape \
+        decoder=atrac3,atrac3al,atrac3p,atrac3pal,dca,dolby_e,dvaudio,eac3,evrc,flac \
+        decoder=g723_1,g729,gsm,gsm_ms,mace3,mace6,mlp,mp1,mp1float,mp2,mp2float,mp3 \
+        decoder=mp3adu,mp3adufloat,mp3float,mp3on4,mp3on4float,opus,pcm_*,qcelp,qdm2 \
+        decoder=qdmc,ralf,s302m,shorten,speex,tak,truehd,tta,vorbis,wavpack \
+        decoder=wmalossless,wmapro,wmav1,wmav2,wmavoice \
+        decoder=bmp,gif,mjpeg,png \
+        encoder=flac,libmp3lame,libopus,pcm_s16le,png \
+        parser=aac,aac_latm,ac3,amr,dca,dolby_e,dvaudio,flac,g723_1,g729,gsm,mlp \
+        parser=mpegaudio,opus,tak,vorbis \
+        bsf=aac_adtstoasc,null \
+        filter=aformat,anull,aresample,format,loudnorm,null,scale"; \
+    enable=""; \
+    for list in $components; do \
+        for name in $(echo "${list#*=}" | tr , ' '); do \
+            enable="$enable --enable-${list%%=*}=$name"; \
+        done; \
+    done; \
+    ./configure \
+        --prefix=/usr/local \
+        --toolchain=hardened \
+        --enable-shared \
+        --disable-static \
+        --disable-debug \
+        --disable-doc \
+        --disable-ffplay \
+        --disable-autodetect \
+        --disable-network \
+        --disable-everything \
+        --enable-pthreads \
+        --enable-zlib \
+        --enable-libmp3lame \
+        --enable-libopus \
+        $enable \
+        > configure.log 2>&1 || { cat configure.log; exit 1; }; \
+    if grep -iE 'did not match anything|not all dependencies are satisfied' configure.log \
+        | grep -vE 'satisfied: (lgpl_gpl|audiotoolbox)$'; then exit 1; fi; \
+    set +f; \
+    make -j"$(nproc)"; \
+    make install DESTDIR=/stage; \
+    mkdir -p /out/usr/local/bin /out/usr/local/lib /out/usr/local/share/doc/ffmpeg; \
+    cp -a /stage/usr/local/bin/ffmpeg /stage/usr/local/bin/ffprobe /out/usr/local/bin/; \
+    cp -a /stage/usr/local/lib/lib*.so.* /out/usr/local/lib/; \
+    cp LICENSE.md COPYING.LGPLv2.1 /out/usr/local/share/doc/ffmpeg/; \
+    LD_LIBRARY_PATH=/out/usr/local/lib /out/usr/local/bin/ffmpeg -hide_banner -version
+
 # --- Runtime Stage ---
 # Must be the same image as the builder stage above; see the note there.
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
@@ -77,8 +218,9 @@ ENV PYTHONUNBUFFERED=1
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PATH="/opt/venv/bin:$PATH"
 
-# ffmpeg is needed for audio duration checks and basic processing
-# libsndfile1 is needed for audio processing
+# libsndfile1 is needed for audio processing. libmp3lame0 and libopus0 are the
+# two libraries the FFmpeg build copied in below links beyond the C library and
+# zlib.
 #
 # `apt-get upgrade` patches the packages the base image ships, which
 # `apt-get install` alone never touches. The base is pinned by digest and
@@ -89,9 +231,17 @@ ENV PATH="/opt/venv/bin:$PATH"
 # release scan gate fails on those. The builder stage upgrades too, for the
 # trust store its pip downloads through.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-    ffmpeg \
+    libmp3lame0 \
+    libopus0 \
     libsndfile1 \
     && rm -rf /var/lib/apt/lists/*
+
+# ffmpeg, ffprobe and their libraries from the ffmpeg stage. The check registers
+# the libraries and fails the build if one does not load or an encoder Nojoin
+# uses is missing.
+COPY --from=ffmpeg /out/ /
+RUN --mount=type=bind,source=docker/check-ffmpeg.sh,target=/tmp/check-ffmpeg.sh \
+    sh /tmp/check-ffmpeg.sh
 
 # Remove the base image's own pip, as the builder removed the venv's copy.
 # Nothing at runtime runs it, and its vendored certifi (2024.08.30 in the base
