@@ -27,6 +27,8 @@ import {
 import { Recording, RecordingStatus } from "@/types";
 import { hasInFlightPlayback } from "../_hooks/recordingDetailUtils";
 
+import RecordingGistLine from "./RecordingGistLine";
+
 interface RecordingHeaderProps {
   recording: Recording;
   playerSlot?: ReactNode;
@@ -258,6 +260,7 @@ export default function RecordingHeader({
                   {canEdit ? <Edit2 className="mt-1 h-4 w-4 shrink-0 opacity-0 transition-opacity group-hover:opacity-50" /> : null}
                 </h1>
               )}
+              <RecordingGistLine recording={recording} className="mt-1" />
             </div>
           </div>
 
@@ -298,6 +301,7 @@ export default function RecordingHeader({
                 {canEdit ? <Edit2 className="mt-1 h-4 w-4 shrink-0 opacity-0 transition-opacity group-hover:opacity-50" /> : null}
               </h1>
             )}
+            <RecordingGistLine recording={recording} className="mb-2 max-w-3xl" />
 
           {/* Tags and the calendar link share one wrapping row to keep the
               header's fixed vertical cost to a single pill line. */}

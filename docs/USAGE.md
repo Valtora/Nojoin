@@ -37,6 +37,8 @@ The dashboard holds:
 
 [CALENDAR.md](CALENDAR.md) covers connecting a calendar.
 
+A meeting's page shows its short AI-generated summary under the title, with **Show more** when it runs past two lines. The agenda shows it beside the meeting details, and pointing at a meeting in the recordings list, **Recent Meetings**, **Processing** or the calendar shows it too. A summary generated during the meeting is labelled **Summary of transcript so far** until final processing replaces it.
+
 ### Task List
 
 Create, rename, complete, reopen, archive and delete tasks, and give them deadlines. Open and completed tasks show up to two tag chips, with **+N** for any others. A task with a deadline shows a live time-remaining badge. Archiving a task removes it from the dashboard, whether or not it was completed.
@@ -446,6 +448,12 @@ Meeting notes are generated once, at the end of processing, from every document 
 - If the model fails on some pages, those pages keep the text Nojoin read without it, and the document card says how many. It also counts pictures the model failed on, and pictures Nojoin left out because it cannot open them, such as EMF or WMF drawings.
 - Without visual analysis, Nojoin uses OCR on your own server, which sends nothing anywhere and keeps scanned pages searchable but cannot describe a chart. Failing that, the document is parsed from its text layer. The document card says what was skipped; once a suitable model is configured, use **Parse again with visual analysis** on the card.
 - PowerPoint, Word and Excel files are also read structurally, which recovers speaker notes, table cells and the values behind native charts. For a deck built mostly from SmartArt or drawn diagrams, export it to PDF first.
+
+### Meeting Titles and Summaries
+
+Final processing gives each meeting a title and a one- or two-sentence summary. **Live title and summary**, in the **During the meeting** card under **Settings > Notes and live assistance**, also generates both during a live meeting you record: once the chosen number of minutes is recorded, the meeting gets a title and a summary of the transcript so far. Both are regenerated when the meeting ends. It is on by default, after 5 minutes. Choose **Off** to wait for final processing, or another number of minutes up to 120. It needs live transcription and an AI provider, runs whether Meeting Edge is on or off, uses your own AI settings, and sends the transcript so far to that provider once, or twice if the first answer has no summary. Paused time does not count towards the minutes.
+
+A name you chose, with **Rename**, by editing the title on the meeting's page or by typing one at **Import Audio**, is kept by the live and final titles alike, while the summary still updates.
 
 ### Choosing How Notes Are Structured
 
