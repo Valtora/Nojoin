@@ -27,7 +27,7 @@ const MAX_VERSION_LENGTH = 32;
 const VERSION_RE = /^[0-9A-Za-z.\-+]+$/;
 
 const LLM_PROVIDERS = ["gemini", "openai", "anthropic", "ollama", "cli_oauth"];
-const ASR_ENGINES = ["whisper", "parakeet", "canary"];
+const ASR_ENGINES = ["whisper", "parakeet", "canary", "openai_compatible"];
 const WHISPER_MODEL_SIZES = ["turbo", "tiny", "base", "small", "medium", "large"];
 
 /**

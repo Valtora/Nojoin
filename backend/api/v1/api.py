@@ -24,6 +24,7 @@ from backend.api.v1.endpoints import (
     system,
     tags,
     tasks,
+    transcription_endpoint,
     transcripts,
     users,
     version,
@@ -166,6 +167,12 @@ api_router.include_router(
 api_router.include_router(
     settings.router,
     prefix="/settings",
+    tags=["settings"],
+    dependencies=[Depends(get_current_user)],
+)
+api_router.include_router(
+    transcription_endpoint.router,
+    prefix="/settings/transcription-endpoint",
     tags=["settings"],
     dependencies=[Depends(get_current_user)],
 )

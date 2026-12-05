@@ -1,4 +1,5 @@
 import { SelectBase } from "@/components/ui/nativeBases";
+import { finalLanguageEngine } from "@/lib/transcriptionEngines";
 import { LanguageRegistry, Settings } from "@/types";
 import SettingsCard from "./SettingsCard";
 import SettingsRow from "./SettingsRow";
@@ -20,12 +21,7 @@ export default function AiLanguageSection({
   onPersist,
   languageRegistry,
 }: AiLanguageSectionProps) {
-  const backend: keyof LanguageRegistry["engine_capabilities"] =
-    settings.transcription_backend === "canary"
-      ? "canary"
-      : settings.transcription_backend === "parakeet"
-        ? "parakeet"
-        : "whisper";
+  const backend = finalLanguageEngine(settings);
   const capability = languageRegistry?.engine_capabilities[backend];
   // An engine that can't detect (Canary) transcribes "auto" as English, so show
   // that. The stored "auto" is kept: switching back to Whisper detects again.

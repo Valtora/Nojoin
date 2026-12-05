@@ -68,6 +68,11 @@ from backend.utils.ollama_url_policy import (
 from backend.utils.primary_owner import get_primary_owner_async
 from backend.utils.speaker_names.preferences import VOICEPRINT_LEARNING_CHOICES
 from backend.utils.timezones import validate_timezone_name
+from backend.utils.transcription_endpoint import SETTING_KEYS as ENDPOINT_KEYS
+from backend.utils.transcription_endpoint import (
+    EndpointConfigError,
+    check_endpoint_updates,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -95,6 +100,10 @@ class SettingsUpdate(BaseModel):
     transcription_backend: Optional[str] = None
     parakeet_model: Optional[str] = None
     canary_model: Optional[str] = None
+    # Install-wide, admin-only: the transcription endpoint (#1086).
+    transcription_endpoint_enabled: Optional[bool] = None
+    transcription_endpoint_url: Optional[str] = None
+    transcription_endpoint_model: Optional[str] = None
     transcription_language: Optional[str] = None
     notes_language: Optional[str] = None
     notes_language_custom_instruction: Optional[str] = None
@@ -617,6 +626,7 @@ def _build_settings_update_data(
     # replace the engine instead of falling back to the default.
     for key in (
         *TRANSCRIPTION_SETTING_KEYS,
+        *ENDPOINT_KEYS,
         "speaker_engine",
         "live_speaker_labels",
         *LIVE_SETTLING_KEYS,
@@ -742,6 +752,13 @@ async def _save_user_settings(
     update_data = _build_settings_update_data(settings, is_admin=is_admin)
 
     _validate_ollama_url_updates(update_data)
+    if set(ENDPOINT_KEYS).intersection(update_data):
+        config_manager.reload()
+        try:
+            check_endpoint_updates(update_data, config_manager.get_all())
+        except EndpointConfigError as exc:
+            # Fixed wording that names the rule, never the address.
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
         for key, value in update_data.items():

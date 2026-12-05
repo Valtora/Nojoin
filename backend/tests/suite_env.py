@@ -16,7 +16,8 @@ reads the environment as it loads, and does two things:
   never sets it, so it still reads ``.env`` as before.
 - The LLM provider variables are removed from the environment, so one exported
   in the developer's shell, or passed to a test container, cannot choose the
-  provider either. A test that needs one sets it with ``monkeypatch.setenv``.
+  provider either. So are the transcription endpoint's (#1086). A test that
+  needs one sets it with ``monkeypatch.setenv``.
   ``test_suite_env.py`` checks that the pattern covers every provider variable
   the backend reads.
 
@@ -30,9 +31,10 @@ os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
 # LLM_PROVIDER, every variable of a provider family (GEMINI_API_KEY,
 # OPENAI_MODEL, OLLAMA_API_URL, and the SDKs' own, such as OPENAI_BASE_URL) and
-# the SECONDARY_ form of each.
+# the SECONDARY_ form of each, and TRANSCRIPTION_ENDPOINT_API_KEY.
 PROVIDER_ENV_VARIABLE = re.compile(
     r"(?:SECONDARY_)?(?:LLM_PROVIDER|(?:GEMINI|OPENAI|ANTHROPIC|OLLAMA)_\w+)"
+    r"|TRANSCRIPTION_ENDPOINT_\w+"
 )
 
 
