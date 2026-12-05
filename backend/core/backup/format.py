@@ -223,6 +223,10 @@ UNARCHIVED_TABLES: Dict[str, str] = {
     "recording_audio_chunks": "Live capture scratch data for in-flight recordings.",
     "recording_audio_chunk_cursors": "Live capture scratch data for in-flight recordings.",
     "recording_audio_window_manifests": "Live capture scratch data for in-flight recordings.",
+    "recording_import_files": (
+        "The files a joined import was made from, for the import dialog; the timeline "
+        "notes that mark where each begins are archived."
+    ),
     "recording_speaker_aliases": "Canonical pipeline state; rebuilt.",
     "speaker_correction_events": "Canonical pipeline audit history; not rebuilt.",
     "speaker_name_events": (

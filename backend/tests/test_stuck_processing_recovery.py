@@ -4,6 +4,7 @@ import types
 
 from backend.models.recording import Recording, RecordingStatus
 from backend.utils.import_audio import KEEPING_AUDIO_STEP
+from backend.utils.import_batch import JOINING_FILES_STEP
 from backend.worker.tasks import pipeline
 
 GPU_QUEUE = "gpu"
@@ -138,8 +139,9 @@ def test_sweeps_when_the_consumed_queues_cannot_be_read():
 def test_the_sweep_leaves_an_import_waiting_for_its_audio_to_the_cpu_lane(
     monkeypatch, stub_celery_dispatch
 ):
-    """Processing must not start on an upload whose audio is not kept yet; the
-    cpu worker's own sweep re-queues it to keep_imported_audio_task."""
+    """Processing must not start on an upload whose audio is not kept yet, or
+    a batch whose files are not joined yet (#993); the cpu worker's own sweeps
+    re-queue them to keep_imported_audio_task and join_imported_files_task."""
     waiting = Recording(
         id=7,
         name="screen",
@@ -147,8 +149,14 @@ def test_the_sweep_leaves_an_import_waiting_for_its_audio_to_the_cpu_lane(
         processing_step=KEEPING_AUDIO_STEP,
     )
     queued = Recording(id=8, name="meeting", status=RecordingStatus.QUEUED)
+    joining = Recording(
+        id=9,
+        name="weekly",
+        status=RecordingStatus.QUEUED,
+        processing_step=JOINING_FILES_STEP,
+    )
     monkeypatch.setattr(
-        pipeline, "get_sync_session", lambda: FakeSession([waiting, queued])
+        pipeline, "get_sync_session", lambda: FakeSession([waiting, queued, joining])
     )
     monkeypatch.setattr(pipeline, "_reclaim_orphaned_processing", lambda session: [])
     processed: list[int] = []

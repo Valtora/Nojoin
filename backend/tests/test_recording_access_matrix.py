@@ -54,6 +54,7 @@ ROUTE_ACCESS = {
     ("POST", "/recordings/{recording_id}/documents"): EDIT,
     ("POST", "/recordings/{recording_id}/finalize"): OWNER_ONLY,
     ("POST", "/recordings/{recording_id}/infer-speakers"): OWNER_ONLY,
+    ("GET", "/recordings/{recording_id}/import-files"): OWNER_ONLY,
     ("GET", "/recordings/{recording_id}/info"): VIEW,
     ("PUT", "/recordings/{recording_id}/max_speakers"): OWNER_ONLY,
     ("POST", "/recordings/{recording_id}/pause"): OWNER_ONLY,
