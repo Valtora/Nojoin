@@ -56,6 +56,8 @@ COLUMNS_ADDED_AFTER_BEFORE = {
     ("transcripts", "settling_state"): "JSONB",
     ("recordings", "capture_epoch"): "INTEGER NOT NULL DEFAULT 0",
     ("recordings", "transcription_language"): "VARCHAR(16)",
+    ("recordings", "gist"): "TEXT",
+    ("recordings", "gist_live"): "BOOLEAN NOT NULL DEFAULT false",
     ("transcripts", "language_detection"): "JSONB",
     ("recording_speakers", "name_source"): "VARCHAR(16)",
     ("documents", "note_id"): "BIGINT",

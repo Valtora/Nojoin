@@ -316,11 +316,23 @@ class GeminiLLMBackend(LLMBackend):
             raise ValueError(
                 "No Gemini model configured. Please select a model in Settings."
             )
+        # Only a live call (the live title) is held to its timeout; notes and
+        # chat keep the client's own.
+        live_config = (
+            {
+                "config": self.genai.types.GenerateContentConfig(
+                    http_options=self._http_options(timeout)
+                )
+            }
+            if self._live_calls
+            else {}
+        )
         try:
             check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt,
+                **live_config,
             )
             return self._extract_text_from_response(response)
         except NotesRunCancelled:

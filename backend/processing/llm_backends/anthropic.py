@@ -397,6 +397,9 @@ class AnthropicLLMBackend(LLMBackend):
                 (max_tokens,),
                 model=self.model,
                 messages=[{"role": "user", "content": prompt}],
+                # Only a live call (the live title) is held to its timeout;
+                # notes and chat keep the SDK's own.
+                **({"timeout": timeout} if self._live_calls else {}),
             )
             return _response_text(response)
         except TruncatedNotesError:

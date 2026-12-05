@@ -62,6 +62,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Notes and AI providers
 
+- A meeting has a one- or two-sentence summary, shown under its title, in the agenda, and when you point at it in the recordings list, **Recent Meetings** or the calendar. It comes from the same call as the title and notes. **Live title and summary** under **Settings > Notes and live assistance** also titles a live meeting and summarises it so far after 5 minutes of recording by default, with one extra call to your AI provider. Choose **Off** to keep titles for final processing. A name you chose stays either way (#771).
 - **Test connection** under **Settings > AI providers** with no model selected says the provider is reachable and asks you to choose a model, in grey, where it read as a passed test (#1009).
 - With AI on a Claude or ChatGPT subscription, the live speaker naming ask stops after 90 s and **Generate structure** after 180 s, where both ran for up to 300 s (#1013).
 - A slow AI provider no longer lets a second Meeting Edge refresh or live speaker naming ask start for a meeting while the first is still waiting on the provider and its fallback (#1010, #1011).
@@ -276,6 +277,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - `6e20171d1ef9` adds the nullable `calendar_sources.sender_email`, with no backfill: each calendar gains its address at its account's next sync, and `sends_from` is null until then. Backups carry it (#1100).
 - `9287d5e583ea` adds the nullable `user_task_recordings.recording_name`, backfilled with each linked meeting's current name, which a task shows once its meeting is no longer shared with its user. Backups carry it (#1093).
 - Two revisions run last, after `9be1af9ef3f5`. `e3c9a7b15d42` adds the nullable `transcripts.notes_progress`, and `f1a6c9d2e743` the nullable `transcripts.notes_run_id`. The second ends any notes run still marked generating: its meeting keeps the notes it had and reads as completed, or as pending without notes (#939).
+- `ca93f15bd027` adds the nullable `recordings.gist` and the boolean `recordings.gist_live`, false by default, with no backfill: a meeting gets its summary when it is next processed. Backups carry both (#771).
 
 ## Rollback
 
@@ -289,6 +291,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The downgrade also drops `recording_restore_requests`, `recording_shares` and `user_identities`: every share goes, the asks to bring a meeting back become ordinary tasks, and accounts created through single sign-on are left without a way to sign in until an administrator gives them a password (#1088).
 - Downgrading past `9be1af9ef3f5` drops the calendar sends waiting for approval, which are then never sent. Downgrading past `ac4dec3c4483` deletes Proton connections, with their calendars and events, and drops the change log and the invite records (#1094).
 - Downgrading past `9287d5e583ea` drops `user_task_recordings.recording_name`, so tasks show each linked meeting's current name again (#1093).
+- Downgrading past `ca93f15bd027` drops `recordings.gist` and `recordings.gist_live`, and every meeting's summary with them (#771).
 
 ## Known issues
 

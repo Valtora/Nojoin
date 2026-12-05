@@ -1,6 +1,7 @@
 """Live calls make one request, within their timeout (#994).
 
-Meeting Edge and the live naming ask run on a copy of each backend made by
+Meeting Edge, the live naming ask and the live title run on a copy of each
+backend made by
 ``for_live_calls``: no SDK retries, no waiting out a ``Retry-After`` inside the
 call, OpenAI's second request only after a refusal, and Ollama's repair call
 only inside the first call's deadline. Every other call keeps the backend's
@@ -287,8 +288,17 @@ def _read_timeout(sent: Any) -> Any:
     return sent.get("read") if isinstance(sent, dict) else sent
 
 
+def _generate_text(backend: Any) -> Any:
+    """The live title's call (backend/worker/tasks/live_title.py)."""
+    return backend.generate_text("Describe the main topic.", timeout=TIMEOUT)
+
+
 PROVIDERS = ["anthropic", "openai", "gemini", "ollama"]
-CALLS = {"meeting_edge": _meeting_edge, "speaker_suggestions": _speaker_suggestions}
+CALLS = {
+    "meeting_edge": _meeting_edge,
+    "speaker_suggestions": _speaker_suggestions,
+    "generate_text": _generate_text,
+}
 
 
 @pytest.mark.parametrize("call", list(CALLS))
@@ -372,6 +382,12 @@ def test_a_live_ollama_call_with_no_time_left_sends_no_repair(monkeypatch):
         ("gemini", "speaker_suggestions", 1, SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS),
         ("ollama", "meeting_edge", 1, TIMEOUT),
         ("ollama", "speaker_suggestions", 1, TIMEOUT),
+        # Notes and chat text: Anthropic streams with the SDK's own timeout
+        # and retries, and Gemini sets no timeout.
+        ("anthropic", "generate_text", 3, 600),
+        ("openai", "generate_text", 3, TIMEOUT),
+        ("gemini", "generate_text", 1, None),
+        ("ollama", "generate_text", 1, TIMEOUT),
     ],
 )
 def test_a_call_that_is_not_live_behaves_as_before(
