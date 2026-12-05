@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from backend.models.notes_output_public import NotesOutputRead
 from backend.models.transcript import Transcript
 from backend.utils.generation_claim import (
     GENERATING,
@@ -27,6 +28,7 @@ class NotesRunPublicRead(BaseModel):
 
 class GenerateNotesResponse(NotesRunPublicRead):
     message: str = "Note generation started"
+    output: NotesOutputRead | None = None
 
 
 class CancelNotesRequest(BaseModel):

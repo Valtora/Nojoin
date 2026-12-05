@@ -2,12 +2,10 @@ import logging
 from typing import Optional
 
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.params import RowId
 from backend.core.task_dispatch import dispatch_task
 from backend.models.notes_public import (
     CancelNotesRequest,
@@ -58,18 +56,32 @@ from .helpers import (
     _get_owned_recording,
 )
 from .router import router
+from .routes_notes_outputs import NotesGenerationRequest, generate_output
 
 logger = logging.getLogger(__name__)
 
 
-class GenerateNotesRequest(BaseModel):
-    """Optional body for Regenerate Notes: which structure to use this run."""
-
-    notes_template_id: Optional[RowId] = None
+class GenerateNotesRequest(NotesGenerationRequest):
+    """Choose a structure for the main notes or create or regenerate an extra set."""
 
 
 NOTES_DURING_CAPTURE_MESSAGE = "Notes can be generated once the recording has stopped."
 NOTES_ALREADY_GENERATING_MESSAGE = "Meeting notes are already generating."
+
+
+async def _validate_requested_template(
+    db: AsyncSession, user: User, template_id: int | None
+) -> None:
+    if template_id is None:
+        return
+    resolved = await resolve_notes_template_async(
+        db,
+        user.settings or {},
+        user_id=user.id,
+        explicit_template_id=template_id,
+    )
+    if resolved.template_id != template_id:
+        raise HTTPException(status_code=404, detail="Notes template not found")
 
 
 @router.get("/{recording_id}/notes")
@@ -244,6 +256,10 @@ async def generate_notes(
     if not segments:
         raise HTTPException(status_code=404, detail="Transcript not found or empty")
 
+    request = request or GenerateNotesRequest()
+    if request.is_output:
+        return await generate_output(db, transcript, current_user, request)
+
     # A claim older than the expiry belongs to a run lost with its worker
     # (issue #828), so it no longer refuses a new one.
     if generation_active(transcript.notes_status, transcript.updated_at):
@@ -256,19 +272,8 @@ async def generate_notes(
     # Resolve the requested template, if any. Resolution is done here rather
     # than in the worker so an unusable choice is a 400 the user sees at once,
     # instead of a failed job they discover minutes later.
-    requested_template_id = request.notes_template_id if request else None
-    if requested_template_id is not None:
-        resolved_template = await resolve_notes_template_async(
-            db,
-            current_user.settings or {},
-            user_id=current_user.id,
-            explicit_template_id=requested_template_id,
-        )
-        if resolved_template.template_id != requested_template_id:
-            raise HTTPException(
-                status_code=404,
-                detail="Notes template not found",
-            )
+    requested_template_id = request.notes_template_id
+    await _validate_requested_template(db, current_user, requested_template_id)
 
     transcript = await db.run_sync(
         lambda session: acquire_run(session, recording.id, NOTES_RUN)

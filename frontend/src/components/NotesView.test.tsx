@@ -111,6 +111,17 @@ describe("NotesView autosave", () => {
     expect(onNotesChange).not.toHaveBeenCalled();
   });
 
+  it("flushes a pending edit to its originating set and revision when switching away", () => {
+    const saveFirst = vi.fn();
+    const view = renderNotes(saveFirst, { notesRevision: "set-revision" });
+    act(() => reportUpdate(`${NOTES}\n- Pending edit`));
+    view.unmount();
+    expect(saveFirst).toHaveBeenCalledExactlyOnceWith(`${NOTES}\n- Pending edit`, expect.any(Function));
+    expect(saveFirst.mock.calls[0][1]()).toBe("set-revision");
+    act(() => vi.advanceTimersByTime(2000));
+    expect(saveFirst).toHaveBeenCalledTimes(1);
+  });
+
   // The editor's Markdown ends in a newline when the notes end with a table,
   // and the saved notes come back through the notes prop trimmed (#1074).
   const WITH_TABLE = `${NOTES}\n\n| Owner | Task |\n| --- | --- |\n| Alice Example | Book the room |\n`;
