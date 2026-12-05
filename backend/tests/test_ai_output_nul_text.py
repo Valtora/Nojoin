@@ -24,7 +24,9 @@ from backend.api.v1.endpoints.transcripts import routes_chat
 from backend.api.v1.endpoints.transcripts.helpers import ChatRequest
 from backend.celery_app import celery_app
 from backend.models.chat import ChatMessage
+from backend.processing.llm_backends.anthropic import AnthropicLLMBackend
 from backend.processing.llm_backends.base import LLMBackend
+from backend.processing.llm_backends.openai import OpenAILLMBackend
 from backend.tests.test_chat_cli_relay_api import (
     _fake_async,
     _make_session_maker,
@@ -341,10 +343,13 @@ def test_a_relayed_chat_answer_is_stored_without_nul(
     assert [row.content for row in _chat_rows(engine)] == ["The launch is in May."]
 
 
-def test_the_chat_notes_tool_saves_notes_without_nul(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Every provider's notes tool saves through _save_chat_notes."""
+CHAT_NOTES = "# Notes\n- Launch moves to May"
+NOTES_UPDATE = {"type": "notes_update"}
+
+
+@pytest.fixture
+def saved_notes(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """What the chat notes tool saves, kept here instead of in a database."""
     saved: dict[str, str] = {}
 
     def _save_notes(_session, _recording_id, notes, _revision):
@@ -363,11 +368,104 @@ def test_the_chat_notes_tool_saves_notes_without_nul(
 
     monkeypatch.setattr("backend.utils.notes_revision.save_notes", _save_notes)
     monkeypatch.setattr("backend.core.db.get_sync_session", _Session)
+    monkeypatch.setattr(
+        LLMBackend,
+        "get_mapped_transcript_for_llm",
+        staticmethod(lambda *_args, **_kwargs: "[00:01] Alice Example: May it is."),
+    )
+    return saved
+
+
+def test_the_chat_notes_tool_saves_notes_without_nul(
+    saved_notes: dict[str, str],
+) -> None:
+    """Gemini hands the saver the tool's arguments already decoded."""
     backend = LLMBackend().for_notes_editor()
 
     replies = list(
         backend._save_chat_notes(1, "# Notes\x00\n- Launch moves to May", "# Notes\n")
     )
 
-    assert saved == {"notes": "# Notes\n- Launch moves to May"}
-    assert replies[0] == {"type": "notes_update"}
+    assert saved_notes == {"notes": CHAT_NOTES}
+    assert replies[0] == NOTES_UPDATE
+
+
+class _AnthropicToolStream:
+    """An Anthropic chat stream whose one event is a notes tool call."""
+
+    def __init__(self, arguments: str) -> None:
+        self.arguments = arguments
+
+    def __iter__(self):
+        yield SimpleNamespace(
+            type="content_block_start",
+            content_block=SimpleNamespace(type="tool_use", name="update_meeting_notes"),
+        )
+        yield SimpleNamespace(
+            type="content_block_delta",
+            delta=SimpleNamespace(type="input_json_delta", partial_json=self.arguments),
+        )
+        yield SimpleNamespace(type="content_block_stop")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        return False
+
+
+def _anthropic_client(arguments: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        messages=SimpleNamespace(
+            stream=lambda **_kwargs: _AnthropicToolStream(arguments)
+        )
+    )
+
+
+def _openai_client(arguments: str) -> SimpleNamespace:
+    call = SimpleNamespace(
+        index=0,
+        function=SimpleNamespace(name="update_meeting_notes", arguments=arguments),
+    )
+    chunk = SimpleNamespace(
+        choices=[
+            SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=[call]))
+        ]
+    )
+    return SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=lambda **_kwargs: iter([chunk]))
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("backend_class", "client"),
+    [
+        (AnthropicLLMBackend, _anthropic_client),
+        (OpenAILLMBackend, _openai_client),
+    ],
+    ids=["anthropic", "openai"],
+)
+def test_chat_notes_tool_arguments_are_decoded_without_nul(
+    saved_notes: dict[str, str], written, backend_class, client
+) -> None:
+    """Anthropic and OpenAI stream the tool's arguments as JSON text. A raw NUL
+    in it failed the decode, so the edit was logged and lost."""
+    backend = object.__new__(backend_class)
+    backend.model = "test-model"
+    backend.client = client(
+        written(json.dumps({"content": "# Notes\x00\n- Launch moves to May"}))
+    )
+
+    replies = list(
+        backend.for_notes_editor().ask_question_streaming(
+            user_question="Move the launch to May in the notes.",
+            meeting_notes="# Notes\n",
+            diarized_transcript=None,
+            recording_id=1,
+        )
+    )
+
+    assert saved_notes == {"notes": CHAT_NOTES}
+    assert replies[0] == NOTES_UPDATE
