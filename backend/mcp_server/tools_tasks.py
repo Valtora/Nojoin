@@ -128,7 +128,9 @@ async def update_task(  # noqa: PLR0913 - each parameter is a documented tool ar
         title: New title.
         body: New detail text.
         due_at: New ISO 8601 due date/datetime.
-        completed: True marks the task complete, False reopens it.
+        completed: True marks the task complete, False reopens it. Refused
+            on an archived task unless archived=false restores it in the
+            same call.
         archived: True archives the task, False restores it.
         tag_ids: Replacement tag ids for the task.
         recording_ids: Replacement linked recording ids for the task.

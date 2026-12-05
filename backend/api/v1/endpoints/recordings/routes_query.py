@@ -14,7 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 import backend.api.v1.endpoints.recordings as recordings_module
 from backend.api.deps import get_current_user, get_current_user_stream, get_db
-from backend.api.params import PageLimit, PageOffset, RowIdsQuery
+from backend.api.params import PageLimit, PageOffset, RowIdsQuery, SearchText
 from backend.models.calendar import (
     CalendarConnection,
     CalendarDashboardDayCountRead,
@@ -108,7 +108,7 @@ _CAPTURE_IN_PROGRESS_STATUSES = {RecordingStatus.UPLOADING, RecordingStatus.PAUS
 async def list_recordings_root(
     skip: PageOffset = 0,
     limit: PageLimit = 100,
-    q: Optional[str] = None,
+    q: Optional[SearchText] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
     speaker_ids: RowIdsQuery = None,
@@ -150,7 +150,7 @@ async def list_recordings_root(
 async def list_recordings(
     skip: PageOffset = 0,
     limit: PageLimit = 100,
-    q: Optional[str] = None,
+    q: Optional[SearchText] = None,
     start_date: Optional[datetime] = None,
     end_date: Optional[datetime] = None,
     speaker_ids: RowIdsQuery = None,
