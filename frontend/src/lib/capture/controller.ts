@@ -176,8 +176,22 @@ const CAPTURE_TIMESLICE_SECONDS = CAPTURE_SEGMENT_SECONDS;
 
 const EMPTY_UPLOAD_QUEUE = { segments: 0, seconds: 0 };
 
-const sequenceToElapsedSeconds = (lastSequence: number) =>
-  lastSequence >= 0 ? (lastSequence + 1) * CAPTURE_TIMESLICE_SECONDS : 0;
+/**
+ * Seconds recorded through `lastSequence`: each segment's real length where
+ * `lengths` has it, else the full timeslice. A pause or stop ends its segment
+ * early, so counting every segment as a full one overstates the time by up to
+ * a timeslice a pause (#881).
+ */
+const recordedSecondsThrough = (
+  lastSequence: number,
+  lengths: ReadonlyMap<number, number> = new Map(),
+) => {
+  let seconds = 0;
+  for (let sequence = 0; sequence <= lastSequence; sequence += 1) {
+    seconds += lengths.get(sequence) ?? CAPTURE_TIMESLICE_SECONDS;
+  }
+  return seconds;
+};
 
 const FINALIZE_UPLOAD_IN_PROGRESS_DETAIL =
   "Recording upload is still in progress; finalize after all segment uploads complete.";
@@ -471,6 +485,16 @@ export class CaptureController {
 
   private elapsedTimerStartedAt = 0;
 
+  /**
+   * The length of each segment this tab recorded or restored, by sequence, for
+   * `segmentLengthsOf`. Segments recorded before a reload or in another tab
+   * are not here, since only the server holds their lengths, so they count as
+   * full timeslices.
+   */
+  private readonly segmentLengths = new Map<number, number>();
+
+  private segmentLengthsOf: RecordingId | null = null;
+
   private lastCoverageNotifiedAt = 0;
 
   private coveragePollTimerId: ReturnType<typeof setInterval> | null = null;
@@ -546,7 +570,7 @@ export class CaptureController {
       levels: DEFAULT_CAPTURE_LEVELS,
       error: null,
       lastSequence: pausedContext?.lastSequence ?? -1,
-      elapsedSeconds: sequenceToElapsedSeconds(pausedContext?.lastSequence ?? -1),
+      elapsedSeconds: recordedSecondsThrough(pausedContext?.lastSequence ?? -1),
       recordingId: pausedContext?.recordingId ?? null,
       pausedRecording: null,
       attentionRecordings: [],
@@ -1097,6 +1121,9 @@ export class CaptureController {
         resumeResponse.last_sequence,
         continuingEpoch(resumeResponse, heldRuntime?.epoch),
       );
+      for (const segment of restoredSegments) {
+        this.noteSegmentLength(targetRecordingId, segment.sequence, segment.durationSeconds);
+      }
       const lastRecordedSequence =
         restoredSegments.at(-1)?.sequence ?? resumeResponse.last_sequence;
       const startSequence = lastRecordedSequence + 1;
@@ -1113,7 +1140,7 @@ export class CaptureController {
         restoredSegments,
         sources,
         captureReport: sources.captureReport,
-        elapsedSeconds: sequenceToElapsedSeconds(lastRecordedSequence),
+        elapsedSeconds: this.recordedSeconds(targetRecordingId, lastRecordedSequence),
       });
       const captureReport = sources.captureReport;
       sources = null;
@@ -1946,7 +1973,7 @@ export class CaptureController {
           lastSequence: sequence,
           elapsedSeconds: Math.max(
             this.state.elapsedSeconds,
-            sequenceToElapsedSeconds(sequence),
+            this.recordedSeconds(options.recordingId, sequence),
           ),
         });
         this.evaluateCoverage();
@@ -1981,6 +2008,7 @@ export class CaptureController {
       source: mixer.pcmSource,
       startSequence: options.startSequence,
       onChunk: ({ sequence, blob, durationSeconds }) => {
+        this.noteSegmentLength(options.recordingId, sequence, durationSeconds);
         uploader.enqueue(sequence, blob, durationSeconds);
       },
       onError: (error) => {
@@ -2167,7 +2195,7 @@ export class CaptureController {
         lastSequence,
         elapsedSeconds: Math.max(
           this.state.elapsedSeconds,
-          sequenceToElapsedSeconds(response.last_sequence),
+          this.recordedSeconds(pause.recordingId, response.last_sequence),
         ),
       });
       await this.refreshPausedRecording().catch(() => {});
@@ -2692,7 +2720,7 @@ export class CaptureController {
             lastSequence: Math.max(response.last_sequence, lastSequence),
             elapsedSeconds: Math.max(
               this.state.elapsedSeconds,
-              sequenceToElapsedSeconds(response.last_sequence),
+              this.recordedSeconds(recordingId, response.last_sequence),
             ),
           });
         }
@@ -2766,6 +2794,21 @@ export class CaptureController {
       clearInterval(this.coveragePollTimerId);
       this.coveragePollTimerId = null;
     }
+  }
+
+  private noteSegmentLength(recordingId: RecordingId, sequence: number, seconds: number) {
+    if (this.segmentLengthsOf !== recordingId) {
+      this.segmentLengths.clear();
+      this.segmentLengthsOf = recordingId;
+    }
+    this.segmentLengths.set(sequence, seconds);
+  }
+
+  private recordedSeconds(recordingId: RecordingId, lastSequence: number) {
+    return recordedSecondsThrough(
+      lastSequence,
+      this.segmentLengthsOf === recordingId ? this.segmentLengths : undefined,
+    );
   }
 
   private startElapsedTimer(initialElapsedSeconds: number) {

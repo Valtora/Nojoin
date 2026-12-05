@@ -91,13 +91,13 @@ export const useServiceStatusStore = create<ServiceStatusState>((set, get) => {
         "",
       );
 
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(
-          () => controller.abort(),
-          HEALTH_REQUEST_TIMEOUT_MS,
-        );
+      const controller = new AbortController();
+      const timeoutId = setTimeout(
+        () => controller.abort(),
+        HEALTH_REQUEST_TIMEOUT_MS,
+      );
 
+      try {
         const response = await fetch(`${apiBaseUrl}/v1/system/health`, {
           signal: controller.signal,
           method: "GET",
@@ -130,6 +130,8 @@ export const useServiceStatusStore = create<ServiceStatusState>((set, get) => {
           });
         }
       } catch {
+        // A request that failed before its answer leaves the timer set.
+        clearTimeout(timeoutId);
         // Transport failure: hand it to the connectivity monitor, which will
         // confirm with a dedicated probe. Keep the last-known content as-is.
         recordRequestOutcome({ reachedServer: false });

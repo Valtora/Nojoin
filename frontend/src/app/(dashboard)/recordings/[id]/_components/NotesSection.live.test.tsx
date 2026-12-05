@@ -87,7 +87,7 @@ describe("extra notes sets during capture", () => {
     await screen.findByRole("button", { name: "Drafting this set" });
     expect(requests.find((request) => request.url.endsWith("/generate"))?.data)
       .toEqual({ notes_template_id: 7, create_output: true });
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel generating notes" }));
     await waitFor(() => expect(requests.some((request) => request.url.endsWith("/outputs/11/cancel"))).toBe(true));
     expect(requests.find((request) => request.url.endsWith("/outputs/11/cancel"))?.data)
       .toEqual({ notes_run_id: "live-set-run" });
@@ -110,7 +110,7 @@ describe("extra notes sets during capture", () => {
     expect(screen.getByText(/Covers the first 34 min\./)).toBeInTheDocument();
     expect(requests.find((request) => request.url.endsWith("/generate"))?.data)
       .toEqual({ notes_template_id: null, output_id: 11 });
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel generating notes" }));
     await screen.findByRole("button", { name: "Regenerate Notes" });
     expect(screen.getByText(/Covers the first 34 min\./)).toBeInTheDocument();
     sets = [{ ...initialSet, notes_status: "error", error_message: "Try generating again." }];
@@ -134,7 +134,7 @@ describe("extra notes sets during capture", () => {
     await chooseSet();
     expect(await screen.findByText("Earlier snapshot")).toBeInTheDocument();
     expect(screen.getByText(/Covers the first 34 min\./)).toBeInTheDocument();
-    for (const name of ["Add notes set", "Regenerate Notes", "Delete set", "Cancel"]) {
+    for (const name of ["Add notes set", "Regenerate Notes", "Delete set", "Cancel generating notes"]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
     expect(document.querySelector('[contenteditable="true"]')).toBeNull();
@@ -218,7 +218,7 @@ describe("extra notes sets during capture", () => {
     expect(screen.queryByRole("button", { name: "Final meeting notes" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Meeting notes" }));
     expect(screen.getByRole("button", { name: "Final meeting notes" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel generating notes" }));
     await waitFor(() => expect(main.onCancelNotes).toHaveBeenCalledWith("final-main-run"));
     expect(requests.filter((request) => request.method !== "get")).toHaveLength(0);
     await chooseSet();

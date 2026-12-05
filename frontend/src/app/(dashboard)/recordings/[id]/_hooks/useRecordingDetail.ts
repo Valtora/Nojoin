@@ -64,10 +64,12 @@ import { useNoteEdits } from "@/lib/notes/useNoteEdits";
 import { useRecordingNotes } from "@/lib/notes/useNoteOutbox";
 import { useViewportDensity } from "@/components/ViewportDensityProvider";
 import { useRecordingActions } from "@/components/recordings/_hooks/useRecordingActions";
+import { pauseAudioPlayback, seekAudioPlayback } from "@/components/useAudioPlayback";
 
 import {
   cloneTranscriptSegments,
   getAutoSpeakerReplacementName,
+  hasInFlightPlayback,
   hasPolledRecordingChanged,
   isAudioUnavailable,
   isRecordingInFlight,
@@ -216,8 +218,9 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     rememberPanel,
     isMobile,
   );
-  const canPlayback = !!recording && !isInFlightRecording && !localCaptureActive;
-  const canExport = canPlayback;
+  const canPlayback = !!recording && !localCaptureActive &&
+    (!isInFlightRecording || hasInFlightPlayback(recording));
+  const canExport = !!recording && !isInFlightRecording && !localCaptureActive;
   const {
     transcriptStateRef, setTranscriptState, transcriptSegments, deferredTranscriptUtteranceIds,
     transcriptSpeakerNames, transcriptSpeakers, liveTranscript, usesInFlightTranscript, transcriptIsAuthoritative,
@@ -541,7 +544,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       setCurrentTime(current);
 
       if (stopTime !== null && current >= stopTime) {
-        audioRef.current.pause();
+        pauseAudioPlayback(audioRef.current);
         setStopTime(null);
       }
     }
@@ -554,9 +557,9 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
         setCurrentTime(start);
 
         // Pause first to interrupt any pending play requests
-        audioRef.current.pause();
+        pauseAudioPlayback(audioRef.current);
 
-        audioRef.current.currentTime = start;
+        seekAudioPlayback(audioRef.current, start);
         if (end) setStopTime(end);
         else setStopTime(null);
 
@@ -573,7 +576,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
 
   const handlePause = () => {
     if (audioRef.current) {
-      audioRef.current.pause();
+      pauseAudioPlayback(audioRef.current);
     }
   };
 

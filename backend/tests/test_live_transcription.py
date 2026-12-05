@@ -107,6 +107,8 @@ def test_validate_config_value_live_max_segment_s():
 
 RECORDINGS_SCHEMA = """
 CREATE TABLE recordings (
+    gist TEXT,
+    gist_live BOOLEAN NOT NULL DEFAULT 0,
     max_speakers INTEGER,
     id INTEGER PRIMARY KEY,
     created_at DATETIME NOT NULL,
@@ -892,6 +894,24 @@ def test_classify_speech_forced_cut():
     assert cut == 8.1
 
 
+@pytest.mark.parametrize(
+    ("speech", "combined_len", "complete", "cut"),
+    [
+        # Ends exactly TRAIL_EPS before the buffer end: 2.1 - 0.2 is
+        # 1.9000000000000001 in float seconds, which missed it (#881).
+        ([{"start": 0.5, "end": 1.9}], 2.1, [], 0.5),
+        # Exactly the forced limit long: 8.7 - 0.7 is 7.999999999999999.
+        ([{"start": 0.7, "end": 8.7}], 8.7, [{"start": 0.7, "end": 8.7}], 8.7),
+    ],
+)
+def test_classify_speech_meets_an_exact_limit_wherever_the_region_falls(
+    speech, combined_len, complete, cut
+):
+    from backend.processing.live_transcribe import classify_speech
+
+    assert classify_speech(speech, combined_len) == (complete, cut)
+
+
 def test_classify_speech_splits_long_complete_region():
     """A long complete region is split into hard-capped emitted segments."""
     from backend.processing.live_transcribe import classify_speech
@@ -1178,6 +1198,7 @@ class _FakeRecording:
     def __init__(self, status, transcript):
         self.status = status
         self.transcript = transcript
+        self.gist = None
 
 
 class _FakeSession:

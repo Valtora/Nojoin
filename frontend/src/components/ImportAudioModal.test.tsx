@@ -92,6 +92,25 @@ describe("ImportAudioModal", () => {
     expect(screen.queryByText("slides.pptx")).not.toBeInTheDocument();
   });
 
+  it("closes at once, reporting the import, when it unmounts before its success auto-close", async () => {
+    vi.mocked(importAudio).mockResolvedValue({ id: "rec-1" } as never);
+    const onClose = vi.fn();
+    const onSuccess = vi.fn();
+    const { unmount } = renderWithProviders(
+      <ImportAudioModal isOpen onClose={onClose} onSuccess={onSuccess} />,
+    );
+    selectFile("standup.wav");
+    fireEvent.click(screen.getByRole("button", { name: "Import Audio" }));
+    await screen.findByText(/success/i);
+    expect(onClose).not.toHaveBeenCalled();
+
+    unmount();
+
+    // Not left to a timer that would outlive the dialog (#1023).
+    expect(onSuccess).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   describe("meeting name (issue #837)", () => {
     const nameField = () => screen.getByLabelText<HTMLInputElement>("Meeting Name");
 

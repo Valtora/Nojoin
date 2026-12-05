@@ -28,7 +28,7 @@ ARG WORKER_BASE_IMAGE=ghcr.io/valtora/nojoin-worker:latest
 # in the Ubuntu base at all, and npm would pick the CLIs' musl builds. The
 # frontend image has the opposite requirement — it runs Node standalone, so it
 # takes the smaller Alpine base. The two therefore stay different on purpose.
-FROM node:26-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS node
+FROM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS node
 
 # The two subscription CLIs, installed in the Node image so that npm, its cache
 # and its bundled deps (picomatch, sigstore, which would trip the Trivy HIGH
@@ -109,13 +109,22 @@ COPY --from=proton-helper /out/nojoin-proton /usr/local/bin/nojoin-proton
 # always passes /usr/bin/claude, so the copy is removed in the layer that
 # installs it, leaving one binary in the image (#1053). Both CLIs then run once
 # from a throwaway HOME, so a broken copy or link fails the build here.
-RUN pip install --no-cache-dir claude-agent-sdk \
+#
+# The base worker image's venv has no pip of its own, so this layer
+# bootstraps one from the interpreter's bundled wheel, moves it to the
+# hash-pinned release in requirements/pip.txt before it downloads anything
+# (#585), and removes it again at the end, as Dockerfile.worker does.
+RUN python -m ensurepip \
+    && python -m pip install --no-cache-dir --require-hashes -r requirements/pip.txt \
+    && python -m pip install --no-cache-dir claude-agent-sdk \
     && sdk_dir="$(python -c 'import importlib.util, os; print(os.path.dirname(importlib.util.find_spec("claude_agent_sdk").origin))')" \
     && rm -f "$sdk_dir/_bundled/claude" \
     && check_home="$(mktemp -d)" \
     && HOME="$check_home" TMPDIR="$check_home" claude --version \
     && HOME="$check_home" TMPDIR="$check_home" codex --version \
-    && rm -rf "$check_home"
+    && rm -rf "$check_home" \
+    && python -m pip uninstall -y pip \
+    && ! ls /opt/venv/bin/pip* 2>/dev/null
 
 # Back to appuser, uid 10001, as the base worker image runs: nothing in the
 # container runs as root.

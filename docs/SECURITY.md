@@ -44,7 +44,7 @@ First-run setup needs the operator's `FIRST_RUN_PASSWORD`, which the web client 
 - Entering the example `FIRST_RUN_PASSWORD` gets a `403` of its own, which the wizard turns into a request to set your own value. It depends only on the password entered, never on the system's state or the configured value, so it says nothing about the system.
 - Setup requests are rate limited per client address before any state-dependent check, so throttling is the same in every state.
 - The password is never returned by the API or stored in Nojoin's configuration.
-- Application logs redact `Authorization`, cookies, bootstrap credentials, passwords, tokens and API-key fields.
+- Application logs redact `Authorization`, cookies, bootstrap credentials, passwords, tokens and API-key fields. A failed AI provider call is logged with the provider's reason on one line, with no key, URL or server address in it ([ARCHITECTURE.md](ARCHITECTURE.md#ai-calls), #1047).
 
 The api and worker startup logs, and the web app once you are signed in, warn when `FIRST_RUN_PASSWORD`, `DATA_ENCRYPTION_KEY`, `REDIS_PASSWORD` or `POSTGRES_PASSWORD` still holds the template placeholder. The warnings do not block startup. Setup refuses the placeholder `FIRST_RUN_PASSWORD`, as above, and an install that is already set up no longer uses that variable.
 
@@ -247,6 +247,13 @@ The server makes these outbound connections:
 - **AI providers:** only when a non-local provider or a CLI OAuth subscription is in use. Local Ollama keeps inference on your own network.
 - **Calendar providers:** only when a user connects a Google, Microsoft or Proton account. Proton's API is reached by the `nojoin-proton` helper in the `api` and `worker-io` images, at `mail.proton.me` only.
 - **Anonymous telemetry:** a daily heartbeat (a random install ID and the version), and optional diagnostics every six hours, sent from `worker-io` to `telemetry.nojoin.co.uk`. Neither contains meeting content, names, hostnames, URLs, credentials or model names, and the collector stores nothing derived from the connection. `NOJOIN_TELEMETRY_ENABLED=false` or a network block stops both without affecting anything else. [TELEMETRY.md](TELEMETRY.md) lists every field and opt-out.
+
+## Encryption in Transit
+
+The api and worker images run Python against OpenSSL 3.5 or later, so the TLS connections they open to AI providers, calendar providers, Hugging Face and the telemetry collector offer the hybrid post-quantum key exchange X25519MLKEM768 by default, and use it with any server that supports it. Nojoin sets no TLS group or cipher list of its own, so the library's defaults apply.
+
+- **Browser to server.** The proxy that terminates HTTPS in front of Nojoin chooses this key exchange. The bundled nginx is built against OpenSSL 3.5 and names no group list, so it offers X25519MLKEM768. So do Cloudflare, Caddy 2.10 or later (built with Go 1.24 or later) and nginx built against OpenSSL 3.5 or later, unless their configuration sets its own list of groups, such as nginx's `ssl_ecdh_curve`.
+- **Inside the stack.** The api and workers reach PostgreSQL and Redis without TLS, over the Compose network on one host. If you move either to another host, add TLS to that connection.
 
 ## Vulnerability Scanning and Severity Policy
 

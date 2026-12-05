@@ -24,6 +24,7 @@ from backend.utils.notes_cancellation import (
     check_notes_run,
 )
 from backend.utils.speaker_name_suggestions import (
+    SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS,
     SpeakerInferenceResult,
 )
 from backend.utils.vision import VisionImage, VisionUnsupportedError
@@ -35,6 +36,10 @@ from backend.processing.llm_backends.base import (
     TruncatedNotesError,
     is_vision_unsupported_error,
     raise_if_output_truncated,
+)
+from backend.processing.llm_backends.provider_errors import (
+    provider_call_error,
+    provider_reason,
 )
 
 # The Gemini API version every request names. This backend was written against
@@ -88,6 +93,15 @@ class GeminiLLMBackend(LLMBackend):
         if self._live_calls:
             options["retry_options"] = self.genai.types.HttpRetryOptions(attempts=1)
         return self.genai.types.HttpOptions(**options)
+
+    def _call_error(self, task: str, error: Exception) -> RuntimeError:
+        """The error a failed call raises; its caller logs it (#1047)."""
+        return provider_call_error(
+            "Gemini", task, error, [getattr(self, "api_key", None)]
+        )
+
+    def _reason(self, error: Exception) -> str:
+        return provider_reason(error, [getattr(self, "api_key", None)])
 
     @staticmethod
     def _raise_if_truncated(response) -> None:
@@ -146,7 +160,10 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable provider lists nothing
-            logger.error(f"Gemini API error (list models): {e}")
+            logger.warning(
+                "Gemini API error (list models): %s",
+                self._reason(e),
+            )
             return []
 
     def infer_speaker_suggestions(
@@ -173,31 +190,29 @@ class GeminiLLMBackend(LLMBackend):
             raise ValueError(
                 "No Gemini model configured. Please select a model in Settings."
             )
-        # Only a live ask is held to its timeout; the suggestions made after
-        # processing keep the client's own.
-        live_config = (
-            {
-                "config": self.genai.types.GenerateContentConfig(
-                    http_options=self._http_options(timeout)
-                )
-            }
+        # A live ask is held to its own timeout. The suggestions made after
+        # processing get at least five minutes, where they had none and a
+        # stalled call never returned (#1026).
+        seconds = (
+            timeout
             if self._live_calls
-            else {}
+            else max(timeout, SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS)
         )
         try:
             check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt,
-                **live_config,
+                config=self.genai.types.GenerateContentConfig(
+                    http_options=self._http_options(seconds)
+                ),
             )
             text = self._extract_text_from_response(response)
             return self.parse_speaker_inference_result(text, eligible_labels)
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Gemini API error (speaker suggestions): {e}")
-            raise RuntimeError(f"Gemini API error (speaker suggestions): {e}")
+            raise self._call_error("speaker suggestions", e) from e
 
     def infer_speakers(
         self,
@@ -259,8 +274,7 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Gemini API error (meeting notes): {e}")
-            raise RuntimeError(f"Gemini API error (meeting notes): {e}")
+            raise self._call_error("meeting notes", e) from e
 
     def generate_meeting_intelligence(
         self,
@@ -290,8 +304,7 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Gemini API error (meeting intelligence): {e}")
-            raise RuntimeError(f"Gemini API error (meeting intelligence): {e}")
+            raise self._call_error("meeting intelligence", e) from e
 
     def generate_text(
         self,
@@ -303,18 +316,29 @@ class GeminiLLMBackend(LLMBackend):
             raise ValueError(
                 "No Gemini model configured. Please select a model in Settings."
             )
+        # Only a live call (the live title) is held to its timeout; notes and
+        # chat keep the client's own.
+        live_config = (
+            {
+                "config": self.genai.types.GenerateContentConfig(
+                    http_options=self._http_options(timeout)
+                )
+            }
+            if self._live_calls
+            else {}
+        )
         try:
             check_notes_run()
             response = self.client.models.generate_content(
                 model=self.model,
                 contents=prompt,
+                **live_config,
             )
             return self._extract_text_from_response(response)
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Gemini API error (text generation): {e}")
-            raise RuntimeError(f"Gemini API error (text generation): {e}")
+            raise self._call_error("text generation", e) from e
 
     def generate_text_from_images(
         self,
@@ -348,8 +372,7 @@ class GeminiLLMBackend(LLMBackend):
                 raise VisionUnsupportedError(
                     f"The selected Gemini model ({self.model}) does not accept images."
                 ) from e
-            logger.error(f"Gemini API error (image generation): {e}")
-            raise RuntimeError(f"Gemini API error (image generation): {e}")
+            raise self._call_error("image generation", e) from e
 
     def generate_meeting_edge(
         self,
@@ -378,8 +401,7 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Gemini API error (Meeting Edge): {e}")
-            raise RuntimeError(f"Gemini API error (Meeting Edge): {e}")
+            raise self._call_error("Meeting Edge", e) from e
 
     def generate_meeting_analysis(
         self,
@@ -414,8 +436,7 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Gemini API error (meeting analysis): {e}")
-            raise RuntimeError(f"Gemini API error (meeting analysis): {e}")
+            raise self._call_error("meeting analysis", e) from e
 
     # infer_speakers_and_generate_notes is inherited and calls the above two methods
 
@@ -452,8 +473,7 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Gemini API error (chat): {e}")
-            raise RuntimeError(f"Gemini API error (chat): {e}")
+            raise self._call_error("chat", e) from e
 
     def ask_question_streaming(
         self,
@@ -534,12 +554,15 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a blocked candidate ends the stream, the rest become one RuntimeError
-            logger.error(f"Gemini API error (streaming chat): {e}")
-            # If it's just a property access error because of no text, ignore it
+            # A blocked or empty candidate ends the stream with what it said,
+            # and nothing reaches the caller, so it is logged here.
             if "Candidate was blocked" in str(e) or "has no parts" in str(e):
-                pass
+                logger.warning(
+                    "Gemini API error (streaming chat): %s",
+                    self._reason(e),
+                )
             else:
-                raise RuntimeError(f"Gemini API error (streaming chat): {e}")
+                raise self._call_error("streaming chat", e) from e
 
     def infer_meeting_title(
         self,
@@ -573,8 +596,7 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"Gemini API error (meeting title): {e}")
-            raise RuntimeError(f"Gemini API error (meeting title): {e}")
+            raise self._call_error("meeting title", e) from e
 
     def probe_model(self, prompt: str, *, timeout: int, max_output_tokens: int) -> str:
         # The Meeting Edge request. No output cap, as real calls send none: a
@@ -606,5 +628,5 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the key did not validate
-            logger.error(f"Gemini API validation failed: {e}")
-            raise ValueError(f"Gemini API validation failed: {e}")
+            reason = self._reason(e)
+            raise ValueError(f"Gemini API validation failed: {reason}") from e

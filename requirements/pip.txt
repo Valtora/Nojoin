@@ -1,14 +1,16 @@
-# The pip that installs backend.txt into the API image's venv. Dockerfile.api
-# installs it before backend.txt and uninstalls it afterwards, so it never
-# ships in the image.
+# The pip that installs backend.txt into the API image's venv and worker.txt
+# into the worker image's. Dockerfile.api and Dockerfile.worker install it
+# before their requirements and uninstall it afterwards, so it ships in neither
+# image, and Dockerfile.worker-io does the same around its one install.
 #
-# The venv starts with the base image's pip, whose vendored certifi still trusts
-# the distrusted emSign ECC Root CA - G3 (#585). That pip downloads this file's
-# wheel, so the hashes vouch for it rather than TLS: --require-hashes refuses
-# anything else. pip 26.2.2 was the first to vendor certifi 2026.10.19, the
-# first release without the root, and 26.3 vendors 2026.10.23, so backend.txt
-# is fetched over a connection that does not trust it. Dependabot moves the
-# version and the hashes together.
+# Each venv starts with the pip its interpreter bundles, whose vendored certifi
+# can lag a distrust: the API base's still trusts the distrusted emSign ECC
+# Root CA - G3 (#585). That pip downloads this file's wheel, so the hashes
+# vouch for it rather than TLS: --require-hashes refuses anything else. pip
+# 26.2.2 was the first to vendor certifi 2026.10.19, the first release without
+# the root, and 26.3 vendors 2026.10.23, so the requirements are fetched over a
+# connection that does not trust it. Dependabot moves the version and the
+# hashes together.
 pip==26.3 \
     --hash=sha256:6c36ae7da8695be67e3cd9f7d87919667ced53f57ce2ede75d89b5912ed2bc4c \
     --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13

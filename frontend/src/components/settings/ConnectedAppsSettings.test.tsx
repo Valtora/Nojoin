@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({ getConnectedApps: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   getConnectedApps: mocks.getConnectedApps,
+  // Refused rather than sent over the network. The user's time zone falls
+  // back to the browser's, as it did when the real request failed (#1023).
+  getSettings: () => Promise.reject(new Error("No settings in this test.")),
 }));
 
 import ConnectedAppsSettings from "./ConnectedAppsSettings";

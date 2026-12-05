@@ -41,6 +41,10 @@ from backend.processing.llm_backends.base import (
     is_vision_unsupported_error,
     raise_if_output_truncated,
 )
+from backend.processing.llm_backends.provider_errors import (
+    provider_call_error,
+    provider_reason,
+)
 
 
 class OpenAILLMBackend(LLMBackend):
@@ -70,6 +74,15 @@ class OpenAILLMBackend(LLMBackend):
         live._live_calls = True
         return live
 
+    def _call_error(self, task: str, error: Exception) -> RuntimeError:
+        """The error a failed call raises; its caller logs it (#1047)."""
+        return provider_call_error(
+            "OpenAI", task, error, [getattr(self, "api_key", None)]
+        )
+
+    def _reason(self, error: Exception) -> str:
+        return provider_reason(error, [getattr(self, "api_key", None)])
+
     def list_models(self) -> List[str]:
         """
         List available OpenAI models.
@@ -87,7 +100,7 @@ class OpenAILLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable provider lists nothing
-            logger.error(f"OpenAI API error (list models): {e}")
+            logger.warning("OpenAI API error (list models): %s", self._reason(e))
             return []
 
     def infer_speaker_suggestions(
@@ -133,14 +146,10 @@ class OpenAILLMBackend(LLMBackend):
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
-                logger.error(
-                    f"OpenAI API error (speaker suggestions): Invalid model {self.model}. {e}"
-                )
                 raise ValueError(
                     f"The model '{self.model}' appears to be invalid or is not a chat model. Please check the model name in Settings."
-                )
-            logger.error(f"OpenAI API error (speaker suggestions): {e}")
-            raise RuntimeError(f"OpenAI API error (speaker suggestions): {e}")
+                ) from e
+            raise self._call_error("speaker suggestions", e) from e
 
     def infer_speakers(
         self,
@@ -214,14 +223,10 @@ class OpenAILLMBackend(LLMBackend):
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
-                logger.error(
-                    f"OpenAI API error (meeting notes): Invalid model {self.model}. {e}"
-                )
                 raise ValueError(
                     f"The model '{self.model}' appears to be invalid or is not a chat model. Please check the model name in Settings."
-                )
-            logger.error(f"OpenAI API error (meeting notes): {e}")
-            raise RuntimeError(f"OpenAI API error (meeting notes): {e}")
+                ) from e
+            raise self._call_error("meeting notes", e) from e
 
     def generate_meeting_intelligence(
         self,
@@ -258,14 +263,10 @@ class OpenAILLMBackend(LLMBackend):
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
-                logger.error(
-                    f"OpenAI API error (meeting intelligence): Invalid model {self.model}. {e}"
-                )
                 raise ValueError(
                     f"The model '{self.model}' appears to be invalid or is not a chat model. Please check the model name in Settings."
-                )
-            logger.error(f"OpenAI API error (meeting intelligence): {e}")
-            raise RuntimeError(f"OpenAI API error (meeting intelligence): {e}")
+                ) from e
+            raise self._call_error("meeting intelligence", e) from e
 
     def generate_text(
         self,
@@ -288,8 +289,7 @@ class OpenAILLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"OpenAI API error (text generation): {e}")
-            raise RuntimeError(f"OpenAI API error (text generation): {e}")
+            raise self._call_error("text generation", e) from e
 
     def generate_text_from_images(
         self,
@@ -327,8 +327,7 @@ class OpenAILLMBackend(LLMBackend):
                 raise VisionUnsupportedError(
                     f"The selected OpenAI model ({self.model}) does not accept images."
                 ) from e
-            logger.error(f"OpenAI API error (image generation): {e}")
-            raise RuntimeError(f"OpenAI API error (image generation): {e}")
+            raise self._call_error("image generation", e) from e
 
     def generate_meeting_edge(
         self,
@@ -373,7 +372,7 @@ class OpenAILLMBackend(LLMBackend):
                     raise
                 logger.warning(
                     "OpenAI JSON mode failed for Meeting Edge (%s); retrying without response_format.",
-                    json_mode_error,
+                    self._reason(json_mode_error),
                 )
                 check_notes_run()
                 response = self.client.chat.completions.create(**request_kwargs)
@@ -383,14 +382,10 @@ class OpenAILLMBackend(LLMBackend):
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
-                logger.error(
-                    f"OpenAI API error (Meeting Edge): Invalid model {self.model}. {e}"
-                )
                 raise ValueError(
                     f"The model '{self.model}' appears to be invalid or is not a chat model. Please check the model name in Settings."
-                )
-            logger.error(f"OpenAI API error (Meeting Edge): {e}")
-            raise RuntimeError(f"OpenAI API error (Meeting Edge): {e}")
+                ) from e
+            raise self._call_error("Meeting Edge", e) from e
 
     def generate_meeting_analysis(
         self,
@@ -427,7 +422,7 @@ class OpenAILLMBackend(LLMBackend):
                 # tolerant of fencing, so a plain retry is worth one round trip.
                 logger.warning(
                     "OpenAI JSON mode failed for meeting analysis (%s); retrying without response_format.",
-                    json_mode_error,
+                    self._reason(json_mode_error),
                 )
                 check_notes_run()
                 response = self.client.chat.completions.create(**request_kwargs)
@@ -436,8 +431,7 @@ class OpenAILLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; every failure becomes one actionable RuntimeError
-            logger.error(f"OpenAI API error (meeting analysis): {e}")
-            raise RuntimeError(f"OpenAI API error (meeting analysis): {e}")
+            raise self._call_error("meeting analysis", e) from e
 
     # infer_speakers_and_generate_notes is inherited and calls the above two methods
 
@@ -473,14 +467,10 @@ class OpenAILLMBackend(LLMBackend):
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
-                logger.error(
-                    f"OpenAI API error (chat): Invalid model {self.model}. {e}"
-                )
                 raise ValueError(
                     f"The model '{self.model}' appears to be invalid or is not a chat model. Please check the model name in Settings."
-                )
-            logger.error(f"OpenAI API error (chat): {e}")
-            raise RuntimeError(f"OpenAI API error (chat): {e}")
+                ) from e
+            raise self._call_error("chat", e) from e
 
     def ask_question_streaming(
         self,
@@ -587,14 +577,10 @@ class OpenAILLMBackend(LLMBackend):
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
-                logger.error(
-                    f"OpenAI API error (streaming chat): Invalid model {self.model}. {e}"
-                )
                 raise ValueError(
                     f"The model '{self.model}' appears to be invalid or is not a chat model. Please check the model name in Settings."
-                )
-            logger.error(f"OpenAI API error (streaming chat): {e}")
-            raise RuntimeError(f"OpenAI API error (streaming chat): {e}")
+                ) from e
+            raise self._call_error("streaming chat", e) from e
 
     def infer_meeting_title(
         self,
@@ -630,14 +616,10 @@ class OpenAILLMBackend(LLMBackend):
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a wrong model is told apart, the rest become one RuntimeError
             if "not a chat model" in str(e) or "404" in str(e):
-                logger.error(
-                    f"OpenAI API error (meeting title): Invalid model {self.model}. {e}"
-                )
                 raise ValueError(
                     f"The model '{self.model}' appears to be invalid or is not a chat model. Please check the model name in Settings."
-                )
-            logger.error(f"OpenAI API error (meeting title): {e}")
-            raise RuntimeError(f"OpenAI API error (meeting title): {e}")
+                ) from e
+            raise self._call_error("meeting title", e) from e
 
     def probe_model(self, prompt: str, *, timeout: int, max_output_tokens: int) -> str:
         # The Meeting Edge request, JSON mode first. No output cap: real calls
@@ -680,5 +662,4 @@ class OpenAILLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the key did not validate
-            logger.error(f"OpenAI API validation failed: {e}")
-            raise ValueError(f"OpenAI API validation failed: {e}")
+            raise ValueError(f"OpenAI API validation failed: {self._reason(e)}") from e

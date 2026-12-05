@@ -20,6 +20,9 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await import("@/test/fakeNotesServer")).fakeNotesApi,
   getDocuments: () => Promise.resolve([]),
   updateTimelineNote: (...args: unknown[]) => updateTimelineNote(...args),
+  // Refused rather than sent over the network. The user's time zone falls
+  // back to the browser's, as it did when the real request failed (#1023).
+  getSettings: () => Promise.reject(new Error("No settings in this test.")),
 }));
 vi.mock("@/components/Workspace", () => ({
   default: ({ children }: { children: ReactNode }) => <div>{children}</div>,

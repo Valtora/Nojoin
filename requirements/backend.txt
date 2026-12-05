@@ -1,6 +1,6 @@
 -r base.txt
 fastapi==0.165.0
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.55.0
 mcp==2.3.0
 # Backend specific dependencies
 celery[redis]==5.7.0
@@ -8,8 +8,8 @@ numpy==2.4.6
 # Decodes the FLAC segments browser capture uploads and writes the FLAC master
 # at finalize, in process. Pinned with worker.txt.
 soundfile==0.14.0
-openai>=3.59.0
-anthropic>=2.14.0
+openai>=3.61.0
+anthropic>=2.15.0
 google-genai>=3.6.1
 # Exports (backend/services/exports): ReportLab lays out PDFs, python-docx
 # writes DOCX, and markdown-it-py parses the stored Markdown notes for all

@@ -101,6 +101,8 @@ class SettingsUpdate(BaseModel):
     enable_live_transcription: Optional[bool] = None
     # Install-wide, admin-only; selection is frozen when capture labels start.
     live_speaker_labels: Optional[str] = None
+    # Install-wide, admin-only: past eight voices, keep Nemotron's turns.
+    live_speaker_labels_keep_nemotron: Optional[bool] = None
     # Install-wide, admin-only: reply starts go to the speaker who says them.
     sentence_start_correction: Optional[bool] = None
     live_text_settling: Optional[Literal["off", "auto", "always"]] = None
@@ -141,6 +143,9 @@ class SettingsUpdate(BaseModel):
     suggest_live_speaker_names: Optional[bool] = None
     voiceprint_learning: Optional[str] = None
     prefer_short_titles: Optional[bool] = None
+    live_title_delay_minutes: Optional[int] = Field(
+        default=None, strict=True, ge=0, le=120
+    )
     # Notes structure and vocabulary (issue #137). The install_* keys are
     # admin-only and are dropped for everyone else by _build_settings_update_data.
     notes_template_id: Optional[RowId] = None

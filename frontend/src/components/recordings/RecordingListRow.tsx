@@ -24,6 +24,7 @@ import { cn } from "@/lib/cn";
 import { ownerLabel, ownsRecording } from "@/lib/sharing/access";
 import { isImeComposing } from "@/lib/imeComposition";
 import { parseServerTimestamp } from "@/lib/serverTimestamp";
+import { recordingGistLabel, recordingTitleHint } from "@/lib/recordingPresentation";
 import { formatTimeZoneDay, formatTimeZoneLocale } from "@/lib/timezone";
 import { RecordingStatus, type Recording, type RecordingId } from "@/types";
 
@@ -245,6 +246,7 @@ function RecordingListRow({
             data-ui-surface="card"
             data-recording-link={recording.id}
             href={`/recordings/${recording.id}`}
+            title={recordingGistLabel(recording)}
             id={
               recording.name === "Welcome to Nojoin"
                 ? "demo-recording-card"
@@ -275,7 +277,11 @@ function RecordingListRow({
             <div className="flex justify-between items-start mb-1">
               <h3
                 className={`min-w-0 text-sm font-semibold line-clamp-2 ${isActive && !isSelecting ? "text-action-text" : "text-foreground"}`}
-                title={renamesOnDoubleClick ? "Double-click to rename" : undefined}
+                title={
+                  renamesOnDoubleClick
+                    ? recordingTitleHint(recording, "Double-click to rename")
+                    : recordingGistLabel(recording)
+                }
                 onDoubleClick={(e) => {
                   if (isSelecting || !renamesOnDoubleClick) return;
                   e.preventDefault();

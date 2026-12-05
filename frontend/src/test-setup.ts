@@ -3,6 +3,15 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 
+import { installPendingTimerCheck } from "./test/pendingTimers";
+import { installRealRequestCheck } from "./test/realRequests";
+
+// First, so that its afterAll, which reports a request sent outside any test,
+// runs after every other afterAll hook (#1121). It adds no afterEach hook.
+installRealRequestCheck();
+// The first afterEach hook, so that it runs after every other one (#1023).
+installPendingTimerCheck();
+
 // jsdom does not implement ResizeObserver, which Headless UI anchored
 // popovers require for floating positioning.
 class ResizeObserverStub {

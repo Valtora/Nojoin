@@ -33,13 +33,18 @@ class Partition:
 
 @dataclass(frozen=True)
 class LineBoundaries:
-    """Legacy limits and durable confirmed ends held under the Transcript fence."""
+    """Legacy limits and durable confirmed ends held under the Transcript fence.
+
+    ``hold_pending`` is Pause's close: a trailing line of pending words stays
+    open for the paused tail's run to label (``Closing.hold_pending``).
+    """
 
     max_segment_ms: int = round(DEFAULT_MAX_SEGMENT_S * 1000)
     closed_ends: Mapping[str, int | None] = field(default_factory=dict)
     silence_start_ms: int | None = None
     closed_at_ms: Sequence[int] = ()
     line_break_pause_s: float = TUNING_SPECS[LINE_BREAK_PAUSE_KEY].default
+    hold_pending: bool = False
 
 
 def word_extent(word: dict[str, Any]) -> tuple[int, int] | None:
@@ -186,7 +191,9 @@ def partition_words(
         if word.get("locked") and decision.locked:
             partition.locked_speaker_words.append(word["id"])
     for partition in partitions:
+        trailing = partition is partitions[-1]
+        held = boundaries.hold_pending and trailing and partition.diarisation_pending
         _close_partition(
-            partition, boundaries, closing=closing, trailing=partition is partitions[-1]
+            partition, boundaries, closing=closing and not held, trailing=trailing
         )
     return partitions

@@ -281,6 +281,8 @@ class RecordingPublicRead(PublicModel):
     created_at: datetime
     updated_at: datetime
     name: str
+    gist: Optional[str] = None
+    gist_live: bool = False
     meeting_uid: str
     audio_path: str
     has_proxy: bool = False
@@ -320,6 +322,9 @@ class RecordingPublicRead(PublicModel):
     # where summing per row would be a query per recording for a figure no list
     # view shows.
     captured_audio_seconds: Optional[float] = None
+    # The placed browser PCM prefix available for a fixed capture-stream URL.
+    # -1 means waiting for the first playable chunk; None is not advertised.
+    capture_playback_sequence: Optional[int] = None
     # Where on the audio timeline capture is now, in ms: the clock timeline
     # notes are anchored on. The end of the last transcoded segment, plus the
     # time since it arrived, or since the last resume if later, while recording
@@ -563,6 +568,7 @@ def serialize_recording(
     speakers_override: Optional[list[RecordingSpeaker]] = None,
     tags_override: Optional[Sequence[TagRead]] = None,
     captured_audio_seconds: Optional[float] = None,
+    capture_playback_sequence: Optional[int] = None,
     live_audio_ms: Optional[int] = None,
     timeline_notes_list_signature: Optional[str] = None,
     access: str = "owner",
@@ -623,6 +629,8 @@ def serialize_recording(
         created_at=recording.created_at,
         updated_at=recording.updated_at,
         name=recording.name,
+        gist=recording.gist,
+        gist_live=recording.gist_live,
         meeting_uid=recording.meeting_uid,
         audio_path=recording.audio_path,
         has_proxy=has_proxy,
@@ -646,6 +654,7 @@ def serialize_recording(
         max_speakers=getattr(recording, "max_speakers", None),
         transcription_language=getattr(recording, "transcription_language", None),
         captured_audio_seconds=captured_audio_seconds,
+        capture_playback_sequence=capture_playback_sequence,
         live_audio_ms=live_audio_ms,
         timeline_notes_list_signature=timeline_notes_list_signature,
         is_archived=recording.is_archived,

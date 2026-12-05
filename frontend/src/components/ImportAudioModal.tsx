@@ -58,6 +58,20 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
+  const autoClose = useRef<{ timer: ReturnType<typeof setTimeout>; run: () => void } | null>(null);
+
+  // A dialog unmounted while its success auto-close waits runs it at once, so
+  // the caller still hears of the import and the close, and no timer outlives
+  // the dialog.
+  useEffect(
+    () => () => {
+      const pending = autoClose.current;
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      pending.run();
+    },
+    [],
+  );
 
   const supportedFormats = getSupportedAudioFormats();
 
@@ -174,10 +188,12 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
       setUploadState('success');
 
       // Auto-close after success
-      setTimeout(() => {
+      const run = () => {
+        autoClose.current = null;
         onSuccess?.();
         handleClose();
-      }, 1500);
+      };
+      autoClose.current = { timer: setTimeout(run, 1500), run };
     } catch (error: unknown) {
       setUploadState('idle');
       if (isLegalAcceptanceRefusal(error)) {
