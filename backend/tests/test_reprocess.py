@@ -1696,3 +1696,86 @@ async def test_reprocess_retains_published_pipeline_state_until_success(
             ("note-head", "head", "Agenda first.", None, 1),
             ("note-point", "point", "Ask about QA.", 750, 3),
         ]
+
+
+# --- the transcription endpoint (#1086) ------------------------------------------
+
+
+def _install_endpoint(monkeypatch, enabled: bool) -> None:
+    from backend.utils.config_manager import config_manager
+    from backend.utils.transcription_endpoint import (
+        ENABLED_KEY,
+        MODEL_KEY,
+        URL_KEY,
+    )
+
+    install = {
+        **config_manager.get_all(),
+        ENABLED_KEY: enabled,
+        URL_KEY: "http://192.0.2.10/v1",
+        MODEL_KEY: "whisper-1",
+    }
+    monkeypatch.setattr(config_manager, "get_all", lambda: dict(install))
+    monkeypatch.setattr(config_manager, "reload", lambda *a, **k: None)
+
+
+@pytest.mark.anyio
+async def test_reprocess_refuses_the_endpoint_while_it_is_off(
+    client: AsyncClient,
+    test_session_maker: sessionmaker,
+    monkeypatch,
+) -> None:
+    await _insert_recording(test_session_maker, recording_id=231, public_id="rec-231")
+    calls = _patch_delay(monkeypatch)
+    _install_endpoint(monkeypatch, enabled=False)
+
+    response = await client.post(
+        "/api/v1/recordings/rec-231/reprocess",
+        json={"transcription_backend": "openai_compatible"},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "detail": "The transcription endpoint is not turned on for this installation."
+    }
+    assert calls == []
+
+
+@pytest.mark.anyio
+async def test_reprocess_queues_the_endpoint_while_it_is_on(
+    client: AsyncClient,
+    test_session_maker: sessionmaker,
+    monkeypatch,
+) -> None:
+    await _insert_recording(test_session_maker, recording_id=232, public_id="rec-232")
+    calls = _patch_delay(monkeypatch)
+    _install_endpoint(monkeypatch, enabled=True)
+
+    response = await client.post(
+        "/api/v1/recordings/rec-232/reprocess",
+        json={"transcription_backend": "openai_compatible"},
+    )
+
+    assert response.status_code == 200
+    assert calls[0][0][2] == {"transcription_backend": "openai_compatible"}
+    assert response.json()["processing_step"] == (
+        "Queued for reprocessing with the transcription endpoint..."
+    )
+
+
+def test_the_final_pass_goes_to_the_endpoint_while_it_is_on(monkeypatch):
+    _install_endpoint(monkeypatch, enabled=True)
+
+    config = _transcription_config(monkeypatch, None)
+
+    assert config["transcription_backend"] == "openai_compatible"
+    assert config["transcription_endpoint_url"] == "http://192.0.2.10/v1"
+    assert config["transcription_endpoint_model"] == "whisper-1"
+
+
+def test_a_local_engine_override_wins_over_the_endpoint(monkeypatch):
+    _install_endpoint(monkeypatch, enabled=True)
+
+    config = _transcription_config(monkeypatch, {"transcription_backend": "parakeet"})
+
+    assert config["transcription_backend"] == "parakeet"

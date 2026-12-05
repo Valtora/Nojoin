@@ -586,6 +586,23 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     keywords: ["whisper model", "model size", "tiny", "base", "small", "medium", "large", "turbo", "parakeet", "canary", "accuracy"],
   },
   {
+    id: "transcription-endpoint",
+    label: "Transcription endpoint",
+    description:
+      "Send recordings' audio to an OpenAI-compatible speech-to-text service for their final transcripts.",
+    category: "transcription",
+    access: "admin",
+    scope: "everyone",
+    advanced: "external-credentials",
+    settingsKeys: [
+      "transcription_endpoint_enabled",
+      "transcription_endpoint_url",
+      "transcription_endpoint_model",
+      "transcription_endpoint_api_key",
+    ],
+    keywords: ["endpoint", "openai", "whisper api", "hosted", "cloud", "speech to text", "api", "remote", "transcription service", "gpu"],
+  },
+  {
     id: "transcription-language",
     label: "Transcription language",
     description: "The language spoken in your recordings, or detect it automatically.",

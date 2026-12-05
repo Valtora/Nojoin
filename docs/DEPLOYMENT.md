@@ -321,7 +321,7 @@ Only a solo pool restarts this way; the prefork lanes shed children instead ([Wo
 1. Remove the `deploy` block under `worker-gpu` in `docker-compose.yml`.
 2. Start the stack with `docker compose up -d`.
 
-All four lanes then run on the CPU. Processing is slower but everything works.
+All four lanes then run on the CPU. Processing is slower but everything works. To keep final transcripts fast without a GPU, an administrator can send them to an OpenAI-compatible speech-to-text service instead ([Transcription Endpoint](ADMIN.md#transcription-endpoint)); meeting audio then leaves the server, and live captions and speaker separation still run on the CPU.
 
 ### Limiting the Workers' CPUs
 
@@ -375,6 +375,7 @@ AI providers:
 | `SECONDARY_LLM_PROVIDER` | Empty | Fallback provider used when the primary fails. Same values as `LLM_PROVIDER`. Empty turns the fallback off. |
 | `SECONDARY_GEMINI_API_KEY`, `SECONDARY_OPENAI_API_KEY`, `SECONDARY_ANTHROPIC_API_KEY`, `SECONDARY_OLLAMA_API_URL`, `SECONDARY_OLLAMA_CONTEXT_WINDOW` | As the primary | The same settings for the fallback provider. |
 | `HF_TOKEN` | Empty | Only needed to refresh the bundled Pyannote assets from Hugging Face. |
+| `TRANSCRIPTION_ENDPOINT_API_KEY` | Empty | The key for the [transcription endpoint](ADMIN.md#transcription-endpoint), sent as a bearer token. Empty sends none, for a server that needs no key. The address and model are set in **Settings > Transcription**. |
 
 `OLLAMA_CONTEXT_WINDOW` covers about a two-hour meeting (25,000 to 30,000 tokens) at its default. Size it against VRAM, not the model's advertised maximum: the KV cache costs roughly 190 KiB per token on a 14B model, so `32768` needs about 6 GB on top of the weights and `131072` about 24 GB. Ollama refuses to load a model whose cache does not fit. Nojoin treats the value as a ceiling and lowers it to the model's trained context length when that is smaller. The window holds prompt and answer together, and a truncated result is never saved. [Long Meetings And Ollama](USAGE.md#long-meetings-and-ollama) describes what happens to a longer meeting; with Ollama as the primary, a hosted fallback provider receives such a meeting whole. This needs Ollama 0.12.6 or later. On older servers truncation is detected only after the call, so a streamed chat answer is withdrawn after it was shown.
 
@@ -451,7 +452,7 @@ Set any of them in `.env`. Only `NOJOIN_STALL_WATCHDOG_ENABLED` is listed in `.e
 
 ## Configuration Model
 
-User settings live in the database. Install-wide settings an administrator changes in the UI, such as AI models, the transcription engine and model, the install glossary, the default notes structure and export branding, are written to `data/config.json`, so `data/` must be writable by uid 10001. If it is not, saving them fails with an error. Workers re-read `config.json` before every task, so a hand edit reaches the next task. Restart the api to be sure it sees the edit too.
+User settings live in the database. Install-wide settings an administrator changes in the UI, such as AI models, the transcription engine and model, the transcription endpoint's address and model, the install glossary, the default notes structure and export branding, are written to `data/config.json`, so `data/` must be writable by uid 10001. If it is not, saving them fails with an error. Workers re-read `config.json` before every task, so a hand edit reaches the next task. Restart the api to be sure it sees the edit too.
 
 First-run setup can pre-fill values from environment variables, and that prefill is also locked behind `FIRST_RUN_PASSWORD`. Setup writes the wizard's Whisper model size to `config.json`, except that the wizard default (`turbo`) does not replace a different size already in a pre-seeded file.
 

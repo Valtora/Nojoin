@@ -47,6 +47,26 @@ from backend.utils.ollama_url_policy import (
 )
 from backend.utils.sentence_start_settings import SENTENCE_START_CORRECTION_KEY
 from backend.utils.timezones import get_default_timezone_name
+from backend.utils.transcription_endpoint import (
+    API_KEY_KEY as TRANSCRIPTION_ENDPOINT_API_KEY_KEY,
+)
+from backend.utils.transcription_endpoint import (
+    ENABLED_KEY as TRANSCRIPTION_ENDPOINT_ENABLED_KEY,
+)
+from backend.utils.transcription_endpoint import (
+    MODEL_KEY as TRANSCRIPTION_ENDPOINT_MODEL_KEY,
+)
+from backend.utils.transcription_endpoint import (
+    SETTING_KEYS as TRANSCRIPTION_ENDPOINT_SETTING_KEYS,
+)
+from backend.utils.transcription_endpoint import (
+    URL_KEY as TRANSCRIPTION_ENDPOINT_URL_KEY,
+)
+from backend.utils.transcription_endpoint import (
+    EndpointConfigError,
+    normalise_endpoint_model,
+    normalise_endpoint_url,
+)
 
 from .path_manager import path_manager
 
@@ -85,6 +105,8 @@ SENSITIVE_KEYS = {
     "secondary_openai_api_key",
     "secondary_anthropic_api_key",
     "hf_token",
+    # TRANSCRIPTION_ENDPOINT_API_KEY, the transcription endpoint's key (#1086).
+    TRANSCRIPTION_ENDPOINT_API_KEY_KEY,
 }
 
 LEGACY_AUTOMATIC_AI_SETTING_KEYS = frozenset(
@@ -165,6 +187,7 @@ INSTALL_WIDE_AI_SETTING_KEYS = (
     *LIVE_SETTLING_KEYS,
     "speaker_engine",
     *TRANSCRIPTION_SETTING_KEYS,
+    *TRANSCRIPTION_ENDPOINT_SETTING_KEYS,
 )
 
 MEETING_EDGE_CONTEXT_LEVEL_MIN = 1
@@ -471,6 +494,7 @@ class ConfigManager:
             "auto_remeasure_delivery",
             "auto_analyse_meetings",
             "enable_canonical_transcript_writes",
+            TRANSCRIPTION_ENDPOINT_ENABLED_KEY,
             "telemetry_enabled",
             "telemetry_notice_acknowledged",
             _EXPORT_BRANDING_KEY,
@@ -478,6 +502,17 @@ class ConfigManager:
             SENTENCE_START_CORRECTION_KEY,
         }:
             return isinstance(value, bool)
+        if key in {TRANSCRIPTION_ENDPOINT_URL_KEY, TRANSCRIPTION_ENDPOINT_MODEL_KEY}:
+            normalise = (
+                normalise_endpoint_url
+                if key == TRANSCRIPTION_ENDPOINT_URL_KEY
+                else normalise_endpoint_model
+            )
+            try:
+                normalise(value)
+            except EndpointConfigError as exc:
+                raise ValueError(f"Invalid {key}: {exc}") from exc
+            return True
         if key in {"live_context_window_s", "live_forced_max_s", "live_max_segment_s"}:
             return isinstance(value, (int, float)) and float(value) > 0
         if key == "live_speech_pad_ms":

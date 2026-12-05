@@ -5,6 +5,7 @@ import logging
 from typing import Literal
 
 from ..utils.config_manager import config_manager
+from ..utils.transcription_endpoint import ENDPOINT_ENGINE
 from ..utils.transcription_models import engine_has_native_word_timestamps
 from .engines.errors import (
     TranscriptionError,
@@ -44,6 +45,10 @@ def _get_engine(name: str):
         from .engines.canary_engine import CanaryEngine
 
         engine = CanaryEngine()
+    elif name == ENDPOINT_ENGINE:
+        from .engines.openai_compatible_engine import OpenAICompatibleEngine
+
+        engine = OpenAICompatibleEngine()
     else:
         raise ValueError(f"Unknown transcription backend: {name}")
     _ENGINE_REGISTRY[name] = engine
