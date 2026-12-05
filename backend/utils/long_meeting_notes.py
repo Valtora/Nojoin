@@ -54,6 +54,7 @@ from backend.utils.meeting_notes import (
     strip_leading_title_heading,
 )
 from backend.utils.notes_progress import report_notes_progress
+from backend.utils.nul_chars import strip_nul
 from backend.utils.prompt_blocks import PromptBlock, render_prompt_blocks
 from backend.utils.speaker_name_suggestions import detect_rule_based_speaker_suggestions
 from backend.utils.transcript_parts import (
@@ -712,13 +713,18 @@ class _PartsRun:
         """
         report_notes_progress(step)
         try:
-            return read(self.complete(prompt))
+            return read(self._answer(prompt))
         except MeetingIntelligenceContractError as error:
             logger.warning(
                 "Unusable answer for long-meeting notes, asking again: %s", error
             )
             report_notes_progress(f"{step} (retrying)")
-            return read(self.complete(prompt))
+            return read(self._answer(prompt))
+
+    def _answer(self, prompt: str) -> str:
+        # The title, notes and names are read from the answer's own text, so
+        # a NUL in it would reach columns that cannot store one (#1142).
+        return strip_nul(self.complete(prompt))
 
     def _words(self, tokens: int) -> int:
         """Words of Markdown, at about seven bytes each, that fit in ``tokens``."""

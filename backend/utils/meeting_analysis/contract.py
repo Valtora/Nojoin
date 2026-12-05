@@ -20,6 +20,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
+from backend.utils.nul_chars import json_loads_without_nul
+
 from .prompt import CONTESTED_LEADERSHIP
 
 JSON_FENCE_PATTERN = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
@@ -708,7 +710,7 @@ def _load_payload(response_text: str) -> Mapping[str, Any]:
 
 def _try_load_json_object(candidate: str) -> Mapping[str, Any] | None:
     try:
-        payload = json.loads(candidate)
+        payload = json_loads_without_nul(candidate)
     except json.JSONDecodeError:
         return None
     if not isinstance(payload, dict):

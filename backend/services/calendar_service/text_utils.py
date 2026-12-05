@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import httpx
 
 from backend.models.calendar import CalendarSyncStatus
+from backend.utils.nul_chars import strip_nul
 from backend.utils.time import utc_now
 
 from .constants import (
@@ -53,9 +54,13 @@ def _parse_iso_datetime(
 
 
 def _clean_error_text(value: str | None) -> str | None:
+    """A provider's error text as stored on the connection: one line, capped.
+
+    Its NULs go too (#1142), or the failure could not be recorded.
+    """
     if not value:
         return None
-    cleaned = " ".join(str(value).split())
+    cleaned = " ".join(strip_nul(str(value)).split())
     return cleaned[:500] if cleaned else None
 
 

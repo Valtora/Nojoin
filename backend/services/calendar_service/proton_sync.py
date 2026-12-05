@@ -24,6 +24,7 @@ from backend.models.calendar import (
     CalendarSyncStatus,
 )
 from backend.models.user import User
+from backend.utils.nul_chars import strip_nul
 from backend.utils.timezones import get_user_timezone_name, normalise_timezone_name
 
 from .models_dto import ProviderCalendarRecord, ProviderEventRecord
@@ -321,7 +322,8 @@ def _failure(error: Exception) -> tuple[str, str]:
     if code == "rate_limited":
         return CalendarSyncStatus.ERROR.value, _SLOW_DOWN
     message = getattr(error, "message", None) or "Proton Calendar sync failed."
-    return CalendarSyncStatus.ERROR.value, str(message)[:500]
+    # Stored as the connection's sync_error, which cannot hold a NUL (#1142).
+    return CalendarSyncStatus.ERROR.value, strip_nul(str(message))[:500]
 
 
 async def sync_proton_connection(

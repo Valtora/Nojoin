@@ -41,6 +41,7 @@ from backend.processing.documents.vision import (
 )
 from backend.processing.text_embedding_version import TEXT_EMBEDDING_VERSION
 from backend.utils.note_attachments import feeds_notes
+from backend.utils.nul_chars import strip_nul, without_nul
 from backend.utils.vision import VisionUnsupportedError
 
 from .constants import *  # noqa: F403 - shared task imports, matching sibling modules
@@ -536,6 +537,12 @@ class _PageWriter:
             return
         self._batch_base = self._already_parsed + len(self.stored)
         self._settled = set()
+        # Every parser's text passes here, and any of them can yield a NUL,
+        # which Postgres cannot store (#1142). Dropped before the vision prompt
+        # quotes the text layer, so the model reads what the page will hold.
+        for page_source in batch:
+            page_source.text = strip_nul(page_source.text or "")
+            page_source.title = without_nul(page_source.title)
         transcriptions = self._transcriptions(batch)
 
         for page_source in batch:
@@ -567,7 +574,8 @@ class _PageWriter:
                 document_id=self._document.id,
                 page_number=page_source.page_number,
                 title=page_source.title,
-                content=content,
+                # The model's or OCR's text, which can carry a NUL as well.
+                content=strip_nul(content),
                 parse_mode=mode,
             )
             self._session.add(page)

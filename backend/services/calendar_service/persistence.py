@@ -28,6 +28,7 @@ from backend.models.calendar import (
 from backend.models.recording import Recording
 from backend.models.user import User
 from backend.utils.db_batching import bind_batches
+from backend.utils.nul_chars import without_nul
 from backend.utils.timezones import utc_naive_to_aware
 
 from .models_dto import (
@@ -93,8 +94,10 @@ async def _upsert_connection(
             provider_account_id=identity.account_id,
         )
 
-    connection.email = identity.email
-    connection.display_name = identity.display_name
+    # A provider's text can hold a NUL, which Postgres cannot store (#1142).
+    # Its ids are left as given: they name the provider's own objects.
+    connection.email = without_nul(identity.email)
+    connection.display_name = without_nul(identity.display_name)
     connection.access_token_encrypted = encrypt_secret(tokens.access_token)
     if tokens.refresh_token:
         connection.refresh_token_encrypted = encrypt_secret(tokens.refresh_token)
@@ -145,15 +148,17 @@ async def _refresh_connection_calendars(
                 provider_calendar_id=provider_calendar.remote_id,
             )
 
-        calendar.name = provider_calendar.name
-        calendar.description = provider_calendar.description
-        calendar.time_zone = provider_calendar.time_zone
-        calendar.colour = provider_calendar.colour
+        calendar.name = without_nul(provider_calendar.name)
+        calendar.description = without_nul(provider_calendar.description)
+        calendar.time_zone = without_nul(provider_calendar.time_zone)
+        calendar.colour = without_nul(provider_calendar.colour)
         calendar.is_primary = provider_calendar.is_primary
         calendar.is_read_only = provider_calendar.is_read_only
         # Every sync rewrites it, so a calendar whose list entry is unchanged
         # still gains or corrects its address.
-        calendar.sender_email = _sender_address(provider_calendar.sender_email)
+        calendar.sender_email = _sender_address(
+            without_nul(provider_calendar.sender_email)
+        )
         if is_new:
             calendar.is_selected = (
                 provider_calendar.is_primary and not selected_existing
@@ -187,7 +192,11 @@ def _apply_provider_event_to_model(
     """
     calendar_event.provider_event_id = provider_event.remote_id
     for field_name in _COPIED_EVENT_FIELDS:
-        setattr(calendar_event, field_name, getattr(provider_event, field_name))
+        # The provider's text can hold a NUL, which would fail the whole
+        # sync, every time it ran (#1142).
+        setattr(
+            calendar_event, field_name, without_nul(getattr(provider_event, field_name))
+        )
     span = event_range(provider_event, range_zone)
     if span is not None:
         calendar_event.range_start, calendar_event.range_end = span

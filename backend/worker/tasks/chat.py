@@ -15,6 +15,7 @@ from backend.processing.llm_backends.base import notes_editor_backend
 from backend.services.chat_relay import ChatStreamPublisher, friendly_chat_error
 from backend.services.live_chat import chat_transcript_in_progress, stream_live_chat
 from backend.utils.chat_prompt import ChatTranscript
+from backend.utils.nul_chars import strip_nul
 
 from .constants import *  # noqa: F401,F403 - shared task imports (celery_app, models, resolvers)
 
@@ -101,7 +102,8 @@ def meeting_chat_task(  # noqa: PLR0913 - one argument per value the API dispatc
                     recording_id=recording.id,
                     user_id=asker_id,
                     role="assistant",
-                    content=full_response,
+                    # A NUL the model wrote would fail the save (#1142).
+                    content=strip_nul(full_response),
                 )
             )
             session.commit()

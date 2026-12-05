@@ -30,6 +30,7 @@ from backend.utils.notes_templates import (
     validate_notes_template_description,
     validate_notes_template_name,
 )
+from backend.utils.nul_chars import json_loads_without_nul
 
 JSON_FENCE_PATTERN = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
 
@@ -146,7 +147,7 @@ def _load_json_object(response_text: str) -> dict:
 
     for candidate in _json_candidates(text):
         try:
-            payload = json.loads(candidate)
+            payload = json_loads_without_nul(candidate)
         except json.JSONDecodeError:
             continue
         if isinstance(payload, dict):
