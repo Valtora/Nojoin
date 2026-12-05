@@ -3,9 +3,14 @@
 import { useImportAudioStore } from "@/lib/importAudioStore";
 
 import ImportAudioModal from "../ImportAudioModal";
+import type { ImportedAudio } from "./batch/useBatchImport";
 
-const handleImportSuccess = () => {
+const handleImportSuccess = ({ tags }: ImportedAudio) => {
   window.dispatchEvent(new CustomEvent("recording-updated"));
+  // An import can create a tag, and navigation lists tags from this event.
+  if (tags.length > 0) {
+    window.dispatchEvent(new CustomEvent("tags-updated"));
+  }
 };
 
 /**

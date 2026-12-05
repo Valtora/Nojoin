@@ -57,6 +57,7 @@ from . import (
     routes_batch_init,
     routes_capture,
     routes_capture_stream,
+    routes_import_joined,
     routes_import_upload,
     routes_query,
     routes_shares,

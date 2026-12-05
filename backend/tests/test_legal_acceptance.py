@@ -193,6 +193,12 @@ async def _start_import(client: AsyncClient, kind: str, **kwargs):
         return await client.post(
             "/api/v1/recordings/import/chunked/init?filename=call.wav", **kwargs
         )
+    if kind == "joined":
+        part = {"size_bytes": 1000, "part_count": 1}
+        files = [{"filename": "a.wav", **part}, {"filename": "b.mp3", **part}]
+        return await client.post(
+            "/api/v1/recordings/import/joined/init", json={"files": files}, **kwargs
+        )
     route = (
         "/api/v1/recordings/import" if kind == "import" else "/api/v1/recordings/upload"
     )
@@ -309,7 +315,7 @@ async def test_a_new_capture_waits_for_the_terms(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["chunked", "import", "upload"])
+@pytest.mark.parametrize("kind", ["chunked", "joined", "import", "upload"])
 @pytest.mark.parametrize("credential", ["session", "api_token"])
 async def test_a_new_import_waits_for_the_terms(
     client: AsyncClient, session_maker: sessionmaker, kind: str, credential: str
@@ -503,6 +509,7 @@ REFUSING_ROUTES = {
     "init_upload",
     "import_audio",
     "init_chunked_import",
+    "init_joined_import",
     "upload_recording",
 }
 

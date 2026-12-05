@@ -17,6 +17,8 @@ vi.mock("@/lib/api", () => ({
   // The dialog's language field; pending, so the field stays hidden.
   getLanguageOptions: () => new Promise(() => {}),
   getSettings: () => new Promise(() => {}),
+  // The tags field's suggestions.
+  getTags: () => new Promise(() => {}),
 }));
 
 vi.mock("@/lib/capture/CaptureProvider", () => ({
@@ -53,17 +55,21 @@ async function openFrom(opener: HTMLElement) {
 }
 
 const onRecordingUpdated = vi.fn();
+const onTagsUpdated = vi.fn();
 
 describe("ImportAudioHost", () => {
   beforeEach(() => {
     importAudio.mockReset();
     onRecordingUpdated.mockReset();
+    onTagsUpdated.mockReset();
     useImportAudioStore.setState({ isImportAudioOpen: false });
     window.addEventListener("recording-updated", onRecordingUpdated);
+    window.addEventListener("tags-updated", onTagsUpdated);
   });
 
   afterEach(() => {
     window.removeEventListener("recording-updated", onRecordingUpdated);
+    window.removeEventListener("tags-updated", onTagsUpdated);
     useImportAudioStore.setState({ isImportAudioOpen: false });
     vi.useRealTimers();
   });
@@ -131,8 +137,41 @@ describe("ImportAudioHost", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
     expect(onRecordingUpdated).toHaveBeenCalledTimes(1);
+    // No tags, so navigation's tag list has nothing new to load.
+    expect(onTagsUpdated).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(iconOpener).toHaveFocus();
     });
+  });
+
+  it("tells navigation to reload its tags after an import that tagged the recording", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    importAudio.mockResolvedValue({});
+    const { iconOpener } = renderWithOpeners();
+
+    const dialog = await openFrom(iconOpener);
+    const fileInput = dialog.ownerDocument.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["x"], "standup.wav", { type: "audio/wav" })] },
+    });
+    const tagsField = within(dialog).getByLabelText("Tags");
+    fireEvent.change(tagsField, { target: { value: "Planning" } });
+    fireEvent.keyDown(tagsField, { key: "Enter", keyCode: 13 });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Import Audio" }));
+
+    await screen.findByText(/Audio imported successfully/);
+    expect(importAudio).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tags: ["Planning"] }),
+    );
+    vi.advanceTimersByTime(1500);
+
+    // The import may have created the tag (#1141 review).
+    await waitFor(() => {
+      expect(onTagsUpdated).toHaveBeenCalledTimes(1);
+    });
+    expect(onRecordingUpdated).toHaveBeenCalledTimes(1);
   });
 });
