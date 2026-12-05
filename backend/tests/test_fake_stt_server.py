@@ -19,20 +19,20 @@ import numpy as np
 import pytest
 import soundfile
 
+from backend.processing.engines.endpoint_engine import probe_endpoint
 from backend.processing.engines.errors import TranscriptionError
-from backend.processing.engines.openai_compatible_engine import (
-    OpenAICompatibleEngine,
-    probe_endpoint,
-)
+from backend.processing.engines.openai_compatible_engine import OpenAICompatibleEngine
 from backend.utils.transcription_endpoint import API_KEY_ENV, MODEL_KEY, URL_KEY
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "dev" / "fake_stt_server.py"
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts" / "dev"
 KEY = "fake-stt-key-0123456789"
 RATE = 16000
 
 
-def _load_script():
-    spec = importlib.util.spec_from_file_location("nojoin_fake_stt_server", SCRIPT)
+def _load_script(name: str):
+    spec = importlib.util.spec_from_file_location(
+        f"nojoin_{name}", SCRIPTS / f"{name}.py"
+    )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -40,7 +40,7 @@ def _load_script():
     return module
 
 
-fake = _load_script()
+fake = _load_script("fake_stt_server")
 
 
 @contextmanager
@@ -168,3 +168,27 @@ def test_the_answer_is_the_same_every_time():
     assert first == fake.transcription("fake-stt", 30.0, False, None)
     assert len(first["segments"]) == 6
     assert fake.transcription("fake-stt", 30.0, True, None)["segments"] == []
+
+
+def test_the_provider_check_reports_the_answer_but_never_the_key(
+    monkeypatch, tmp_path, capsys
+):
+    check = _load_script("check_transcription_provider")
+    # 48 kHz stereo, so the check's own resampling to 16 kHz mono runs too.
+    rng = np.random.default_rng(5)
+    path = tmp_path / "clip.wav"
+    soundfile.write(
+        path, rng.uniform(-0.05, 0.05, (12 * 48000, 2)), 48000, subtype="PCM_16"
+    )
+    monkeypatch.setenv(API_KEY_ENV, KEY)
+    with _serving(api_key=KEY) as url:
+        code = check.main(
+            ["--provider", "openai_compatible", "--url", url, "--model", "fake-stt"]
+            + ["--audio", str(path)]
+        )
+
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    assert "segments: 3" in out.out
+    assert "words: 0" not in out.out
+    assert KEY not in out.out + out.err

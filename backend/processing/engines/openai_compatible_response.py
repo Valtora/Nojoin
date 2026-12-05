@@ -260,13 +260,20 @@ def language_code(value: Any) -> str | None:
     return code if isinstance(code, str) else None
 
 
-def map_window(payload: Any, *, offset_s: float, duration_s: float) -> WindowResult:
+def map_window(
+    payload: Any,
+    *,
+    offset_s: float,
+    duration_s: float,
+    log_name: str = "openai_compatible",
+) -> WindowResult:
     """One answer as canonical segments in recording time.
 
     Args:
         payload: The parsed JSON answer.
         offset_s: Where the window's audio starts in the recording.
         duration_s: How long the window's audio is.
+        log_name: The provider named in log lines.
 
     Raises:
         EndpointResponseError: The answer is not ``verbose_json`` with
@@ -308,8 +315,9 @@ def map_window(payload: Any, *, offset_s: float, duration_s: float) -> WindowRes
     placed = _place_words(segments, entries, duration_s, offset_ms) if entries else 0
     if entries and placed < len(segments):
         logger.warning(
-            "openai_compatible: %d of %d segments kept their text without the "
+            "%s: %d of %d segments kept their text without the "
             "endpoint's word timings; the forced aligner times them.",
+            log_name,
             len(segments) - placed,
             len(segments),
         )

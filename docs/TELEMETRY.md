@@ -85,7 +85,7 @@ One `POST` every six hours to `https://telemetry.nojoin.co.uk/v1/ping`, while di
 | `recordings_24h` | Recordings made in the last 24 hours, a measure of how often an installation is used |
 | `llm_provider` | The install-wide AI provider *family*: `gemini`, `openai`, `anthropic` or `ollama`. Never the key, the endpoint or the model name |
 | `secondary_configured`, `cli_oauth_in_use`, `meeting_edge_enabled` | Whether a fallback provider is set, whether any user has connected a CLI OAuth subscription, and whether Meeting Edge is on for the installation |
-| `asr_engine`, `whisper_model_size`, `gpu` | The transcription engine (`whisper`, `parakeet` or `canary`), or `openai_compatible` while the [transcription endpoint](ADMIN.md#transcription-endpoint) writes final transcripts, the Whisper model size setting, and whether a GPU is configured or detected. For the endpoint it says only that one is in use, never its address, model or key |
+| `asr_engine`, `whisper_model_size`, `gpu` | The transcription engine (`whisper`, `parakeet` or `canary`), or the provider while the [transcription endpoint](ADMIN.md#transcription-endpoint) writes final transcripts (`ovh`, `cloudflare` or `openai_compatible`), the Whisper model size setting, and whether a GPU is configured or detected. For the endpoint it says only which provider is in use, never its address, account, model or key |
 | `calendar_connected`, `mcp_in_use`, `chat_used_28d`, `documents_used`, `tasks_used`, `people_library_used` | Whether each feature is in use. Yes or no only, never contents |
 
 Neither payload carries a timestamp. The receiving service uses its own clock to decide which day a request belongs to, so a wrong clock on your server cannot corrupt the data.

@@ -733,7 +733,11 @@ def _ai_shape(session: Any) -> dict[str, Any]:
 
 
 def _transcription_shape() -> dict[str, Any]:
-    from backend.utils.transcription_endpoint import ENABLED_KEY, ENDPOINT_ENGINE
+    from backend.utils.transcription_endpoint import (
+        ENABLED_KEY,
+        PROVIDER_KEY,
+        endpoint_provider,
+    )
 
     device = str(config_manager.get("processing_device", "auto")).lower()
     if device == "auto":
@@ -742,10 +746,10 @@ def _transcription_shape() -> dict[str, Any]:
         gpu = device != "cpu"
 
     # While the transcription endpoint writes final transcripts, the engine is
-    # reported as the endpoint: only that one is used, never its address or
-    # model (#1086).
+    # reported as the endpoint's provider: only which provider is used, never
+    # its address, account or model (#1086, #1150).
     if config_manager.get(ENABLED_KEY) is True:
-        engine = ENDPOINT_ENGINE
+        engine = endpoint_provider({PROVIDER_KEY: config_manager.get(PROVIDER_KEY)})
     else:
         engine = config_manager.get("transcription_backend") or None
 

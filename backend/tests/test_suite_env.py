@@ -22,6 +22,7 @@ from backend.utils.config_manager import (
 )
 from backend.utils.llm_config import SYSTEM_LLM_FIELDS
 from backend.utils.llm_provider_env import KEYED_LLM_PROVIDERS
+from backend.utils.transcription_endpoint import KEY_ENVS
 
 PROBE = "NOJOIN_SUITE_ENV_PROBE"
 
@@ -70,6 +71,7 @@ def test_every_provider_variable_the_backend_reads_is_removed() -> None:
         # ConfigManager.get falls back to the upper-cased key.
         *(field.upper() for field in SYSTEM_LLM_FIELDS),
         *(key.upper() for key in SENSITIVE_KEYS if key.endswith("_api_key")),
+        *KEY_ENVS.values(),
         *(f"{provider.upper()}_API_KEY" for provider in KEYED_LLM_PROVIDERS),
     }
 

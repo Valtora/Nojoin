@@ -325,6 +325,16 @@ def test_the_transcription_endpoint_is_reported_without_its_address_or_model(
     assert "stt.example.org" not in serialised
     assert "whisper-large-v3-turbo" not in serialised
 
+    config.save_values(
+        {
+            "transcription_endpoint_provider": "cloudflare",
+            "transcription_endpoint_cloudflare_account_id": "0" * 32,
+        }
+    )
+    payload = telemetry.build_payload(FakeSession())
+    assert payload["asr_engine"] == "cloudflare"
+    assert "0" * 32 not in json.dumps(payload)
+
     config.save_values({"transcription_endpoint_enabled": False})
     assert telemetry.build_payload(FakeSession())["asr_engine"] == "parakeet"
 

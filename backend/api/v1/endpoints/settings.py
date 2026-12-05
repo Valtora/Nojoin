@@ -100,10 +100,14 @@ class SettingsUpdate(BaseModel):
     transcription_backend: Optional[str] = None
     parakeet_model: Optional[str] = None
     canary_model: Optional[str] = None
-    # Install-wide, admin-only: the transcription endpoint (#1086).
+    # Install-wide, admin-only: the transcription endpoint (#1086, #1150).
     transcription_endpoint_enabled: Optional[bool] = None
+    transcription_endpoint_provider: Optional[str] = None
     transcription_endpoint_url: Optional[str] = None
     transcription_endpoint_model: Optional[str] = None
+    transcription_endpoint_ovh_model: Optional[str] = None
+    transcription_endpoint_cloudflare_account_id: Optional[str] = None
+    transcription_endpoint_cloudflare_model: Optional[str] = None
     transcription_language: Optional[str] = None
     notes_language: Optional[str] = None
     notes_language_custom_instruction: Optional[str] = None
