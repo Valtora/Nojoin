@@ -270,6 +270,50 @@ def test_server_errors_back_off_then_fail_the_recording_clearly(tmp_path):
     )
 
 
+@pytest.mark.parametrize("status", [408, 500, 502, 504, 507, 520, 522, 524, 599])
+def test_every_passing_server_failure_is_retried(tmp_path, status):
+    path = _wav(tmp_path, [(0, 10, True)])
+    endpoint = _Endpoint(httpx.Response(status, json={}), _answer())
+    sleeps: list[float] = []
+
+    result = _engine(endpoint, sleeps).transcribe(path, CONFIG)
+
+    assert sleeps == [2.0]
+    assert len(result["segments"]) == 1
+
+
+@pytest.mark.parametrize("status", [501, 505, 511])
+def test_a_server_status_a_wait_will_not_change_fails_at_once(tmp_path, status):
+    path = _wav(tmp_path, [(0, 10, True)])
+    endpoint = _Endpoint(httpx.Response(status, json={"error": "Not supported"}))
+    sleeps: list[float] = []
+
+    with pytest.raises(
+        TranscriptionError,
+        match=rf"refused the request \(HTTP {status}\): Not supported",
+    ):
+        _engine(endpoint, sleeps).transcribe(path, CONFIG)
+
+    assert sleeps == []
+    assert len(endpoint.requests) == 1
+
+
+def test_a_proxy_that_gets_no_answer_is_named_with_its_time_limit(tmp_path):
+    path = _wav(tmp_path, [(0, 10, True)])
+    endpoint = _Endpoint(httpx.Response(524, text="A timeout occurred"))
+
+    with pytest.raises(TranscriptionError) as caught:
+        _engine(endpoint).transcribe(path, CONFIG)
+
+    assert len(endpoint.requests) == engine_module.MAX_ATTEMPTS
+    assert str(caught.value) == (
+        "Transcription failed (OpenAI-compatible endpoint): a proxy in front of "
+        "the endpoint got no answer from it (4 attempts) (HTTP 524) (window 1 of "
+        "1). Check that the server is running and that it answers a five-minute "
+        "window within the proxy's time limit, 100 s on Cloudflare."
+    )
+
+
 def test_a_lost_connection_is_retried_then_named(tmp_path):
     path = _wav(tmp_path, [(0, 10, True)])
     endpoint = _Endpoint(httpx.ConnectError("refused"))

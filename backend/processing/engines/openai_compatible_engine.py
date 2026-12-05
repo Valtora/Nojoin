@@ -74,7 +74,15 @@ READ_TIMEOUT_S = 300.0
 MAX_ATTEMPTS = 4
 BACKOFF_S = (2.0, 10.0, 30.0)
 MAX_RETRY_AFTER_S = 120.0
-RETRY_STATUSES = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+# Client statuses worth another attempt: a timeout, a conflict, too early and
+# a rate limit. Every server status is worth one too, except those a wait will
+# not change: the server cannot handle the request (501, 505) or the network
+# wants someone to sign in (511).
+RETRY_CLIENT_STATUSES = frozenset({408, 409, 425, 429})
+FINAL_SERVER_STATUSES = frozenset({501, 505, 511})
+# What a proxy in front of the server, such as Cloudflare, answers when the
+# server does not: 520 to 524, the last after 100 s with no answer.
+PROXY_STATUSES = range(520, 525)
 # Statuses that may mean the endpoint does not accept timestamp_granularities.
 PARAMETER_REJECTED_STATUSES = frozenset({400, 422})
 
@@ -96,6 +104,10 @@ class _EndpointFailure(Exception):
 
 
 RETRY_LATER = "Retry processing later."
+PROXY_HINT = (
+    "Check that the server is running and that it answers a five-minute window "
+    "within the proxy's time limit, 100 s on Cloudflare."
+)
 
 
 def _failure_message(reason: str, hint: str = "") -> str:
@@ -144,6 +156,13 @@ def _error_detail(response: Any, api_key: str | None) -> str:
     if len(detail) > MAX_DETAIL_CHARS:
         detail = f"{detail[: MAX_DETAIL_CHARS - 3]}..."
     return detail
+
+
+def _worth_retrying(status: int) -> bool:
+    """Whether the same request could succeed if it were sent again."""
+    if status >= 500:
+        return status not in FINAL_SERVER_STATUSES
+    return status in RETRY_CLIENT_STATUSES
 
 
 def _status_failure(status: int, detail: str, upload_bytes: int) -> _EndpointFailure:
@@ -280,16 +299,25 @@ class _EndpointClient:
                 )
             else:
                 status = response.status_code
-                if status not in RETRY_STATUSES:
+                if not _worth_retrying(status):
                     return response
                 problem = f"HTTP {status}"
                 wait = _retry_after_s(response.headers.get("Retry-After"))
-                failure = _EndpointFailure(
-                    f"the endpoint is rate limiting requests{tries} (HTTP {status})"
-                    if status == 429
-                    else f"the endpoint failed{tries} (HTTP {status})",
-                    RETRY_LATER,
-                )
+                if status == 429:
+                    failure = _EndpointFailure(
+                        f"the endpoint is rate limiting requests{tries} (HTTP 429)",
+                        RETRY_LATER,
+                    )
+                elif status in PROXY_STATUSES:
+                    failure = _EndpointFailure(
+                        f"a proxy in front of the endpoint got no answer from it"
+                        f"{tries} (HTTP {status})",
+                        PROXY_HINT,
+                    )
+                else:
+                    failure = _EndpointFailure(
+                        f"the endpoint failed{tries} (HTTP {status})", RETRY_LATER
+                    )
             if attempt >= self.attempts:
                 raise failure
             delay = (
