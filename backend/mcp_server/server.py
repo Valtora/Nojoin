@@ -36,6 +36,7 @@ from sqlmodel import col, select
 from starlette.applications import Starlette
 from starlette.types import ASGIApp
 
+from backend.api.nul_text import NUL_ERROR_MESSAGE, nul_locations
 from backend.api.params import PageOffset, RevisionCursor, SearchText
 from backend.core.security import MCP_READ_SCOPE, MCP_WRITE_SCOPE
 from backend.mcp_server.access import recording_for
@@ -135,6 +136,11 @@ class _AuthGatedMCPServer(MCPServer):
     lowlevel server forwards a ready-made CallToolResult verbatim.
     Registered here on the instance, it covers every tool with no per-tool
     code.
+
+    The same reach makes it the place that refuses a NUL character in any
+    argument (#1137). Tools hand their arguments to route functions and
+    queries directly, past the API's request guard, and Postgres cannot
+    hold a NUL.
     """
 
     async def call_tool(
@@ -145,6 +151,17 @@ class _AuthGatedMCPServer(MCPServer):
     ) -> Any:
         if current_mcp_user.get() is None:
             return _authentication_challenge(name)
+        refused = [
+            ".".join(str(part) for part in loc)
+            for loc, _text in nul_locations(arguments)
+        ]
+        if refused:
+            # A ToolError, as the SDK raises for an invalid argument. It names
+            # the arguments without their text, since the call log keeps it.
+            raise ToolError(
+                f"Error executing tool {name}: {NUL_ERROR_MESSAGE}: "
+                + ", ".join(refused)
+            )
         return await super().call_tool(name, arguments, context)
 
 

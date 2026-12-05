@@ -180,6 +180,26 @@ CREATE TABLE timeline_notes (
 )
 """
 
+RECORDING_IMPORT_FILES_SCHEMA = """
+CREATE TABLE recording_import_files (
+    id INTEGER PRIMARY KEY,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    recording_id INTEGER NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    filename VARCHAR(255) NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    file_modified_at DATETIME,
+    first_sequence BIGINT NOT NULL,
+    part_count INTEGER NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    detail VARCHAR(255),
+    offset_ms BIGINT,
+    duration_ms BIGINT,
+    UNIQUE (recording_id, position)
+)
+"""
+
 TIMELINE_NOTE_TOMBSTONES_SCHEMA = """
 CREATE TABLE timeline_note_tombstones (
     id INTEGER PRIMARY KEY,
