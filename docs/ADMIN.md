@@ -148,6 +148,23 @@ The transcription engine and model, under **Advanced** in **Settings > Transcrip
 - **Send final transcripts to the endpoint** turns it on, once an address and a model are set. The card saves with its **Save** button rather than as you type.
 - **Test connection** sends one second of silence to the saved address and model, and says whether the service answered and whether it gave word timings. It tests what is saved, whether the endpoint is on or off. It runs in the API with a 30-second limit and no retry, so the page does not wait behind a meeting on the GPU queue.
 
+To set it up:
+
+1. Put the service's key in `.env` as `TRANSCRIPTION_ENDPOINT_API_KEY=<key>`. Leave it out for a server that needs no key.
+2. Check that your `docker-compose.yml` passes the key to the containers, with `TRANSCRIPTION_ENDPOINT_API_KEY: ${TRANSCRIPTION_ENDPOINT_API_KEY:-}` in the shared `x-shared-app-environment` block that the api and the workers use, as `docker-compose.example.yml` has it. A `docker-compose.yml` copied before 3.2.0 lacks the line ([DEPLOYMENT.md](DEPLOYMENT.md#upgrading-from-before-320)).
+3. Run `docker compose up -d` so the containers read the new key. **Settings > Transcription > Transcription endpoint** then shows the key as set.
+4. Enter the **Address** and **Model** and press **Save**.
+5. Press **Test connection**. It should say that the service answered with word timings.
+6. Turn on **Send final transcripts to the endpoint** and save. The next recording to finish processing uses it, and so does **Retry processing** on an earlier one.
+
+Any service that follows OpenAI's `audio/transcriptions` API should work. These have been checked:
+
+| Service | Address | Model |
+|---|---|---|
+| OVHcloud AI Endpoints | `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1` | `whisper-large-v3-turbo` |
+
+OVHcloud returned word timings for every word, so the forced aligner was not needed. To turn the endpoint off, switch it off and save: recordings processed after that use the local engine again.
+
 Each recording is sent in windows of at most five minutes, cut at its quietest moments, as 16 kHz WAV of under 10 MB, so no request nears the 25 MB upload limit common to these services. A window that holds only silence is not sent. Every request asks for segment and word timestamps; a service that refuses `timestamp_granularities` gets the window once more without them, and the rest of the recording goes without. Word timings from the service are used as they come. Where it gives none, the forced aligner times the words on this server, and its model is downloaded on first use ([Forced Word Alignment](ARCHITECTURE.md#forced-word-alignment)). A rate limit, a server error or a lost connection is retried up to four times per window, waiting 2, 10 and 30 seconds or what `Retry-After` asks, up to two minutes. A recording that still fails shows the reason, such as a refused key or a model the service does not know, and **Retry processing** runs it again. A server behind a proxy must answer each window within the proxy's time limit: Cloudflare gives up after 100 seconds and answers 524, which the reason names.
 
 On automatic language, the language the service hears in the first window with speech is kept for the rest of the recording, as local Whisper keeps one language for a file. While the endpoint is on, the language choices are Whisper's.
