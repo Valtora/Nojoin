@@ -5,8 +5,9 @@
 # worker-io is built FROM the worker target in the same graph, so it layers
 # onto exactly the worker this run produced without that worker being pushed
 # first. The compose files do the same through the worker_base context. The
-# proton-helper target is linked the same way into api and worker-io; bake
-# builds a linked target without exporting it, so nothing is pushed for it.
+# proton-helper target is linked the same way into api and worker-io, and the
+# ffmpeg target into api and worker; bake builds a linked target without
+# exporting it, so nothing is pushed for either.
 
 variable "IMAGE_BASE" {
   default = "ghcr.io/valtora/nojoin"
@@ -65,12 +66,23 @@ target "proton-helper" {
   target     = "proton-helper"
 }
 
+# FFmpeg, compiled from its pinned release (#1055). api and worker each define
+# an ffmpeg stage so they build on their own; in a release both take this one
+# build instead, and worker-io inherits it from worker.
+target "ffmpeg" {
+  platforms  = ["linux/amd64"]
+  context    = "."
+  dockerfile = "docker/Dockerfile.api"
+  target     = "ffmpeg"
+}
+
 target "api" {
   inherits   = ["_release"]
   context    = "."
   dockerfile = "docker/Dockerfile.api"
   contexts = {
     "proton-helper" = "target:proton-helper"
+    ffmpeg          = "target:ffmpeg"
   }
   args = {
     NOJOIN_SERVER_VERSION = VERSION
@@ -82,7 +94,10 @@ target "worker" {
   inherits   = ["_release"]
   context    = "."
   dockerfile = "docker/Dockerfile.worker"
-  tags       = release_tags("-worker")
+  contexts = {
+    ffmpeg = "target:ffmpeg"
+  }
+  tags = release_tags("-worker")
 }
 
 target "worker-io" {
