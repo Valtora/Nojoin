@@ -733,14 +733,24 @@ def _ai_shape(session: Any) -> dict[str, Any]:
 
 
 def _transcription_shape() -> dict[str, Any]:
+    from backend.utils.transcription_endpoint import ENABLED_KEY, ENDPOINT_ENGINE
+
     device = str(config_manager.get("processing_device", "auto")).lower()
     if device == "auto":
         gpu = _cuda_available()
     else:
         gpu = device != "cpu"
 
+    # While the transcription endpoint writes final transcripts, the engine is
+    # reported as the endpoint: only that one is used, never its address or
+    # model (#1086).
+    if config_manager.get(ENABLED_KEY) is True:
+        engine = ENDPOINT_ENGINE
+    else:
+        engine = config_manager.get("transcription_backend") or None
+
     return {
-        "asr_engine": config_manager.get("transcription_backend") or None,
+        "asr_engine": engine,
         "whisper_model_size": config_manager.get("whisper_model_size") or None,
         "gpu": gpu,
     }

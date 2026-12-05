@@ -105,6 +105,10 @@ describe("forward compatibility", () => {
     expect(stored.another).toEqual({ nested: true });
   });
 
+  it("stores the transcription endpoint as its own ASR engine (#1086)", () => {
+    expect(parseValid({ asr_engine: "openai_compatible" }).asr_engine).toBe("openai_compatible");
+  });
+
   it("stores an unknown enum value as null but keeps the real value in the payload", () => {
     const row = parseValid({ llm_provider: "mistral" });
     expect(row.llm_provider).toBeNull();

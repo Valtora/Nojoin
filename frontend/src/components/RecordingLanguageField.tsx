@@ -4,15 +4,13 @@ import { useEffect, useState } from "react";
 
 import Select from "@/components/ui/Select";
 import { getLanguageOptions, getSettings } from "@/lib/api";
+import { finalLanguageEngine } from "@/lib/transcriptionEngines";
 import { LanguageRegistry } from "@/types";
 
 export type TranscriptionEngine = keyof LanguageRegistry["engine_capabilities"];
 
 /** The option that leaves the recording on the owner's setting (null). */
 const DEFAULT_VALUE = "";
-
-const toEngine = (backend: string | undefined): TranscriptionEngine =>
-  backend === "canary" || backend === "parakeet" ? backend : "whisper";
 
 interface RecordingLanguageFieldProps {
   /** "auto" or a listed code; null follows the owner's setting. */
@@ -58,7 +56,7 @@ export default function RecordingLanguageField({
     getSettings()
       .then(
         (settings) =>
-          active && setOwnerBackend(toEngine(settings.transcription_backend)),
+          active && setOwnerBackend(finalLanguageEngine(settings)),
       )
       .catch(console.error);
     return () => {

@@ -306,6 +306,29 @@ def test_payload_reports_but_does_not_suppress_a_local_origin(
     assert telemetry.build_payload(FakeSession())["local_origin"] is False
 
 
+def test_the_transcription_endpoint_is_reported_without_its_address_or_model(
+    config, data_dir
+) -> None:
+    config.save_values(
+        {
+            "transcription_backend": "parakeet",
+            "transcription_endpoint_enabled": True,
+            "transcription_endpoint_url": "https://stt.example.org/v1",
+            "transcription_endpoint_model": "whisper-large-v3-turbo",
+        }
+    )
+
+    payload = telemetry.build_payload(FakeSession())
+
+    assert payload["asr_engine"] == "openai_compatible"
+    serialised = json.dumps(payload)
+    assert "stt.example.org" not in serialised
+    assert "whisper-large-v3-turbo" not in serialised
+
+    config.save_values({"transcription_endpoint_enabled": False})
+    assert telemetry.build_payload(FakeSession())["asr_engine"] == "parakeet"
+
+
 def test_payload_declares_the_schema_version(config, data_dir) -> None:
     assert telemetry.build_payload(FakeSession())["schema"] == (
         telemetry.TELEMETRY_SCHEMA_VERSION
