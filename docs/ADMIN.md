@@ -98,7 +98,7 @@ Settings is grouped by subject. The setup account sees fourteen categories, othe
 | | Appearance | Everyone |
 | | Integrations | Everyone (calendar sign-in credentials are administrator-only) |
 | Meetings | Recording | Everyone |
-| | Transcription | Everyone (engine and model are administrator-only) |
+| | Transcription | Everyone (engine, model and transcription endpoint are administrator-only) |
 | | Notes and live assistance | Everyone |
 | | Your AI | Everyone |
 | | AI providers | Administrators |
@@ -116,7 +116,7 @@ On pages everyone can open, a setting marked **Everyone** applies to the whole i
 
 ## Administrator Settings
 
-LLM provider API keys and the Hugging Face token are set only in `.env`, followed by a restart. No settings field accepts them.
+LLM provider API keys, the Hugging Face token and the transcription endpoint's key are set only in `.env`, followed by a restart. No settings field accepts them.
 
 ### AI Providers
 
@@ -134,7 +134,25 @@ LLM provider API keys and the Hugging Face token are set only in `.env`, followe
 
 ### Transcription
 
-The transcription engine and model, under **Advanced** in **Settings > Transcription**, apply to every user and are stored in `data/config.json`. Choosing a model that is not on the server asks whether to download it now or on first use. Waiting is safe, but live transcription and Meeting Edge wait for the download when it is first needed. Parakeet and Canary transcribe in windows of at most 30 seconds ([DEPLOYMENT.md](DEPLOYMENT.md#gpu-acceleration)).
+The transcription engine and model, under **Advanced** in **Settings > Transcription**, apply to every user and are stored in `data/config.json`. Choosing a model that is not on the server asks whether to download it now or on first use. Waiting is safe, but live transcription and Meeting Edge wait for the download when it is first needed. Parakeet and Canary transcribe in windows of at most 30 seconds ([DEPLOYMENT.md](DEPLOYMENT.md#gpu-acceleration)). While the [transcription endpoint](#transcription-endpoint) is on, this engine writes live captions only.
+
+#### Transcription Endpoint
+
+**Transcription endpoint**, under **Advanced** in **Settings > Transcription**, sends each recording's audio to an OpenAI-compatible speech-to-text service (`POST {address}/audio/transcriptions`) for its final transcript, in place of the engine above. It suits a server without a GPU, or a hosted model you prefer. It is off by default.
+
+**While it is on, meeting audio leaves this server.** Every recording processed on the installation, whether captured, imported or reprocessed, is uploaded to that address, and the service's own terms and retention apply to it. Live captions, speaker separation, voiceprints and Meeting Edge stay on the server, and live captions keep the local engine.
+
+- **Address** is the API's base address, such as `https://api.openai.com/v1`, or `http://whisper.lan:8000/v1` for a Whisper server on your network. It must start with `http://` or `https://` and hold no user name, password or query string. A new address passes the same outbound check as an Ollama address: one that does not resolve, or that points at a loopback address or a Nojoin service, is refused with the reason. Private network addresses and `host.docker.internal` are allowed. An address already saved is not checked again.
+- **Model** is the model name the service expects, such as `whisper-1`. It must answer with timestamps (`response_format=verbose_json`). A model that returns plain text fails each recording with that reason.
+- **API key** comes from `TRANSCRIPTION_ENDPOINT_API_KEY` in `.env`, followed by a restart, and the page shows whether it is set, masked as the AI provider keys are. It is sent as a bearer token and never logged. Leave it empty for a server that needs no key.
+- **Send final transcripts to the endpoint** turns it on, once an address and a model are set. The card saves with its **Save** button rather than as you type.
+- **Test connection** sends one second of silence to the saved address and model, and says whether the service answered and whether it gave word timings. It tests what is saved, whether the endpoint is on or off. It runs in the API with a 30-second limit and no retry, so the page does not wait behind a meeting on the GPU queue.
+
+Each recording is sent in windows of at most five minutes, cut at its quietest moments, as 16 kHz WAV of under 10 MB, so no request nears the 25 MB upload limit common to these services. A window that holds only silence is not sent. Every request asks for segment and word timestamps; a service that refuses `timestamp_granularities` gets the window once more without them, and the rest of the recording goes without. Word timings from the service are used as they come. Where it gives none, the forced aligner times the words on this server, and its model is downloaded on first use ([Forced Word Alignment](ARCHITECTURE.md#forced-word-alignment)). A rate limit, a server error or a lost connection is retried up to four times per window, waiting 2, 10 and 30 seconds or what `Retry-After` asks, up to two minutes. A recording that still fails shows the reason, such as a refused key or a model the service does not know, and **Retry processing** runs it again. A server behind a proxy must answer each window within the proxy's time limit: Cloudflare gives up after 100 seconds and answers 524, which the reason names.
+
+On automatic language, the language the service hears in the first window with speech is kept for the rest of the recording, as local Whisper keeps one language for a file. While the endpoint is on, the language choices are Whisper's.
+
+**Reprocess** offers the endpoint while it is on, and selects it by default; anyone can still pick a local engine for one recording ([USAGE.md](USAGE.md#retry-processing)). Turning the endpoint off stops new uploads at once: a reprocess queued for it runs on the local engine instead. Speakers are always found on this server; sending audio to a hosted speaker-separation service is not supported.
 
 Live speaker labels default to `auto` and require a CUDA worker; CPU workers do no live speaker clustering. An existing configuration without the key inherits `auto`, while a stored `off` stays off. The install-wide `live_speaker_labels` (`off` or `auto`) and `speaker_engine` (`auto` or `classic`) keys are managed in `data/config.json` or through the administrator settings API; neither has a settings-page control. Engine selection applies when a capture's labels first start and stays with that capture. Personal settings cannot override it. See [Live Speaker Labels](DEPLOYMENT.md#live-speaker-labels).
 

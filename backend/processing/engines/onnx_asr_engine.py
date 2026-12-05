@@ -33,6 +33,7 @@ from .errors import (
     is_task_interruption,
     transcription_error_from,
 )
+from .window_cuts import quiet_window_boundaries
 
 logger = logging.getLogger(__name__)
 
@@ -464,39 +465,12 @@ def _chunk_boundaries(
 ) -> list[tuple[int, int]]:
     """Split [0, len(audio)) into windows of ``longest_s`` at most.
 
-    ``longest_s`` defaults to MAX_CHUNK_DURATION_S. Every window but a lone
-    one lasts at least half of it, and closes at the
-    first of the quietest 0.2 s spans after its midpoint, so a cut never
-    falls inside a word and the next window opens on the pause. A long pause
-    is never cut into slivers of silence, and the last cut leaves the final
-    window at least half as well. When less than ``longest`` plus 0.2 s is
-    left, two windows of half cannot both fit, and the last cut is the first
-    of the quietest spans that keep both within ``longest``. Returns
-    (start_frame, end_frame) pairs covering the whole signal.
+    ``longest_s`` defaults to MAX_CHUNK_DURATION_S. The cuts are
+    ``quiet_window_boundaries``'s, which the transcription endpoint shares.
     """
-    total_frames = len(audio)
-    longest = int((longest_s or MAX_CHUNK_DURATION_S) * sample_rate)
-    shortest = longest // 2
-    probe = max(1, int(0.2 * sample_rate))
-
-    boundaries: list[tuple[int, int]] = []
-    start = 0
-    while total_frames - start > longest:
-        low = start + shortest
-        high = min(start + longest, total_frames - shortest) - probe
-        if high <= low:
-            low, high = total_frames - longest, start + longest - probe
-        cut = start + longest
-        quietest = None
-        for pos in range(low, high + 1, max(1, probe // 2)):
-            energy = float(abs(audio[pos : pos + probe]).mean())
-            if quietest is None or energy < quietest:
-                quietest = energy
-                cut = pos
-        boundaries.append((start, cut))
-        start = cut
-    boundaries.append((start, total_frames))
-    return boundaries
+    return quiet_window_boundaries(
+        audio, sample_rate, longest_s or MAX_CHUNK_DURATION_S
+    )
 
 
 def onnx_asr_quantization(onnx_asr_id: str, on_gpu: bool) -> str | None:
