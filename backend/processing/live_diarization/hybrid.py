@@ -230,7 +230,10 @@ class HybridLiveState:
             if self.stretches is not None and self.stream is not None:
                 for block in event:
                     self.stretches.accept(block.first_frame, block.probabilities)
-                self.stretches.free_quiet_slot(self.stream)
+                # A finished stream (the look-ahead's end of stream) refuses the
+                # call, and no frame follows it for a freed channel to change.
+                if not self.stream.finished:
+                    self.stretches.free_quiet_slot(self.stream)
                 continue
             if self.route != "nemotron":
                 break
