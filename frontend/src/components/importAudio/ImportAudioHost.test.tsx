@@ -17,6 +17,8 @@ vi.mock("@/lib/api", () => ({
   // The dialog's language field; pending, so the field stays hidden.
   getLanguageOptions: () => new Promise(() => {}),
   getSettings: () => new Promise(() => {}),
+  // The tags field's suggestions.
+  getTags: () => new Promise(() => {}),
 }));
 
 vi.mock("@/lib/capture/CaptureProvider", () => ({

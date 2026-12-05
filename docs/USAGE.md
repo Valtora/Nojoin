@@ -196,11 +196,19 @@ An administrator can turn Meeting Edge off for the installation, or give it its 
 
 ## Importing Recordings
 
-**Import Audio** at the top of the **Recordings** list imports an existing file, with an optional meeting name, date, **Language** and **Max Speakers**. The meeting name starts as the file's name. Leave it, and the AI title replaces it once the notes are generated; type your own, and it stays. When a paused or interrupted recording needs a decision, selecting it opens that decision first ([Paused Recording Lock](CAPTURE.md#paused-recording-lock)).
+**Import Audio** at the top of the **Recordings** list imports an existing file, with an optional meeting name, date, **Tags**, **Language** and **Max Speakers**. A tag you type that you do not have yet is created. The meeting name starts as the file's name. Leave it, and the AI title replaces it once the notes are generated; type your own, and it stays. When a paused or interrupted recording needs a decision, selecting it opens that decision first ([Paused Recording Lock](CAPTURE.md#paused-recording-lock)).
 
 Keep the page open until the import finishes. Closing or reloading it during the upload makes the browser ask first. An import whose page closes or loses its connection before the whole file arrives cannot carry on, since the file is on your device. The recordings list marks it, and 15 minutes after the last of it arrived Nojoin says the import did not finish, in a notification that stays until you choose: **Import again** discards it and opens **Import Audio** so you can choose the file again, and **Discard** deletes what arrived. Closing the notification leaves the import until you next open or reload a page. An import that fails while the dialog is open is discarded at once, so trying again leaves nothing behind. An unfinished import never stops you starting a meeting.
 
 Nojoin accepts WAV, MP3, M4A, AAC, WebM, OGG, FLAC, MP4, WMA and OPUS, and the media containers MKV, MKA, MOV, AVI, M4V, TS, MTS, MPG, MPEG and 3GP. It keeps only the audio. A file with no audio track is refused: the import shows as failed and nothing of the file is kept. An import is then processed like a live recording. It has no live transcript, so its **Transcript** tab says no transcript is available yet until processing finishes.
+
+### Importing Several Files
+
+Choose or drop several files at once, or use **Add more files** after choosing one, and **Import Audio** lists them, oldest first by each file's date (its last-modified time). A batch holds at most 20 files and 5 GB in all. By default each file becomes its own recording, dated by its file. The meeting name, tags, **Language** and **Max Speakers** you set apply to every recording. Leave the name empty and each recording is named after its file, for the AI title to replace; a name you type can carry `{file}` (the file's name), `{n}` (its place in the list) and `{date}` (its date), so `Weekly sync {n}` names them Weekly sync 1, Weekly sync 2 and so on.
+
+Turn on **Join into one recording** to join the files, in the order listed, into a single recording. Move a file with its arrows to change the order. The meeting name names the joined recording, with `{file}` and `{date}` taken from the first file; left empty, the recording is named after the first file. The joined recording is dated by the earliest file, and a note in **Your notes** marks where each file begins, such as "File 2 of 3: standup-part2.m4a". Files with different sample rates or channel counts are joined as they are: Nojoin converts them on the server.
+
+The files upload one at a time, and the list shows each one's upload and then its processing. A file that fails does so alone. Imported separately, it shows the reason and **Try again**; joined, it is left out, with a note where it would have begun and the reason, and the other files are joined without it. The dialog stays open when the batch finishes, so you can read each result before you choose **Done**.
 
 ### Retry Processing
 

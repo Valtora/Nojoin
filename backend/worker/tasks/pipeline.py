@@ -5,7 +5,7 @@ from backend.processing.engines.errors import (
     is_task_interruption,
     transcription_error_from,
 )
-from backend.utils.import_audio import KEEPING_AUDIO_STEP
+from backend.utils.import_batch import IMPORT_PREPARATION_STEPS
 from backend.utils.reprocess_publication import restore_retained_publication
 from backend.utils.transcription_models import known_engine_override
 
@@ -882,10 +882,10 @@ def check_queued_recordings(sender, **kwargs):
         logger.info("Found %s pending recordings. Re-queueing...", len(recordings))
 
         for recording in recordings:
-            if recording.processing_step == KEEPING_AUDIO_STEP:
-                # An import whose audio is not kept yet: the cpu worker's own
-                # sweep re-queues it to keep_imported_audio_task, which queues
-                # processing once it has.
+            if recording.processing_step in IMPORT_PREPARATION_STEPS:
+                # An import whose audio is not kept or joined yet: the cpu
+                # worker's own sweeps re-queue it to its task, and processing
+                # is queued once its audio is ready.
                 continue
             logger.info("Re-queueing recording %s: %s", recording.id, recording.name)
             process_recording_task.delay(recording.id)  # type: ignore

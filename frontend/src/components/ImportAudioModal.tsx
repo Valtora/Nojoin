@@ -13,6 +13,9 @@ import { getErrorDetail } from '@/lib/errors';
 import { isLegalAcceptanceRefusal, legalRefusalMessage } from '@/lib/legalAcceptance';
 import SpeakerCapField from '@/components/SpeakerCapField';
 import RecordingLanguageField from '@/components/RecordingLanguageField';
+import BatchImportPanel from '@/components/importAudio/batch/BatchImportPanel';
+import ImportTagsField from '@/components/importAudio/batch/ImportTagsField';
+import { useBatchImport } from '@/components/importAudio/batch/useBatchImport';
 import { useNotificationStore } from '@/lib/notificationStore';
 import { fromTimeZoneDate, toTimeZoneDate } from '@/lib/timezone';
 import { useUserTimeZone } from '@/lib/useUserTimeZone';
@@ -51,12 +54,19 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
   // null means auto-detect, the default.
   const [maxSpeakers, setMaxSpeakers] = useState<number | null>(null);
   const [language, setLanguage] = useState<string | null>(null);
+  const [tags, setTags] = useState<string[]>([]);
   const [uploadState, setUploadState] = useState<UploadState>('idle');
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const { addNotification } = useNotificationStore();
+  // Two files or more are a batch (#993): the batch view takes the dialog.
+  const batch = useBatchImport(onSuccess);
+  const batchActive = batch.items.length > 0;
+  const [batchTitle, setBatchTitle] = useState('');
+  const uploading = uploadState === 'uploading' || batch.phase === 'uploading';
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const addFilesInputRef = useRef<HTMLInputElement>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
   const autoClose = useRef<{ timer: ReturnType<typeof setTimeout>; run: () => void } | null>(null);
 
@@ -75,6 +85,7 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
 
   const supportedFormats = getSupportedAudioFormats();
 
+  const resetBatch = batch.reset;
   const resetState = useCallback(() => {
     setSelectedFile(null);
     setMeetingName('');
@@ -82,16 +93,19 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
     setRecordedAt(null);
     setMaxSpeakers(null);
     setLanguage(null);
+    setTags([]);
     setUploadState('idle');
     setUploadProgress(0);
     setIsDragging(false);
-  }, []);
+    setBatchTitle('');
+    resetBatch();
+  }, [resetBatch]);
 
   // A page closed or reloaded mid-upload cannot finish the import, and the
   // parts already sent wait in the list for the user to discard them (issue
   // #569), so the browser asks first.
   useEffect(() => {
-    if (uploadState !== 'uploading') return;
+    if (!uploading) return;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       // Older browsers show the prompt only when this is set.
@@ -99,20 +113,102 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
     };
     window.addEventListener('beforeunload', warnBeforeUnload);
     return () => window.removeEventListener('beforeunload', warnBeforeUnload);
-  }, [uploadState]);
+  }, [uploading]);
 
   const handleClose = useCallback(() => {
-    if (uploadState === 'uploading') return;
+    if (uploading) return;
     resetState();
     onClose();
-  }, [uploadState, resetState, onClose]);
+  }, [uploading, resetState, onClose]);
 
   const validateFile = (file: File): string | null => {
     const extension = getFileExtension(file.name);
     if (!supportedFormats.includes(extension)) {
       return `Unsupported format "${extension}". Supported: ${supportedFormats.join(', ')}`;
     }
+    if (file.size === 0) {
+      return `${file.name} is empty.`;
+    }
     return null;
+  };
+
+  // Files chosen or dropped. One replaces the file chosen, as before; several,
+  // or more added to the one chosen, become a batch, as do files added to it.
+  const handleFilesSelect = (picked: File[], append = false) => {
+    const accepted = picked.filter((file) => {
+      const error = validateFile(file);
+      if (error) {
+        addNotification({
+          type: 'error',
+          message: picked.length > 1 ? `${file.name}: ${error}` : error,
+        });
+      }
+      return !error;
+    });
+    if (accepted.length === 0) return;
+    if (batchActive) {
+      batch.addFiles(accepted);
+      return;
+    }
+    const all = append && selectedFile ? [selectedFile, ...accepted] : accepted;
+    if (all.length === 1) {
+      handleFileSelect(all[0]);
+      return;
+    }
+    batch.addFiles(all);
+    setBatchTitle(meetingNameTyped ? meetingName.trim() : '');
+    setSelectedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  // A batch down to one file goes back to the single view.
+  const handleBatchRemove = (key: string) => {
+    const remaining = batch.items.filter((item) => item.key !== key);
+    if (remaining.length !== 1) {
+      batch.removeItem(key);
+      return;
+    }
+    batch.reset();
+    handleFileSelect(remaining[0].file);
+  };
+
+  const refusedForTerms = (error: unknown): boolean => {
+    if (!isLegalAcceptanceRefusal(error)) return false;
+    // Refused until the terms of use are accepted (#1004): the notice takes
+    // the page, and the dialog is not there to come back to.
+    const message = legalRefusalMessage('import');
+    if (message) {
+      addNotification({ type: 'error', message });
+    }
+    resetState();
+    onClose();
+    return true;
+  };
+
+  const batchOptions = () => ({
+    title: batchTitle,
+    tags,
+    maxSpeakers,
+    language,
+    timeZone,
+  });
+
+  const handleBatchImport = async () => {
+    try {
+      await batch.start(batchOptions());
+    } catch (error: unknown) {
+      if (!refusedForTerms(error)) throw error;
+    }
+  };
+
+  const handleBatchRetry = async (key: string) => {
+    try {
+      await batch.retry(key, batchOptions());
+    } catch (error: unknown) {
+      if (!refusedForTerms(error)) throw error;
+    }
   };
 
   const handleFileSelect = (file: File) => {
@@ -157,17 +253,12 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
     e.stopPropagation();
     setIsDragging(false);
 
-    const files = e.dataTransfer.files;
-    if (files.length > 0) {
-      handleFileSelect(files[0]);
-    }
+    if (batch.phase !== 'editing') return;
+    handleFilesSelect(Array.from(e.dataTransfer.files));
   };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (files && files.length > 0) {
-      handleFileSelect(files[0]);
-    }
+    handleFilesSelect(Array.from(e.target.files ?? []));
   };
 
   const handleImport = async () => {
@@ -182,6 +273,7 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
         recordedAt: recordedAt || undefined,
         maxSpeakers,
         transcriptionLanguage: language,
+        tags,
         onUploadProgress: setUploadProgress,
       });
 
@@ -196,18 +288,8 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
       autoClose.current = { timer: setTimeout(run, 1500), run };
     } catch (error: unknown) {
       setUploadState('idle');
-      if (isLegalAcceptanceRefusal(error)) {
-        // Refused until the terms of use are accepted (#1004): the notice
-        // takes the page, and the dialog is not there to come back to.
-        const message = legalRefusalMessage('import');
-        if (message) {
-          addNotification({ type: 'error', message });
-        }
-        // Not handleClose: this render's copy still sees the upload running.
-        resetState();
-        onClose();
-        return;
-      }
+      // Not handleClose: this render's copy still sees the upload running.
+      if (refusedForTerms(error)) return;
       if (error && typeof error === 'object' && 'response' in error) {
         // The detail can be a list (a 422) or a coded object as well as text,
         // and the toast renders only text (#1008).
@@ -240,11 +322,37 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
       onClose={handleClose}
       // An upload in flight cannot be cancelled, so the dialog stops accepting
       // a dismissal until it resolves.
-      dismissible={uploadState !== 'uploading'}
+      dismissible={!uploading}
       size="md"
       title="Import Audio"
       className="max-h-[calc(100dvh-2rem)]"
       footer={
+        batchActive ? (
+          batch.phase === 'done' ? (
+            <Button variant="primary" onClick={handleClose}>
+              Done
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={handleClose} disabled={uploading}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                onClick={handleBatchImport}
+                disabled={uploading || batch.problem !== null}
+                loading={uploading}
+                iconLeft={<Upload aria-hidden="true" className="w-4 h-4" />}
+              >
+                {uploading
+                  ? 'Uploading...'
+                  : batch.join
+                    ? `Join ${batch.items.length} Files`
+                    : `Import ${batch.items.length} Files`}
+              </Button>
+            </>
+          )
+        ) : (
         <>
           <Button
             variant="ghost"
@@ -263,8 +371,29 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
             {uploadState === 'uploading' ? 'Uploading...' : 'Import Audio'}
           </Button>
         </>
+        )
       }
     >
+      {batchActive ? (
+        <div onDragOver={handleDragOver} onDrop={handleDrop}>
+          <BatchImportPanel
+            batch={batch}
+            title={batchTitle}
+            onTitleChange={setBatchTitle}
+            tags={tags}
+            onTagsChange={setTags}
+            language={language}
+            onLanguageChange={setLanguage}
+            maxSpeakers={maxSpeakers}
+            onMaxSpeakersChange={setMaxSpeakers}
+            timeZone={timeZone}
+            accept={supportedFormats.join(',')}
+            onAddFiles={handleFilesSelect}
+            onRemove={handleBatchRemove}
+            onRetry={(key) => void handleBatchRetry(key)}
+          />
+        </div>
+      ) : (
       <div className="space-y-6">
         {/* Drop Zone */}
         <div
@@ -288,9 +417,23 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
           <InputBase
             ref={fileInputRef}
             type="file"
+            multiple
             accept={supportedFormats.join(',')}
             onChange={handleFileInputChange}
             className="hidden"
+          />
+          <InputBase
+            ref={addFilesInputRef}
+            type="file"
+            multiple
+            accept={supportedFormats.join(',')}
+            onChange={(e) => {
+              handleFilesSelect(Array.from(e.target.files ?? []), true);
+              e.target.value = '';
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="hidden"
+            aria-label="Add more files"
           />
 
           {selectedFile ? (
@@ -303,12 +446,20 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
                 {formatFileSize(selectedFile.size)}
               </p>
               {uploadState !== 'uploading' && (
-                <ButtonBase
-                  onClick={(e) => { e.stopPropagation(); handleRemoveFile(); }}
-                  className="text-sm text-danger-text underline hover:text-danger-text-hover"
-                >
-                  Remove
-                </ButtonBase>
+                <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+                  <ButtonBase
+                    onClick={(e) => { e.stopPropagation(); addFilesInputRef.current?.click(); }}
+                    className="text-sm text-action-text underline"
+                  >
+                    Add more files
+                  </ButtonBase>
+                  <ButtonBase
+                    onClick={(e) => { e.stopPropagation(); handleRemoveFile(); }}
+                    className="text-sm text-danger-text underline hover:text-danger-text-hover"
+                  >
+                    Remove
+                  </ButtonBase>
+                </div>
               )}
             </div>
           ) : (
@@ -316,6 +467,9 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
               <Upload aria-hidden="true" className="mx-auto h-12 w-12 text-contrast-icon-muted" />
               <p className="text-contrast-helper">
                 <span className="font-medium text-action-text">Click to browse</span> or drag and drop
+              </p>
+              <p className="text-xs text-contrast-helper">
+                Choose several files to import them together.
               </p>
               <p className="text-xs text-contrast-helper">
                 {supportedFormats.map(f => f.toUpperCase().replace('.', '')).join(', ')}
@@ -397,6 +551,12 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
               </p>
             </div>
 
+            <ImportTagsField
+              value={tags}
+              onChange={setTags}
+              disabled={uploadState === 'uploading'}
+            />
+
             <RecordingLanguageField
               value={language}
               onChange={setLanguage}
@@ -413,6 +573,7 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
           </div>
         )}
       </div>
+      )}
     </Modal>
   );
 }
