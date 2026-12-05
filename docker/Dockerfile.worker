@@ -1,3 +1,11 @@
+# --- uv ---
+# Fetches the worker's interpreter in the builder stage below, and does nothing
+# else: no instruction runs here, and uv never reaches the runtime stage. Each
+# uv release names the python-build-standalone builds it installs, so moving
+# this pin (Dependabot does, with the other base images) is what brings that
+# interpreter's CPython and OpenSSL fixes into the image.
+FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
+
 # --- Builder Stage ---
 # Pinned by digest for reproducible builds; Dependabot keeps the tag comment current.
 FROM pytorch/pytorch:2.15.0-cuda13.2-cudnn9-runtime@sha256:924707fa828f821c9a82d987b405675df6369eee5ce368aece6757b025ffcde5 AS builder
@@ -6,29 +14,64 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install build dependencies. python3-venv is required because the PyTorch
-# base image ships a system Python without ensurepip (it dropped the bundled
-# conda environment), so `python -m venv` below cannot bootstrap pip otherwise.
+# Install build dependencies.
 #
-# Upgrade first, as the runtime stage does. This stage ships only /opt/venv, but
-# the venv's pip is Ubuntu's build, which verifies PyPI against the OS trust
-# store alone. The pinned base is not republished, so without the upgrade a CA
-# that Ubuntu has distrusted (#585) stays trusted for every install below.
+# Upgrade first, as the runtime stage does. This stage ships only /opt/python
+# and /opt/venv, but pip verifies PyPI against the OS trust store as well as its
+# own. The pinned base is not republished, so without the upgrade a CA that
+# Ubuntu has distrusted (#585) stays trusted for every install below.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     git \
     libssl-dev \
     libffi-dev \
     build-essential \
-    python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
 COPY requirements/ /app/requirements/
 
-# Create a virtual environment that inherits system-site-packages (to use the base's torch)
-RUN python -m venv --system-site-packages /opt/venv
+# The worker's interpreter is a python-build-standalone CPython, not the base's
+# own. The base's Python is Ubuntu 24.04's, whose ssl module links OpenSSL 3.0,
+# and that release has no post-quantum key exchange. This build carries its own
+# OpenSSL 3.5 or later, so the worker's outbound TLS offers the hybrid
+# X25519MLKEM768 group by default, as the api image does. It is the same minor
+# as the base's Python, read from it here, so the torch, CUDA and other packages
+# the base installed under /usr/local load into it unchanged. uv checks the
+# download against the checksum it carries for that build. The request names
+# the architecture as `uname -m` prints it, which on x86_64 selects the
+# baseline build, never one tuned for a newer CPU.
+#
+# The venv reads the base's packages through a .pth file, which adds the two
+# directories the base's own interpreter puts on sys.path, after the venv's
+# own, as --system-site-packages did when the venv ran on that interpreter.
+# --system-site-packages would now name this interpreter's empty site-packages
+# instead. The file sorts last, so every other .pth in the venv runs first, as
+# before.
+#
+# Only the interpreter stays under /opt/python: uv's lock, temp directory and
+# version link go, and so does the interpreter's own pip, which nothing runs
+# (the venv bootstraps its pip from the standard library's bundled wheel).
+RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
+    minor="$(/usr/bin/python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')" && \
+    uv python install --no-bin --no-cache --install-dir /opt/python \
+        "cpython-${minor}-linux-$(uname -m)-gnu" && \
+    find /opt/python -mindepth 1 -maxdepth 1 ! -name "cpython-${minor}.*-gnu" \
+        -exec rm -rf {} + && \
+    python="$(echo /opt/python/cpython-${minor}.*-gnu)/bin/python${minor}" && \
+    "$python" -m venv /opt/venv && \
+    "$python" -m pip uninstall -y --break-system-packages --root-user-action=ignore pip && \
+    printf 'import site; site.addsitedir(%s); site.addsitedir(%s)\n' \
+        "'/usr/local/lib/python${minor}/dist-packages'" "'/usr/lib/python3/dist-packages'" \
+        > "/opt/venv/lib/python${minor}/site-packages/zz-pytorch-base.pth"
 ENV PATH="/opt/venv/bin:$PATH"
+
+# Swap the venv's pip, the one bundled with that interpreter, for the
+# hash-pinned release in requirements/pip.txt before it downloads anything, as
+# Dockerfile.api does. The bundled pip's vendored certifi can predate a
+# distrust (#585); the hashes vouch for the wheel rather than TLS. The last
+# step of this stage removes it again.
+RUN pip install --no-cache-dir --require-hashes -r requirements/pip.txt
 
 # Capture the system torch version as a pip constraint, and torchaudio's when the
 # base ships one. The 2.15.0 base does not, so worker.txt's torchaudio pin installs.
@@ -63,6 +106,12 @@ RUN pip uninstall -y onnxruntime onnxruntime-gpu && \
 # kernels instead of falling back to slower CPU implementations. The base PyTorch
 # image ships Triton as a system package, but the venv may not inherit it correctly.
 RUN pip install --no-cache-dir triton
+
+# Remove the venv's pip, as Dockerfile.api does: the runtime never runs it, and
+# from 26.2 pip ships an SBOM of its vendored urllib3, msgpack and setuptools,
+# whose fixable CVEs the image scan reports like installed packages. worker-io
+# brings a pip back for its one install and removes it in the same layer.
+RUN python -m pip uninstall -y pip && ! test -e /opt/venv/bin/pip
 
 # --- Runtime Stage ---
 FROM pytorch/pytorch:2.15.0-cuda13.2-cudnn9-runtime@sha256:924707fa828f821c9a82d987b405675df6369eee5ce368aece6757b025ffcde5 AS runtime
@@ -110,7 +159,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # The PyTorch base ships a system Python with vulnerable pillow/urllib3 in
-# /usr/local/lib/.../dist-packages. The venv (system-site-packages) shadows them
+# /usr/local/lib/.../dist-packages. The venv shadows them
 # at import time with the patched versions from requirements, but the old files
 # remain on disk and are flagged by the image scan. Upgrade the system copies in
 # place (as root, before the USER switch) to the same patched versions. Keep these
@@ -131,9 +180,9 @@ RUN apt-get update && \
 # invokes uv: uninstalling it with pip removes the uv and uvx binaries, whose
 # bundled rustls-webpki (GHSA-82j2-j2ch-gfr8) the scan flags, together with the
 # package metadata the scan reports for GHSA-hq85-5cpj-mr62 (#531). The worker
-# never runs the system pip either (the venv has its own), and from 26.2 it ships
-# an SBOM of its vendored urllib3, msgpack and setuptools, whose fixable HIGH
-# CVEs the image scan reports like installed packages.
+# never runs the system pip either (the builder removed the venv's too), and
+# from 26.2 it ships an SBOM of its vendored urllib3, msgpack and setuptools,
+# whose fixable HIGH CVEs the image scan reports like installed packages.
 #
 # Before pip goes, add cuRAND at the version of the CUDA toolkit the base ships.
 # onnxruntime-gpu's CUDA provider links libcurand.so.10, and torch stopped
@@ -177,7 +226,12 @@ RUN /usr/bin/python3 -c \
     ldconfig -p | grep -q libcublasLt.so.13 && \
     ldconfig -p | grep -q libcurand.so.10
 
+COPY --from=builder /opt/python /opt/python
 COPY --from=builder /opt/venv /opt/venv
+
+# Fail the build if the worker's interpreter links an OpenSSL older than 3.5,
+# the first release whose default key exchange is the hybrid X25519MLKEM768.
+RUN python -c "import ssl; assert ssl.OPENSSL_VERSION_INFO >= (3, 5), ssl.OPENSSL_VERSION"
 
 # Fail the build, not the first diarisation, if torchcodec cannot load against
 # this image's torch, CUDA runtime and FFmpeg.

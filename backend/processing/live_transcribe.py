@@ -71,7 +71,7 @@ from backend.utils.audio_windows import infer_resume_state_from_manifests
 from backend.utils.capture_resume import load_resume_boundaries, split_resume_regions
 from backend.utils.config_manager import config_manager
 from backend.utils.recording_storage import recording_upload_temp_dir
-from backend.utils.time_units import seconds_to_samples
+from backend.utils.time_units import seconds_to_ms, seconds_to_samples
 from backend.utils.transcript_settling import capture_publication_token
 
 # Tolerance (seconds) for treating a speech region as touching the buffer end.
@@ -147,9 +147,15 @@ def classify_speech(
         return [], combined_len
 
     last = speech[-1]
-    trailing_incomplete = last["end"] >= combined_len - TRAIL_EPS
+    # In whole milliseconds, so a region exactly on the tolerance or the forced
+    # limit meets it wherever in the buffer it falls (#881).
+    buffer_end_ms = seconds_to_ms(combined_len)
+    trailing_incomplete = seconds_to_ms(last["end"]) >= buffer_end_ms - seconds_to_ms(
+        TRAIL_EPS
+    )
+    forced = buffer_end_ms - seconds_to_ms(last["start"]) >= seconds_to_ms(forced_max_s)
 
-    if trailing_incomplete and (combined_len - last["start"]) >= forced_max_s:
+    if trailing_incomplete and forced:
         # Trailing utterance has run too long; treat it as complete now.
         complete_regions = speech
         cut_point = combined_len
@@ -989,6 +995,6 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         if paused_tail:
             # After the labels, so the tail locks with the speaker they decided.
             try:
-                close_paused_tail(recording_id, expected_token)
+                close_paused_tail(recording_id, expected_token, live_dir)
             except SQLAlchemyError:
                 logger.exception("Locking the paused tail failed for %s", recording_id)

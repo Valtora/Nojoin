@@ -17,7 +17,12 @@ const capture = {
   support: { supported: true, mode: "shared_audio" },
 };
 const grabDisplayFrame = vi.fn(async () => new Blob(["frame"], { type: "image/png" }));
-const createTimelineNote = vi.fn(() => new Promise<never>(() => {}));
+// A create stays unanswered for the rest of its test and is refused after it,
+// which clears the outbox's slow-save timer before the test ends (#1023).
+const unanswered: Array<(error: Error) => void> = [];
+const createTimelineNote = vi.fn(
+  () => new Promise<never>((_resolve, reject) => unanswered.push(reject)),
+);
 
 vi.mock("@/lib/capture/CaptureProvider", () => ({ useCapture: () => capture }));
 vi.mock("@/lib/captures/frameImage", async (original) => ({
@@ -74,12 +79,15 @@ describe("the recording's composed capture ownership", () => {
     capture.displayVideoTrack.mockReturnValue(track);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
     // Also cleans deliberately leaked listeners during the negative cleanup probe.
     for (const [type, listener, options] of addListener.mock.calls) {
       removeWindowListener(type, listener, options);
     }
+    for (const refuse of unanswered.splice(0)) refuse(new Error("The test is over."));
+    // A task, so that every refused send has run to its end.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     forgetNoteOutboxes();
   });
 

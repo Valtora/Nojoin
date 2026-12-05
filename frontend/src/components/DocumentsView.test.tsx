@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   getDocuments: mocks.getDocuments,
+  // Refused rather than sent over the network. The user's time zone falls
+  // back to the browser's, as it did when the real request failed (#1023).
+  getSettings: () => Promise.reject(new Error("No settings in this test.")),
 }));
 vi.mock("@/lib/api/documents", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/documents")>()),

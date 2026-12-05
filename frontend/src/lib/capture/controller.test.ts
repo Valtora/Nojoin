@@ -809,6 +809,7 @@ describe("capture controller", () => {
     await controller.start("Test meeting");
 
     expect(controller.getState().status).toBe("recording");
+    await controller.destroy();
   });
 
   it("cleans up display track listeners on disposeRuntime", async () => {
@@ -1427,6 +1428,7 @@ describe("audio a closed tab recorded but never uploaded", () => {
     ]);
     expect(vi.mocked(createBrowserRecorder).mock.calls[0][0].startSequence).toBe(7);
     await vi.waitFor(async () => expect(await storedSequences(controller)).toEqual([5, 6]));
+    await controller.destroy();
   });
 
   it("moves the resume's line break to its first new segment (issue #815)", async () => {
@@ -1439,6 +1441,7 @@ describe("audio a closed tab recorded but never uploaded", () => {
     const uploaderOptions = vi.mocked(createSegmentUploader).mock.calls[0][0];
     expect(uploaderOptions.resumeMark).toEqual({ sequence: 7, mark: 5 });
     expect(apiMocks.resumeRecordingCapture.mock.calls[0][1]?.nextSequence).toBeUndefined();
+    await controller.destroy();
   });
 
   it("leaves the resume's break alone when it restored nothing", async () => {
@@ -1447,6 +1450,7 @@ describe("audio a closed tab recorded but never uploaded", () => {
     await controller.resume("rec-1");
 
     expect(vi.mocked(createSegmentUploader).mock.calls[0][0].resumeMark).toBeUndefined();
+    await controller.destroy();
   });
 
   it("uploads it before finalizing a stop with no live capture", async () => {
@@ -2106,6 +2110,27 @@ describe("an outage that outlasts the upload retries (issue #568)", () => {
     const elapsed = state.elapsedSeconds;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(controller.getState().elapsedSeconds).toBe(elapsed);
+  });
+
+  it("counts the short segment a pause ends at its real length", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const { controller, uploaderOptions, recorder } = await startCapture();
+    const { onChunk } = vi.mocked(createBrowserRecorder).mock.calls[0][0];
+    const record = (sequence: number, durationSeconds: number) => {
+      onChunk({ sequence, blob: new Blob(), durationSeconds });
+      uploaderOptions.onUploaded?.(sequence);
+    };
+    await vi.advanceTimersByTimeAsync(4_500);
+    record(0, 2);
+    record(1, 2);
+    // The pause ends the third segment half a second in, where counting every
+    // segment as 2 s made the elapsed time 6 s (#881).
+    vi.mocked(recorder.pause).mockImplementation(async () => record(2, 0.5));
+    apiMocks.pauseRecordingCapture.mockResolvedValue(paused(2));
+
+    await controller.pause();
+
+    expect(controller.getState().elapsedSeconds).toBe(4.5);
   });
 
   it("tells the server once the API answers again, after sending the audio it kept", async () => {

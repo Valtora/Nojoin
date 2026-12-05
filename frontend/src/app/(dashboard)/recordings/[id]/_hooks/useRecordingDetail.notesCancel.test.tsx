@@ -107,7 +107,7 @@ describe("notes lifecycle mutations through the recording page", () => {
     render(<Providers><NotesPage /></Providers>);
     await flush();
     const notes = within(screen.getByRole("tabpanel"));
-    expect(notes.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(notes.getByRole("button", { name: "Cancel generating notes" })).toBeInTheDocument();
     const waiting = deferred<AxiosResponse>();
     cancel = () => waiting.promise;
     // Any follow-up metadata request remains unresolved.
@@ -115,9 +115,9 @@ describe("notes lifecycle mutations through the recording page", () => {
     const counter = await renderCounter();
     try {
       await counter.take();
-      fireEvent.click(notes.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(notes.getByRole("button", { name: "Cancel generating notes" }));
       await flush();
-      expect(notes.getByRole("button", { name: "Cancelling..." })).toHaveAttribute("aria-disabled", "true");
+      expect(notes.getByRole("button", { name: "Cancel generating notes" })).toHaveAttribute("aria-disabled", "true");
       const pending = await counter.take();
       expect(pending("components/NotesGenerationControl.tsx", "NotesGenerationControl")).toBeGreaterThan(0);
       expect(pending("components/RichTextEditor.tsx", "RichTextEditor")).toBe(0);
@@ -137,13 +137,13 @@ describe("notes lifecycle mutations through the recording page", () => {
       notes_status: notes ? "completed" : "pending" });
     render(<Providers><NotesPage /></Providers>);
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel generating notes" }));
     await flush();
     expect(shown.recording?.status).toBe(RecordingStatus.PROCESSING);
     fireEvent.click(screen.getByRole("button", { name: notes ? "Regenerate Notes" : "Generate Notes" }));
     await flush();
     expect(shown.recording?.transcript?.notes_run_id).toBe(RUN_B);
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel generating notes" })).toBeInTheDocument();
   });
 
   it("observes A to B when status, notes and progress are identical", async () => {
