@@ -476,11 +476,21 @@ A name you chose, with **Rename**, by editing the title on the meeting's page or
 - Your chosen structure applies to notes generated after processing. On the recording page, the arrow beside **Regenerate Notes** uses a different structure for that meeting only.
 - When the Nojoin default improves, a copy made from it is marked with **Reset to the current default**. Nothing changes until you choose it.
 
+On a processed recording, open **Notes > Add notes set**, then choose a structure. The new set appears in a sub-tab named after that structure; a recording with only its original notes has no sub-tab row. **Regenerate Notes** reruns only the selected set; an extra set keeps its saved structure, while the meeting's own notes use your current default. Each set made from a structure can be edited, exported as text with **Export Notes** (the file name includes the set's name), or removed with **Delete set** after confirmation. **Cancel** stops only the selected set's run and preserves its existing notes. Find and replace and speaker renames apply to every set. Deleting the last extra set returns to the single notes view. Owners and editors can manage sets; people with view access can read and export them. If another tab or person saves first, your stale save is refused so you can choose which text to keep.
+
+The first set, labelled **Meeting notes** when sub-tabs are visible, remains the meeting's notes for chat, search, Meeting Edge and the recording's usual export. Extra sets are included only when exported from their own tab, and are visible to people the meeting is shared with. **Add notes set** adds only a structure the meeting does not have yet: the Nojoin default is not offered, and a structure already used by a set or by the meeting's notes shows **Already in this meeting**; use **Regenerate Notes** on that set instead. Changing or deleting a template later does not change a set's saved structure; to use an updated template, delete the set made from it and generate it again.
+
 ### Glossary
 
 **Settings > Transcription > Glossary** holds project names, acronyms, products and corrections for words the AI commonly mishears, one per line as `Term: meaning`. Administrators keep a **Shared glossary** that everyone can read; your own entries are added to it, and yours wins where both define the same term.
 
 The glossary is used for notes and by Meeting Edge. It does not change the transcript.
+
+To discover terms from a processed meeting, open **Notes > Add notes set > Glossary suggestions**. The **Glossary** sub-tab offers a checklist, **Find more terms** and **Replace suggestions**. A meeting has one Glossary set: once it exists, the picker shows **Already in this meeting**. Suggestions cover meeting-specific jargon, projects, products, names and supported transcription corrections, in the same `Term: meaning` format. A correction keeps the colon, as in `Kubernetes: heard as "cubanetties"`. Existing personal and shared glossary terms are excluded.
+
+Tick a line to add it to your personal glossary; untick it to remove that suggestion's exact line again. A term already in your personal glossary is checked even when its capitalisation or meaning differs; unticking it then leaves your own line in place, to change in **Settings > Transcription > Glossary**. Shared entries are never changed here. Removing the set or regenerating its suggestions does not remove entries you have already added to your glossary.
+
+In **Settings > Notes and live assistance > Notes structure**, enable **Suggest glossary terms automatically** to create a Glossary set after a meeting's notes are saved. This is off by default and uses the meeting owner's setting. **Maximum glossary suggestions** sets how many terms each run suggests, from 5 to 50 (15 by default). **Find more terms** appends up to that many new terms, excluding those already in the set, and says **No new terms found** when there were none; **Replace suggestions** replaces the suggestions. Owners and editors can start and cancel extraction; people with view access can read the set. **Cancel** preserves existing suggestions. Reprocessing waits for a running extraction to finish or be cancelled, and leaves an existing Glossary set in place; regenerate it to refresh its suggestions afterwards.
 
 ### Tables In Notes
 
