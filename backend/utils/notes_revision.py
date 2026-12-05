@@ -57,6 +57,7 @@ def save_notes(
             select(Transcript)
             .where(Transcript.recording_id == recording_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         .scalars()
         .first()

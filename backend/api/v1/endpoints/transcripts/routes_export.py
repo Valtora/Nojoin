@@ -1,5 +1,7 @@
 import logging
+from dataclasses import replace
 from typing import Annotated, Literal
+from urllib.parse import quote
 
 from fastapi import Depends, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
@@ -9,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
+from backend.api.params import RowId
 from backend.models.recording import Recording
 from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
@@ -44,7 +47,12 @@ from backend.utils.speaker_names.live import with_live_speaker_names
 from backend.utils.stored_paths import confined_document_path
 from backend.utils.timezones import get_user_timezone_name, utc_naive_to_timezone
 
-from .helpers import _build_speaker_map, _get_owned_recording, _sanitize_filename
+from .helpers import (
+    _build_speaker_map,
+    _get_notes_output,
+    _get_owned_recording,
+    _sanitize_filename,
+)
 from .router import router
 from .routes_analytics import read_recording_analytics
 
@@ -75,6 +83,7 @@ class ExportQuery(BaseModel):
     # Notes`` section that ends the generated notes. Off for a file shared
     # without them.
     include_notes: bool = True
+    notes_output_id: RowId | None = None
 
     def requested_sections(self) -> tuple[str, ...]:
         if self.sections:
@@ -96,6 +105,7 @@ def _filename(
     sections: tuple[str, ...],
     export_format: str,
     timezone_name: str,
+    output_name: str | None = None,
 ) -> str:
     # The meeting's day in the reader's zone, as the file's own header gives it.
     created = utc_naive_to_timezone(recording.created_at, timezone_name)
@@ -107,6 +117,8 @@ def _filename(
         if len(sections) == len(FILE_LABELS)
         else "And".join(FILE_LABELS[section] for section in sections)
     )
+    if output_name and _sanitize_filename(output_name):
+        label = f"{label}_{_sanitize_filename(output_name)}"
     return f"{timestamp}_{_sanitize_filename(recording.name)}_{label}.{export_format}"
 
 
@@ -233,12 +245,22 @@ async def export_content(
     transcript = result.scalar_one_or_none()
     if not transcript:
         raise HTTPException(status_code=404, detail="Transcript not found")
-    if sections == ("notes",) and not (transcript.notes or "").strip():
+    output = None
+    if query.notes_output_id is not None:
+        if sections != ("notes",):
+            raise HTTPException(
+                status_code=400, detail="An extra output exports only its own notes."
+            )
+        output = await _get_notes_output(db, recording.id, query.notes_output_id)
+    notes = output.notes if output is not None else transcript.notes
+    if sections == ("notes",) and not (notes or "").strip():
         raise HTTPException(
             status_code=404, detail="No meeting notes available to export"
         )
 
     parts = await _meeting_parts(db, recording, transcript, query, current_user)
+    if output is not None:
+        parts = replace(parts, notes=output.notes)
     document = build_document(
         parts,
         sections,
@@ -252,9 +274,20 @@ async def export_content(
         logger.exception("Export generation failed for recording %s", recording_id)
         raise HTTPException(status_code=500, detail="Export generation failed")
 
-    filename = _filename(recording, sections, query.export_format, parts.timezone_name)
+    filename = _filename(
+        recording,
+        sections,
+        query.export_format,
+        parts.timezone_name,
+        output.name if output is not None else None,
+    )
     return Response(
         content=content,
         media_type=MEDIA_TYPES[query.export_format],
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{filename.encode("ascii", "ignore").decode()}"; '
+                f"filename*=UTF-8''{quote(filename, safe='')}"
+            )
+        },
     )
