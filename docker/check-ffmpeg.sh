@@ -2,9 +2,10 @@
 # Checks the FFmpeg build the api and worker images copy from their ffmpeg
 # stage (#1055). Each runtime stage runs it as root, from a bind mount, so it
 # never lands in an image. It registers the libraries with the loader, puts a
-# WAV through every encoder and the filter Nojoin uses and back, pipes raw
-# samples out as Whisper reads them, and fails if a library does not load, a
-# step fails, or the build reads any protocol other than file and pipe.
+# WAV through every encoder and filter Nojoin uses and back, joins two files
+# as a batch import does, pipes raw samples out as Whisper reads them, and
+# fails if a library does not load, a step fails, or the build reads any
+# protocol other than file and pipe.
 set -eu
 
 ldconfig
@@ -40,6 +41,21 @@ bytes="$(ffmpeg -nostdin -v error -i "$work/a.webm" -f s16le -ac 1 -ar 16000 - |
 case "$bytes" in
     3[12]???) ;;
     *) echo "check-ffmpeg: the s16le pipe gave $bytes bytes, not about 32000" >&2; exit 1 ;;
+esac
+
+# A batch import measures each file with astats into the null muxer, then
+# concatenates them into Opus (backend/utils/import_join.py).
+norm="asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0"
+run -i "$work/a.mp3" -af "$norm,astats=measure_perchannel=none:measure_overall=Number_of_samples" \
+    -f null -
+run -i "$work/a.flac" -i "$work/a.mp3" -filter_complex \
+    "[0:0]$norm,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[1:0]$norm,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a1];[a0][a1]concat=n=2:v=0:a=1[joined]" \
+    -map "[joined]" -c:a libopus -b:a 160k "$work/joined.webm"
+joined="$(ffprobe -v error -protocol_whitelist file \
+    -show_entries format=duration -of csv=p=0 "$work/joined.webm")"
+case "$joined" in
+    1.9*|2.0*) ;;
+    *) echo "check-ffmpeg: two joined 1 s files last $joined s, not 2 s" >&2; exit 1 ;;
 esac
 
 for file in a.flac a.webm a.mp3 a.wav; do

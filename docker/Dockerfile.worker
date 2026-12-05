@@ -207,7 +207,7 @@ RUN set -euf; \
         protocol=file,pipe \
         demuxer=aac,ac3,asf,avi,concat,eac3,flac,matroska,mov,mp3,mpegps,mpegts,ogg,wav \
         demuxer=dts,dvbsub,dvbtxt,h264,hevc,loas,m4v,mjpeg_2000,mpegvideo,spdif,truehd \
-        muxer=flac,ipod,mp3,ogg,opus,pcm_s16le,wav,webm \
+        muxer=flac,ipod,mp3,null,ogg,opus,pcm_s16le,wav,webm \
         decoder=aac,aac_fixed,aac_latm,ac3,ac3_fixed,adpcm_*,alac,als,amrnb,amrwb,ape \
         decoder=atrac3,atrac3al,atrac3p,atrac3pal,dca,dolby_e,dvaudio,eac3,evrc,flac \
         decoder=g723_1,g729,gsm,gsm_ms,mace3,mace6,mlp,mp1,mp1float,mp2,mp2float,mp3 \
@@ -219,7 +219,8 @@ RUN set -euf; \
         parser=aac,aac_latm,ac3,amr,dca,dolby_e,dvaudio,flac,g723_1,g729,gsm,mlp \
         parser=mpegaudio,opus,tak,vorbis \
         bsf=aac_adtstoasc,null \
-        filter=aformat,anull,aresample,format,loudnorm,null,scale"; \
+        filter=aformat,anull,aresample,asetpts,astats,concat,format,loudnorm \
+        filter=null,scale"; \
     enable=""; \
     for list in $components; do \
         for name in $(echo "${list#*=}" | tr , ' '); do \
