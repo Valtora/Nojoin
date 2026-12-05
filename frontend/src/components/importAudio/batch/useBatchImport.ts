@@ -35,6 +35,12 @@ export interface BatchOptions {
   timeZone: string;
 }
 
+/** What an import tells the dialog's caller once its recording exists. */
+export interface ImportedAudio {
+  /** The tags it put on the recording, creating any the user did not have. */
+  tags: string[];
+}
+
 const POLL_MS = 4000;
 
 const UPLOAD_FAILED = 'Upload failed. Please check your connection and try again.';
@@ -53,7 +59,7 @@ const titleFor = (options: BatchOptions, file: File, index: number): string | un
  * again, joined it is left out with a note. `start` and `retry` reject only
  * when the terms of use are still to be accepted.
  */
-export function useBatchImport(onImported?: () => void) {
+export function useBatchImport(onImported?: (imported: ImportedAudio) => void) {
   const [items, setItems] = useState<BatchItem[]>([]);
   const [join, setJoin] = useState(false);
   const [phase, setPhase] = useState<BatchPhase>('editing');
@@ -128,7 +134,7 @@ export function useBatchImport(onImported?: () => void) {
         });
         update(item.key, { upload: 'uploaded', progress: 100, recordingId: recording.id });
         setRecordings((current) => ({ ...current, [recording.id]: recording }));
-        onImported?.();
+        onImported?.({ tags: options.tags });
       } catch (error: unknown) {
         if (isLegalAcceptanceRefusal(error)) throw error;
         update(item.key, { upload: 'failed', error: describeFailure(error) });
@@ -162,7 +168,7 @@ export function useBatchImport(onImported?: () => void) {
         setJoinedId(result.recording.id);
         setJoinedFiles(result.files);
         setRecordings({ [result.recording.id]: result.recording });
-        onImported?.();
+        onImported?.({ tags: options.tags });
       } catch (error: unknown) {
         if (isLegalAcceptanceRefusal(error)) throw error;
         setFailure(describeFailure(error));

@@ -201,6 +201,54 @@ describe("ImportAudioModal", () => {
   });
 });
 
+describe("ImportAudioModal recording date", () => {
+  const audio = (name: string, lastModified: number) =>
+    new File(["x"], name, { type: "application/octet-stream", lastModified });
+  const choose = (file: File) => {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) throw new Error("file input not rendered");
+    fireEvent.change(input, { target: { files: [file] } });
+  };
+  const monday = Date.UTC(2026, 10, 30, 9, 0);
+  const tuesday = Date.UTC(2026, 11, 1, 14, 0);
+
+  it("dates a single file by its last-modified time, as a batch does", async () => {
+    vi.mocked(importAudio).mockResolvedValue({ id: "rec-1" } as never);
+    renderWithProviders(<ImportAudioModal isOpen onClose={vi.fn()} />);
+    choose(audio("standup.wav", monday));
+
+    fireEvent.click(screen.getByRole("button", { name: "Import Audio" }));
+
+    await screen.findByText(/success/i);
+    expect(vi.mocked(importAudio).mock.calls[0][1]?.recordedAt?.getTime()).toBe(monday);
+  });
+
+  it("follows the file chosen until a date is picked", () => {
+    renderWithProviders(<ImportAudioModal isOpen onClose={vi.fn()} />);
+    choose(audio("first.wav", monday));
+    const picker = () => screen.getByRole("button", { name: /2026 \d+:\d+ (AM|PM)/ });
+    const first = picker().textContent;
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    choose(audio("second.wav", tuesday));
+    const second = picker().textContent;
+    expect(second).not.toBe(first);
+
+    fireEvent.click(picker());
+    const day = document.querySelector(
+      ".react-datepicker__day--015:not(.react-datepicker__day--outside-month)",
+    );
+    if (!day) throw new Error("the 15th not shown");
+    fireEvent.click(day);
+    const picked = picker().textContent;
+    expect(picked).not.toBe(second);
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    choose(audio("third.wav", monday));
+
+    expect(picker().textContent).toBe(picked);
+  });
+});
+
 describe("ImportAudioModal recording date in a browser zone that differs from the setting", () => {
   withProcessTimeZone("America/New_York");
 
@@ -217,7 +265,8 @@ describe("ImportAudioModal recording date in a browser zone that differs from th
     selectFile("board.mp3");
     expect(screen.getByText(/^In Asia\/Tokyo\./)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Select date and time/ }));
+    // It starts at the file's date (now, for this file), on Tokyo's clock.
+    fireEvent.click(screen.getByRole("button", { name: /October 21, 2026 12:00 AM/ }));
     const day = document.querySelector(
       ".react-datepicker__day--027:not(.react-datepicker__day--outside-month)",
     );
@@ -348,6 +397,7 @@ describe("ImportAudioModal with several files (#993)", () => {
       ["c.wav", "Sync 3", 3_000, ["Sales"]],
     ]);
     expect(onSuccess).toHaveBeenCalledTimes(3);
+    expect(onSuccess).toHaveBeenCalledWith({ tags: ["Sales"] });
   });
 
   it("carries on past a file that fails, and sends it again on request", async () => {
@@ -403,6 +453,27 @@ describe("ImportAudioModal with several files (#993)", () => {
 
     expect(screen.getByRole("button", { name: "Import Audio" })).toBeEnabled();
     expect(screen.getByText("b.m4a")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a name", "Budget review", "Budget review", "Budget review"],
+    ["a pattern, filled in for the file left", "{file} notes", "b notes", "b notes"],
+    ["no name, so the file names it", "", "b", undefined],
+  ])("keeps %s typed in the batch when one file is left (#1141 review)", async (_case, typed, shown, sent) => {
+    vi.mocked(importAudio).mockResolvedValue({ id: "rec-1" } as never);
+    renderWithProviders(<ImportAudioModal isOpen onClose={vi.fn()} />);
+    choose([audio("a.mp3", 1_000), audio("b.m4a", 2_000)]);
+    fireEvent.change(screen.getByLabelText("Meeting Names"), { target: { value: typed } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove a.mp3" }));
+
+    expect(screen.getByLabelText<HTMLInputElement>("Meeting Name").value).toBe(shown);
+    fireEvent.click(screen.getByRole("button", { name: "Import Audio" }));
+    await screen.findByText(/success/i);
+    expect(vi.mocked(importAudio).mock.calls[0][1]).toMatchObject({
+      name: sent,
+      recordedAt: new Date(2_000),
+    });
   });
 
   it("makes a batch of more files added to the one chosen", () => {

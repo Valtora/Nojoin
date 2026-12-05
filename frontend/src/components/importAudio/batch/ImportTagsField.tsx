@@ -7,6 +7,7 @@ import Button from '@/components/ui/Button';
 import Input from '@/components/ui/Input';
 import { ButtonBase } from '@/components/ui/nativeBases';
 import { getTags } from '@/lib/api';
+import { isImeComposing } from '@/lib/imeComposition';
 import { MAX_IMPORT_TAG_LENGTH, MAX_IMPORT_TAGS } from '@/lib/importBatch';
 
 interface ImportTagsFieldProps {
@@ -58,6 +59,9 @@ export default function ImportTagsField({ value, onChange, disabled }: ImportTag
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
+          // Enter or Backspace inside an input method's composition picks or
+          // edits a candidate, not a tag.
+          if (isImeComposing(e)) return;
           if (e.key === 'Enter' || e.key === ',') {
             e.preventDefault();
             add();

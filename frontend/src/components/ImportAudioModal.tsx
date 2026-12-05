@@ -15,7 +15,12 @@ import SpeakerCapField from '@/components/SpeakerCapField';
 import RecordingLanguageField from '@/components/RecordingLanguageField';
 import BatchImportPanel from '@/components/importAudio/batch/BatchImportPanel';
 import ImportTagsField from '@/components/importAudio/batch/ImportTagsField';
-import { useBatchImport } from '@/components/importAudio/batch/useBatchImport';
+import { applyTitlePattern } from '@/components/importAudio/batch/titlePattern';
+import {
+  type ImportedAudio,
+  useBatchImport,
+} from '@/components/importAudio/batch/useBatchImport';
+import { fileStem } from '@/lib/importBatch';
 import { useNotificationStore } from '@/lib/notificationStore';
 import { fromTimeZoneDate, toTimeZoneDate } from '@/lib/timezone';
 import { useUserTimeZone } from '@/lib/useUserTimeZone';
@@ -23,10 +28,15 @@ import { useUserTimeZone } from '@/lib/useUserTimeZone';
 interface ImportAudioModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess?: () => void;
+  onSuccess?: (imported: ImportedAudio) => void;
 }
 
 type UploadState = 'idle' | 'uploading' | 'success' | 'error';
+
+// A file's last-modified time. A browser that does not know it gives the time
+// the file was read, so only a file stamped with the epoch has none to use.
+const fileDate = (file: File): Date | null =>
+  file.lastModified > 0 ? new Date(file.lastModified) : null;
 
 const formatFileSize = (bytes: number): string => {
   if (bytes === 0) return '0 Bytes';
@@ -49,7 +59,10 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
   // choice that the AI title must not replace (issue #837). The file's name,
   // filled in until then, is what the server names the recording without one.
   const [meetingNameTyped, setMeetingNameTyped] = useState(false);
+  // The file's own date, its last-modified time, as a batch dates each file,
+  // until the user picks another.
   const [recordedAt, setRecordedAt] = useState<Date | null>(null);
+  const [recordedAtChosen, setRecordedAtChosen] = useState(false);
   const timeZone = useUserTimeZone();
   // null means auto-detect, the default.
   const [maxSpeakers, setMaxSpeakers] = useState<number | null>(null);
@@ -91,6 +104,7 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
     setMeetingName('');
     setMeetingNameTyped(false);
     setRecordedAt(null);
+    setRecordedAtChosen(false);
     setMaxSpeakers(null);
     setLanguage(null);
     setTags([]);
@@ -170,8 +184,18 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
       batch.removeItem(key);
       return;
     }
+    // The batch's name field is the one last typed in, so it names the file
+    // left, with any {file} or {date} filled in for it; left empty, the file
+    // names it. The date is the file's, as the batch had it.
+    const { file } = remaining[0];
+    const typed = applyTitlePattern(batchTitle, file, 0, timeZone).trim();
     batch.reset();
-    handleFileSelect(remaining[0].file);
+    setSelectedFile(file);
+    setUploadState('idle');
+    setMeetingName(typed || fileStem(file.name));
+    setMeetingNameTyped(typed !== '');
+    setRecordedAt(fileDate(file));
+    setRecordedAtChosen(false);
   };
 
   const refusedForTerms = (error: unknown): boolean => {
@@ -222,10 +246,13 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
     setSelectedFile(file);
     setUploadState('idle');
 
-    // Fill in the file's name (without extension) until the user types one.
-    const nameWithoutExt = file.name.replace(/\.[^/.]+$/, '');
+    // Fill in the file's name (without extension) and date until the user
+    // types or picks their own.
     if (!meetingNameTyped) {
-      setMeetingName(nameWithoutExt);
+      setMeetingName(fileStem(file.name));
+    }
+    if (!recordedAtChosen) {
+      setRecordedAt(fileDate(file));
     }
   };
 
@@ -282,7 +309,7 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
       // Auto-close after success
       const run = () => {
         autoClose.current = null;
-        onSuccess?.();
+        onSuccess?.({ tags });
         handleClose();
       };
       autoClose.current = { timer: setTimeout(run, 1500), run };
@@ -539,7 +566,10 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
                     converted to and from the time-zone setting. */}
                 <ModernDatePicker
                   selected={recordedAt ? toTimeZoneDate(recordedAt, timeZone) : null}
-                  onChange={(date) => setRecordedAt(date ? fromTimeZoneDate(date, timeZone) : null)}
+                  onChange={(date) => {
+                    setRecordedAt(date ? fromTimeZoneDate(date, timeZone) : null);
+                    setRecordedAtChosen(date !== null);
+                  }}
                   showTimeSelect
                   dateFormat="MMMM d, yyyy h:mm aa"
                   placeholderText="Select date and time"
@@ -547,7 +577,7 @@ export default function ImportAudioModal({ isOpen, onClose, onSuccess }: ImportA
                 />
               </div>
               <p className="mt-1 text-xs text-contrast-helper">
-                In {timeZone}. If not set, the current time will be used.
+                In {timeZone}. It starts at the file&apos;s date, its last-modified time.
               </p>
             </div>
 
