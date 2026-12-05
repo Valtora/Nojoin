@@ -182,6 +182,8 @@ def _refuse_impossible_id(public_id: str) -> None:
 
     Postgres text cannot hold a NUL character, so no public id contains one,
     and a query that binds one fails when it runs, which answered 500 (#973).
+    A request or MCP tool call with one is refused with 422 before it gets
+    here (#1137); this covers any other caller of these helpers.
     """
     if "\x00" in public_id:
         raise HTTPException(

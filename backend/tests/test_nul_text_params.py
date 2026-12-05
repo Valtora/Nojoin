@@ -1,11 +1,12 @@
 """A NUL character in a text parameter is refused before it reaches Postgres (#973).
 
 Postgres text cannot hold a NUL, and a query that binds one fails when it runs,
-which answered 500. A recording id with a NUL is not found, the same 404 any
-missing id gets, from the tasks list's ``recording_id`` and from every route
-that resolves its recording through ``recording_access``. The recordings
-list's search, ``q``, refuses one in validation with the usual 422, and so does
-MCP's ``list_recordings``, whose direct call skips FastAPI's validation.
+which answered 500. The recordings list's search, ``q``, and a recording id,
+whether the tasks list's ``recording_id`` or a recording's own path, are
+refused with the usual 422, and so is MCP's ``list_recordings`` query, whose
+direct call skips FastAPI's validation. #973 answered 404 for the ids; the
+request guard of #1137 (``test_nul_text_requests.py``) refuses them first, as
+it refuses a NUL anywhere else in a request.
 
 Alice (user 1) is signed in. Every name here is made up.
 """
@@ -19,7 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from sqlalchemy import create_engine, text
@@ -37,6 +38,7 @@ from backend.mcp_server.auth import current_mcp_scopes, current_mcp_user
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.task import UserTask, UserTaskRecording
 from backend.models.user import User, UserRole
+from backend.services.recording_access import Access, get_recording_for
 from backend.tests.postgres_setup import fresh_schema
 
 pytestmark = pytest.mark.anyio
@@ -89,20 +91,37 @@ async def test_a_search_with_a_nul_is_refused_in_validation(
 
 
 @pytest.mark.parametrize(
-    "url",
+    ("url", "loc"),
     [
-        "/tasks?recording_id=%00",
-        "/tasks/?status=all&recording_id=rec-1%00",
-        "/recordings/rec-1%00",
+        ("/tasks?recording_id=%00", ["query", "recording_id"]),
+        ("/tasks/?status=all&recording_id=rec-1%00", ["query", "recording_id"]),
+        ("/recordings/rec-1%00", ["path", "recording_id"]),
     ],
 )
-async def test_a_recording_id_with_a_nul_is_not_found_without_a_query(
-    client: AsyncClient, url: str
+async def test_a_recording_id_with_a_nul_is_refused_without_a_query(
+    client: AsyncClient, url: str, loc: list[str]
 ) -> None:
     response = await client.get(f"/api/v1{url}")
 
-    assert response.status_code == 404, response.text
-    assert response.json() == {"detail": "Recording not found"}
+    assert response.status_code == 422, response.text
+    [error] = response.json()["detail"]
+    assert (error["loc"], error["type"]) == (loc, "nul_character")
+
+
+async def test_recording_access_finds_no_recording_with_a_nul_in_its_id() -> None:
+    """The 404 #973 gave, without a query, for a caller past both guards."""
+    with pytest.raises(HTTPException) as refused:
+        await get_recording_for(
+            _UnusedSession(),  # type: ignore[arg-type]
+            "rec-1\x00",
+            SIGNED_IN,  # type: ignore[arg-type]
+            Access.VIEW,
+        )
+
+    assert (refused.value.status_code, refused.value.detail) == (
+        404,
+        "Recording not found",
+    )
 
 
 async def test_mcp_list_recordings_refuses_a_nul_in_its_query() -> None:
@@ -183,12 +202,12 @@ async def postgres_client(postgres_test_url: str) -> AsyncIterator[AsyncClient]:
     ("url", "status", "expected"),
     [
         ("/tasks?status=all&recording_id=rec-1", 200, [1]),
-        ("/tasks?status=all&recording_id=rec-1%00", 404, None),
-        ("/tasks/?recording_id=%00", 404, None),
+        ("/tasks?status=all&recording_id=rec-1%00", 422, None),
+        ("/tasks/?recording_id=%00", 422, None),
         ("/recordings?q=Quarterly", 200, ["rec-1"]),
         ("/recordings?q=Quarterly%00", 422, None),
         ("/recordings/?q=%00", 422, None),
-        ("/recordings/rec-1%00", 404, None),
+        ("/recordings/rec-1%00", 422, None),
     ],
 )
 async def test_postgres_never_sees_a_nul(

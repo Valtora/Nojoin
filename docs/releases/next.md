@@ -127,7 +127,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - `POST /api/v1/recordings/import` takes the limits of `/upload`: it refuses a file over 250 MB with 413, a third upload at once from the same user, counted across both routes, with 429, and, like `/upload` now, an upload that would leave less than 2 GB free on the recordings volume with 507. Send larger files through the chunked import, as the web app does (#1113).
 - `POST /api/v1/transcripts/{id}/notes/cancel` with a `notes_run_id` ends that notes run, and answers 409 with the current run's state when another run has replaced it. It takes the level `POST .../notes/generate` does, so someone a meeting is shared with to view gets 403. Both answer with the notes and their `notes_revision`, and while notes generate, they and the recording's `transcript` carry `notes_run_id` and `notes_progress` (#939).
 - `PATCH /api/v1/tasks/{id}` answers 409 to completing or reopening an archived task, unless the same request restores it with `"archived": false`; MCP's `update_task` refuses it the same way. Neither the **Tasks** page nor a meeting's **Tasks** tab offers it (#973).
-- A NUL character in the tasks list's `recording_id` answers 404, as an unknown meeting does, and one in the recordings list's search `q` or MCP's `list_recordings` `query` answers 422. Each answered 500 (#973).
+- A NUL character anywhere in a request's text, whether a path or query parameter, a JSON body, a form field or an uploaded file's name, answers 422 naming where it is, and an MCP tool refuses one in any argument. A task's title, a tag's name and the users list's `search` were among the many that answered 500 (#973, #1137).
 
 ### Deployment and dependencies
 

@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from backend.api.deps import get_current_user
+from backend.api.nul_text import refuse_nul_text
 from backend.api.v1.endpoints import (
     api_docs,
     backup,
@@ -28,7 +29,8 @@ from backend.api.v1.endpoints import (
     version,
 )
 
-api_router = APIRouter()
+# A NUL in any request text answers 422 before a route runs (#1137).
+api_router = APIRouter(dependencies=[Depends(refuse_nul_text)])
 legacy_companion_router = APIRouter()
 
 COMPANION_RETIRED_RESPONSE = {
