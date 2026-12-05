@@ -48,24 +48,19 @@ from backend.utils.ollama_url_policy import (
 from backend.utils.sentence_start_settings import SENTENCE_START_CORRECTION_KEY
 from backend.utils.timezones import get_default_timezone_name
 from backend.utils.transcription_endpoint import (
-    API_KEY_KEY as TRANSCRIPTION_ENDPOINT_API_KEY_KEY,
-)
-from backend.utils.transcription_endpoint import (
     ENABLED_KEY as TRANSCRIPTION_ENDPOINT_ENABLED_KEY,
 )
 from backend.utils.transcription_endpoint import (
-    MODEL_KEY as TRANSCRIPTION_ENDPOINT_MODEL_KEY,
+    KEY_SETTINGS as TRANSCRIPTION_ENDPOINT_KEY_SETTINGS,
+)
+from backend.utils.transcription_endpoint import (
+    NORMALISERS as TRANSCRIPTION_ENDPOINT_NORMALISERS,
 )
 from backend.utils.transcription_endpoint import (
     SETTING_KEYS as TRANSCRIPTION_ENDPOINT_SETTING_KEYS,
 )
 from backend.utils.transcription_endpoint import (
-    URL_KEY as TRANSCRIPTION_ENDPOINT_URL_KEY,
-)
-from backend.utils.transcription_endpoint import (
     EndpointConfigError,
-    normalise_endpoint_model,
-    normalise_endpoint_url,
 )
 
 from .path_manager import path_manager
@@ -105,8 +100,9 @@ SENSITIVE_KEYS = {
     "secondary_openai_api_key",
     "secondary_anthropic_api_key",
     "hf_token",
-    # TRANSCRIPTION_ENDPOINT_API_KEY, the transcription endpoint's key (#1086).
-    TRANSCRIPTION_ENDPOINT_API_KEY_KEY,
+    # The transcription endpoint's keys, one per provider (#1086, #1150):
+    # TRANSCRIPTION_ENDPOINT_API_KEY, OVH_AI_ENDPOINTS_TOKEN, CF_WORKERS_AI_TOKEN.
+    *TRANSCRIPTION_ENDPOINT_KEY_SETTINGS.values(),
 }
 
 LEGACY_AUTOMATIC_AI_SETTING_KEYS = frozenset(
@@ -502,14 +498,9 @@ class ConfigManager:
             SENTENCE_START_CORRECTION_KEY,
         }:
             return isinstance(value, bool)
-        if key in {TRANSCRIPTION_ENDPOINT_URL_KEY, TRANSCRIPTION_ENDPOINT_MODEL_KEY}:
-            normalise = (
-                normalise_endpoint_url
-                if key == TRANSCRIPTION_ENDPOINT_URL_KEY
-                else normalise_endpoint_model
-            )
+        if key in TRANSCRIPTION_ENDPOINT_NORMALISERS:
             try:
-                normalise(value)
+                TRANSCRIPTION_ENDPOINT_NORMALISERS[key](value)
             except EndpointConfigError as exc:
                 raise ValueError(f"Invalid {key}: {exc}") from exc
             return True

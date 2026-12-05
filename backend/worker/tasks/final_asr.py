@@ -16,9 +16,10 @@ from sqlmodel import select
 from backend.models.transcript import Transcript
 from backend.processing.engines.errors import TranscriptionError
 from backend.utils.transcription_endpoint import (
-    ENDPOINT_ENGINE,
+    ENDPOINT_ENGINES,
     SETTING_KEYS,
     endpoint_enabled,
+    endpoint_provider,
 )
 from backend.utils.transcription_models import known_engine_override
 
@@ -41,9 +42,10 @@ def choose_final_engine(
     for the final transcript; live captions never come here and keep the local
     engine. The endpoint's settings are copied from ``install`` (config.json),
     over anything a user's settings row holds, so only an administrator
-    decides where meeting audio goes. An override that names the endpoint after
-    it was turned off falls back to the local engine: audio leaves the server
-    only while the endpoint is on.
+    decides where meeting audio goes. For the same reason the engine is the
+    provider saved now (#1150), whichever provider an override names. An
+    override that names the endpoint after it was turned off falls back to the
+    local engine: audio leaves the server only while the endpoint is on.
     """
     for key in SETTING_KEYS:
         config[key] = install.get(key)
@@ -52,8 +54,8 @@ def choose_final_engine(
     if engine_override:
         config.update(known_engine_override(engine_override))
     elif enabled:
-        config["transcription_backend"] = ENDPOINT_ENGINE
-    if config.get("transcription_backend") != ENDPOINT_ENGINE:
+        config["transcription_backend"] = endpoint_provider(install)
+    if config.get("transcription_backend") not in ENDPOINT_ENGINES:
         return False
     if not enabled:
         logger.warning(
@@ -63,6 +65,7 @@ def choose_final_engine(
         )
         config["transcription_backend"] = local_engine
         return False
+    config["transcription_backend"] = endpoint_provider(install)
     return True
 
 

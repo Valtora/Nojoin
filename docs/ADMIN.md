@@ -116,7 +116,7 @@ On pages everyone can open, a setting marked **Everyone** applies to the whole i
 
 ## Administrator Settings
 
-LLM provider API keys, the Hugging Face token and the transcription endpoint's key are set only in `.env`, followed by a restart. No settings field accepts them.
+LLM provider API keys, the Hugging Face token and the transcription endpoint's keys are set only in `.env`, followed by a restart. No settings field accepts them.
 
 ### AI Providers
 
@@ -138,38 +138,64 @@ The transcription engine and model, under **Advanced** in **Settings > Transcrip
 
 #### Transcription Endpoint
 
-**Transcription endpoint**, under **Advanced** in **Settings > Transcription**, sends each recording's audio to an OpenAI-compatible speech-to-text service (`POST {address}/audio/transcriptions`) for its final transcript, in place of the engine above. It suits a server without a GPU, or a hosted model you prefer. It is off by default.
+**Transcription endpoint**, under **Advanced** in **Settings > Transcription**, sends each recording's audio to a hosted speech-to-text service for its final transcript, in place of the engine above. It suits a server without a GPU, or a hosted model you prefer. It is off by default.
 
-**While it is on, meeting audio leaves this server.** Every recording processed on the installation, whether captured, imported or reprocessed, is uploaded to that address, and the service's own terms and retention apply to it. Live captions, speaker separation, voiceprints and Meeting Edge stay on the server, and live captions keep the local engine.
+**While it is on, meeting audio leaves this server.** Every recording processed on the installation, whether captured, imported or reprocessed, is uploaded to the chosen provider, and the provider's own terms and retention apply to it. Live captions, speaker separation, voiceprints and Meeting Edge stay on the server, and live captions keep the local engine.
+
+**Provider** chooses the service. Each provider reads its own key from `.env`, and the card names the variable the chosen one needs:
+
+| Provider | Audio goes to | Set in Settings | Key in `.env` | Windows of at most |
+|---|---|---|---|---|
+| OVHcloud AI Endpoints | `oai.endpoints.kepler.ai.cloud.ovh.net` | Model | `OVH_AI_ENDPOINTS_TOKEN` | 5 minutes |
+| Cloudflare Workers AI | `api.cloudflare.com` | Account ID and model | `CF_WORKERS_AI_TOKEN` | 30 seconds |
+| OpenAI-compatible service | The address you enter | Address and model | `TRANSCRIPTION_ENDPOINT_API_KEY` | 5 minutes |
+
+The OpenAI-compatible provider is the default. A key is set only in `.env`, followed by a restart, and the card shows whether the chosen provider's key is set, masked as the AI provider keys are. It is sent as a bearer token and is never logged or written to `data/config.json`. OVHcloud's and Cloudflare's addresses are fixed: Nojoin sends their audio nowhere else.
+
+Every provider shares two controls:
+
+- **Send final transcripts to the endpoint** turns it on, once the provider's settings are filled in. The card saves with its **Save** button rather than as you type.
+- **Test connection** sends one second of silence to the saved provider and says whether it answered and whether it gave word timings. A key that is not set is named by its variable. It tests what is saved, whether the endpoint is on or off. It runs in the API with a 30-second limit and no retry, so the page does not wait behind a meeting on the GPU queue.
+
+Each provider's key reaches the containers only if your `docker-compose.yml` passes it, with `OVH_AI_ENDPOINTS_TOKEN: ${OVH_AI_ENDPOINTS_TOKEN:-}`, `CF_WORKERS_AI_TOKEN: ${CF_WORKERS_AI_TOKEN:-}` and `TRANSCRIPTION_ENDPOINT_API_KEY: ${TRANSCRIPTION_ENDPOINT_API_KEY:-}` in the shared `x-shared-app-environment` block that the api and the workers use, as `docker-compose.example.yml` has them. A `docker-compose.yml` copied before 3.2.0 lacks those lines ([DEPLOYMENT.md](DEPLOYMENT.md#upgrading-from-before-320)).
+
+##### OVHcloud AI Endpoints
+
+1. Create an AI Endpoints access token in the OVHcloud Control Panel, under **Public Cloud > AI Endpoints**.
+2. Put it in `.env` as `OVH_AI_ENDPOINTS_TOKEN=<token>` and run `docker compose up -d`.
+3. Choose **OVHcloud AI Endpoints** as the **Provider**. **Model** starts as `whisper-large-v3-turbo`; another speech-to-text model from the [AI Endpoints catalogue](https://endpoints.ai.cloud.ovh.net/) works too. Press **Save**.
+4. Press **Test connection**. It should say that OVHcloud answered with word timings.
+5. Turn on **Send final transcripts to the endpoint** and save. The next recording to finish processing uses it, and so does **Retry processing** on an earlier one.
+
+OVHcloud returned word timings for every word when it was checked, so the forced aligner was not needed.
+
+##### Cloudflare Workers AI
+
+1. In the Cloudflare dashboard, create an API token from the **Workers AI** template, which grants Workers AI Read and Edit, and copy the **Account ID** shown on the Workers AI page ([Cloudflare's guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)).
+2. Put the token in `.env` as `CF_WORKERS_AI_TOKEN=<token>` and run `docker compose up -d`.
+3. Choose **Cloudflare Workers AI** as the **Provider** and enter the **Account ID**, 32 characters of 0-9 and a-f. **Model** starts as `@cf/openai/whisper-large-v3-turbo`. Another Workers AI model must answer with segments as that one does, or each recording fails with that reason. Press **Save**.
+4. Press **Test connection**. It should say that Cloudflare Workers AI answered with word timings.
+5. Turn on **Send final transcripts to the endpoint** and save.
+
+Cloudflare charges $0.000513 per audio minute for [Whisper large v3 turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/), about 3 cents an hour, at its [published prices](https://developers.cloudflare.com/workers-ai/platform/pricing/) when this was written. Every account has a free allocation of 10,000 neurons a day, about 3.5 hours of audio at 46.63 neurons a minute. On the Workers Free plan Cloudflare refuses requests once that is used up, until it resets at 00:00 UTC: the recording fails at once with that reason instead of retrying, and **Retry processing** runs it again after the reset. The Workers Paid plan bills the audio beyond the allocation instead. Nojoin sends the recording's language when it has one, and leaves the model's other options (`vad_filter`, `beam_size` and the decoding thresholds) at Cloudflare's defaults. Cloudflare's [error codes](https://developers.cloudflare.com/workers-ai/platform/errors/) explain the code a failed recording's reason quotes.
+
+##### Any OpenAI-Compatible Service
+
+Choose **OpenAI-compatible service** for any other service that follows OpenAI's `audio/transcriptions` API (`POST {address}/audio/transcriptions`), such as OpenAI itself or a Whisper server on your network.
 
 - **Address** is the API's base address, such as `https://api.openai.com/v1`, or `http://whisper.lan:8000/v1` for a Whisper server on your network. It must start with `http://` or `https://` and hold no user name, password or query string. A new address passes the same outbound check as an Ollama address: one that does not resolve, or that points at a loopback address or a Nojoin service, is refused with the reason. Private network addresses and `host.docker.internal` are allowed. An address already saved is not checked again.
 - **Model** is the model name the service expects, such as `whisper-1`. It must answer with timestamps (`response_format=verbose_json`). A model that returns plain text fails each recording with that reason.
-- **API key** comes from `TRANSCRIPTION_ENDPOINT_API_KEY` in `.env`, followed by a restart, and the page shows whether it is set, masked as the AI provider keys are. It is sent as a bearer token and never logged. Leave it empty for a server that needs no key.
-- **Send final transcripts to the endpoint** turns it on, once an address and a model are set. The card saves with its **Save** button rather than as you type.
-- **Test connection** sends one second of silence to the saved address and model, and says whether the service answered and whether it gave word timings. It tests what is saved, whether the endpoint is on or off. It runs in the API with a 30-second limit and no retry, so the page does not wait behind a meeting on the GPU queue.
+- **API key** comes from `TRANSCRIPTION_ENDPOINT_API_KEY`. Leave it empty for a server that needs no key.
 
-To set it up:
+To set it up, put the key in `.env` and run `docker compose up -d`, enter the **Address** and **Model** and save, press **Test connection**, then turn the endpoint on and save.
 
-1. Put the service's key in `.env` as `TRANSCRIPTION_ENDPOINT_API_KEY=<key>`. Leave it out for a server that needs no key.
-2. Check that your `docker-compose.yml` passes the key to the containers, with `TRANSCRIPTION_ENDPOINT_API_KEY: ${TRANSCRIPTION_ENDPOINT_API_KEY:-}` in the shared `x-shared-app-environment` block that the api and the workers use, as `docker-compose.example.yml` has it. A `docker-compose.yml` copied before 3.2.0 lacks the line ([DEPLOYMENT.md](DEPLOYMENT.md#upgrading-from-before-320)).
-3. Run `docker compose up -d` so the containers read the new key. **Settings > Transcription > Transcription endpoint** then shows the key as set.
-4. Enter the **Address** and **Model** and press **Save**.
-5. Press **Test connection**. It should say that the service answered with word timings.
-6. Turn on **Send final transcripts to the endpoint** and save. The next recording to finish processing uses it, and so does **Retry processing** on an earlier one.
+##### How Recordings Are Sent
 
-Any service that follows OpenAI's `audio/transcriptions` API should work. These have been checked:
+Each recording is sent in windows cut at its quietest moments, as 16 kHz WAV: at most five minutes, under 10 MB, for OVHcloud and an OpenAI-compatible service, so no request nears the 25 MB upload limit common to these services, and at most 30 seconds for Cloudflare. Cloudflare documents no upload limit for Whisper, but its own long-audio guide sends pieces of about 1 MB, which a 30-second window is. A window that holds only silence is not sent. A request to OVHcloud or an OpenAI-compatible service asks for segment and word timestamps; a service that refuses `timestamp_granularities` gets the window once more without them, and the rest of the recording goes without. Cloudflare's Whisper gives word timings inside its segments. Word timings from the provider are used as they come. Where it gives none, the forced aligner times the words on this server, and its model is downloaded on first use ([Forced Word Alignment](ARCHITECTURE.md#forced-word-alignment)). A rate limit, a server error or a lost connection is retried up to four times per window, waiting 2, 10 and 30 seconds or what `Retry-After` asks, up to two minutes. A recording that still fails shows the reason, such as a refused key or a model the provider does not know, and **Retry processing** runs it again. An OpenAI-compatible server behind a proxy must answer each window within the proxy's time limit: Cloudflare's proxy gives up after 100 seconds and answers 524, which the reason names.
 
-| Service | Address | Model |
-|---|---|---|
-| OVHcloud AI Endpoints | `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1` | `whisper-large-v3-turbo` |
+On automatic language, the language the provider hears in the first window with speech is kept for the rest of the recording, as local Whisper keeps one language for a file. While the endpoint is on, the language choices are Whisper's.
 
-OVHcloud returned word timings for every word, so the forced aligner was not needed. To turn the endpoint off, switch it off and save: recordings processed after that use the local engine again.
-
-Each recording is sent in windows of at most five minutes, cut at its quietest moments, as 16 kHz WAV of under 10 MB, so no request nears the 25 MB upload limit common to these services. A window that holds only silence is not sent. Every request asks for segment and word timestamps; a service that refuses `timestamp_granularities` gets the window once more without them, and the rest of the recording goes without. Word timings from the service are used as they come. Where it gives none, the forced aligner times the words on this server, and its model is downloaded on first use ([Forced Word Alignment](ARCHITECTURE.md#forced-word-alignment)). A rate limit, a server error or a lost connection is retried up to four times per window, waiting 2, 10 and 30 seconds or what `Retry-After` asks, up to two minutes. A recording that still fails shows the reason, such as a refused key or a model the service does not know, and **Retry processing** runs it again. A server behind a proxy must answer each window within the proxy's time limit: Cloudflare gives up after 100 seconds and answers 524, which the reason names.
-
-On automatic language, the language the service hears in the first window with speech is kept for the rest of the recording, as local Whisper keeps one language for a file. While the endpoint is on, the language choices are Whisper's.
-
-**Reprocess** offers the endpoint while it is on, and selects it by default; anyone can still pick a local engine for one recording ([USAGE.md](USAGE.md#retry-processing)). Turning the endpoint off stops new uploads at once: a reprocess queued for it runs on the local engine instead. Speakers are always found on this server; sending audio to a hosted speaker-separation service is not supported.
+To turn the endpoint off, switch it off and save: recordings processed after that use the local engine again. **Reprocess** offers the endpoint while it is on, and selects it by default; anyone can still pick a local engine for one recording ([USAGE.md](USAGE.md#retry-processing)). A reprocess runs on the provider saved when it starts. Turning the endpoint off stops new uploads at once: a reprocess queued for it runs on the local engine instead. Speakers are always found on this server; sending audio to a hosted speaker-separation service is not supported.
 
 Live speaker labels default to `auto` and require a CUDA worker; CPU workers do no live speaker clustering. An existing configuration without the key inherits `auto`, while a stored `off` stays off. The install-wide `live_speaker_labels` (`off` or `auto`) and `speaker_engine` (`auto` or `classic`) keys are managed in `data/config.json` or through the administrator settings API; neither has a settings-page control. Engine selection applies when a capture's labels first start and stays with that capture. Personal settings cannot override it. See [Live Speaker Labels](DEPLOYMENT.md#live-speaker-labels).
 

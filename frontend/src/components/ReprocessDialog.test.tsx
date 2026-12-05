@@ -272,6 +272,20 @@ describe("ReprocessDialog with the transcription endpoint", () => {
     });
   });
 
+  it("names a named provider and runs its model", async () => {
+    vi.mocked(getSettings).mockResolvedValue({
+      ...endpointOn,
+      transcription_endpoint_provider: "cloudflare",
+      transcription_endpoint_cloudflare_model: "@cf/openai/whisper-large-v3-turbo",
+    });
+    await openDialog(null);
+
+    await vi.waitFor(() => expect(engine().value).toBe("cloudflare"));
+    expect(screen.getByText(/Cloudflare Workers AI, the transcription endpoint/)).toBeInTheDocument();
+    expect(screen.getByText("@cf/openai/whisper-large-v3-turbo")).toBeInTheDocument();
+    expect(await submit()).toMatchObject({ transcription_backend: "cloudflare" });
+  });
+
   it("still lets one recording go to a local engine", async () => {
     vi.mocked(getSettings).mockResolvedValue(endpointOn);
     await openDialog(null);

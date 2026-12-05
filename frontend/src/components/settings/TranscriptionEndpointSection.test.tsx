@@ -85,8 +85,12 @@ describe("TranscriptionEndpointSection", () => {
     expect(onPersist).toHaveBeenCalledWith({
       transcription_backend: "whisper",
       transcription_endpoint_enabled: true,
+      transcription_endpoint_provider: "openai_compatible",
       transcription_endpoint_url: "http://stt.example.test/v1",
       transcription_endpoint_model: "whisper-1",
+      transcription_endpoint_ovh_model: "",
+      transcription_endpoint_cloudflare_account_id: "",
+      transcription_endpoint_cloudflare_model: "",
     });
     await waitFor(() =>
       expect(mocks.addNotification).toHaveBeenCalledWith({
@@ -149,6 +153,50 @@ describe("TranscriptionEndpointSection", () => {
     fireEvent.click(button("Test connection"));
 
     expect((await screen.findByRole("status")).textContent).toContain("Network Error");
+  });
+
+  it("saves Cloudflare's account ID and model and names its token's variable", async () => {
+    const { onPersist } = renderSection({
+      transcription_endpoint_cloudflare_model: "@cf/openai/whisper-large-v3-turbo",
+      cf_workers_ai_token: "cf-...abcd",
+    });
+
+    fireEvent.change(screen.getByLabelText("Provider"), {
+      target: { value: "cloudflare" },
+    });
+    expect(screen.queryByLabelText("Address")).toBeNull();
+    expect(screen.getByText(/CF_WORKERS_AI_TOKEN/)).toBeTruthy();
+    expect(screen.getByText("Set (cf-...abcd)")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("switch"));
+    expect(
+      screen.getByText("Add the account ID and a model to turn the endpoint on."),
+    ).toBeTruthy();
+    type("Account ID", " 0123456789ABCDEF0123456789ABCDEF ");
+    fireEvent.click(button("Save"));
+
+    await waitFor(() => expect(onPersist).toHaveBeenCalledTimes(1));
+    expect(onPersist).toHaveBeenCalledWith(
+      expect.objectContaining({
+        transcription_endpoint_enabled: true,
+        transcription_endpoint_provider: "cloudflare",
+        transcription_endpoint_cloudflare_account_id: "0123456789abcdef0123456789abcdef",
+        transcription_endpoint_cloudflare_model: "@cf/openai/whisper-large-v3-turbo",
+      }),
+    );
+  });
+
+  it("asks OVHcloud only for a model and names its token's variable", () => {
+    renderSection({ transcription_endpoint_provider: "ovh" });
+
+    expect(screen.queryByLabelText("Address")).toBeNull();
+    expect(screen.getByText(/OVH_AI_ENDPOINTS_TOKEN/)).toBeTruthy();
+    expect(screen.getByText("Not set")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("switch"));
+
+    expect(screen.getByText("Add a model to turn the endpoint on.")).toBeTruthy();
+    expect(button("Save").disabled).toBe(true);
   });
 
   it("follows the saved values when they change and drops a stale result", async () => {

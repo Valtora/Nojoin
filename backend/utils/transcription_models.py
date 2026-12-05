@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from backend.utils.config_manager import TRANSCRIPTION_BACKENDS, WHISPER_MODEL_SIZES
-from backend.utils.transcription_endpoint import ENDPOINT_ENGINE
+from backend.utils.transcription_endpoint import ENDPOINT_ENGINES
 
 logger = logging.getLogger(__name__)
 
@@ -15,13 +15,14 @@ PARAKEET_MODEL_IDS = {"parakeet-tdt-0.6b-v3": "nemo-parakeet-tdt-0.6b-v3"}
 CANARY_MODEL_IDS = {"nemo-canary-1b-v2": "nemo-canary-1b-v2"}
 
 # Shared with engine declarations without importing worker inference libraries.
-# The transcription endpoint counts as without: its answers may have no words,
-# and the forced aligner then times only the segments that lack them.
+# The transcription endpoint's providers count as without: their answers may
+# have no words, and the forced aligner then times only the segments that lack
+# them.
 _NATIVE_WORD_TIMESTAMPS = {
     "whisper": True,
     "parakeet": True,
     "canary": False,
-    ENDPOINT_ENGINE: False,
+    **dict.fromkeys(ENDPOINT_ENGINES, False),
 }
 
 
@@ -34,9 +35,10 @@ def engine_has_native_word_timestamps(engine: str) -> bool:
 
 
 # The values a recording's engine override may hold, by key. A reprocess picks
-# from these and nothing else; the endpoint only while it is turned on.
+# from these and nothing else; the endpoint only while it is turned on, by its
+# provider's name.
 ENGINE_OVERRIDE_CHOICES: dict[str, tuple[str, ...]] = {
-    "transcription_backend": (*TRANSCRIPTION_BACKENDS, ENDPOINT_ENGINE),
+    "transcription_backend": (*TRANSCRIPTION_BACKENDS, *ENDPOINT_ENGINES),
     "whisper_model_size": tuple(WHISPER_MODEL_SIZES),
     "parakeet_model": tuple(PARAKEET_MODEL_IDS),
     "canary_model": tuple(CANARY_MODEL_IDS),

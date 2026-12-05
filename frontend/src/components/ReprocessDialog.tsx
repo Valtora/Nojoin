@@ -10,12 +10,19 @@ import SpeakerCapField from "@/components/SpeakerCapField";
 import RecordingLanguageField from "@/components/RecordingLanguageField";
 import { getRecording, getSettings, reprocessRecording } from "@/lib/api";
 import { useNotificationStore } from "@/lib/notificationStore";
-import { ENDPOINT_ENGINE } from "@/lib/transcriptionEngines";
+import {
+  ENDPOINT_ENGINE,
+  ENDPOINT_PROVIDER_LABELS,
+  endpointModel,
+  endpointProvider,
+  isEndpointEngine,
+} from "@/lib/transcriptionEngines";
 import {
   FinalTranscriptionEngine,
   Recording,
   RecordingId,
   ReprocessRequest,
+  TranscriptionEndpointProvider,
 } from "@/types";
 
 type TranscriptionBackend = FinalTranscriptionEngine;
@@ -88,7 +95,11 @@ export default function ReprocessDialog({
   const [pickedBackend, setPickedBackend] = useState<TranscriptionBackend | null>(
     null,
   );
-  const [endpointModel, setEndpointModel] = useState<string | null>(null);
+  // The transcription endpoint's provider and model; null while it is off.
+  const [endpoint, setEndpoint] = useState<{
+    provider: TranscriptionEndpointProvider;
+    model: string;
+  } | null>(null);
   // The size picked in this dialog; null follows the install's (issue #839).
   const [whisperModelSize, setWhisperModelSize] = useState<string | null>(null);
   const [installModelSize, setInstallModelSize] = useState<string | null>(null);
@@ -148,9 +159,9 @@ export default function ReprocessDialog({
         if (size && WHISPER_MODEL_SIZES.includes(size)) {
           setInstallModelSize(size);
         }
-        setEndpointModel(
+        setEndpoint(
           settings.transcription_endpoint_enabled
-            ? settings.transcription_endpoint_model || ""
+            ? { provider: endpointProvider(settings), model: endpointModel(settings) }
             : null,
         );
       })
@@ -162,9 +173,9 @@ export default function ReprocessDialog({
 
   const shownModelSize =
     whisperModelSize ?? installModelSize ?? DEFAULT_WHISPER_MODEL_SIZE;
-  const endpointOn = endpointModel !== null;
   const backend: TranscriptionBackend =
-    pickedBackend ?? (endpointOn ? ENDPOINT_ENGINE : defaultBackend);
+    pickedBackend ?? endpoint?.provider ?? defaultBackend;
+  const onEndpoint = isEndpointEngine(backend);
 
   if (!isOpen) return null;
 
@@ -172,8 +183,8 @@ export default function ReprocessDialog({
     setIsSubmitting(true);
 
     let body: ReprocessRequest;
-    if (backend === ENDPOINT_ENGINE) {
-      body = { transcription_backend: ENDPOINT_ENGINE };
+    if (isEndpointEngine(backend)) {
+      body = { transcription_backend: backend };
     } else if (backend === "whisper") {
       body = {
         transcription_backend: "whisper",
@@ -261,8 +272,8 @@ export default function ReprocessDialog({
           }
           disabled={isSubmitting}
         >
-          {endpointOn && (
-            <option value={ENDPOINT_ENGINE}>Transcription endpoint</option>
+          {endpoint && (
+            <option value={endpoint.provider}>Transcription endpoint</option>
           )}
           <option value="whisper">Whisper</option>
           <option value="parakeet">Parakeet (NVIDIA)</option>
@@ -270,15 +281,18 @@ export default function ReprocessDialog({
         </Select>
 
         {/* Model selection */}
-        {backend === ENDPOINT_ENGINE ? (
+        {onEndpoint ? (
           <div className="flex gap-3 rounded-lg border border-status-info-border bg-status-info-bg p-4">
             <Info aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-status-info-fg" />
             <p className="text-sm text-status-info-fg">
-              This recording&apos;s audio is sent to the transcription endpoint
+              This recording&apos;s audio is sent to{" "}
+              {endpoint && endpoint.provider !== ENDPOINT_ENGINE
+                ? `${ENDPOINT_PROVIDER_LABELS[endpoint.provider]}, the transcription endpoint`
+                : "the transcription endpoint"}{" "}
               your administrator set up
-              {endpointModel ? (
+              {endpoint?.model ? (
                 <>
-                  {" "}(model <span className="font-mono">{endpointModel}</span>)
+                  {" "}(model <span className="font-mono">{endpoint.model}</span>)
                 </>
               ) : null}
               , outside this server. Speakers are still found on this server.
@@ -318,7 +332,7 @@ export default function ReprocessDialog({
         <RecordingLanguageField
           value={language}
           onChange={setLanguage}
-          backend={backend === ENDPOINT_ENGINE ? "whisper" : backend}
+          backend={onEndpoint ? "whisper" : backend}
           disabled={isSubmitting}
           idPrefix="reprocess-language"
         />

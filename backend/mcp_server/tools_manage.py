@@ -269,8 +269,10 @@ async def reprocess_recording(
         recording_id: The recording's string id from list_recordings.
         transcription_backend: The ASR backend to use, matching the
             deployment's configured engines (for example "whisper",
-            "parakeet", or "canary"), or "openai_compatible" for the
-            transcription endpoint when an administrator has turned it on.
+            "parakeet", or "canary"), or the transcription endpoint when an
+            administrator has turned it on: "openai_compatible", "ovh" or
+            "cloudflare", any of which runs on the provider the
+            administrator chose.
         max_speakers: Upper bound on the speakers final processing keeps,
             1 to 50, saved on the recording for later runs too. Omit to
             keep the recording's current limit: none unless one was set

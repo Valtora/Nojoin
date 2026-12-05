@@ -1,12 +1,13 @@
-"""Test connection for the transcription endpoint (#1086).
+"""Test connection for the transcription endpoint (#1086, #1150).
 
 Runs in the API on a worker thread, as the AI providers' Test connection does
 (``setup.validate_llm``), rather than as a Celery task: the final pass's GPU lane
 can be busy with an hour-long meeting, and an administrator waiting on the
 settings page should not queue behind it. The call is bounded and small: one
-request of a second of silence, a 30 s read timeout, and at most one more
-request when the endpoint refuses ``timestamp_granularities``
-(``openai_compatible_engine.probe_endpoint``). No recording's audio is sent.
+request of a second of silence to the saved provider, a 30 s read timeout, and
+at most one more request when an OpenAI-compatible service refuses
+``timestamp_granularities`` (``endpoint_engine.probe_endpoint``). No
+recording's audio is sent.
 """
 
 import asyncio
@@ -35,13 +36,14 @@ class TranscriptionEndpointCheckRead(BaseModel):
 async def check_transcription_endpoint(
     current_user: User = Depends(get_current_admin_user),
 ) -> TranscriptionEndpointCheckRead:
-    """Send a second of silence to the saved endpoint and say what came back.
+    """Send a second of silence to the saved provider and say what came back.
 
-    Tests the saved address and model with the key from .env, whether or not
-    the endpoint is turned on, so an administrator can test it first.
+    Tests the saved provider's settings with its key from .env, whether or not
+    the endpoint is turned on, so an administrator can test it first. A
+    missing key is reported by its variable's name.
     """
     del current_user
-    from backend.processing.engines.openai_compatible_engine import probe_endpoint
+    from backend.processing.engines.endpoint_engine import probe_endpoint
 
     config_manager.reload()
     result = await asyncio.to_thread(probe_endpoint, config_manager.get_all())

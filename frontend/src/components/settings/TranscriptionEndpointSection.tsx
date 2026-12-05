@@ -1,6 +1,6 @@
 "use client";
 
-import { ButtonBase, InputBase } from "@/components/ui/nativeBases";
+import { ButtonBase, InputBase, SelectBase } from "@/components/ui/nativeBases";
 import { useState } from "react";
 
 import { Switch } from "@/components/ui/Switch";
@@ -8,8 +8,17 @@ import { loadingButtonProps } from "@/components/ui/loadingButton";
 import { checkTranscriptionEndpoint } from "@/lib/api";
 import { getErrorMessage } from "@/lib/errors";
 import { useNotificationStore } from "@/lib/notificationStore";
+import {
+  ENDPOINT_PROVIDER_LABELS,
+  ENDPOINT_PROVIDERS,
+  endpointProvider,
+} from "@/lib/transcriptionEngines";
 import { useOnDepsChange } from "@/lib/useOnDepsChange";
-import type { Settings, TranscriptionEndpointCheck } from "@/types";
+import type {
+  Settings,
+  TranscriptionEndpointCheck,
+  TranscriptionEndpointProvider,
+} from "@/types";
 import SettingsBlock from "./SettingsBlock";
 import SettingsCallout from "./SettingsCallout";
 import SettingsCard from "./SettingsCard";
@@ -22,23 +31,87 @@ import {
   SETTINGS_CONTROL_COLUMN_WIDE,
   SETTINGS_CONTROL_END,
   SETTINGS_INPUT_CLASS,
+  SETTINGS_SELECT_CLASS,
   SETTINGS_VALUE_CLASS,
 } from "./settingsControls";
 
 interface EndpointForm {
   enabled: boolean;
+  provider: TranscriptionEndpointProvider;
   url: string;
   model: string;
+  ovhModel: string;
+  cloudflareAccount: string;
+  cloudflareModel: string;
 }
+
+type TextField = Exclude<keyof EndpointForm, "enabled" | "provider">;
 
 const formFrom = (settings: Settings): EndpointForm => ({
   enabled: settings.transcription_endpoint_enabled === true,
+  provider: endpointProvider(settings),
   url: settings.transcription_endpoint_url || "",
   model: settings.transcription_endpoint_model || "",
+  ovhModel: settings.transcription_endpoint_ovh_model || "",
+  cloudflareAccount: settings.transcription_endpoint_cloudflare_account_id || "",
+  cloudflareModel: settings.transcription_endpoint_cloudflare_model || "",
 });
 
-/** The address as the server stores it: trimmed, without a trailing slash. */
-const normaliseUrl = (value: string): string => value.trim().replace(/\/+$/, "");
+/** The form as the server stores it: trimmed, the address without a trailing slash. */
+const normalise = (form: EndpointForm): EndpointForm => ({
+  ...form,
+  url: form.url.trim().replace(/\/+$/, ""),
+  model: form.model.trim(),
+  ovhModel: form.ovhModel.trim(),
+  cloudflareAccount: form.cloudflareAccount.trim().toLowerCase(),
+  cloudflareModel: form.cloudflareModel.trim(),
+});
+
+const sameForm = (a: EndpointForm, b: EndpointForm): boolean =>
+  (Object.keys(a) as (keyof EndpointForm)[]).every((key) => a[key] === b[key]);
+
+/** Whether the provider has what it needs to run, besides its key. */
+const complete = (form: EndpointForm): boolean => {
+  switch (form.provider) {
+    case "ovh":
+      return Boolean(form.ovhModel);
+    case "cloudflare":
+      return Boolean(form.cloudflareAccount && form.cloudflareModel);
+    default:
+      return Boolean(form.url && form.model);
+  }
+};
+
+const MISSING: Record<TranscriptionEndpointProvider, string> = {
+  ovh: "Add a model to turn the endpoint on.",
+  cloudflare: "Add the account ID and a model to turn the endpoint on.",
+  openai_compatible: "Add an address and a model to turn the endpoint on.",
+};
+
+/** Each provider's key: the masked setting, and where it comes from. */
+const KEYS: Record<
+  TranscriptionEndpointProvider,
+  { setting: keyof Settings; label: string; description: string }
+> = {
+  ovh: {
+    setting: "ovh_ai_endpoints_token",
+    label: "Access token",
+    description:
+      "Set by OVH_AI_ENDPOINTS_TOKEN in .env: an AI Endpoints access token from the OVHcloud Control Panel.",
+  },
+  cloudflare: {
+    setting: "cf_workers_ai_token",
+    label: "API token",
+    description:
+      "Set by CF_WORKERS_AI_TOKEN in .env: a Cloudflare API token with Workers AI Read and Edit.",
+  },
+  openai_compatible: {
+    setting: "transcription_endpoint_api_key",
+    label: "API key",
+    description:
+      "Set by TRANSCRIPTION_ENDPOINT_API_KEY in .env. A server that needs no key works without one.",
+  },
+};
 
 interface TranscriptionEndpointSectionProps {
   settings: Settings;
@@ -49,7 +122,7 @@ interface TranscriptionEndpointSectionProps {
 }
 
 /**
- * Admin-only: the OpenAI-compatible transcription endpoint (#1086).
+ * Admin-only: the transcription endpoint (#1086) and its provider (#1150).
  *
  * A form with its own Save button, because an address is checked against the
  * outbound policy when it is saved, and autosaving each keystroke would refuse
@@ -70,26 +143,41 @@ export default function TranscriptionEndpointSection({
 
   // The draft follows the saved values when they change: on load, and after
   // a save, which also makes the last test's result stale.
-  useOnDepsChange([saved.enabled, saved.url, saved.model], () => {
+  useOnDepsChange(Object.values(saved), () => {
     setForm(saved);
     setCheck(null);
   });
 
-  const candidate: EndpointForm = {
-    enabled: form.enabled,
-    url: normaliseUrl(form.url),
-    model: form.model.trim(),
-  };
-  const dirty =
-    candidate.enabled !== saved.enabled ||
-    candidate.url !== saved.url ||
-    candidate.model !== saved.model;
+  const candidate = normalise(form);
+  const dirty = !sameForm(candidate, saved);
   useSettingsDraft("transcription-endpoint", dirty);
 
-  const complete = Boolean(candidate.url && candidate.model);
-  const keyStatus = settings.transcription_endpoint_api_key
-    ? `Set (${settings.transcription_endpoint_api_key})`
-    : "Not set";
+  const ready = complete(candidate);
+  const key = KEYS[candidate.provider];
+  const keyValue = settings[key.setting];
+  const keyStatus = typeof keyValue === "string" && keyValue ? `Set (${keyValue})` : "Not set";
+
+  const field = (name: TextField) => ({
+    value: form[name],
+    onChange: (event: { target: { value: string } }) =>
+      setForm({ ...form, [name]: event.target.value }),
+  });
+  const textInput = (id: string, name: TextField, placeholder: string, type = "text") => (
+    <InputBase
+      data-ui-fill="control"
+      data-ui-disabled-fill="control-disabled"
+      data-ui-border="full"
+      id={id}
+      aria-describedby={`${id}-help`}
+      type={type}
+      inputMode={type === "url" ? "url" : undefined}
+      {...field(name)}
+      placeholder={placeholder}
+      className={`${SETTINGS_INPUT_CLASS} font-mono`}
+      autoComplete="off"
+      spellCheck={false}
+    />
+  );
 
   const save = async () => {
     setSaving(true);
@@ -98,8 +186,12 @@ export default function TranscriptionEndpointSection({
       await onPersist({
         ...settings,
         transcription_endpoint_enabled: candidate.enabled,
+        transcription_endpoint_provider: candidate.provider,
         transcription_endpoint_url: candidate.url,
         transcription_endpoint_model: candidate.model,
+        transcription_endpoint_ovh_model: candidate.ovhModel,
+        transcription_endpoint_cloudflare_account_id: candidate.cloudflareAccount,
+        transcription_endpoint_cloudflare_model: candidate.cloudflareModel,
       });
       addNotification({ type: "success", message: "Transcription endpoint saved." });
     } catch (error: unknown) {
@@ -135,7 +227,7 @@ export default function TranscriptionEndpointSection({
     <SettingsCard
       id="transcription-endpoint"
       title="Transcription endpoint"
-      description="Send each recording's audio to an OpenAI-compatible speech-to-text service for its final transcript, instead of the engine above. Live captions and speaker detection stay on this server."
+      description="Send each recording's audio to a hosted speech-to-text service for its final transcript, instead of the engine above. Live captions and speaker detection stay on this server."
       badge={
         <SettingsStatusBadge tone={saved.enabled ? "warning" : "neutral"}>
           {saved.enabled ? "On" : "Off"}
@@ -145,7 +237,7 @@ export default function TranscriptionEndpointSection({
       <SettingsBlock>
         <SettingsCallout tone="warning" title="Meeting audio leaves this server">
           While this is on, the audio of every recording processed on this
-          installation is uploaded to the address below, and that service&apos;s
+          installation is uploaded to the service below, and that service&apos;s
           own terms and retention apply to it. Turn it on only for a service
           you trust with your meetings.
         </SettingsCallout>
@@ -155,7 +247,7 @@ export default function TranscriptionEndpointSection({
         label="Send final transcripts to the endpoint"
         labelId="transcription-endpoint-enabled-label"
         descriptionId="transcription-endpoint-enabled-help"
-        description="Needs an address and a model. A recording can still be reprocessed with a local engine."
+        description="Needs the provider's settings below. A recording can still be reprocessed with a local engine."
         controlClassName={SETTINGS_CONTROL_END}
       >
         <Switch
@@ -167,54 +259,96 @@ export default function TranscriptionEndpointSection({
       </SettingsRow>
 
       <SettingsRow
-        label="Address"
-        controlId="transcription-endpoint-url"
-        description="The API's base address. Nojoin posts the audio to /audio/transcriptions under it."
+        label="Provider"
+        controlId="transcription-endpoint-provider"
+        description="OVHcloud and Cloudflare need only a model and a token. Any other service that follows OpenAI's audio/transcriptions API needs its address."
         controlClassName={SETTINGS_CONTROL_COLUMN_WIDE}
       >
-        <InputBase
+        <SelectBase
           data-ui-fill="control"
           data-ui-disabled-fill="control-disabled"
           data-ui-border="full"
-          id="transcription-endpoint-url"
-          aria-describedby="transcription-endpoint-url-help"
-          type="url"
-          inputMode="url"
-          value={form.url}
-          onChange={(event) => setForm({ ...form, url: event.target.value })}
-          placeholder="https://api.openai.com/v1"
-          className={`${SETTINGS_INPUT_CLASS} font-mono`}
-          autoComplete="off"
-          spellCheck={false}
-        />
+          id="transcription-endpoint-provider"
+          aria-describedby="transcription-endpoint-provider-help"
+          value={form.provider}
+          onChange={(event) =>
+            setForm({
+              ...form,
+              provider: event.target.value as TranscriptionEndpointProvider,
+            })
+          }
+          className={SETTINGS_SELECT_CLASS}
+        >
+          {ENDPOINT_PROVIDERS.map((provider) => (
+            <option key={provider} value={provider}>
+              {ENDPOINT_PROVIDER_LABELS[provider]}
+            </option>
+          ))}
+        </SelectBase>
       </SettingsRow>
 
-      <SettingsRow
-        label="Model"
-        controlId="transcription-endpoint-model"
-        description="A model that answers with timestamps (verbose_json), such as whisper-1."
-        controlClassName={SETTINGS_CONTROL_COLUMN_WIDE}
-      >
-        <InputBase
-          data-ui-fill="control"
-          data-ui-disabled-fill="control-disabled"
-          data-ui-border="full"
-          id="transcription-endpoint-model"
-          aria-describedby="transcription-endpoint-model-help"
-          type="text"
-          value={form.model}
-          onChange={(event) => setForm({ ...form, model: event.target.value })}
-          placeholder="whisper-1"
-          className={`${SETTINGS_INPUT_CLASS} font-mono`}
-          autoComplete="off"
-          spellCheck={false}
-        />
-      </SettingsRow>
+      {form.provider === "ovh" && (
+        <SettingsRow
+          label="Model"
+          controlId="transcription-endpoint-ovh-model"
+          description="An OVHcloud speech-to-text model, such as whisper-large-v3-turbo. The audio goes to oai.endpoints.kepler.ai.cloud.ovh.net."
+          controlClassName={SETTINGS_CONTROL_COLUMN_WIDE}
+        >
+          {textInput("transcription-endpoint-ovh-model", "ovhModel", "whisper-large-v3-turbo")}
+        </SettingsRow>
+      )}
 
-      <SettingsRow
-        label="API key"
-        description="Set by TRANSCRIPTION_ENDPOINT_API_KEY in .env. A server that needs no key works without one."
-      >
+      {form.provider === "cloudflare" && (
+        <>
+          <SettingsRow
+            label="Account ID"
+            controlId="transcription-endpoint-cloudflare-account"
+            description="The 32-character Account ID on the Workers AI page of the Cloudflare dashboard."
+            controlClassName={SETTINGS_CONTROL_COLUMN_WIDE}
+          >
+            {textInput(
+              "transcription-endpoint-cloudflare-account",
+              "cloudflareAccount",
+              "0123456789abcdef0123456789abcdef",
+            )}
+          </SettingsRow>
+          <SettingsRow
+            label="Model"
+            controlId="transcription-endpoint-cloudflare-model"
+            description="A Workers AI Whisper model, such as @cf/openai/whisper-large-v3-turbo. The audio goes to api.cloudflare.com."
+            controlClassName={SETTINGS_CONTROL_COLUMN_WIDE}
+          >
+            {textInput(
+              "transcription-endpoint-cloudflare-model",
+              "cloudflareModel",
+              "@cf/openai/whisper-large-v3-turbo",
+            )}
+          </SettingsRow>
+        </>
+      )}
+
+      {form.provider === "openai_compatible" && (
+        <>
+          <SettingsRow
+            label="Address"
+            controlId="transcription-endpoint-url"
+            description="The API's base address. Nojoin posts the audio to /audio/transcriptions under it."
+            controlClassName={SETTINGS_CONTROL_COLUMN_WIDE}
+          >
+            {textInput("transcription-endpoint-url", "url", "https://api.openai.com/v1", "url")}
+          </SettingsRow>
+          <SettingsRow
+            label="Model"
+            controlId="transcription-endpoint-model"
+            description="A model that answers with timestamps (verbose_json), such as whisper-1."
+            controlClassName={SETTINGS_CONTROL_COLUMN_WIDE}
+          >
+            {textInput("transcription-endpoint-model", "model", "whisper-1")}
+          </SettingsRow>
+        </>
+      )}
+
+      <SettingsRow label={key.label} description={key.description}>
         <p className={`${SETTINGS_VALUE_CLASS} font-mono`}>{keyStatus}</p>
       </SettingsRow>
 
@@ -230,11 +364,7 @@ export default function TranscriptionEndpointSection({
             data-ui-border="full"
             chrome="action"
             type="button"
-            {...loadingButtonProps(
-              testing,
-              dirty || !saved.url || !saved.model,
-              () => void runCheck(),
-            )}
+            {...loadingButtonProps(testing, dirty || !complete(saved), () => void runCheck())}
             className={SETTINGS_BUTTON_SECONDARY}
           >
             {testing ? "Testing..." : "Test connection"}
@@ -248,7 +378,7 @@ export default function TranscriptionEndpointSection({
             type="button"
             {...loadingButtonProps(
               saving,
-              !dirty || (candidate.enabled && !complete),
+              !dirty || (candidate.enabled && !ready),
               () => void save(),
             )}
             className={SETTINGS_BUTTON_PRIMARY}
@@ -256,9 +386,9 @@ export default function TranscriptionEndpointSection({
             {saving ? "Saving..." : "Save"}
           </ButtonBase>
         </div>
-        {candidate.enabled && !complete && (
+        {candidate.enabled && !ready && (
           <p className="text-right text-sm text-status-warning-fg">
-            Add an address and a model to turn the endpoint on.
+            {MISSING[candidate.provider]}
           </p>
         )}
         {check && (

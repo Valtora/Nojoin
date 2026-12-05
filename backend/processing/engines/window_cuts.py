@@ -2,8 +2,9 @@
 
 Parakeet and Canary transcribe in windows of at most 30 s
 (``onnx_asr_engine._chunk_boundaries``), and the transcription endpoint sends
-windows of at most five minutes (``openai_compatible_engine``). Kept free of
-heavy imports: it takes any array that supports slicing, ``abs`` and ``mean``.
+windows of at most five minutes to an OpenAI-compatible service
+(``openai_compatible_engine``) and 30 s to Cloudflare Workers AI
+(``cloudflare_engine``). Kept free of heavy imports: it takes any array that supports slicing, ``abs`` and ``mean``.
 """
 
 from __future__ import annotations
