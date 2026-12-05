@@ -22,6 +22,7 @@ from backend.utils.meeting_notes import (
     resolve_recording_speaker_name,
     strip_leading_title_heading,
 )
+from backend.utils.nul_chars import json_loads_without_nul
 from backend.utils.prompt_blocks import render_prompt_blocks
 from backend.utils.speaker_names.sources import inferred_name_may_be_replaced
 
@@ -485,7 +486,7 @@ def load_meeting_intelligence_payload(response_text: str) -> Mapping[str, Any]:
 
 def _try_load_json_object(candidate: str) -> Mapping[str, Any] | None:
     try:
-        payload = json.loads(candidate)
+        payload = json_loads_without_nul(candidate)
     except json.JSONDecodeError:
         return None
 

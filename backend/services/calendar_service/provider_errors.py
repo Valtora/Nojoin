@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 
+from backend.utils.nul_chars import strip_nul
+
 from .models_dto import CalendarReauthorisationRequired
 
 # Cap on the provider's error code and message kept in logs and ``last_error``.
@@ -42,9 +44,13 @@ class CalendarConnectFailed(Exception):
 
 
 def _truncate_error(value: str | None, limit: int = 500) -> str | None:
+    """One line of at most ``limit`` characters, without NULs (#1142).
+
+    It is stored as a push channel's ``last_error``.
+    """
     if not value:
         return None
-    cleaned = " ".join(str(value).split())
+    cleaned = " ".join(strip_nul(str(value)).split())
     return cleaned[:limit] if cleaned else None
 
 

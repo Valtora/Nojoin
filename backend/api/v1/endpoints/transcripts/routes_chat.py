@@ -40,6 +40,7 @@ from backend.utils.live_speaker_labels import render_indexed_transcript_for_llm
 from backend.utils.llm_config import CLI_PROVIDER, resolve_llm_config_async
 from backend.utils.meeting_notes import escape_prompt_attribute
 from backend.utils.note_attachments import unread_attachment_ids
+from backend.utils.nul_chars import strip_nul
 
 from .helpers import ChatRequest, _build_speaker_map, _get_owned_recording
 from .router import router
@@ -524,7 +525,8 @@ async def chat_with_meeting(
                     recording_id=recording.id,
                     user_id=current_user.id,
                     role="assistant",
-                    content=full_response,
+                    # A NUL the model wrote would fail the save (#1142).
+                    content=strip_nul(full_response),
                 )
                 session.add(assistant_msg)
                 await session.commit()

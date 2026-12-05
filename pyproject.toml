@@ -45,6 +45,7 @@ files = [
     "backend/utils/time_units.py",
     "backend/utils/primary_owner.py",
     "backend/utils/url_redaction.py",
+    "backend/utils/nul_chars.py",
     "backend/core/exceptions.py",
     "backend/core/security.py",
     "backend/core/encryption.py",
