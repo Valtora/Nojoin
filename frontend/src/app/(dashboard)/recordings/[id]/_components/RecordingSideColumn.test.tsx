@@ -204,6 +204,18 @@ describe("the side column's Speakers, Your notes, Captures and Meeting Edge tabs
     expect(screen.getByRole("button", { name: "Speakers, Your notes, Captures and Meeting Edge" })).toBeInTheDocument();
   });
 
+  it("shows each panel's icon in the collapsed bar, with the names in its tooltip, so none is cut short", () => {
+    useNavigationStore.setState({ isSpeakerPanelCollapsed: true });
+    render(column(true, true));
+    const bar = screen.getByRole("button", { name: "Speakers, Your notes, Captures, Meeting Edge and Tasks" });
+
+    // No text to truncate in a narrow column (#973).
+    expect(bar).toHaveTextContent(/^$/);
+    expect(bar).toHaveAttribute("title", "Speakers, Your notes, Captures, Meeting Edge and Tasks");
+    expect([...bar.querySelectorAll("[data-side-panel-icon]")].map((icon) => icon.getAttribute("data-side-panel-icon")))
+      .toEqual(["speakers", "my-notes", "captures", "meeting-edge", "tasks"]);
+  });
+
   it("shows the tabs over Chat's bar when Chat is collapsed", () => {
     useNavigationStore.setState({ isChatPanelCollapsed: true, sideTab: "my-notes" });
     renderColumn();

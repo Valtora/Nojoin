@@ -16,8 +16,9 @@ import { useRecordingTasks } from "../_hooks/useRecordingTasks";
 import RecordingTasks from "./RecordingTasks";
 
 function LinkedTasks({ recordingId }: { recordingId?: string }) {
-  const { tasks, busyTaskId, toggleTask } = useRecordingTasks(recordingId);
-  return <RecordingTasks tasks={tasks} busyTaskId={busyTaskId} onToggle={toggleTask} />;
+  const { tasks, busyTaskId, toggleTask, failed, retrying, retry } = useRecordingTasks(recordingId);
+  return <RecordingTasks tasks={tasks} busyTaskId={busyTaskId} onToggle={toggleTask}
+    failed={failed} retrying={retrying} onRetry={retry} />;
 }
 
 const task = (overrides: Partial<UserTask> = {}): UserTask => ({
@@ -99,21 +100,51 @@ describe("recording linked tasks", () => {
     first.focus();
     fireEvent.click(first);
 
-    expect(other).toBeDisabled();
     // A disabled control loses keyboard focus, so the one being saved stays enabled.
     expect(first).toBeEnabled();
     expect(first).toHaveAttribute("aria-busy", "true");
     expect(first).toHaveFocus();
     expect(first).not.toBeChecked();
+    // The saving box shows its progress (#973).
+    expect(first).toHaveAccessibleDescription("Saving...");
+    expect(within(screen.getAllByRole("listitem")[0]).getByText("Saving...")).toBeVisible();
     fireEvent.click(first);
     expect(api.updateUserTask).toHaveBeenCalledTimes(1);
+
+    // The others wait, but stay focusable, so a click on one moves focus to it
+    // rather than dropping it to the page as a disabled box would (#973).
+    expect(other).toBeEnabled();
+    expect(other).toHaveAttribute("aria-disabled", "true");
+    other.focus();
+    expect(other).toHaveFocus();
+    fireEvent.click(other);
+    expect(other).not.toBeChecked();
+    expect(api.updateUserTask).toHaveBeenCalledTimes(1);
+    first.focus();
     await act(async () => save.resolve(task({ completed_at: "2026-10-22T09:00:00Z" })));
 
-    for (const checkbox of screen.getAllByRole("checkbox")) expect(checkbox).toBeEnabled();
+    for (const checkbox of screen.getAllByRole("checkbox")) {
+      expect(checkbox).toBeEnabled();
+      expect(checkbox).not.toHaveAttribute("aria-disabled");
+    }
     const saved = screen.getByRole("checkbox", { name: "Mark Send the agenda incomplete" });
     expect(saved).toBeChecked();
     expect(saved).toHaveFocus();
     expect(saved).toHaveAttribute("aria-busy", "false");
+    expect(screen.queryByText("Saving...")).not.toBeInTheDocument();
+  });
+
+  it("gives each checkbox a label as its touch target, 44px on a touch screen", async () => {
+    api.updateUserTask.mockResolvedValue(task({ completed_at: "2026-10-22T09:00:00Z" }));
+    render(<LinkedTasks recordingId="rec-planning" />);
+    const checkbox = await screen.findByRole("checkbox", { name: "Mark Send the agenda complete" });
+    const target = checkbox.closest("label")!;
+
+    expect(target).toHaveClass("h-[24px]", "w-[24px]", "pointer-coarse:h-[44px]", "pointer-coarse:w-[44px]");
+    fireEvent.click(target);
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Mark Send the agenda incomplete" }))
+      .toBeChecked());
+    expect(api.updateUserTask).toHaveBeenCalledWith(7, { completed: true });
   });
 
   it("labels archived tasks and links each title to that task in Tasks", async () => {
@@ -194,11 +225,21 @@ describe("recording linked tasks", () => {
     expect(screen.getByRole("link", { name: "Book a room" })).toBeInTheDocument();
   });
 
-  it("reports a failed read and leaves the recording without unrelated rows", async () => {
-    api.getUserTasks.mockRejectedValue(new Error("Tasks temporarily unavailable"));
+  it("says in place when the read fails, without a toast, and tries again on request", async () => {
+    const retried = deferred<UserTask[]>();
+    api.getUserTasks.mockRejectedValueOnce(new Error("Network Error")).mockReturnValueOnce(retried.promise);
     render(<LinkedTasks recordingId="rec-planning" />);
 
-    await waitFor(() => expect(errorMessages()).toEqual(["Tasks temporarily unavailable"]));
+    expect(await screen.findByText("The tasks linked to this meeting could not be loaded.")).toBeInTheDocument();
+    expect(errorMessages()).toEqual([]);
     expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+    const again = screen.getByRole("button", { name: "Try again" });
+    fireEvent.click(again);
+
+    expect(again).toHaveAttribute("aria-busy", "true");
+    expect(api.getUserTasks).toHaveBeenCalledTimes(2);
+    await act(async () => retried.resolve([task()]));
+    expect(screen.getByRole("link", { name: "Send the agenda" })).toBeInTheDocument();
+    expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument();
   });
 });
