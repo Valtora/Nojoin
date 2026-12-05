@@ -29,6 +29,10 @@ from backend.utils.notes_progress import reporting_notes_progress
 from backend.utils.timeline_notes import render_timeline_for_llm
 from backend.utils.transcript_change import change_sequence_bump
 from backend.worker.tasks.constants import *  # noqa: F401,F403 -- shared task surface
+from backend.worker.tasks.glossary_outputs import (
+    prepare_automatic_glossary,
+    publish_automatic_glossary,
+)
 from backend.worker.tasks.notes_progress import notes_progress_writer
 from backend.worker.tasks.side_runs import claim_heartbeat
 
@@ -183,10 +187,15 @@ def _apply_automatic_meeting_intelligence_result(
         transcript.notes_template_sections = resolved_template.sections
     session.add(recording)
     session.add(transcript)
+    # Publish the optional set claim with the completed notes so their final
+    # refresh discovers it; the model work is queued only after this commit.
+    session.flush()
+    glossary_dispatch = prepare_automatic_glossary(session, recording)
     # As in generate_notes_task: the notes status can be back where another
     # tab last saw it.
     session.execute(change_sequence_bump(recording.id))
     session.commit()
+    publish_automatic_glossary(session, glossary_dispatch)
     record_pipeline_metric(
         stage="speaker_name_suggestions_generated",
         recording_id=recording.id,

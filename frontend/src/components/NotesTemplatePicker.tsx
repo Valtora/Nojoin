@@ -11,6 +11,15 @@ interface NotesTemplatePickerProps {
   /** Template that produced the current notes, if any. */
   activeTemplateId?: number | null;
   onSelect: (notesTemplateId: number | null) => void;
+  /** Built-in suggestions are offered only when adding a set. */
+  onSelectGlossary?: () => void;
+  glossaryUsed?: boolean;
+  label?: string;
+  /**
+   * Choosing a new set: the built-in entry is left out, so a template is
+   * required, and templates this returns true for are shown but disabled.
+   */
+  isTemplateUsed?: (template: NotesTemplate) => boolean;
 }
 
 /**
@@ -23,6 +32,10 @@ export default function NotesTemplatePicker({
   disabled = false,
   activeTemplateId = null,
   onSelect,
+  onSelectGlossary,
+  glossaryUsed = false,
+  label,
+  isTemplateUsed,
 }: NotesTemplatePickerProps) {
   const [open, setOpen] = useState(false);
   const [templates, setTemplates] = useState<NotesTemplate[] | null>(null);
@@ -79,18 +92,27 @@ export default function NotesTemplatePicker({
         onClick={() => setOpen((value) => !value)}
         disabled={disabled}
         title="Generate with a different structure"
-        aria-label="Choose notes structure"
-        className="flex items-center px-2 bg-action text-action-on text-sm rounded-r-md border-l border-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+        aria-label={label || "Choose notes structure"}
+        className={`flex items-center gap-1 px-2 bg-action text-action-on text-sm ${label ? "rounded-md" : "rounded-r-md border-l border-action"} hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed transition-colors`}
       >
+        {label}
         <ChevronDown className="w-4 h-4" />
       </ButtonBase>
 
       {open && (
         <SurfaceBase data-ui-fill="card" data-ui-border="full" kind="float" className="absolute right-0 z-[var(--z-dropdown)] mt-1 w-64 rounded-md border border-surface-border bg-surface-card shadow-float py-1">
           <p className="px-3 py-1.5 text-[11px] uppercase tracking-wide contrast-helper">
-            Generate with structure
+            {onSelectGlossary ? "Add notes set" : "Generate with structure"}
           </p>
-          <ButtonBase
+          {onSelectGlossary && <ButtonBase type="button"
+            onClick={() => { setOpen(false); onSelectGlossary(); }} disabled={glossaryUsed}
+            className="w-full px-3 py-2 text-left text-sm text-contrast-muted hover:bg-surface-inset disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent">
+            <span className="block">Glossary suggestions</span>{" "}
+            <span className="block text-xs contrast-helper">
+              {glossaryUsed ? "Already in this meeting" : "Terms to add to your personal glossary."}
+            </span>
+          </ButtonBase>}
+          {!isTemplateUsed && <ButtonBase
             type="button"
             onClick={() => handleSelect(null)}
             className="w-full flex items-start justify-between gap-2 px-3 py-2 text-sm text-left text-contrast-muted hover:bg-surface-inset"
@@ -106,20 +128,29 @@ export default function NotesTemplatePicker({
             {activeTemplateId === null && (
               <Check className="w-4 h-4 text-action-text shrink-0 mt-0.5" />
             )}
-          </ButtonBase>
+          </ButtonBase>}
           {templates === null ? (
             <p className="px-3 py-2 text-sm contrast-helper">Loading...</p>
+          ) : isTemplateUsed && templates.length === 0 ? (
+            <p className="px-3 py-2 text-sm contrast-helper">
+              Add a structure in Settings for other meeting notes.
+            </p>
           ) : (
             templates.map((template) => (
               <ButtonBase
                 key={template.id}
                 type="button"
                 onClick={() => handleSelect(template.id)}
-                className="w-full flex items-start justify-between gap-2 px-3 py-2 text-sm text-left text-contrast-muted hover:bg-surface-inset"
+                disabled={isTemplateUsed?.(template)}
+                className="w-full flex items-start justify-between gap-2 px-3 py-2 text-sm text-left text-contrast-muted hover:bg-surface-inset disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
               >
                 <span className="min-w-0">
                   <span className="block truncate">{template.name}</span>
-                  {template.description && (
+                  {isTemplateUsed?.(template) ? (
+                    <span className="block text-xs contrast-helper">
+                      Already in this meeting
+                    </span>
+                  ) : template.description && (
                     <span className="block text-xs contrast-helper line-clamp-2">
                       {template.description}
                     </span>

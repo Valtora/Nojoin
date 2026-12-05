@@ -357,6 +357,22 @@ def test_a_failed_renewal_does_not_end_the_run(monkeypatch: pytest.MonkeyPatch) 
         assert attempts.wait(5)
 
 
+def test_a_custom_heartbeat_renewal_stops_when_its_block_ends() -> None:
+    renewals: list[float] = []
+    renewed = threading.Event()
+
+    def renew() -> None:
+        renewals.append(time.monotonic())
+        renewed.set()
+
+    with side_runs.claim_heartbeat(7, "notes_status", interval=0.01, renew=renew):
+        assert renewed.wait(5)
+    count = len(renewals)
+    time.sleep(0.05)
+
+    assert len(renewals) == count
+
+
 def test_a_renewal_stamps_only_a_claim_still_generating(
     engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:

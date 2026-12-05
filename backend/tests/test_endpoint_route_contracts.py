@@ -76,6 +76,25 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
         "generate_notes",
         "GenerateNotesResponse",
     ),
+    ("/{recording_id}/notes/outputs", ("GET",), "list_notes_outputs", "list"),
+    (
+        "/{recording_id}/notes/outputs/{output_id}",
+        ("DELETE",),
+        "delete_notes_output",
+        None,
+    ),
+    (
+        "/{recording_id}/notes/outputs/{output_id}",
+        ("PUT",),
+        "update_notes_output",
+        "NotesOutputRead",
+    ),
+    (
+        "/{recording_id}/notes/outputs/{output_id}/cancel",
+        ("POST",),
+        "cancel_notes_output",
+        "NotesOutputRead",
+    ),
     (
         "/{recording_id}/replace",
         ("POST",),
