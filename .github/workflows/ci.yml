@@ -141,8 +141,11 @@ jobs:
           python -m pip install -r requirements/test.txt
 
       # The images ship ffmpeg, and the tests that run real media through it
-      # skip where it is missing. Ubuntu's package is the 6.1 series, as in the
-      # worker images; the API image ships 7.1.
+      # skip where it is missing. The images compile their own trimmed 8.1
+      # build (#1055); Ubuntu's full 6.1 package here reads the same formats
+      # and also makes the fixtures, which need encoders the images leave out.
+      # backend/tests/test_ffmpeg_formats.py compares the two builds inside the
+      # worker image.
       #
       # Its 63 MB of packages come from Ubuntu's mirrors, which some runners
       # reach at under 250 kB/s, so the packages are cached. The key is the

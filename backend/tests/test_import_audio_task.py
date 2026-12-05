@@ -43,6 +43,7 @@ from backend.api.deps import (
 from backend.api.v1.api import api_router
 from backend.celery_app import celery_app
 from backend.models.recording import Recording, RecordingStatus
+from backend.tests.media_tools import FFMPEG, FFPROBE
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
     RECORDING_IMPORT_FILES_SCHEMA,
@@ -309,7 +310,7 @@ def _files(root: Path) -> list[Path]:
 
 
 def _ffmpeg(*args: str) -> None:
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True)
+    subprocess.run([FFMPEG, "-y", "-loglevel", "error", *args], check=True)
 
 
 def _screen_recording(path: Path, audio_args: list[str]) -> None:
@@ -322,7 +323,7 @@ def _screen_recording(path: Path, audio_args: list[str]) -> None:
 
 def _stream_types(path: Path | str) -> list[str]:
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type"]
+        [FFPROBE, "-v", "error", "-show_entries", "stream=codec_type"]
         + ["-of", "csv=p=0", str(path)],
         capture_output=True,
         text=True,
@@ -828,11 +829,16 @@ async def test_a_file_without_audio_fails_the_import_and_leaves_no_file(
         ),
         # MPEG-PS whose first audio packet lies past ffprobe's default probe
         # window: the stream reports 0 channels and extraction would fail.
+        # The noise keeps the video from compressing, so about 8 MB comes
+        # before the audio, past the 5 MB probesize. The images' FFmpeg has
+        # no video decoder and probes on past the 5 s analyzeduration that
+        # stops a full build, so only the size stops both (#1055).
         (
             [
-                *["-f", "lavfi", "-i", "testsrc=size=64x64:rate=25:duration=8"],
-                *["-itsoffset", "6", "-f", "lavfi", "-i", "sine=duration=2"],
-                *["-c:v", "mpeg2video", "-c:a", "mp2"],
+                *["-f", "lavfi", "-i"],
+                "testsrc=size=320x240:rate=25:duration=6,noise=alls=100:allf=t",
+                *["-itsoffset", "5", "-f", "lavfi", "-i", "sine=duration=1"],
+                *["-c:v", "mpeg2video", "-q:v", "2", "-c:a", "mp2"],
                 "late.mpg",
             ],
             UnreadableAudioStreamError.detail,
