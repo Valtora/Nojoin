@@ -18,6 +18,11 @@ from backend.processing.live_diarization.files import BANK_FILENAME, STATE_FILEN
 from backend.processing.live_diarization.hybrid import HybridLiveState
 from backend.processing.live_diarization.hybrid_lines import prepare_label_line
 from backend.processing.live_diarization.hybrid_state import load_hybrid, save_hybrid
+from backend.processing.live_diarization.hybrid_stretches import (
+    FULL_FRAMES,
+    QUIET_FRAMES,
+)
+from backend.processing.live_diarization.nemotron import NemotronStream
 from backend.processing.live_diarization.recluster import MemoryBank, UnitBank
 from backend.processing.live_diarization.step import CONFIG
 from backend.tests.live_label_fakes import SAMPLE_RATE, SpeakerTrackModel, speaker_audio
@@ -139,6 +144,61 @@ def test_every_route_decides_the_partial_packet_and_the_held_second(
         # Nemotron finished as at the end of a capture.
         assert len(runtime.calls) > calls and runtime.calls[-1][3] is True
     assert (tmp_path / BANK_FILENAME).read_bytes() == bank
+
+
+# Speaker 1 last spoke at 6 s and speaker 9 talks on, so speaker 1's slot
+# reaches 60 s of quiet at 66 s. A pause at 66.2 s puts that mark inside the
+# frames only the end of stream emits.
+QUIET_MARK = [*EIGHT, (48.0, 70.0, 9)]
+
+
+def _quiet_mark(
+    path: Path, end_s: float, model: SpeakerTrackModel, monkeypatch: pytest.MonkeyPatch
+) -> tuple[HybridLiveState, list[bool]]:
+    """The capture fed to ``end_s``; each free asked of the stream, by whether
+    the stream had finished."""
+    asked: list[bool] = []
+    forget = NemotronStream.forget_channel
+
+    def spy(stream: NemotronStream, channel: int) -> bool:
+        asked.append(stream.finished)
+        return forget(stream, channel)
+
+    monkeypatch.setattr(NemotronStream, "forget_channel", spy)
+    engine = engine_for(path, True)
+    audio = speaker_audio(QUIET_MARK, end_s)
+    for start in range(0, len(audio), 32000):
+        engine.feed(audio[start : start + 32000], start, model)
+    assert engine.route == "stretches" and engine.stretches is not None
+    assert (engine.stretches.slot_frames >= FULL_FRAMES).all()
+    return engine, asked
+
+
+def test_a_slot_due_for_freeing_at_the_end_of_stream_keeps_the_stretches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = SpeakerTrackModel()
+    engine, asked = _quiet_mark(tmp_path / "paused", 66.2, model, monkeypatch)
+    tracker = engine.stretches
+    assert tracker is not None
+    assert (tracker.complete_frame - tracker.slot_last).max() < QUIET_FRAMES
+    reply, earlier = (65.6, 66.1), (50.0, 51.0)
+    assert prepare_label_line(engine)(*reply) == PENDING
+
+    engine.look_ahead(model)
+
+    # The finished stream is not asked to free the slot, and the seal still
+    # reads the stretches rather than handing them to clustering.
+    assert (tracker.complete_frame - tracker.slot_last).max() >= QUIET_FRAMES
+    assert asked == []
+    assert engine.route == "stretches" and engine.reason == "channel_cap"
+    assert engine.stream is not None and engine.stream.finished
+    decide = prepare_label_line(engine)
+    assert decide(*reply).speaker == decide(*earlier).speaker != "UNKNOWN"
+
+    # Without the pause, the packets past the mark still ask the open stream.
+    _, asked = _quiet_mark(tmp_path / "running", 70.0, SpeakerTrackModel(), monkeypatch)
+    assert asked and not any(asked)
 
 
 def test_seal_decisions_are_none_when_labels_are_off(
