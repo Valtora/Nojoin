@@ -33,6 +33,7 @@ from backend.processing.speaker_cap import (
 )
 from backend.utils.audio import concatenate_binary_files, get_audio_duration
 from backend.utils.import_audio import KEEPING_AUDIO_STEP, MEDIA_CONTAINER_SUFFIXES
+from backend.utils.import_batch import normalize_import_tags
 from backend.utils.languages import validate_transcription_language
 from backend.utils.rate_limit import enforce_upload_concurrency
 from backend.utils.stored_paths import require_recording_path
@@ -57,6 +58,7 @@ from .helpers import (
     generate_default_meeting_name,
     get_initial_proxy_path,
 )
+from .import_batch_helpers import ensure_single_file_upload, link_import_tags
 from .router import router
 
 logger = logging.getLogger(__name__)
@@ -137,6 +139,19 @@ class ImportOptions:
             ),
         ),
         AfterValidator(_optional_transcription_language),
+    ] = None
+    # Repeated: ?tag=Weekly&tag=Sales. Each is the user's tag of that name,
+    # created when they have none (#993).
+    tags: Annotated[
+        Optional[list[str]],
+        Query(
+            alias="tag",
+            description=(
+                "Tags to put on the recording, by name. A name you have no tag "
+                "for creates one. At most 20."
+            ),
+        ),
+        AfterValidator(normalize_import_tags),
     ] = None
 
 
@@ -232,6 +247,8 @@ async def import_audio(
         recording.created_at = recorded_at
 
     db.add(recording)
+    await db.flush()
+    await link_import_tags(db, recording.id, current_user.id, options.tags or [])
     await db.commit()
     await db.refresh(recording)
 
@@ -301,6 +318,8 @@ async def init_chunked_import(
         recording.created_at = recorded_at
 
     db.add(recording)
+    await db.flush()
+    await link_import_tags(db, recording.id, current_user.id, options.tags or [])
     await db.commit()
     await db.refresh(recording)
 
@@ -395,11 +414,7 @@ async def finalize_chunked_import(
     Finalize a chunked import, reassemble the file, and trigger processing.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-
-    if recording.status != RecordingStatus.UPLOADING:
-        raise HTTPException(
-            status_code=400, detail="Recording is not in uploading state"
-        )
+    await ensure_single_file_upload(db, recording)
 
     await _sync_recording_audio_chunks_from_directory(
         db,

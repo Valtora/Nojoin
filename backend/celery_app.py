@@ -199,6 +199,8 @@ TASK_ROUTES = {
     "backend.worker.tasks.generate_proxy_task": {"queue": CPU_QUEUE},
     # Extracts an import's audio track with ffmpeg before processing is queued.
     "backend.worker.tasks.keep_imported_audio_task": {"queue": CPU_QUEUE},
+    # Joins a batch import's files with ffmpeg, then hands it to the task above.
+    "backend.worker.tasks.join_imported_files_task": {"queue": CPU_QUEUE},
     # Reads and analyses the recording's WAV with numpy. No GPU and no
     # model, so it belongs beside the other local-disk audio work rather
     # than on the lane finalise is holding.

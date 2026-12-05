@@ -9,6 +9,7 @@ export { API_BASE_URL } from "./client";
 export * from "./auth";
 export * from "./shares";
 export * from "./recordings";
+export * from "./importJoined";
 export * from "./capture";
 export * from "./tasks";
 export * from "./speakers";

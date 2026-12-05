@@ -842,6 +842,34 @@ export interface RecordingInitResponse {
   capture_epoch: number;
 }
 
+/**
+ * One file of a joined import (#993): sending ("uploading"), sent
+ * ("uploaded"), left out because its parts did not all arrive ("missing"),
+ * joined, or left out because it could not be read ("skipped").
+ */
+export type ImportFileStatus = "uploading" | "uploaded" | "missing" | "joined" | "skipped";
+
+export interface ImportFile {
+  position: number;
+  filename: string;
+  size_bytes: number;
+  file_modified_at?: string | null;
+  /** The import part sequence this file's parts start at. */
+  first_sequence: number;
+  part_count: number;
+  status: ImportFileStatus;
+  /** Why the file was left out. */
+  detail?: string | null;
+  /** Where the file begins in the joined recording, once joined. */
+  offset_ms?: number | null;
+  duration_ms?: number | null;
+}
+
+export interface JoinedImport {
+  recording: Recording;
+  files: ImportFile[];
+}
+
 export interface RecordingCaptureLifecycleResponse {
   recording_id: RecordingId;
   status: RecordingStatus;
