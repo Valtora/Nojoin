@@ -126,6 +126,12 @@ SPEAKER_SUGGESTION_STATUS_ACCEPTED = "accepted"
 SPEAKER_SUGGESTION_STATUS_REJECTED = "rejected"
 SPEAKER_SUGGESTION_STATUS_SUPERSEDED = "superseded"
 
+# The least time a speaker suggestion call made after processing gets from a
+# hosted provider (#1026). A model can take two or three minutes over a long
+# meeting, and a call held to nothing could stall for good, keeping a worker
+# slot and the recording in processing until the worker restarted.
+SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS = 300
+
 
 class SpeakerSuggestionContractError(ValueError):
     """Raised when a structured speaker suggestion payload is invalid."""

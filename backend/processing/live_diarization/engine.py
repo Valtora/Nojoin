@@ -2,11 +2,19 @@
 
 Every ``step_s`` (0.5 s) the segmentation and embedding models score the last
 ``window_s`` (5 s) of audio. The clustering assigns each local speaker, and the
-last ``step_s`` of the window becomes pieces of speech, each in a turn unit.
-A held voice's piece shows no label; while it is still inside the window, a
-later step labels it once a confidently assigned local speaker covers at least
-``backfill_cover`` of its frames (back-fill). Every ``packet_s`` the engine
-checks whether a re-cluster is due (``recluster.py``).
+``step_s`` of the window that ends ``emit_delay_s`` (1 s) before its newest
+edge becomes pieces of speech, each in a turn unit. The newest audio is the
+least settled part of a window: a voice that has just started has had little
+time to show who it is, and the model has no audio after it. So the edge is
+provisional and emits nothing; a later window, in which that audio sits
+further from the edge, emits it (#813). Lines wait that much longer for a
+label, at no extra inference. Before a Pause locks the words, a throwaway copy
+steps on through silence to label that second (``emit_all``). A held voice's
+piece shows no label; while it is still inside the window, a later step labels
+it once a confidently assigned local speaker covers at least
+``backfill_cover`` of its frames (back-fill).
+Every ``packet_s`` the engine checks whether a re-cluster is due
+(``recluster.py``).
 
 The engine holds no model and no database: ``feed`` takes the model as a
 callable, and the caller persists the engine with ``state.py`` between runs.
@@ -16,7 +24,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 
@@ -40,12 +48,15 @@ class LiveLabelConfig:
     """Every threshold of the live label engine.
 
     The defaults are the ``x_d45h_rc10`` policy of issue #487, tuned on one
-    House of Lords sitting and checked on three held-out ones.
+    House of Lords sitting and checked on three held-out ones. ``emit_delay_s``
+    is how far behind the window's newest edge the emitted slice ends, in whole
+    steps (#813).
     """
 
     sample_rate: int = 16000
     window_s: float = 5.0
     step_s: float = 0.5
+    emit_delay_s: float = 1.0
     packet_s: float = 2.0
     embedding_dim: int = 256
     model_batch: int = 8
@@ -83,8 +94,38 @@ class LiveLabelConfig:
     def packet_n(self) -> int:
         return int(self.packet_s * self.sample_rate)
 
+    @property
+    def emit_delay_n(self) -> int:
+        return int(self.emit_delay_s * self.sample_rate)
+
+    def __post_init__(self) -> None:
+        steps = self.emit_delay_s / self.step_s
+        if steps != round(steps) or not 0 <= self.emit_delay_s < self.window_s:
+            # Slices off the step grid would leave gaps or overlaps.
+            raise ValueError("emit_delay_s must be whole steps inside the window")
+
+    def emitted_until_s(self, next_end_n: int) -> float:
+        """Where the pieces emitted so far end, given the next window's end."""
+        return (next_end_n - self.step_n - self.emit_delay_n) / self.sample_rate
+
     def fingerprint(self) -> str:
-        return hashlib.sha256(repr(asdict(self)).encode()).hexdigest()[:16]
+        fields = asdict(self)
+        if not self.emit_delay_s:
+            # Every release before #813 emitted the newest slice, and its
+            # state fingerprints without this field: a capture recording
+            # through the upgrade resumes from it (``resumable_configs``).
+            del fields["emit_delay_s"]
+        return hashlib.sha256(repr(fields).encode()).hexdigest()[:16]
+
+    def resumable_configs(self) -> tuple[LiveLabelConfig, ...]:
+        """This configuration, and the one a capture started before #813 keeps.
+
+        A capture keeps the emit delay it started with until it ends, so a
+        saved state emitted to its newest edge goes on that way.
+        """
+        if not self.emit_delay_s:
+            return (self,)
+        return (self, replace(self, emit_delay_s=0.0))
 
 
 @dataclass
@@ -143,8 +184,8 @@ class LiveLabelEngine:
 
     @property
     def processed_until_s(self) -> float:
-        """End of the last step: every piece before it has been emitted."""
-        return (self.next_end_n - self.config.step_n) / self.config.sample_rate
+        """End of the last emitted slice: every piece before it has been emitted."""
+        return self.config.emitted_until_s(self.next_end_n)
 
     def _start(self, start_n: int) -> None:
         self.origin_n = start_n
@@ -213,14 +254,41 @@ class LiveLabelEngine:
         """Consume mono audio that starts at sample ``start_n`` of the recording."""
         if self.origin_n is None:
             self._start(start_n)
-        audio = self._align_to(start_n, audio)
         result = FeedResult()
+        if start_n - self.audio_end_n > self.config.window_n:
+            # A long gap restarts the window. First step on through silence
+            # until the audio before the gap has been emitted.
+            self._run(np.zeros(self._flush_n(), np.float32), model, result)
+        self._run(self._align_to(start_n, audio), model, result)
+        return result
+
+    def emit_all(self, model: ModelFn) -> FeedResult:
+        """Step on through silence until every slice of the audio fed so far is emitted.
+
+        What ``feed`` does before a long gap, for a seal at Pause. It moves the
+        cursor past the real audio, and the audio after a Resume starts where
+        the real audio ended, so only an engine loaded for the look-ahead and
+        then thrown away may do it (``HybridLiveState.look_ahead``).
+        """
+        result = FeedResult()
+        if self.origin_n is not None:
+            self._run(np.zeros(self._flush_n(), np.float32), model, result)
+        return result
+
+    def _flush_n(self) -> int:
+        """Samples of silence after which every slice of the audio is emitted."""
+        assert self.origin_n is not None
+        step_n = self.config.step_n
+        target = self.audio_end_n + self.config.emit_delay_n - self.origin_n
+        last_end_n = self.origin_n + -(-target // step_n) * step_n
+        return max(0, last_end_n - self.audio_end_n)
+
+    def _run(self, audio: np.ndarray, model: ModelFn, result: FeedResult) -> None:
         assert self.origin_n is not None
         for window in self._windows(audio, model):
             self._step(window, result)
             if (window.end_n - self.origin_n) % self.config.packet_n == 0:
                 self._maybe_recluster(window.end_n / self.config.sample_rate, result)
-        return result
 
     def _maybe_recluster(self, t_now: float, result: FeedResult) -> None:
         if t_now < self.next_recluster_s:
@@ -262,10 +330,10 @@ class LiveLabelEngine:
     def _emit(
         self, window: _Window, assignment: StepAssignment, unit_of_slot: dict[int, int]
     ) -> None:
-        """Turn the last ``step_s`` of the window into pieces, per local speaker."""
+        """Turn the window's emitted slice into pieces, per local speaker."""
         config = self.config
         middles, resolution = self._frame_times(window)
-        end_s = window.end_n / config.sample_rate
+        end_s = (window.end_n - config.emit_delay_n) / config.sample_rate
         selected = (middles >= end_s - config.step_s) & (middles < end_s)
         times = middles[selected]
         tau = config.clustering.tau_active

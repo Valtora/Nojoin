@@ -56,6 +56,8 @@ function NotesGenerationControl({ label, isGenerating, step, notesRunId, activeT
       standalone={fixedTemplate && !(isGenerating && notesRunId && onCancel)} />
     {isGenerating && notesRunId && onCancel ? <ButtonBase
       type="button" data-ui-fill="action" data-ui-hover="action-hover" chrome="action"
+      // The same name while it waits, so the change is not read out as a new button.
+      aria-label="Cancel generating notes"
       {...loadingButtonProps(cancelling, undefined, () => void handleCancel())}
       className="flex items-center px-3 bg-action text-action-on text-sm rounded-r-md border-l border-action hover:bg-action-hover disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed transition-colors"
     >{cancelling ? "Cancelling..." : "Cancel"}</ButtonBase> : !fixedTemplate && <NotesTemplatePicker

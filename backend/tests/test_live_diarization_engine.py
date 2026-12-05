@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
+from backend.processing.live_diarization import evidence
 from backend.processing.live_diarization import state as state_module
 from backend.processing.live_diarization.clustering import StepAssignment
 from backend.processing.live_diarization.engine import (
@@ -22,7 +25,12 @@ from backend.processing.live_diarization.state import (
     new_engine,
     save_engine,
 )
-from backend.tests.live_label_fakes import SAMPLE_RATE, SpeakerTrackModel, speaker_audio
+from backend.tests.live_label_fakes import (
+    FRAMES,
+    SAMPLE_RATE,
+    SpeakerTrackModel,
+    speaker_audio,
+)
 
 CONFIG = LiveLabelConfig()
 PACKET = int(2.0 * SAMPLE_RATE)
@@ -68,13 +76,14 @@ def test_a_voice_too_short_to_found_a_speaker_is_held_not_forced(tmp_path):
     # stretches of speaker 1: diart would force it onto speaker 2's free
     # centroid. Here it shows no label.
     audio = speaker_audio(
-        [(0, 10, 1), (10, 20, 2), (20, 25, 1), (25, 25.8, 3), (25.8, 26.0, 1)], 26
+        [(0, 10, 1), (10, 20, 2), (20, 25, 1), (25, 25.8, 3), (25.8, 27.0, 1)], 27
     )
     engine = LiveLabelEngine(CONFIG, UnitBank(tmp_path / "bank", CONFIG.embedding_dim))
     _feed_all(engine, audio, SpeakerTrackModel())
 
     timeline = LabelTimeline.from_engine(engine)
-    assert _labels_between(engine, 25.0, 25.8) == {-1}
+    # Pieces start on model frames, a few ms either side of 25 s.
+    assert _labels_between(engine, 24.9, 25.9) == {-1}
     assert timeline.label_line(25.0, 25.8).speaker == "UNKNOWN"
     assert (
         timeline.label_line(10.5, 19.5).speaker
@@ -136,11 +145,14 @@ def test_a_long_gap_skips_the_model_and_keeps_the_speakers(tmp_path):
     _feed_all(engine, speaker_audio([(0, 20, 1)], 20), model)
     windows_before = model.windows
 
-    # The lane resumed 10 minutes later: only the new audio is scored.
+    # The lane resumed 10 minutes later: only the new audio is scored, after
+    # the 1 s of silence that emits the last second before the gap.
     _feed_all(engine, speaker_audio([(0, 10, 1)], 10), model, start_n=620 * SAMPLE_RATE)
 
-    assert model.windows - windows_before == 20
-    assert _labels_between(engine, 621, 629) == _labels_between(engine, 1, 19)
+    assert model.windows - windows_before == 22
+    assert _labels_between(engine, 621, 628) == _labels_between(engine, 1, 19)
+    before_gap = LabelTimeline.from_engine(engine).label_line(19.2, 19.9)
+    assert before_gap.speaker == "LIVE_PROVISIONAL_1"
 
 
 def test_audio_already_seen_is_not_scored_twice(tmp_path):
@@ -262,3 +274,87 @@ def test_a_held_piece_is_back_filled_only_when_mostly_covered(
     assert count == int(filled)
     assert engine.pieces[0].unit == (9 if filled else 0)
     assert engine.pieces[0].open is not filled
+
+
+class LateEdgeModel(SpeakerTrackModel):
+    """Hears a new voice only once it is a second old, as the real model can.
+
+    In the newest second of each window, the frames keep the voice heard just
+    before that second: the window has no audio after them yet.
+    """
+
+    def __call__(self, windows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        samples = windows.shape[1]
+        centres = ((np.arange(FRAMES) + 0.5) * samples / FRAMES).astype(int)
+        edge = int(np.searchsorted(centres, samples - SAMPLE_RATE))
+        late = windows.copy()
+        for window in late:
+            window[centres[edge:]] = window[centres[edge - 1]]
+        return super().__call__(late)
+
+
+def test_a_voice_that_starts_in_a_windows_newest_second_is_labelled_from_its_first_word(
+    tmp_path,
+):
+    # The second speaker starts at 20 s. Emitted from the newest edge, 20 to
+    # 21 s went to the first speaker; a later window settles it.
+    audio = speaker_audio([(0, 20, 1), (20, 40, 2)], 40)
+    engine = _feed_in_runs(tmp_path, audio, LateEdgeModel())
+
+    second = _labels_between(engine, 21, 38)
+    assert len(second) == 1 and second != _labels_between(engine, 1, 19)
+    assert _labels_between(engine, 20, 21) == second
+
+
+def test_the_newest_second_stays_pending_and_saved_evidence_agrees(tmp_path):
+    engine = new_engine(tmp_path, CONFIG)
+    _feed_all(engine, speaker_audio([(0, 10, 1)], 10), SpeakerTrackModel())
+    save_engine(tmp_path, engine)
+    saved = evidence.available_speaker_evidence(tmp_path, recording_id=1)
+    assert saved is not None
+
+    timeline = LabelTimeline.from_engine(engine)
+    assert timeline.label_line(8.2, 8.9).speaker == "LIVE_PROVISIONAL_1"
+    assert saved.decide(8200, 8900).speaker == "LIVE_PROVISIONAL_1"
+    # A word in the last second has no emitted speech yet: pending, never a
+    # final "no speaker".
+    assert timeline.label_line(9.2, 9.9).diarisation_pending
+    assert saved.decide(9200, 9900).diarisation_pending
+
+
+# What every release before #813 wrote as its configuration's fingerprint.
+PRE_813_FINGERPRINT = "b5822998cec7a02e"
+PRE_813 = replace(CONFIG, emit_delay_s=0.0)
+
+
+def test_a_capture_recording_through_the_upgrade_keeps_its_labels(tmp_path):
+    # Saved by the release before: the newest slice of each window emitted.
+    audio = speaker_audio([(0, 12, 1), (12, 24, 2)], 24)
+    whole = LiveLabelEngine(PRE_813, UnitBank(tmp_path / "bank", CONFIG.embedding_dim))
+    _feed_all(whole, audio, SpeakerTrackModel())
+    (tmp_path / "runs").mkdir()
+    engine = new_engine(tmp_path / "runs", PRE_813)
+    _feed_all(engine, audio[: 10 * SAMPLE_RATE], SpeakerTrackModel())
+    save_engine(tmp_path / "runs", engine)
+    assert PRE_813.fingerprint() == PRE_813_FINGERPRINT
+
+    # This release loads it and carries on as it started, to the end.
+    resumed = load_engine(tmp_path / "runs", CONFIG)
+    assert resumed is not None and resumed.config == PRE_813
+    _feed_all(resumed, audio[10 * SAMPLE_RATE :], SpeakerTrackModel(), 10 * SAMPLE_RATE)
+    assert resumed.pieces == whole.pieces
+    # Evidence read from that state counts its newest slice as emitted too.
+    saved = evidence.available_speaker_evidence(tmp_path / "runs", recording_id=1)
+    assert saved is not None and not saved.decide(9200, 9900).diarisation_pending
+
+
+def test_a_state_saved_with_the_delay_is_refused_by_a_release_without_it(tmp_path):
+    engine = new_engine(tmp_path, CONFIG)
+    _feed_all(engine, speaker_audio([(0, 4, 1)], 4), SpeakerTrackModel())
+    save_engine(tmp_path, engine)
+
+    # Rolled back mid-capture, an older release would take the pending second
+    # as emitted, so it must not load this state.
+    assert CONFIG.fingerprint() != PRE_813_FINGERPRINT
+    with pytest.raises(LiveLabelStateError):
+        load_engine(tmp_path, PRE_813)

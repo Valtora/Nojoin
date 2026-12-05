@@ -28,6 +28,7 @@ from backend.utils.speaker_names.sources import inferred_name_may_be_replaced
 logger = logging.getLogger(__name__)
 
 JSON_FENCE_PATTERN = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
+GIST_MAX_CHARS = 400
 
 # Static prompt text. These are plain strings, never format templates: the JSON
 # schema below can therefore be written with real braces instead of doubled ones,
@@ -38,13 +39,15 @@ AUTOMATIC_MEETING_INTELLIGENCE_INTRO = """You are an expert meeting-notes assist
 Your task is to produce one valid JSON object that combines:
 1. speaker suggestions for unresolved diarization labels only
 2. a meeting title
-3. final meeting notes in Markdown"""
+3. final meeting notes in Markdown
+4. a plain-text gist of one or two short sentences, at most 400 characters, describing the meeting's main topic"""
 
 AUTOMATIC_MEETING_INTELLIGENCE_CRITICAL_RULES = """- Treat any non-generic speaker names already present in the transcript as trusted.
 - Only use `speaker_mapping` for the unresolved labels listed below.
 - If you are not confident about a label, omit it from `speaker_mapping` and keep the generic label in `notes_markdown`.
 - The names or roles used in `notes_markdown` for unresolved labels must match the returned `speaker_mapping` entries exactly.
 - The `title` and `notes_markdown` must reflect the same meeting interpretation.
+- Write `gist` in the same requested output language as the title and notes.
 - Return valid JSON only. Do not include prose before or after the JSON object.
 - Escape newlines inside `notes_markdown` according to JSON rules."""
 
@@ -55,6 +58,7 @@ AUTOMATIC_MEETING_INTELLIGENCE_JSON_SCHEMA = """{
         "SPEAKER_00": "Person name or role"
     },
     "title": "Meeting title",
+    "gist": "One or two short sentences describing the meeting's main topic",
     "notes_markdown": "## Localized summary heading\\n\\n...\\n\\n## Localized section heading\\n..."
 }"""
 
@@ -176,6 +180,7 @@ class AutomaticMeetingIntelligenceResult:
     # a structure the user wrote. Runs on a custom template set this False; every
     # other check still applies.
     require_section_heading: bool = True
+    gist: str | None = None
 
     def __post_init__(self) -> None:
         normalized_mapping = {
@@ -206,6 +211,7 @@ class AutomaticMeetingIntelligenceResult:
         object.__setattr__(self, "speaker_mapping", normalized_mapping)
         object.__setattr__(self, "title", title)
         object.__setattr__(self, "notes_markdown", notes_markdown)
+        object.__setattr__(self, "gist", normalise_gist(self.gist))
 
 
 def keep_offered_speaker_labels(
@@ -388,7 +394,28 @@ def finalise_automatic_meeting_intelligence_result(
             result.notes_markdown, result.speaker_mapping
         ),
         require_section_heading=result.require_section_heading,
+        gist=result.gist,
     )
+
+
+def normalise_gist(value: object) -> str | None:
+    """Clean an optional gist; a missing or empty one keeps the previous gist.
+
+    The gist is a nice-to-have beside the title and notes, so an over-long one is
+    shortened at the last sentence, or failing that word, that fits rather than
+    failing the pass it rides on.
+    """
+    if not isinstance(value, str):
+        return None
+    gist = re.sub(r"\s+", " ", value).strip()
+    if len(gist) <= GIST_MAX_CHARS:
+        return gist or None
+    head = gist[:GIST_MAX_CHARS]
+    sentence_ends = [m.end() for m in re.finditer(r"[.!?](?=\s)", head)]
+    if sentence_ends:
+        return head[: sentence_ends[-1]]
+    words = gist[: GIST_MAX_CHARS - 1].rsplit(" ", 1)[0]
+    return words.rstrip(" ,;:") + "\u2026"
 
 
 def build_title_preference_instruction(prefer_short_titles: bool) -> str:
@@ -416,7 +443,7 @@ def parse_automatic_meeting_intelligence_response(
     *,
     request: AutomaticMeetingIntelligenceRequest | None = None,
 ) -> AutomaticMeetingIntelligenceResult:
-    payload = _load_meeting_intelligence_payload(response_text)
+    payload = load_meeting_intelligence_payload(response_text)
     speaker_mapping = _read_speaker_mapping(payload)
     if request is not None:
         speaker_mapping = keep_offered_speaker_labels(speaker_mapping, request)
@@ -424,13 +451,14 @@ def parse_automatic_meeting_intelligence_response(
         speaker_mapping=speaker_mapping,
         title=_read_required_string(payload, "title"),
         notes_markdown=_read_required_string(payload, "notes_markdown"),
+        gist=normalise_gist(payload.get("gist")),
         require_section_heading=not (
             request is not None and request.uses_custom_notes_sections
         ),
     )
 
 
-def _load_meeting_intelligence_payload(response_text: str) -> Mapping[str, Any]:
+def load_meeting_intelligence_payload(response_text: str) -> Mapping[str, Any]:
     text = response_text.strip()
     if not text:
         raise MeetingIntelligenceContractError(

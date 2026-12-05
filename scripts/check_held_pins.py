@@ -16,7 +16,7 @@ This script does four things:
    missed in another would test one torch and ship another.
 2. **Interpreter check (offline).** Every surface that runs ``backend/`` must
    declare the same Python minor. This follows from the torch stack rather than
-   being a separate decision: the worker inherits its interpreter from the
+   being a separate decision: the worker inherits its Python minor from the
    PyTorch base image, so the API image, CI, and mypy have to follow it. Left
    unchecked, Dependabot walked the API base image from 3.12 to 3.14 on its own
    and made the interpreter serving every HTTP request the only one the test
@@ -134,10 +134,12 @@ class Declaration:
 
 # The Python minor that every surface running backend/ must agree on.
 #
-# This is derived, not chosen. The worker's interpreter comes from the PyTorch
-# base image (the torch MatchedStack above), and the 2.15.0 image ships Python
-# 3.12. The worker's Python therefore changes only when that base does, and
-# everything else has to match it rather than the other way round.
+# This is derived, not chosen. The worker inherits only its Python minor from
+# the PyTorch base image (the torch MatchedStack above), and the 2.15.0 image
+# ships Python 3.12. Dockerfile.worker installs a python-build-standalone
+# CPython of whatever minor the base's own python3 is, so the base's packages
+# load into it. The worker's Python minor therefore changes only when that base
+# does, and everything else has to match it rather than the other way round.
 #
 # The worker image is the source of truth but cannot be checked statically: the
 # pytorch/pytorch tag encodes the torch version, not the Python one. So this

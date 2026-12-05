@@ -122,7 +122,40 @@ class SecondaryLLMBackend(LLMBackend):
         editor._secondary = self._secondary.for_notes_editor()
         return editor
 
+    def _log_primary_failure(self, method_name: str, primary_exc: Exception) -> None:
+        """The one line for a primary failure the caller never sees.
+
+        Written once the secondary has answered, or once the run is cancelled
+        while it was being asked. When the secondary fails too, the caller is
+        given the primary's error and logs it, so nothing is written here
+        (#1047).
+        """
+        logger.warning(
+            "Primary LLM (%s) failed on %s: %s. The secondary (%s) was asked instead.",
+            getattr(self._primary, "model", "unknown"),
+            method_name,
+            primary_exc,
+            getattr(self._secondary, "model", "unknown"),
+        )
+
+    def _log_secondary_failure(
+        self, method_name: str, secondary_exc: Exception
+    ) -> None:
+        """The one line for the secondary's failure when the primary failed too."""
+        logger.warning(
+            "Secondary LLM (%s) also failed on %s: %s",
+            getattr(self._secondary, "model", "unknown"),
+            method_name,
+            secondary_exc,
+        )
+
     def _call_with_secondary(self, method_name: str, *args, **kwargs):
+        """The primary's answer, else the secondary's, else the primary's error.
+
+        Each failed call is logged once: the primary's here only when the
+        secondary answers, the secondary's here when it fails too, and the
+        primary's then by the caller, which is given it.
+        """
         try:
             check_notes_run()
             result = getattr(self._primary, method_name)(*args, **kwargs)
@@ -135,28 +168,27 @@ class SecondaryLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as primary_exc:  # noqa: BLE001 -- boundary: fall back to secondary LLM on any primary failure
-            logger.warning(
-                "Primary LLM (%s) failed on %s: %s. Falling back to secondary (%s).",
-                getattr(self._primary, "model", "unknown"),
-                method_name,
-                primary_exc,
-                getattr(self._secondary, "model", "unknown"),
-            )
             try:
                 check_notes_run()
                 result = getattr(self._secondary, method_name)(*args, **kwargs)
-                logger.info(
-                    "Secondary LLM call succeeded on %s after primary failure.",
-                    method_name,
-                )
-                return result
             except NotesRunCancelled:
+                self._log_primary_failure(method_name, primary_exc)
                 raise
-            except Exception:  # noqa: BLE001 -- boundary: surface the original primary failure if secondary also fails
-                logger.error("Secondary LLM also failed on %s.", method_name)
+            except Exception as secondary_exc:  # noqa: BLE001 -- boundary: surface the original primary failure if secondary also fails
+                self._log_secondary_failure(method_name, secondary_exc)
                 raise primary_exc
+            self._log_primary_failure(method_name, primary_exc)
+            return result
 
     def _stream_with_secondary(self, method_name: str, *args, **kwargs):
+        """``_call_with_secondary`` for a stream.
+
+        The secondary is asked only when the primary fails before its first
+        chunk, and has answered once it yields its first chunk or ends without
+        an error. Failures are logged as ``_call_with_secondary`` logs them. A
+        provider that fails after yielding raises its own error to the caller,
+        which logs it.
+        """
         has_yielded = False
         try:
             check_notes_run()
@@ -176,20 +208,24 @@ class SecondaryLLMBackend(LLMBackend):
         except Exception as primary_exc:
             if has_yielded:
                 raise primary_exc
-            logger.warning(
-                "Primary LLM (%s) failed on streaming %s: %s. Falling back to secondary (%s).",
-                getattr(self._primary, "model", "unknown"),
-                method_name,
-                primary_exc,
-                getattr(self._secondary, "model", "unknown"),
-            )
+            what = f"streaming {method_name}"
             try:
                 check_notes_run()
-                yield from getattr(self._secondary, method_name)(*args, **kwargs)
+                secondary = getattr(self._secondary, method_name)(*args, **kwargs)
+                first_chunk = next(secondary)
+            except StopIteration:
+                # The secondary answered, with nothing to show.
+                self._log_primary_failure(what, primary_exc)
+                return
             except NotesRunCancelled:
+                self._log_primary_failure(what, primary_exc)
                 raise
-            except Exception:  # noqa: BLE001 -- boundary: surface the original primary failure if secondary also fails
+            except Exception as secondary_exc:  # noqa: BLE001 -- boundary: surface the original primary failure if secondary also fails
+                self._log_secondary_failure(what, secondary_exc)
                 raise primary_exc
+            self._log_primary_failure(what, primary_exc)
+            yield first_chunk
+            yield from secondary
 
     def infer_speaker_suggestions(
         self,

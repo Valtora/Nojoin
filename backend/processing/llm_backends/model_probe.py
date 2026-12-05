@@ -122,6 +122,19 @@ def classify_probe_error(exc: BaseException) -> ProbeKind:
 # bounded or runs over a class its successor cannot match: each pattern is
 # linear in the length of the text.
 _URL = re.compile(r"[a-z][a-z0-9+.-]{0,31}://\S+", re.IGNORECASE)
+# A server address with no scheme, as requests and urllib3 write it in a
+# connection error or a timeout: "HTTPConnectionPool(host='10.0.0.5',
+# port=11434)" and "Failed to resolve 'ollama.lan'". For Ollama that is a
+# server on the operator's own network, which no log line needs (#1047).
+_HOST_AND_PORT = re.compile(
+    r"\bhost=(?P<q>['\"])[^'\"\s]{0,255}(?P=q)(?:,\s?port=\d{1,5})?",
+    re.IGNORECASE,
+)
+_UNRESOLVED_HOST = re.compile(
+    r"(?P<lead>\bfailed to resolve )(?P<q>['\"])[^'\"\s]{0,255}(?P=q)",
+    re.IGNORECASE,
+)
+_ADDRESS = "[address]"
 _KEY_LIKE = re.compile(
     r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}",
     re.IGNORECASE,
@@ -199,23 +212,32 @@ def _redact_key_like(text: str) -> str:
     return _AUTH_SCHEME.sub(_redact_auth_scheme, text)
 
 
-def safe_provider_detail(exc: BaseException, secrets: Sequence[str] = ()) -> str:
-    """A short, single-line provider reason with no key and no URL in it.
+def safe_provider_detail(
+    exc: BaseException,
+    secrets: Sequence[str] = (),
+    *,
+    max_chars: int = _DETAIL_MAX_CHARS,
+) -> str:
+    """A short, single-line provider reason with no key, URL or address in it.
 
     URLs are dropped whole, since one can carry credentials or a key in its
-    query, and so is anything shaped like a key, besides the exact secrets the
-    caller passes: a provider key format, the value of a credential field or
-    header (bare, or quoted as in JSON), and a Bearer or Basic value. A field
-    name and the reason around it stay readable.
+    query, and so is a server address written without a scheme, as a
+    connection error or a timeout names it. So is anything shaped like a key,
+    besides the exact secrets the caller passes: a provider key format, the
+    value of a credential field or header (bare, or quoted as in JSON), and a
+    Bearer or Basic value. A field name and the reason around it stay readable.
+    Text past ``max_chars`` is cut, ending in an ellipsis.
     """
     text = " ".join(str(exc).split())
     for secret in secrets:
         if secret:
             text = text.replace(secret, _REDACTED)
     text = _URL.sub("[url]", text)
+    text = _HOST_AND_PORT.sub(_ADDRESS, text)
+    text = _UNRESOLVED_HOST.sub(lambda match: f"{match['lead']}{_ADDRESS}", text)
     text = _redact_key_like(text)
-    if len(text) > _DETAIL_MAX_CHARS:
-        text = text[: _DETAIL_MAX_CHARS - 3].rstrip() + "..."
+    if len(text) > max_chars:
+        text = text[: max_chars - 3].rstrip() + "..."
     return text
 
 

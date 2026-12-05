@@ -151,7 +151,8 @@ MERGE_INTRO = """You are an expert meeting-notes assistant. A long meeting was s
 MERGE_INTRO_TITLE = """You are an expert meeting-notes assistant. A long meeting was split into consecutive parts, and notes were written for each part. From the notes of the parts below, write a title for the meeting and one set of notes for the whole meeting."""
 
 MERGE_TITLE_RULES = """- Start the answer with the title on its own line between <title> tags, as in <title>Quarterly Budget Review</title>, then the notes in Markdown.
-- The title and the notes must reflect the same meeting interpretation."""
+- After the title, give a plain-text gist of one or two short sentences, at most 400 characters, between <gist> tags, then the notes in Markdown.
+- The title, gist and notes must reflect the same meeting interpretation and use the requested output language."""
 
 
 def merge_labels_kept(example_label: str) -> str:
@@ -168,9 +169,9 @@ def settle_speakers(example_label: str) -> str:
 
 MERGE_CLOSING = """Return only the combined notes, starting directly with the first section and with no preamble or closing commentary."""
 
-MERGE_CLOSING_TITLE = """Return only the <title> line and then the notes, starting with their first section, with no preamble or closing commentary."""
+MERGE_CLOSING_TITLE = """Return only the <title> line, the <gist> line and then the notes, starting with their first section, with no preamble or closing commentary."""
 
-MERGE_CLOSING_TITLE_SPEAKERS = """Return only the <title> line, then the notes starting with their first section, then the <speaker_names> block, with no preamble or closing commentary."""
+MERGE_CLOSING_TITLE_SPEAKERS = """Return only the <title> line, the <gist> line, then the notes starting with their first section, then the <speaker_names> block, with no preamble or closing commentary."""
 
 
 @dataclass(frozen=True)
@@ -498,6 +499,7 @@ def _read_markdown(answer: str) -> str:
 
 
 _TAGGED_TITLE = re.compile(r"<title>\s*(.*?)\s*</title>", re.IGNORECASE | re.DOTALL)
+_TAGGED_GIST = re.compile(r"<gist>\s*(.*?)\s*</gist>", re.IGNORECASE | re.DOTALL)
 _SPEAKER_BLOCK = re.compile(
     r"<speaker_names>(.*?)(?:</speaker_names>|\Z)", re.IGNORECASE | re.DOTALL
 )
@@ -551,9 +553,15 @@ def _draft_reader(
 
 def _title_and_notes_reader(
     request: AutomaticMeetingIntelligenceRequest,
-) -> Callable[[str], tuple[str, str, dict[str, str]]]:
-    def read(answer: str) -> tuple[str, str, dict[str, str]]:
+) -> Callable[[str], tuple[str, str, dict[str, str], str | None]]:
+    def read(answer: str) -> tuple[str, str, dict[str, str], str | None]:
         text, names = _split_tagged(answer, request.unresolved_speakers)
+        # The gist is optional: an answer without one keeps the previous gist.
+        gist = None
+        gist_match = _TAGGED_GIST.search(text)
+        if gist_match:
+            gist = gist_match.group(1)
+            text = text[: gist_match.start()] + text[gist_match.end() :]
         match = _TAGGED_TITLE.search(text)
         if match:
             title = match.group(1)
@@ -571,8 +579,9 @@ def _title_and_notes_reader(
             title=title,
             notes_markdown=_clean_notes(text),
             require_section_heading=not request.uses_custom_notes_sections,
+            gist=gist,
         )
-        return checked.title, checked.notes_markdown, names
+        return checked.title, checked.notes_markdown, names, checked.gist
 
     return read
 
@@ -978,11 +987,12 @@ def generate_meeting_intelligence_in_parts(
         )
     )
     run.disputed = names.disputed
-    title, notes, chosen = run.combine(drafts, _title_and_notes_reader(request))
+    title, notes, chosen, gist = run.combine(drafts, _title_and_notes_reader(request))
     result = AutomaticMeetingIntelligenceResult(
         speaker_mapping=keep_offered_speaker_labels(names.settle(chosen), request),
         title=title,
         notes_markdown=notes,
         require_section_heading=not request.uses_custom_notes_sections,
+        gist=gist,
     )
     return finalise_automatic_meeting_intelligence_result(result)

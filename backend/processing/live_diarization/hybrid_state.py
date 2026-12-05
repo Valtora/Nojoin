@@ -2,6 +2,9 @@
 
 Identity validation precedes UnitBank construction, which can truncate rows.
 Native-only damage retains the shadow namespace and permanently hands back.
+Version 3 adds the past-the-cap selection, each channel's last activity and
+the stretches; a version 2 state, saved before them, loads with the selection
+off, so its capture hands back at the cap as it would have.
 """
 
 from __future__ import annotations
@@ -15,13 +18,14 @@ import numpy as np
 
 from backend.processing.nemotron_types import NemotronStateError
 
-from . import native_state, state
+from . import hybrid_stretches, native_state, state
 from .engine import LiveLabelConfig
 
 if TYPE_CHECKING:
     from .hybrid import HybridLiveState
 
-HYBRID_VERSION = 2
+HYBRID_VERSION = 3
+_READABLE_VERSIONS = (2, 3)
 _INTS = (
     "consumed_n",
     "packet_cursor_n",
@@ -58,9 +62,15 @@ def save_hybrid(live_dir: Path, engine: HybridLiveState) -> None:
         "overlap_until_s": engine.overlap_until_s,
         "translation": sorted(engine.translation.items()),
         "native": None,
+        "keep_native": engine.keep_native,
+        "stretches": None,
     }
     for name in _ARRAYS:
         arrays[f"hybrid_{name}"] = getattr(engine, name).copy()
+    arrays["hybrid_channel_last_active"] = engine.channel_last_active.copy()
+    if engine.stretches is not None:
+        hybrid["stretches"], stretch_arrays = hybrid_stretches.encode(engine.stretches)
+        arrays.update(stretch_arrays)
     if engine.stream is not None:
         hybrid["native"], native_arrays = native_state.encode_stream(engine.stream)
         arrays.update(native_arrays)
@@ -104,7 +114,7 @@ def _validate_identity(
     recording_id: int,
 ) -> None:
     state._check(
-        isinstance(meta, dict) and meta.get("version") == HYBRID_VERSION,
+        isinstance(meta, dict) and meta.get("version") in _READABLE_VERSIONS,
         "hybrid version",
     )
     state._check(meta["recording_id"] == recording_id, "recording identity")
@@ -117,7 +127,7 @@ def _validate_identity(
         "source sequence",
     )
     state._check(meta["speaker_engine"] in {"auto", "classic"}, "speaker engine")
-    state._check(meta["route"] in {"nemotron", "clustering"}, "route")
+    state._check(meta["route"] in {"nemotron", "clustering", "stretches"}, "route")
     state._check(
         meta["reason"] is None or isinstance(meta["reason"], str), "route reason"
     )
@@ -136,6 +146,33 @@ def _validate_identity(
     _validate_projection(meta, arrays)
     _validate_translation(meta, arrays)
     _validate_source(meta, arrays)
+    _validate_past_cap(meta, arrays)
+
+
+def _validate_past_cap(meta: dict[str, Any], arrays: dict[str, np.ndarray]) -> None:
+    """Version 3: the selection, each channel's last activity and the stretches."""
+    if meta["version"] == 2:
+        state._check(meta["route"] != "stretches", "version 2 stretches")
+        return
+    state._check(type(meta["keep_native"]) is bool, "past-cap selection")
+    last = arrays["hybrid_channel_last_active"]
+    state._check(
+        last.shape == (8,) and last.dtype == np.int64, "channel activity shape"
+    )
+    state._check(
+        bool(np.all((last >= -1) & (last < meta["native_complete_frame"]))),
+        "channel activity bound",
+    )
+    frames = arrays["hybrid_channel_frames"]
+    # A state first saved by version 2 has counted frames but no last activity.
+    state._check(bool(np.all((last < 0) | (frames > 0))), "channel activity counters")
+    stretches = meta["stretches"]
+    state._check(
+        (stretches is not None) == (meta["route"] == "stretches"), "stretch route"
+    )
+    if stretches is not None:
+        state._check(meta["keep_native"], "stretches without the selection")
+        hybrid_stretches.validate(stretches, arrays, meta["native_complete_frame"])
 
 
 def _validate_projection(meta: dict[str, Any], arrays: dict[str, np.ndarray]) -> None:
@@ -147,7 +184,7 @@ def _validate_projection(meta: dict[str, Any], arrays: dict[str, np.ndarray]) ->
         len(pending) < 32000 and bool(np.isfinite(pending).all()),
         "hybrid pending values",
     )
-    if meta["route"] == "nemotron":
+    if meta["route"] != "clustering":
         state._check(meta["packet_cursor_n"] % 32000 == 0, "hybrid packet grid")
     state._check(
         meta["consumed_n"] == meta["packet_cursor_n"] + len(pending),
@@ -198,9 +235,12 @@ def _validate_source(meta: dict[str, Any], arrays: dict[str, np.ndarray]) -> Non
     state._check(
         meta["source_sample_offset"] <= meta["consumed_n"], "source sample offset"
     )
-    if meta["route"] != "nemotron":
+    if meta["route"] == "clustering":
         return
-    state._check(meta["switch_emitted_at_n"] is None, "native route after switch")
+    state._check(
+        (meta["switch_emitted_at_n"] is None) == (meta["route"] == "nemotron"),
+        "native route and switch",
+    )
     if meta["source_tail_sha256"]:
         tail = np.concatenate((arrays["audio"], arrays["hybrid_pending"]))
         count = min(meta["consumed_n"], 32000)
@@ -218,7 +258,7 @@ def _validate_translation(meta: dict[str, Any], arrays: dict[str, np.ndarray]) -
         previous.dtype == np.int64 and previous.ndim == 1,
         "display label history",
     )
-    if meta["route"] == "clustering":
+    if meta["route"] != "nemotron":
         state._check(
             np.array_equal(previous, arrays["unit_label"]),
             "display label continuity",
@@ -242,7 +282,7 @@ def _validate_translation(meta: dict[str, Any], arrays: dict[str, np.ndarray]) -
         )
         state._check(type(value) is int and 0 <= value < maximum, "display identity")
         seen.add(key)
-    if meta["route"] == "clustering":
+    if meta["route"] != "nemotron":
         labels = set(arrays["unit_label"].tolist()) - {held}
         state._check(labels.issubset(seen), "missing translated identity")
 
@@ -263,10 +303,12 @@ def _decode_native(
         state._check(
             stream.consumed_n == meta["packet_cursor_n"], "native packet cursor"
         )
-        state._check(
-            stream.next_frame == meta["native_complete_frame"],
-            "native projection cursor",
+        frame = (
+            meta["stretches"]["complete_frame"]
+            if meta["route"] == "stretches"
+            else meta["native_complete_frame"]
         )
+        state._check(stream.next_frame == frame, "native projection cursor")
         return stream, False
     except (
         NemotronStateError,
@@ -292,6 +334,8 @@ def _assemble(
         reason=meta["reason"],
         fingerprints=(meta["asset_fingerprint"], meta["runtime_fingerprint"]),
     )
+    # Version 2 predates the selection: its captures hand back at the cap.
+    engine.keep_native = meta.get("keep_native", False)
     for name in (
         *_INTS,
         *_STRINGS,
@@ -304,6 +348,10 @@ def _assemble(
         setattr(engine, name, meta[name])
     for name in _ARRAYS:
         setattr(engine, name, arrays[f"hybrid_{name}"].copy())
+    if "hybrid_channel_last_active" in arrays:
+        engine.channel_last_active = arrays["hybrid_channel_last_active"].copy()
+    if meta.get("stretches") is not None:
+        engine.stretches = hybrid_stretches.decode(meta["stretches"], arrays)
     engine.translation = dict(meta["translation"])
     return engine
 

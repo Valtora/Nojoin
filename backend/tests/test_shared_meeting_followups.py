@@ -3,8 +3,8 @@ to it ends (issue #1093).
 
 - A meeting deleted for good closes the open ask to bring it back.
 - An ask is withdrawn once the person who made it can no longer open the
-  meeting: their share removed, the share left, or their group dropped at a
-  sign-in.
+  meeting: their share removed, the share left, their group dropped at a
+  sign-in, or their account deleted.
 - A task keeps the name its meeting had when its user's access ended, and
   later renames no longer reach them. The owner and current sharees see the
   live name.
@@ -275,6 +275,50 @@ async def test_an_ask_stands_while_its_asker_can_still_open_the_meeting(
     task = await _task(harness, owner, ask["task_id"])
     assert task["completed_at"] is None
     assert len(await _asks(harness)) == 1
+
+
+async def _delete_account(harness, user) -> None:
+    admin = await harness.add_user(f"admin-for-{user.username}", role="admin")
+    async with harness.client(admin) as client:
+        response = await client.delete(f"/api/v1/users/{user.id}")
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.anyio
+async def test_deleting_the_askers_account_withdraws_their_ask(harness, shared) -> None:
+    owner, editor, viewer, recording = shared
+    async with harness.client(owner) as client:
+        await client.post(f"{_base(recording)}/archive")
+    ask = await _ask(harness, editor, recording)
+
+    await _delete_account(harness, editor)
+
+    task = await _task(harness, owner, ask["task_id"])
+    assert task["completed_at"] is not None
+    assert task["body"].endswith(_withdrawn_note("editor"))
+    assert await _asks(harness) == []
+
+    # Anyone still sharing the meeting can ask again.
+    again = await _ask(harness, viewer, recording)
+    assert again["already_asked"] is False
+    assert again["task_id"] != ask["task_id"]
+
+
+@pytest.mark.anyio
+async def test_deleting_another_account_leaves_the_ask_standing(
+    harness, shared
+) -> None:
+    owner, editor, viewer, recording = shared
+    async with harness.client(owner) as client:
+        await client.post(f"{_base(recording)}/soft-delete")
+    ask = await _ask(harness, editor, recording)
+
+    await _delete_account(harness, viewer)
+
+    task = await _task(harness, owner, ask["task_id"])
+    assert task["completed_at"] is None
+    [row] = await _asks(harness)
+    assert row.requested_by_id == editor.id
 
 
 # Point 3: a former sharee's task keeps the name from when their access ended.

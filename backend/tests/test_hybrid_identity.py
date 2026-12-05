@@ -45,7 +45,8 @@ def test_recycled_slot_gets_fresh_display_after_restart(tmp_path: Path) -> None:
     )
     assert restored.units.label[-1] == 0
     assert restored.translation[0] > old
-    decision = restored.label_line(12, 14)
+    # Emitted to 13 s: the newest second waits for a later window.
+    decision = restored.label_line(12, 13)
     assert int(decision.speaker.rsplit("_", 1)[1]) >= fresh_floor
 
 

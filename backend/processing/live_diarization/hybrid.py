@@ -1,4 +1,9 @@
-"""Packet-clock native labels with a causal, permanent clustering hand-back."""
+"""Packet-clock native labels with a causal, permanent clustering hand-back.
+
+Past the channel cap a capture either hands every later line to clustering, or
+keeps Nemotron finding the turns while clustering names them
+(``hybrid_stretches.py``).
+"""
 
 from __future__ import annotations
 
@@ -10,14 +15,16 @@ import numpy as np
 
 from backend.processing.nemotron_types import ProbabilityBlock, validate_audio
 from backend.utils.canonical_pipeline.live_labels import LiveLabelDecision
+from backend.utils.time_units import NATIVE_FRAME_MS, ms_to_seconds, seconds_to_ms
 
 from .clustering import OnlineSpeakerClustering
 from .engine import FeedResult, LiveLabelConfig, LiveLabelEngine, ModelFn
 from .hybrid_identity import allocate_labels
 from .hybrid_lines import label_line
 from .hybrid_overlap import add_overlap
+from .hybrid_stretches import StretchTracker
 from .nemotron import NemotronStream
-from .recluster import UnitBank, UnitTable
+from .recluster import MemoryBank, UnitBank, UnitTable
 
 PACKET_N = 32000
 NATIVE_ERRORS = (RuntimeError, ValueError, TypeError, ImportError, OSError, MemoryError)
@@ -56,6 +63,11 @@ class HybridLiveState:
         self.pending = np.empty(0, np.float32)
         self.channel_frames = np.zeros(8, np.int64)
         self.used_eighth_channel = False
+        # Last active native frame per channel (-1 before any), for the stretches.
+        self.channel_last_active = np.full(8, -1, np.int64)
+        # Selected when the capture starts: past the cap, keep Nemotron running.
+        self.keep_native = False
+        self.stretches: StretchTracker | None = None
         self.switch_emitted_at_n: int | None = None
         self.native_complete_frame = 0
         self.posterior_first_frame = 0
@@ -132,6 +144,40 @@ class HybridLiveState:
         ).hexdigest()
         return result
 
+    def look_ahead(self, model: ModelFn) -> None:
+        """Decide all the audio fed so far, as if the capture ended here.
+
+        For the seal at Pause, on an engine loaded for it from the saved state
+        and then thrown away. The shadow takes the partial packet it has not
+        had and steps on through silence past its emit delay, and Nemotron
+        takes that packet and finishes as at the end of a capture. The cursors
+        move past the real audio, so nothing here may be saved; the shadow's
+        new turn units stay in memory.
+        """
+        self.shadow.bank = MemoryBank(self.shadow.bank)
+        pending, start_n = self.pending, self.packet_cursor_n
+        self.pending = np.empty(0, np.float32)
+        if len(pending):
+            self.shadow.feed(pending, start_n, model)
+        self.shadow.emit_all(model)
+        reason = None
+        if self.stream is not None:
+            try:
+                if len(pending):
+                    self.stream.feed(pending, start_n)
+                self.accept_blocks(
+                    self.stream.flush(audio_end_n=self.stream.consumed_n)
+                )
+            except NATIVE_ERRORS as exc:
+                reason = failure_reason(exc)
+        if reason is not None:
+            self.fallback(reason, self.consumed_n)
+            from .hybrid_runtime import release_native
+
+            release_native()
+        if self.route != "nemotron":
+            self._allocate_labels()
+
     def _source_tail(self) -> np.ndarray:
         if not self.consumed_n:
             return np.empty(0, np.float32)
@@ -140,7 +186,7 @@ class HybridLiveState:
         ]
 
     def _check_duplicate_source(self, audio: np.ndarray, start_n: int) -> None:
-        if self.route != "nemotron" or not self.consumed_n:
+        if self.stream is None or not self.consumed_n:
             return
         tail = self._source_tail()
         tail_start = self.consumed_n - len(tail)
@@ -174,13 +220,21 @@ class HybridLiveState:
 
             release_native()
         self._accumulate_stable_overlap()
-        if self.route == "clustering":
+        if self.route != "nemotron":
             self._allocate_labels()
 
     def accept_blocks(self, blocks: list[ProbabilityBlock]) -> None:
         # All windows made available by one packet share an emission event.
         # Accept its complete output before freezing that event's boundary.
         for emitted_at_n, event in groupby(blocks, key=lambda b: b.emitted_at_n):
+            if self.stretches is not None and self.stream is not None:
+                for block in event:
+                    self.stretches.accept(block.first_frame, block.probabilities)
+                # A finished stream (the look-ahead's end of stream) refuses the
+                # call, and no frame follows it for a freed channel to change.
+                if not self.stream.finished:
+                    self.stretches.free_quiet_slot(self.stream)
+                continue
             if self.route != "nemotron":
                 break
             for block in event:
@@ -191,8 +245,14 @@ class HybridLiveState:
                 active = block.probabilities.astype(np.float16) > 0.5
                 self.channel_frames += active.sum(axis=0, dtype=np.int64)
                 self.used_eighth_channel |= bool(active[:, 7].any())
+                seen = active.any(axis=0)
+                last = len(active) - 1 - np.argmax(active[::-1], axis=0)
+                self.channel_last_active[seen] = (block.first_frame + last)[seen]
             if bool((self.channel_frames >= 200).all()):
-                self.fallback("channel_cap", emitted_at_n)
+                if self.keep_native:
+                    self._keep_native_past_cap(emitted_at_n)
+                else:
+                    self.fallback("channel_cap", emitted_at_n)
 
     def _accumulate_stable_overlap(self) -> None:
         if self.route != "nemotron":
@@ -214,9 +274,37 @@ class HybridLiveState:
         )
         self.overlap_until_s = stable_until
 
+    def _keep_native_past_cap(self, emitted_at_n: int) -> None:
+        """Name the voices as the hand-back does, then keep the stream running."""
+        self._translate_at_switch(emitted_at_n)
+        self.route = "stretches"
+        self.reason = "channel_cap"
+        self.stretches = StretchTracker.at_cap(
+            self.posteriors,
+            self.posterior_first_frame,
+            self.channel_frames,
+            self.channel_last_active,
+        )
+        self._allocate_labels()
+
     def fallback(self, reason: str, emitted_at_n: int) -> None:
         if self.route == "clustering":
             return
+        if self.route == "stretches":
+            # The display namespace is already the hand-back's; only the stream
+            # and its stretches stop. Unlocked lines take clustering's decision.
+            self.route = "clustering"
+            self.reason = reason
+            self.stream = None
+            self.stretches = None
+            return
+        self._translate_at_switch(emitted_at_n)
+        self.route = "clustering"
+        self.reason = reason
+        self.stream = None
+        self._allocate_labels()
+
+    def _translate_at_switch(self, emitted_at_n: int) -> None:
         self.overlap = add_overlap(
             self.shadow,
             self.posteriors,
@@ -234,11 +322,7 @@ class HybridLiveState:
                 int(np.argmax(support)) if support.max() > 0 else self._fresh_id()
             )
         self.display_labels = labels.copy()
-        self.route = "clustering"
-        self.reason = reason
         self.switch_emitted_at_n = emitted_at_n
-        self.stream = None
-        self._allocate_labels()
 
     def _fresh_id(self) -> int:
         value = self.next_display_id
@@ -255,6 +339,12 @@ class HybridLiveState:
         piece_before_s = before_s
         if self.route == "nemotron":
             piece_before_s = min(before_s, self.overlap_until_s)
+        if self.stretches is not None:
+            # A line still open can take its name from its whole stretch.
+            frame = max(0, seconds_to_ms(before_s)) // NATIVE_FRAME_MS
+            keep = self.stretches.keep_from_frame(frame)
+            self.stretches.prune(keep)
+            piece_before_s = min(before_s, ms_to_seconds(keep * NATIVE_FRAME_MS))
         self.shadow.prune_pieces(piece_before_s)
         keep_s = (
             min(before_s, self.overlap_until_s)

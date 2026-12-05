@@ -15,6 +15,18 @@ export const isRecordingInFlight = (recording: Recording | null | undefined) =>
   recording?.status === RecordingStatus.QUEUED;
 
 /**
+ * Whether a listening tab can play an in-flight recording: a capture snapshot
+ * is advertised, or the capture's final audio exists already. Finalise makes
+ * the proxy beside processing, so it is usually ready while the meeting still
+ * reads queued or processing, and the server then stops advertising the
+ * snapshot. A finished meeting being reprocessed (not discardable) keeps its
+ * player hidden as before.
+ */
+export const hasInFlightPlayback = (recording: Recording) =>
+  (recording.capture_playback_sequence ?? -1) >= 0 ||
+  (recording.has_proxy === true && recording.discardable === true);
+
+/**
  * Whether an in-flight recording has lines for the live feed to read: a
  * capture's, from its start until its transcript publishes, or a finished
  * transcript that a later step (speaker inference, notes) runs over. An import
@@ -165,6 +177,9 @@ export const notFoundMeans = async (
 };
 
 export const hasPolledRecordingChanged = (current: Recording, polled: Recording) =>
+  polled.name !== current.name ||
+  polled.gist !== current.gist ||
+  !!polled.gist_live !== !!current.gist_live ||
   polled.status !== current.status ||
   !!polled.previous_publication_available !== !!current.previous_publication_available ||
   !!polled.reprocess_publication_complete !== !!current.reprocess_publication_complete ||
@@ -177,6 +192,7 @@ export const hasPolledRecordingChanged = (current: Recording, polled: Recording)
   polled.processing_eta_sample_size !== current.processing_eta_sample_size ||
   !!polled.discardable !== !!current.discardable ||
   polled.has_proxy !== current.has_proxy ||
+  polled.capture_playback_sequence !== current.capture_playback_sequence ||
   polled.has_audio !== current.has_audio ||
   // The live Max Speakers field follows it, so a cap set here or in another
   // tab survives the field remounting (#871).

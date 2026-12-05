@@ -59,3 +59,25 @@ def test_speaker_only_correction_leaves_final_wording_to_the_finaliser(
 ) -> None:
     final = _drifted_final(20)
     assert preservation.preserve_human_segments(_lines(20, lock), final) == final
+
+
+def test_a_midpoint_on_a_line_boundary_belongs_to_the_next_line() -> None:
+    # "alpha" runs 0.1 to 0.7 s: its midpoint is 400 ms, where the second line
+    # starts. In float seconds it came to 399.99999999999994 ms (#881).
+    lines = _lines(2, "manual_text_locked")
+    for index, (start_ms, end_ms) in enumerate([(0, 400), (400, 1000)]):
+        lines[index].start_ms, lines[index].end_ms = start_ms, end_ms
+        lines[index].manual_text_locked = True
+    words = [
+        {"word": "alpha", "start": 0.1, "end": 0.7},
+        {"word": " beta", "start": 0.7, "end": 0.9},
+    ]
+    final = [{"start": 0.1, "end": 0.9, "text": "alpha beta", "words": words}]
+
+    result = preservation.preserve_human_segments(lines, final)
+
+    reviews = {
+        segment["id"]: segment["confidence_payload"].get("final_review", {}).get("text")
+        for segment in result
+    }
+    assert reviews == {"old-0": None, "old-1": "alpha beta"}

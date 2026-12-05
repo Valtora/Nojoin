@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AxiosError, type AxiosAdapter, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
 import api, { notesConflictOf, updateNotes } from "@/lib/api";
@@ -101,7 +101,13 @@ beforeEach(() => {
   mainNotes = { notes: "First notes", notes_revision: "main-revision" };
   requests.length = 0;
 });
-afterEach(() => { api.defaults.adapter = originalAdapter; vi.useRealTimers(); });
+afterEach(async () => {
+  cleanup();
+  // Tiptap defers editor destruction by 1 ms; let plugins clean up before discarding the fake clock.
+  if (vi.isFakeTimers()) await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  api.defaults.adapter = originalAdapter;
+  vi.useRealTimers();
+});
 
 const chooseExtra = async () => fireEvent.click(await screen.findByRole("tab", { name: "Task list" }));
 const setWrites = () => requests.filter((request) => request.url.includes("/notes/outputs/") && request.method === "put");
@@ -186,7 +192,7 @@ describe("notes sets through the API", () => {
     fireEvent.click(screen.getByRole("button", { name: "Regenerate Notes" }));
     await waitFor(() => expect(requests.filter((request) => request.url.endsWith("/generate"))).toHaveLength(2));
     expect(requests.filter((request) => request.url.endsWith("/generate"))[1].data).toEqual({ notes_template_id: null, output_id: 11 });
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel generating notes" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Delete set" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Delete set" }));
     const dialog = await screen.findByRole("dialog");
@@ -248,7 +254,7 @@ describe("notes sets through the API", () => {
     expect(screen.getByRole("tab", { name: "Task list", selected: true })).toHaveFocus();
     expect(screen.queryByRole("button", { name: "Main progress" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Set progress" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel generating notes" }));
     await waitFor(() => expect(requests.some((request) => request.url.endsWith("/outputs/11/cancel"))).toBe(true));
     expect(requests.find((request) => request.url.endsWith("/outputs/11/cancel"))?.data).toEqual({ notes_run_id: "set-run" });
     expect(primary.onCancelNotes).not.toHaveBeenCalled();
@@ -265,7 +271,7 @@ describe("notes sets through the API", () => {
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
     expect(link.closest("[contenteditable]")).toHaveAttribute("contenteditable", "false");
-    for (const name of ["Add notes set", "Delete set", "Regenerate Notes", "Cancel"]) {
+    for (const name of ["Add notes set", "Delete set", "Regenerate Notes", "Cancel generating notes"]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
     for (const title of ["Bold", "Undo", "Redo", "Find & Replace"]) expect(screen.queryByTitle(title)).not.toBeInTheDocument();
