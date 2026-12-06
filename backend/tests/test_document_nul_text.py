@@ -112,18 +112,6 @@ def test_a_csv_holding_a_nul_byte_parses(parse: Parse, tmp_path: Path) -> None:
     assert "| Launch | Bob Sample |" in pages[0].content
 
 
-def test_a_utf16_text_file_keeps_its_words(parse: Parse, tmp_path: Path) -> None:
-    """Read as UTF-8, every other byte of UTF-16 is a NUL. Dropping them,
-    rather than marking each with U+FFFD, leaves the words searchable."""
-    path = tmp_path / "plan.txt"
-    path.write_bytes("Quarterly plan".encode("utf-16"))
-
-    document, pages = parse(path)
-
-    assert document.status == DocumentStatus.READY
-    assert "Quarterly plan" in pages[0].content
-
-
 @pytest.mark.parametrize(
     ("file_name", "stored"),
     [

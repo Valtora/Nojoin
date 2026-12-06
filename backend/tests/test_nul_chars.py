@@ -16,7 +16,7 @@ def test_strip_nul_drops_every_nul_and_nothing_else() -> None:
 
 
 def test_a_utf16_file_read_as_utf8_keeps_its_words() -> None:
-    """The commonest source of NULs: dropping them leaves the text readable."""
+    """Dropping the NULs of UTF-16 read as UTF-8 leaves the text readable."""
     misread = "Quarterly plan".encode("utf-16-le").decode("utf-8")
 
     assert strip_nul(misread) == "Quarterly plan"

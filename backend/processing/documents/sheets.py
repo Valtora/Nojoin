@@ -14,6 +14,7 @@ import logging
 from typing import Iterator, List, Optional
 
 from .markdown_tables import rows_to_markdown_table
+from .text_encoding import open_text_file
 from .types import DocumentSource, PageSource
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,9 @@ def _sniff_dialect(sample: str) -> Optional[type]:
 def open_csv(path: str, *, want_images: bool) -> DocumentSource:
     csv.field_size_limit(CSV_FIELD_SIZE_LIMIT)
 
-    with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
+    with open_text_file(path, newline="") as handle:
+        # The sniffer reads decoded text in any encoding, and the seek makes the
+        # decoder read a byte order mark again rather than keep it as text.
         sample = handle.read(64 * 1024)
         handle.seek(0)
         dialect = _sniff_dialect(sample)
