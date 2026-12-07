@@ -917,6 +917,9 @@ export interface ActiveRecordingConflictDetail {
 /** "Refine live words": off; auto, on with a GPU (the default); always, also without one. */
 export type LiveTextSettlingMode = "off" | "auto" | "always";
 
+/** The transcription endpoint's providers (#1150); each is also its engine's name. */
+export type TranscriptionEndpointProvider = "openai_compatible" | "ovh" | "cloudflare";
+
 /** What Test connection found at the transcription endpoint (#1086). */
 export interface TranscriptionEndpointCheck {
   ok: boolean;
@@ -933,11 +936,24 @@ export interface Settings {
   canary_model?: string;
   /** Install-wide, admin-only: final transcripts go to the transcription endpoint (#1086). */
   transcription_endpoint_enabled?: boolean;
-  /** The endpoint's base address, such as https://api.openai.com/v1. */
+  /** Which service the endpoint is (#1150); unset means the OpenAI-compatible one. */
+  transcription_endpoint_provider?: TranscriptionEndpointProvider;
+  /** The OpenAI-compatible provider's base address, such as https://api.openai.com/v1. */
   transcription_endpoint_url?: string;
+  /** The OpenAI-compatible provider's model. */
   transcription_endpoint_model?: string;
+  /** OVHcloud AI Endpoints' model. */
+  transcription_endpoint_ovh_model?: string;
+  /** Cloudflare Workers AI: the account ID, 32 hex characters. */
+  transcription_endpoint_cloudflare_account_id?: string;
+  /** Cloudflare Workers AI: the model ID, starting with @cf/. */
+  transcription_endpoint_cloudflare_model?: string;
   /** Masked: TRANSCRIPTION_ENDPOINT_API_KEY from .env, read-only here. */
   transcription_endpoint_api_key?: string;
+  /** Masked: OVH_AI_ENDPOINTS_TOKEN from .env, read-only here. */
+  ovh_ai_endpoints_token?: string;
+  /** Masked: CF_WORKERS_AI_TOKEN from .env, read-only here. */
+  cf_workers_ai_token?: string;
   transcription_language?: string;
   notes_language?: string;
   notes_language_custom_instruction?: string;
@@ -1733,12 +1749,12 @@ export interface SegmentSelection {
   end: number;
 }
 
-/** The final pass's engines: the local three, and the transcription endpoint. */
+/** The final pass's engines: the local three, and the transcription endpoint's providers. */
 export type FinalTranscriptionEngine =
   | "whisper"
   | "parakeet"
   | "canary"
-  | "openai_compatible";
+  | TranscriptionEndpointProvider;
 
 export interface ReprocessRequest {
   transcription_backend: FinalTranscriptionEngine;

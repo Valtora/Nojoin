@@ -54,6 +54,7 @@ from backend.tests.backup_harness import (
     patch_backup_manager,
     seed_source_data,
 )
+from backend.tests.media_tools import FFMPEG, FFPROBE
 from backend.utils.time import utc_now
 
 
@@ -1322,7 +1323,7 @@ async def test_an_imported_screen_recording_is_backed_up_as_its_audio(
 
     upload = context.path_manager.recordings_directory / "screen.mkv"
     subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error"]
+        [FFMPEG, "-y", "-loglevel", "error"]
         + ["-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=2"]
         + ["-f", "lavfi", "-i", "sine=frequency=440:duration=2"]
         + ["-c:v", "mpeg4", "-b:v", "2M", "-c:a", "aac", "-shortest", str(upload)],
@@ -1348,7 +1349,7 @@ async def test_an_imported_screen_recording_is_backed_up_as_its_audio(
         archived = tmp_path / stored.name
         archived.write_bytes(archive.read(member))
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type"]
+        [FFPROBE, "-v", "error", "-show_entries", "stream=codec_type"]
         + ["-of", "csv=p=0", str(archived)],
         capture_output=True,
         text=True,
@@ -2405,7 +2406,7 @@ async def test_original_quality_round_trips_every_recording_format(
 
 def _encode_media(target: Path, args: list[str]) -> None:
     subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error"]
+        [FFMPEG, "-y", "-loglevel", "error"]
         + ["-f", "lavfi", "-i", "testsrc=size=64x64:rate=25:duration=2"]
         + ["-f", "lavfi", "-i", "sine=frequency=440:duration=2:sample_rate=48000"]
         + args
@@ -2442,7 +2443,7 @@ async def test_compressed_quality_reencodes_every_recording_format_to_opus(
         extracted = tmp_path / "member.opus"
         extracted.write_bytes(archive.read(member))
     probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name"]
+        [FFPROBE, "-v", "error", "-show_entries", "stream=codec_type,codec_name"]
         + ["-of", "csv=p=0", str(extracted)],
         capture_output=True,
         text=True,

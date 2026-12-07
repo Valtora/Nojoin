@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.tests.media_tools import FFPROBE
 from backend.utils import audio as audio_utils
 from backend.utils import import_audio_probe
 
@@ -129,14 +130,31 @@ def test_ffmpeg_reads_no_other_protocol(served_wav, tmp_path: Path) -> None:
     assert requested == []
 
 
+def _reads_http(ffprobe: str) -> bool:
+    """Whether this ffprobe was built with the http protocol at all."""
+    if not shutil.which(ffprobe):
+        return False
+    listed = subprocess.run(
+        [ffprobe, "-hide_banner", "-protocols"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    ).stdout
+    return "http" in listed.split()
+
+
 @needs_ffmpeg
 def test_the_served_file_is_readable_without_the_whitelist(served_wav) -> None:
     # The server above does serve the file, so the refusals are the whitelist's.
+    # The images' own FFmpeg has no network protocols (#1055), so the control
+    # needs a full build, such as the one NOJOIN_TEST_FFPROBE names.
+    if not _reads_http(FFPROBE):
+        pytest.skip(f"{FFPROBE} has no http protocol to read the file with")
     url, requested = served_wav
 
     no_proxy = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
     subprocess.run(
-        ["ffprobe", "-v", "error", url],
+        [FFPROBE, "-v", "error", url],
         check=True,
         capture_output=True,
         timeout=30,

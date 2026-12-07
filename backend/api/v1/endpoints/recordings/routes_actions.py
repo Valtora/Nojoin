@@ -253,7 +253,7 @@ async def reprocess_recording(
     Re-run the full processing pipeline with a caller-chosen transcription engine.
     """
     from backend.utils.config_manager import TRANSCRIPTION_BACKENDS, config_manager
-    from backend.utils.transcription_endpoint import ENDPOINT_ENGINE, endpoint_enabled
+    from backend.utils.transcription_endpoint import ENDPOINT_ENGINES, endpoint_enabled
     from backend.utils.transcription_models import ENGINE_OVERRIDE_CHOICES
 
     recording = await _get_owned_recording(db, recording_id, current_user.id)
@@ -274,8 +274,11 @@ async def reprocess_recording(
     if any(generation_active(status, updated_at) for status, updated_at in outputs):
         raise HTTPException(status_code=409, detail=REPROCESS_NOTES_GENERATING_MESSAGE)
 
-    if body.transcription_backend == ENDPOINT_ENGINE:
-        # Only an administrator decides whether meeting audio leaves the server.
+    engine_name = body.transcription_backend
+    if body.transcription_backend in ENDPOINT_ENGINES:
+        # Only an administrator decides whether meeting audio leaves the
+        # server, and to which provider: any provider's name asks for the
+        # endpoint, which runs on the provider saved when it runs (#1150).
         config_manager.reload()
         if not endpoint_enabled(config_manager.get_all()):
             raise HTTPException(
@@ -283,6 +286,7 @@ async def reprocess_recording(
                 detail="The transcription endpoint is not turned on for this "
                 "installation.",
             )
+        engine_name = "the transcription endpoint"
     elif body.transcription_backend not in TRANSCRIPTION_BACKENDS:
         raise HTTPException(
             status_code=400,
@@ -309,11 +313,6 @@ async def reprocess_recording(
         recording.transcription_language = body.transcription_language
         db.add(recording)
 
-    engine_name = (
-        "the transcription endpoint"
-        if body.transcription_backend == ENDPOINT_ENGINE
-        else body.transcription_backend
-    )
     queued_step = f"Queued for reprocessing with {engine_name}..."
     await _requeue_for_processing(
         db, recording, engine_override=engine_override, queued_step=queued_step

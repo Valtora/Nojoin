@@ -9,9 +9,12 @@ settings row.
 from __future__ import annotations
 
 from backend.utils.transcription_endpoint import (
+    CLOUDFLARE,
     ENABLED_KEY,
     ENDPOINT_ENGINE,
     MODEL_KEY,
+    OVH,
+    PROVIDER_KEY,
     URL_KEY,
 )
 from backend.worker.tasks.final_asr import choose_final_engine
@@ -74,3 +77,14 @@ def test_an_override_naming_the_endpoint_after_it_was_turned_off_stays_local():
         is False
     )
     assert config["transcription_backend"] == "parakeet"
+
+
+def test_the_saved_provider_runs_whichever_provider_an_override_names():
+    install = {**ON, PROVIDER_KEY: CLOUDFLARE}
+
+    for override in (None, {"transcription_backend": OVH}):
+        config = {"transcription_backend": "whisper", PROVIDER_KEY: OVH}
+
+        assert choose_final_engine(config, override, install) is True
+        assert config["transcription_backend"] == CLOUDFLARE
+        assert config[PROVIDER_KEY] == CLOUDFLARE

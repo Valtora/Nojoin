@@ -28,6 +28,7 @@ from backend.utils.notes_cancellation import (
     NotesRunCancelled,
     check_notes_run,
 )
+from backend.utils.nul_chars import json_loads_without_nul
 from backend.utils.speaker_name_suggestions import (
     SpeakerInferenceResult,
 )
@@ -562,7 +563,8 @@ class OpenAILLMBackend(LLMBackend):
             for idx, tool_data in tool_calls_accumulator.items():
                 if tool_data["name"] == "update_meeting_notes":
                     try:
-                        args = json.loads(tool_data["arguments"])
+                        # A raw NUL would fail json.loads, losing the edit (#1142).
+                        args = json_loads_without_nul(tool_data["arguments"])
                         new_notes = args.get("content")
                         if new_notes and recording_id:
                             yield from self._save_chat_notes(

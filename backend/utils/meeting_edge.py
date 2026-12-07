@@ -14,6 +14,7 @@ from backend.utils.meeting_notes import (
     build_meeting_context_prompt_section,
     build_user_notes_prompt_section,
 )
+from backend.utils.nul_chars import json_loads_without_nul, strip_nul
 from backend.utils.prompt_blocks import render_prompt_blocks
 
 logger = logging.getLogger(__name__)
@@ -508,7 +509,9 @@ def _collect_item_texts(
 
 
 def _clean_item_text(value: str) -> str | None:
-    return re.sub(r"\s+", " ", value.strip()) or None
+    # A wrapped item's repr is read with literal_eval, which turns the escape
+    # \x00 into a NUL that Postgres cannot store (#1142).
+    return re.sub(r"\s+", " ", strip_nul(value).strip()) or None
 
 
 def _read_item_repr(value: str) -> Mapping[str, Any] | None:
@@ -552,7 +555,7 @@ def _load_meeting_edge_payload(response_text: str) -> Mapping[str, Any]:
 
 def _try_load_json_object(candidate: str) -> Mapping[str, Any] | None:
     try:
-        payload = json.loads(candidate)
+        payload = json_loads_without_nul(candidate)
     except json.JSONDecodeError:
         return None
 

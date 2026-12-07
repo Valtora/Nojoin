@@ -59,6 +59,7 @@ from backend.utils.meeting_notes import (
     build_user_notes_prompt_section,
     strip_leading_title_heading,
 )
+from backend.utils.nul_chars import strip_nul
 from backend.utils.prompt_blocks import render_prompt_blocks
 from backend.utils.speaker_name_suggestions import (
     SpeakerInferenceResult,
@@ -600,6 +601,8 @@ class LLMBackend:
 
     @staticmethod
     def parse_notes(response_text: str) -> str:
+        # A model's answer can hold a NUL, which the notes column cannot (#1142).
+        response_text = strip_nul(response_text)
         # Notes begin at the '# Meeting Notes' heading; anything before it is the
         # speaker mapping.
         lines = [line for line in response_text.splitlines()]
@@ -950,7 +953,11 @@ Preserve the same schema and do not invent facts not supported by the original t
         try:
             with get_sync_session() as session:
                 saved = save_notes(
-                    session, recording_id, new_notes, notes_revision(meeting_notes)
+                    session,
+                    recording_id,
+                    # The model's tool arguments: a NUL there cannot be stored.
+                    strip_nul(new_notes),
+                    notes_revision(meeting_notes),
                 )
                 session.commit()
         except NotesConflict:

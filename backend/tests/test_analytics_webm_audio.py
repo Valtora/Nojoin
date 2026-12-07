@@ -31,6 +31,7 @@ from backend.processing.delivery_descriptors import (
     MIN_UTTERANCES_PER_SPEAKER,
     analyse_delivery,
 )
+from backend.tests.media_tools import FFMPEG
 from backend.tests.test_delivery_descriptors import (
     SAMPLE_RATE,
     utterances_for,
@@ -64,7 +65,7 @@ def _two_source_capture(path: Path) -> tuple[list, list]:
 
 def _encode(source: Path, target: Path, codec: str = "libopus") -> None:
     subprocess.run(
-        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(source)]
+        [FFMPEG, "-y", "-loglevel", "error", "-i", str(source)]
         + ["-c:a", codec, "-b:a", "128k", "-ar", "48000", str(target)],
         check=True,
     )

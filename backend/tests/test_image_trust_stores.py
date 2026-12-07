@@ -19,8 +19,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # means a stage the split below failed to see, or a new stage nobody checked,
 # fails here instead of passing unexamined.
 STAGES = {
-    "docker/Dockerfile.api": ["builder", "proton-helper", "runtime"],
-    "docker/Dockerfile.worker": ["uv", "builder", "runtime"],
+    "docker/Dockerfile.api": ["builder", "proton-helper", "ffmpeg", "runtime"],
+    "docker/Dockerfile.worker": ["uv", "builder", "ffmpeg", "runtime"],
 }
 DOCKERFILES = tuple(STAGES)
 # Stages that only hand files to a later one, such as the distroless uv image

@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import socket
 from email.parser import BytesParser
 from email.policy import HTTP
 from pathlib import Path
@@ -21,15 +22,20 @@ import soundfile
 
 from backend.processing import transcribe as transcribe_module
 from backend.processing.engines import openai_compatible_engine as engine_module
+from backend.processing.engines.endpoint_engine import MAX_ATTEMPTS, probe_endpoint
 from backend.processing.engines.errors import TranscriptionError
 from backend.processing.engines.openai_compatible_engine import (
     OpenAICompatibleEngine,
-    probe_endpoint,
 )
 from backend.utils.transcription_endpoint import (
     API_KEY_ENV,
     ENDPOINT_ENGINE,
     MODEL_KEY,
+    OVH,
+    OVH_BASE_URL,
+    OVH_KEY_ENV,
+    OVH_MODEL_KEY,
+    PROVIDER_KEY,
     URL_KEY,
 )
 
@@ -55,6 +61,7 @@ WORDS = [
 @pytest.fixture(autouse=True)
 def _no_key(monkeypatch):
     monkeypatch.delenv(API_KEY_ENV, raising=False)
+    monkeypatch.delenv(OVH_KEY_ENV, raising=False)
 
 
 def _wav(tmp_path: Path, spans: list[tuple[float, float, bool]]) -> str:
@@ -263,9 +270,9 @@ def test_server_errors_back_off_then_fail_the_recording_clearly(tmp_path):
         _engine(endpoint, sleeps).transcribe(path, CONFIG)
 
     assert sleeps == [2.0, 10.0, 30.0]
-    assert len(endpoint.requests) == engine_module.MAX_ATTEMPTS
+    assert len(endpoint.requests) == MAX_ATTEMPTS
     assert str(caught.value) == (
-        "Transcription failed (OpenAI-compatible endpoint): the endpoint failed "
+        "Transcription failed (OpenAI-compatible service): the endpoint failed "
         "(4 attempts) (HTTP 503) (window 1 of 1). Retry processing later."
     )
 
@@ -305,9 +312,9 @@ def test_a_proxy_that_gets_no_answer_is_named_with_its_time_limit(tmp_path):
     with pytest.raises(TranscriptionError) as caught:
         _engine(endpoint).transcribe(path, CONFIG)
 
-    assert len(endpoint.requests) == engine_module.MAX_ATTEMPTS
+    assert len(endpoint.requests) == MAX_ATTEMPTS
     assert str(caught.value) == (
-        "Transcription failed (OpenAI-compatible endpoint): a proxy in front of "
+        "Transcription failed (OpenAI-compatible service): a proxy in front of "
         "the endpoint got no answer from it (4 attempts) (HTTP 524) (window 1 of "
         "1). Check that the server is running and that it answers a five-minute "
         "window within the proxy's time limit, 100 s on Cloudflare."
@@ -515,3 +522,83 @@ def test_nothing_is_logged_that_holds_the_text(tmp_path, caplog):
 
     assert "Hello" not in caplog.text
     assert json.dumps(WORDS) not in caplog.text
+
+
+# --- OVHcloud AI Endpoints (#1150) -----------------------------------------------
+
+OVH_CONFIG = {
+    PROVIDER_KEY: OVH,
+    OVH_MODEL_KEY: "whisper-large-v3-turbo",
+    # The generic provider's address, left from before: OVHcloud never uses it.
+    URL_KEY: BASE,
+    "transcription_language": "auto",
+}
+
+
+@pytest.fixture
+def _public_resolver(monkeypatch):
+    """OVHcloud's fixed host resolves to a public address; nothing is looked up."""
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("51.68.1.10", 0))
+        ],
+    )
+
+
+def _ovh(endpoint: _Endpoint) -> OpenAICompatibleEngine:
+    return OpenAICompatibleEngine(
+        OVH, transport=httpx.MockTransport(endpoint), sleep=lambda _: None
+    )
+
+
+def test_ovh_goes_to_its_fixed_address_with_its_own_key(
+    tmp_path, monkeypatch, _public_resolver
+):
+    monkeypatch.setenv(OVH_KEY_ENV, KEY)
+    monkeypatch.setenv(API_KEY_ENV, "sk-generic-key")
+    path = _wav(tmp_path, [(0, 10, True)])
+    endpoint = _Endpoint(_answer())
+
+    result = _ovh(endpoint).transcribe(path, OVH_CONFIG)
+
+    request = endpoint.requests[0]
+    assert request["url"] == f"{OVH_BASE_URL}/audio/transcriptions"
+    assert request["authorization"] == f"Bearer {KEY}"
+    assert request["fields"]["model"] == ["whisper-large-v3-turbo"]
+    assert len(result["segments"]) == 1
+
+
+def test_ovh_without_its_key_fails_before_any_request(tmp_path, _public_resolver):
+    path = _wav(tmp_path, [(0, 10, True)])
+    endpoint = _Endpoint(_answer())
+
+    with pytest.raises(TranscriptionError) as caught:
+        _ovh(endpoint).transcribe(path, OVH_CONFIG)
+
+    assert str(caught.value) == (
+        "Transcription failed (OVHcloud AI Endpoints): OVH_AI_ENDPOINTS_TOKEN is "
+        "not set. Put the OVHcloud AI Endpoints token in .env and run "
+        "docker compose up -d."
+    )
+    assert endpoint.requests == []
+    assert _probe(endpoint, OVH_CONFIG)["message"].startswith(
+        "OVH_AI_ENDPOINTS_TOKEN is not set."
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        (401, "OVHcloud refused the API key (HTTP 401). Check OVH_AI_ENDPOINTS_TOKEN"),
+        (404, "OVHcloud does not know the model (HTTP 404). Check the model in"),
+    ],
+)
+def test_ovh_failures_name_what_to_check(monkeypatch, _public_resolver, status, reason):
+    monkeypatch.setenv(OVH_KEY_ENV, KEY)
+
+    result = _probe(_Endpoint(httpx.Response(status, json={})), OVH_CONFIG)
+
+    assert result["ok"] is False
+    assert result["message"].startswith(reason)

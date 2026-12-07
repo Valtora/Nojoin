@@ -1746,22 +1746,25 @@ async def test_reprocess_refuses_the_endpoint_while_it_is_off(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("provider", ["openai_compatible", "cloudflare"])
 async def test_reprocess_queues_the_endpoint_while_it_is_on(
     client: AsyncClient,
     test_session_maker: sessionmaker,
     monkeypatch,
+    provider: str,
 ) -> None:
     await _insert_recording(test_session_maker, recording_id=232, public_id="rec-232")
     calls = _patch_delay(monkeypatch)
     _install_endpoint(monkeypatch, enabled=True)
 
+    # Any provider's name asks for the endpoint; the saved provider runs it.
     response = await client.post(
         "/api/v1/recordings/rec-232/reprocess",
-        json={"transcription_backend": "openai_compatible"},
+        json={"transcription_backend": provider},
     )
 
     assert response.status_code == 200
-    assert calls[0][0][2] == {"transcription_backend": "openai_compatible"}
+    assert calls[0][0][2] == {"transcription_backend": provider}
     assert response.json()["processing_step"] == (
         "Queued for reprocessing with the transcription endpoint..."
     )

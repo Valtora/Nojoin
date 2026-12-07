@@ -31,6 +31,7 @@ from sqlmodel import Session, create_engine
 
 from backend.api.deps import get_current_user, get_db
 from backend.api.v1.api import api_router
+from backend.tests.media_tools import FFMPEG, FFPROBE
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
     RECORDING_IMPORT_FILES_SCHEMA,
@@ -270,7 +271,7 @@ def _dispatched_names(env: _Env) -> list[str]:
 
 
 def _ffmpeg(*args: str) -> None:
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True)
+    subprocess.run([FFMPEG, "-y", "-loglevel", "error", *args], check=True)
 
 
 def _tone(path: Path, seconds: float, rate: int, *encode: str) -> Path:
@@ -309,7 +310,7 @@ def _video_only(path: Path) -> Path:
 
 def _probe(path: str) -> dict:
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries"]
+        [FFPROBE, "-v", "error", "-show_entries"]
         + ["stream=codec_type,codec_name,channels,sample_rate:format=duration"]
         + ["-of", "json", path],
         capture_output=True,
