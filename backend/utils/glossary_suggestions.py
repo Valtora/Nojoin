@@ -1,9 +1,10 @@
 """The glossary extraction contract shared by prompts and output persistence."""
 
-import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from backend.utils.notes_templates import _glossary_entry_key
+from backend.utils.nul_chars import json_loads_without_nul
+from backend.utils.prompt_blocks import PromptBlock, render_prompt_blocks
 
 GLOSSARY_OUTPUT_KIND = "glossary"
 DEFAULT_SUGGESTIONS_LIMIT = 15
@@ -37,10 +38,31 @@ def glossary_extraction_spec(limit: int, excluded: str = "") -> str:
     )
 
 
+def glossary_parts_prompt(
+    shared: Sequence[PromptBlock], output_spec: str, content: str
+) -> str:
+    """Extract from one transcript part, or combine the parts' candidate arrays."""
+    return render_prompt_blocks(
+        [
+            (
+                None,
+                "Extract supported glossary entries from the transcript part or combine the candidate arrays below. "
+                "Keep each term once, add no unsupported meanings, and follow the output contract exactly.",
+            ),
+            *shared,
+            ("# Output Contract", output_spec),
+            ("# Source Content", content),
+            (None, "Return only the JSON array required by the output contract."),
+        ]
+    )
+
+
 def _answer_entries(answer: str) -> list[object]:
     """Read a JSON array even when the model wraps it in prose or a code fence."""
     try:
-        entries: object = json.loads(answer[answer.index("[") : answer.rindex("]") + 1])
+        entries: object = json_loads_without_nul(
+            answer[answer.index("[") : answer.rindex("]") + 1]
+        )
     except ValueError:
         raise ValueError(
             "The model did not return a list of terms. Try again."

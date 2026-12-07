@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Callable, Mapping, Optional, Sequence, TypeVar
 
 from backend.utils.context_window import ContextWindowExceededError
+from backend.utils.glossary_suggestions import glossary_parts_prompt
 from backend.utils.languages import build_output_language_prompt_section
 from backend.utils.meeting_intelligence import (
     AutomaticMeetingIntelligenceRequest,
@@ -294,24 +295,6 @@ def _labels_section(labels: Sequence[str]) -> str:
     return "\n".join(lines)
 
 
-def _structured_output_prompt(
-    context: LongMeetingContext, content: str, *, documents: bool = True
-) -> str:
-    return render_prompt_blocks(
-        [
-            (
-                None,
-                "Extract supported glossary entries from the transcript part or combine the candidate arrays below. "
-                "Keep each term once, add no unsupported meanings, and follow the output contract exactly.",
-            ),
-            *_shared_blocks(context, documents=documents),
-            ("# Output Contract", context.output_spec_override),
-            ("# Source Content", content),
-            (None, "Return only the JSON array required by the output contract."),
-        ]
-    )
-
-
 def build_part_prompt(
     context: LongMeetingContext,
     index: int,
@@ -326,7 +309,11 @@ def build_part_prompt(
     once.
     """
     if context.output_spec_override:
-        return _structured_output_prompt(context, part.text)
+        return glossary_parts_prompt(
+            _shared_blocks(context, documents=True),
+            context.output_spec_override,
+            part.text,
+        )
     request = context.request
     labels = request.unresolved_speakers if request is not None else ()
     if request is None:
@@ -423,8 +410,10 @@ def build_merge_prompt(  # noqa: PLR0913 - the merge's scope, length and speaker
     names the parts gave them.
     """
     if context.output_spec_override:
-        return _structured_output_prompt(
-            context, "\n\n".join(item.text for item in items), documents=False
+        return glossary_parts_prompt(
+            _shared_blocks(context, documents=False),
+            context.output_spec_override,
+            "\n\n".join(item.text for item in items),
         )
     request = context.request
     scope = (

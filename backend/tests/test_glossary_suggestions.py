@@ -54,6 +54,9 @@ def test_parser_filters_bad_entries_and_deduplicates_by_term() -> None:
     [
         '```json\n["SLO: service level objective"]\n```',
         'Here you go:\n["SLO: service level objective"]\nLet me know if you need more.',
+        # A model can answer with a NUL, raw or escaped; it is dropped, not the entry.
+        '["SL\x00O: service level objective"]',
+        '["SL\\u0000O: service level objective"]',
     ],
 )
 def test_parser_reads_the_array_inside_a_fence_or_commentary(answer: str) -> None:
