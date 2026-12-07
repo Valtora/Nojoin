@@ -55,6 +55,14 @@ PAID_PLAN_MODEL = 5035
 
 WHO = "Cloudflare"
 
+# Recording needs segments, and Workers AI's ``whisper`` and ``whisper-tiny-en``
+# give only top-level ``words``. Test connection checks for segments itself: its
+# second of silence comes back without the text that makes ``_map`` look.
+NO_SEGMENTS = (
+    "the answer has no segments; choose a Whisper model that gives them, such as "
+    f"{DEFAULT_CLOUDFLARE_MODEL}"
+)
+
 
 def _body(response: Any) -> Any:
     try:
@@ -254,13 +262,16 @@ class CloudflareEngine(WindowedEndpointEngine):
 
     def _map(self, payload: Any, offset_s: float, duration_s: float) -> WindowResult:
         if payload["text"].strip() and not isinstance(payload.get("segments"), list):
-            raise EndpointResponseError(
-                "the answer has no segments; choose a Whisper model that gives "
-                f"them, such as {DEFAULT_CLOUDFLARE_MODEL}"
-            )
+            raise EndpointResponseError(NO_SEGMENTS)
         return super()._map(payload, offset_s, duration_s)
 
     def _judge_probe(self, client: _CloudflareClient, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload.get("segments"), list):
+            return {
+                "ok": False,
+                "message": f"{self.label} answered, but {NO_SEGMENTS}.",
+                "word_timestamps": None,
+            }
         if has_word_list(payload):
             return {
                 "ok": True,

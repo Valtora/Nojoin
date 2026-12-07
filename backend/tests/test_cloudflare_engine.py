@@ -367,7 +367,15 @@ def test_the_probe_sends_a_second_of_silence_once():
             {"result": {"response": "Hi"}, "success": True},
             "Cloudflare Workers AI answered, but the answer is not a transcription.",
         ),
+        (
+            # @cf/openai/whisper and whisper-tiny-en: words, but no segments.
+            _envelope({"text": "", "word_count": 0, "words": [], "vtt": "WEBVTT"}),
+            "Cloudflare Workers AI answered, but the answer has no segments; choose "
+            "a Whisper model that gives them, such as "
+            "@cf/openai/whisper-large-v3-turbo.",
+        ),
     ],
+    ids=["server-error", "not-a-transcription", "words-without-segments"],
 )
 def test_the_probe_makes_one_attempt_and_says_what_failed(answer, message):
     cloudflare = _Cloudflare(answer)
