@@ -650,7 +650,13 @@ To move the pin:
 3. On a new major, the build fails if configure no longer knows a component name or torchcodec cannot load the libraries.
 4. Build the api and worker images and run test_ffmpeg_formats.py, test_import_audio.py, test_import_audio_task.py and test_backup_manager.py in the worker image as above.
 
-The image scan cannot see a library compiled from source, so FFmpeg's security releases reach the images only when the pin moves. Watch the FFmpeg security page (<https://ffmpeg.org/security.html>) and move the pin for a fix in a component the build includes.
+The image scan cannot see a library compiled from source, so FFmpeg's security releases reach the images only when the pin moves. [held-pin-watch.yml](../.github/workflows/held-pin-watch.yml) watches for them. On the first of each month it fetches <https://ffmpeg.org/releases/> and runs [scripts/check_ffmpeg_pin.py](../scripts/check_ffmpeg_pin.py), which reads `FFMPEG_VERSION` from both Dockerfiles, fails the run if they disagree or the listing does not show the pinned release, and compares the pin with the newest signed point release of its major.minor branch. When the pin is behind, the job opens one `ffmpeg-pin` issue naming both versions; while that issue is open, a later release updates its title and checklist and adds a comment, and no second issue is opened. A newer branch, such as 9.1 above an 8.1 pin, appears in the run's summary and in the issue for information and never counts as behind, because the script cannot tell whether torchcodec loads it (step 1). The workflow can also be run from the Actions tab, and the check by hand:
+
+```bash
+curl -fsSL https://ffmpeg.org/releases/ | python scripts/check_ffmpeg_pin.py -
+```
+
+Between runs, read FFmpeg's security page (<https://ffmpeg.org/security.html>) and move the pin straight away for a fix in a component the build includes.
 
 ### Held Pins and Unfixable Advisories
 
