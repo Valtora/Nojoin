@@ -440,7 +440,7 @@ The tab warns when a meeting shows signs of this: several speakers with a very s
 
 Attach PDF, PowerPoint, Word, Excel, CSV, text, Markdown, PNG or JPEG files, up to 250 MB each, from the **Documents** tab of a processed meeting or with **Attach Docs** while a meeting is recording or processing. Browse to several files or drag them onto the dialog. They upload one after another, and if one fails the rest still go through and the failed ones stay listed to retry.
 
-Text, Markdown and CSV files are read as UTF-8 or UTF-16, the encoding Notepad's Unicode option and Excel's Unicode Text format save in. A file saved in an older encoding, as Excel's plain CSV format on Windows is, loses its letters outside ASCII, so choose CSV UTF-8 where Excel offers it.
+Text, Markdown and CSV files are read as UTF-8, as UTF-16, which Notepad's Unicode option and Excel's Unicode Text format save in, or as Windows-1252, which Excel's plain CSV format and Notepad's ANSI option save in on English and Western European Windows. A file saved in another code page, such as a Cyrillic or Japanese one, shows wrong letters outside ASCII, so save it as UTF-8 instead (CSV UTF-8 in Excel).
 
 A PDF that is damaged or cut short, for example by an interrupted download, fails to parse and its card shows the error. Download or export it again from its source and attach the new copy.
 

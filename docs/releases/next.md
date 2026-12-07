@@ -63,6 +63,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - When a meeting's side panels are collapsed above **Chat**, their bar shows each panel's icon, with the names in its tooltip, where the names had been cut short. On a phone, or a screen too short for a stack of notifications, only the newest notification shows, with a button for the others, so two that stay until dismissed no longer cover close to half the screen (#973).
 - A document whose text holds a NUL character, as a PDF, Word, PowerPoint or text file can, is read with the character left out. The document failed to read (#1142).
 - A text, Markdown or CSV document saved as UTF-16, as Notepad's Unicode option and Excel's Unicode Text format write, keeps its accented and other letters outside ASCII, which came out as replacement marks (#1147).
+- A text, Markdown or CSV document saved in Windows-1252, as Excel's plain CSV format and Notepad's ANSI option write on English and Western European Windows, keeps its accented letters, which came out as replacement marks. A file in another code page still needs saving as UTF-8 (#1152).
 
 ### Notes and AI providers
 
