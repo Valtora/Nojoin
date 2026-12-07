@@ -62,6 +62,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - An ask to bring back a shared meeting is completed, with a note on the owner's task, when the owner deletes the meeting for good. It is withdrawn the same way once the person who asked can no longer open the meeting: their share removed, the meeting left, their group dropped at a sign-in, or their account deleted (#1093).
 - When a meeting's side panels are collapsed above **Chat**, their bar shows each panel's icon, with the names in its tooltip, where the names had been cut short. On a phone, or a screen too short for a stack of notifications, only the newest notification shows, with a button for the others, so two that stay until dismissed no longer cover close to half the screen (#973).
 - A document whose text holds a NUL character, as a PDF, Word, PowerPoint or text file can, is read with the character left out. The document failed to read (#1142).
+- A text, Markdown or CSV document saved as UTF-16, as Notepad's Unicode option and Excel's Unicode Text format write, keeps its accented and other letters outside ASCII, which came out as replacement marks (#1147).
 
 ### Notes and AI providers
 
