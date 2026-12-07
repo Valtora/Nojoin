@@ -11,9 +11,19 @@ name: Held Pin Watch
 # deliberately silenced. While no pin is held, the run checks only that the
 # matched stacks agree.
 #
+# The second job watches the FFmpeg release that docker/Dockerfile.api and
+# docker/Dockerfile.worker compile (#1055, #1146). Trivy cannot see a source
+# build and Dependabot cannot move the pin, so the job reads FFmpeg's release
+# listing and opens an ffmpeg-pin issue when a newer point release of the pinned
+# major.minor branch is out. scripts/check_ffmpeg_pin.py
+# reads FFMPEG_VERSION from both Dockerfiles and fails if they disagree. Newer
+# branches are reported for information only, because taking one depends on
+# torchcodec loading its major.
+#
 # It mirrors repo-audit-reminder.yml: the runner's built-in gh CLI rather than a
 # third-party action, so there is no extra pinned SHA to maintain, and it is
-# idempotent, so it never stacks a second open issue.
+# idempotent, so it never stacks a second open issue. The FFmpeg job updates its
+# open issue instead when a later release appears.
 
 on:
   schedule:
@@ -116,3 +126,97 @@ jobs:
             --title "Held dependency pin can move (${stamp})" \
             --label held-pin \
             --body-file "${body_file}"
+
+  watch-ffmpeg-pin:
+    name: Check whether the FFmpeg pin is behind
+    runs-on: ubuntu-latest
+    # A dispatch during the scheduled run could otherwise find no open issue at
+    # the same moment and open a second one.
+    concurrency:
+      group: ffmpeg-pin-watch
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Fetch FFmpeg's release listing
+        run: >-
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-all-errors
+          -o "${RUNNER_TEMP}/ffmpeg-releases.html" https://ffmpeg.org/releases/
+
+      - name: Compare the FFmpeg pin with its release branch
+        id: check
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -uo pipefail
+
+          # Exit 1 means a newer point release is out, the signal this job
+          # exists to catch. Exit 2 means the check could not be completed: the
+          # Dockerfiles disagree, or the listing does not show the pinned
+          # release. That fails the job, because nothing else would notice a
+          # watch that has stopped working.
+          report="${RUNNER_TEMP}/ffmpeg-pin.json"
+          errors="${RUNNER_TEMP}/ffmpeg-pin.err"
+          status=0
+          python scripts/check_ffmpeg_pin.py "${RUNNER_TEMP}/ffmpeg-releases.html" \
+            --json --repo-url "${REPO_URL}" > "${report}" 2> "${errors}" || status=$?
+
+          if [[ "${status}" -ne 0 && "${status}" -ne 1 ]]; then
+            cat "${errors}" >&2
+            echo "::error title=FFmpeg pin check::$(tail -n 1 "${errors}")"
+            exit 1
+          fi
+
+          cat "${report}"
+          jq -r '.summary' "${report}" >> "${GITHUB_STEP_SUMMARY}"
+          echo "status=${status}" >> "${GITHUB_OUTPUT}"
+
+      - name: Open or update the ffmpeg-pin issue
+        if: steps.check.outputs.status == '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          report="${RUNNER_TEMP}/ffmpeg-pin.json"
+          title="$(jq -r '.issue_title' "${report}")"
+          latest="$(jq -r '.latest' "${report}")"
+          branch="$(jq -r '.branch' "${report}")"
+          body_file="$(mktemp)"
+          jq -r '.issue_body' "${report}" > "${body_file}"
+
+          gh label create ffmpeg-pin \
+            --color b60205 \
+            --description "FFmpeg has a newer point release than the images' pin" \
+            --force
+
+          # Idempotency: at most one open ffmpeg-pin issue. While one is open,
+          # bring it up to date rather than open another.
+          number="$(gh issue list --label ffmpeg-pin --state open --limit 1 \
+            --json number --jq '.[0].number // empty')"
+          if [[ -z "${number}" ]]; then
+            gh issue create --title "${title}" --label ffmpeg-pin --body-file "${body_file}"
+            exit 0
+          fi
+
+          # The REST API rather than gh issue edit and gh issue comment, which
+          # some gh releases break on the retired Projects (classic) fields.
+          previous="$(gh api "repos/${GH_REPO}/issues/${number}" --jq '.title')"
+          gh api --method PATCH "repos/${GH_REPO}/issues/${number}" \
+            -f title="${title}" -F body=@"${body_file}" > /dev/null
+          if [[ "${previous}" == "${title}" ]]; then
+            echo "Issue #${number} already names FFmpeg ${latest}; its body is refreshed."
+            exit 0
+          fi
+          gh api "repos/${GH_REPO}/issues/${number}/comments" \
+            -f body="FFmpeg ${latest} is now the newest ${branch} release. The title and checklist above name it." \
+            > /dev/null
+          echo "Updated issue #${number} from \"${previous}\" to FFmpeg ${latest}."
