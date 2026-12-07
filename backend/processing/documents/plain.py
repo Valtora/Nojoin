@@ -12,6 +12,7 @@ from typing import Iterator
 
 from backend.utils.vision import VisionImage
 
+from .text_encoding import open_text_file
 from .types import DocumentSource, PageSource
 
 _IMAGE_MEDIA_TYPES = {
@@ -24,7 +25,7 @@ _IMAGE_MEDIA_TYPES = {
 
 
 def open_text(path: str, *, want_images: bool) -> DocumentSource:
-    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+    with open_text_file(path) as handle:
         content = handle.read()
 
     def pages() -> Iterator[PageSource]:
