@@ -1,4 +1,4 @@
-"""Which Unicode encoding a text, Markdown or CSV upload is saved in (#1147).
+"""Which encoding a text, Markdown or CSV upload is saved in (#1147, #1152).
 
 Windows saves UTF-16 for Notepad's Unicode option and Excel's Unicode text
 export, among others. Read as UTF-8, such a file put a NUL after every ASCII
@@ -11,8 +11,20 @@ file's first bytes:
    of the other is UTF-16, little-endian when the NULs are the second byte of
    each pair. UTF-8 text holds no NUL, and UTF-16 gives every character up to
    U+00FF, ASCII and the Latin-1 accents, a NUL high byte. Text mostly in
-   another script, with no mark, is not recognised and reads as UTF-8.
-3. Anything else is UTF-8, as before.
+   another script, with no mark, is not recognised and is read as step 3 says.
+3. Anything else is UTF-8 when the whole file decodes as UTF-8, and Windows-1252
+   when it does not. Excel's plain CSV format and Notepad's ANSI option save in
+   the Windows code page, which is Windows-1252 for English and the Western
+   European languages. Python's ``cp1252`` leaves five bytes undefined (0x81,
+   0x8D, 0x8F, 0x90 and 0x9D), and those become U+FFFD.
+
+Step 3 is judged on the whole file, read once more before it is opened, so a
+UTF-8 character split at the end of the first 512 bytes does not count against
+it. The fallback has two costs. A file in another code page, such as Cyrillic
+Windows-1251 or Shift-JIS, reads as wrong letters where it read as replacement
+marks. And one byte that is not UTF-8 in an otherwise UTF-8 file switches the
+whole file to Windows-1252, so each of its accented letters reads as two or
+three wrong ones (é as Ã©).
 
 Bytes that do not decode become U+FFFD whichever encoding is chosen. A NUL left
 in the text is dropped where the page is stored (``backend/utils/nul_chars.py``).
@@ -21,7 +33,7 @@ in the text is dropped where the page is stored (``backend/utils/nul_chars.py``)
 from __future__ import annotations
 
 import codecs
-from typing import Optional, TextIO
+from typing import BinaryIO, Optional, TextIO
 
 # The UTF-32 little-endian mark begins with the UTF-16 one, so it comes first.
 # The "utf-16" and "utf-32" codecs read the mark for the byte order and drop it,
@@ -37,9 +49,19 @@ _BYTE_ORDER_MARKS: tuple[tuple[bytes, str], ...] = (
 # How much of the file the encoding is told from.
 SNIFF_BYTES = 512
 
+# What a file with no mark and no UTF-16 is read as when it is not valid UTF-8.
+LEGACY_ENCODING = "cp1252"
+
+# How much of the file the UTF-8 check reads at a time.
+_CHECK_CHUNK_BYTES = 1024 * 1024
+
 
 def detect_encoding(head: bytes) -> str:
-    """The codec for a file that starts with ``head``."""
+    """The codec for a file that starts with ``head``.
+
+    "utf-8" here is provisional: ``open_text_file`` reads the whole file to
+    decide between it and ``LEGACY_ENCODING``.
+    """
     for mark, encoding in _BYTE_ORDER_MARKS:
         if head.startswith(mark):
             return encoding
@@ -57,13 +79,31 @@ def _unmarked_utf16(head: bytes) -> Optional[str]:
     return None
 
 
+def _is_utf8(raw: BinaryIO) -> bool:
+    """Whether the rest of ``raw`` decodes as UTF-8, read in chunks.
+
+    The incremental decoder carries a character split between two chunks into
+    the next one, and ``final`` makes a character cut short at the end count.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        while chunk := raw.read(_CHECK_CHUNK_BYTES):
+            decoder.decode(chunk)
+        decoder.decode(b"", final=True)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def open_text_file(path: str, *, newline: Optional[str] = None) -> TextIO:
-    """``path`` opened for reading as text, in the encoding its first bytes show.
+    """``path`` opened for reading as text, in the encoding it was saved in.
 
     ``newline`` is passed to ``open``; the csv module wants ``""``.
     """
     with open(path, "rb") as raw:
-        head = raw.read(SNIFF_BYTES)
-    return open(
-        path, "r", encoding=detect_encoding(head), errors="replace", newline=newline
-    )
+        encoding = detect_encoding(raw.read(SNIFF_BYTES))
+        if encoding == "utf-8":
+            raw.seek(0)
+            if not _is_utf8(raw):
+                encoding = LEGACY_ENCODING
+    return open(path, "r", encoding=encoding, errors="replace", newline=newline)
