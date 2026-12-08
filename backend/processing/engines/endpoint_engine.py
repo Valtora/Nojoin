@@ -17,6 +17,12 @@ Each provider's module builds its request and reads its answer:
 one and OVHcloud), ``cloudflare_engine`` for Cloudflare Workers AI. Words come
 from the answer when it has them; the dispatcher's forced aligner times the
 segments that have none (``processing.transcribe``).
+
+Live captions (#1143) send one clip of at most 30 s per request through
+``transcribe_live``: one attempt, a short read timeout and a connection kept
+open between requests. A failure carries its kind and whether waiting can
+change it, and the live lane backs off or stops on that
+(``processing.live_endpoint``). No forced alignment runs on that path.
 """
 
 from __future__ import annotations
@@ -41,7 +47,7 @@ from ...utils.transcription_endpoint import (
     endpoint_provider,
     endpoint_settings,
 )
-from .base import TranscriptionEngine
+from .base import CAPTURE_LANGUAGE, TranscriptionEngine
 from .errors import TranscriptionError
 from .openai_compatible_response import (
     EndpointResponseError,
@@ -86,18 +92,45 @@ MAX_DETAIL_CHARS = 200
 
 RETRY_LATER = "Retry processing later."
 
+# A live caption request (#1143): one attempt, and an answer within this long.
+# A clip is at most 30 s, which every provider turns round in a few seconds.
+LIVE_READ_TIMEOUT_S = 20.0
+LIVE_CLIP_S = 30.0
+
+# Kinds of failure that waiting cannot change: the live lane stops using the
+# endpoint for the rest of the capture, until the settings change.
+STOP_KINDS = frozenset(
+    {"auth", "unknown_model", "allowance", "paid_plan", "bad_response", "config"}
+)
+
 
 class EndpointFailure(Exception):
     """A request that failed for good.
 
     ``reason`` says what happened, with no full stop, so the window it
     happened on can follow; ``hint`` is an optional sentence on what to do.
+    ``kind`` classifies it for the live lane (``STOP_KINDS`` and the rest),
+    and ``retry_after_s`` is the wait the service asked for, if any.
     """
 
-    def __init__(self, reason: str, hint: str = "") -> None:
+    def __init__(
+        self,
+        reason: str,
+        hint: str = "",
+        *,
+        kind: str = "error",
+        retry_after_s: float | None = None,
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.hint = hint
+        self.kind = kind
+        self.retry_after_s = retry_after_s
+
+    @property
+    def stop(self) -> bool:
+        """Whether waiting cannot change the outcome."""
+        return self.kind in STOP_KINDS
 
 
 def failure_message(label: str, reason: str, hint: str = "") -> str:
@@ -282,11 +315,14 @@ class RetryingClient:
                     if isinstance(exc, httpx.ReadTimeout)
                     else f"the connection to {who} timed out{tries}",
                     RETRY_LATER,
+                    kind="timeout",
                 )
             except httpx.TransportError as exc:
                 problem = type(exc).__name__
                 failure = EndpointFailure(
-                    f"could not reach {who}{tries} ({problem})", self.reach_hint
+                    f"could not reach {who}{tries} ({problem})",
+                    self.reach_hint,
+                    kind="unreachable",
                 )
             else:
                 status = response.status_code
@@ -298,16 +334,23 @@ class RetryingClient:
                     failure = EndpointFailure(
                         f"{who} is rate limiting requests{tries} (HTTP 429)",
                         RETRY_LATER,
+                        kind="rate_limit",
+                        retry_after_s=wait,
                     )
                 elif self.proxy_hint and status in PROXY_STATUSES:
                     failure = EndpointFailure(
                         f"a proxy in front of {who} got no answer from it"
                         f"{tries} (HTTP {status})",
                         self.proxy_hint,
+                        kind="unavailable",
+                        retry_after_s=wait,
                     )
                 else:
                     failure = EndpointFailure(
-                        f"{who} failed{tries} (HTTP {status})", RETRY_LATER
+                        f"{who} failed{tries} (HTTP {status})",
+                        RETRY_LATER,
+                        kind="unavailable",
+                        retry_after_s=wait,
                     )
             if attempt >= self.attempts:
                 raise failure
@@ -361,6 +404,9 @@ class WindowedEndpointEngine(TranscriptionEngine):
         # Tests pass an httpx transport and a sleep that does not wait.
         self._transport = transport
         self._sleep = sleep
+        # Live captions keep one client, and its connection, while their
+        # settings stay the same (#1143).
+        self._live: tuple[EndpointSettings, WindowClient] | None = None
 
     @property
     def label(self) -> str:
@@ -478,9 +524,11 @@ class WindowedEndpointEngine(TranscriptionEngine):
                 payload = client.transcribe(wav, window_language)
                 result = self._map(payload, offset_s, duration_s)
             except EndpointFailure as exc:
-                raise EndpointFailure(f"{exc.reason} ({where}).", exc.hint) from exc
+                raise EndpointFailure(
+                    f"{exc.reason} ({where}).", exc.hint, kind=exc.kind
+                ) from exc
             except EndpointResponseError as exc:
-                raise EndpointFailure(f"{exc} ({where}).") from exc
+                raise EndpointFailure(f"{exc} ({where}).", kind="bad_response") from exc
             if detected is None and language is None and result.text:
                 detected = result.language
             if result.text:
@@ -501,6 +549,78 @@ class WindowedEndpointEngine(TranscriptionEngine):
             "language": language or detected,
             "segments": segments,
         }
+
+    def transcribe_live(
+        self, audio, sample_rate: int, config: Mapping[str, Any]
+    ) -> dict:
+        """Transcribe one live clip in one request (#1143).
+
+        Args:
+            audio: Mono float samples, at most ``LIVE_CLIP_S`` long.
+            sample_rate: The samples' rate.
+            config: The endpoint's settings, the transcription language and,
+                once the capture's language is pinned, ``CAPTURE_LANGUAGE``.
+
+        Returns:
+            The canonical transcription dict in the clip's own time. A clip
+            with no signal is not sent and comes back empty.
+
+        Raises:
+            EndpointFailure: The settings are unusable (kind ``config``), or
+                the service refused, failed or gave an unusable answer.
+        """
+        try:
+            settings = endpoint_settings(config, self.name)
+        except EndpointConfigError as exc:
+            raise EndpointFailure(str(exc), kind="config") from exc
+        bounds = speech_bounds(audio, sample_rate)
+        if bounds is None:
+            return {"text": "", "language": None, "segments": []}
+        first, last = bounds
+        language = resolve_transcription_language_code(config, "whisper") or config.get(
+            CAPTURE_LANGUAGE
+        )
+        client = self._live_client(settings)
+        try:
+            payload = client.transcribe(
+                wav_bytes(audio[first:last], sample_rate), language
+            )
+            result = self._map(
+                payload, first / sample_rate, (last - first) / sample_rate
+            )
+        except EndpointResponseError as exc:
+            raise EndpointFailure(str(exc), kind="bad_response") from exc
+        return {
+            "text": result.text,
+            "language": result.language,
+            "segments": result.segments,
+        }
+
+    def _live_client(self, settings: EndpointSettings) -> WindowClient:
+        """The live client for these settings, opened once and then kept.
+
+        A named provider's fixed address is checked against the outbound
+        policy when its client opens.
+
+        Raises:
+            EndpointFailure: The fixed address resolves where the policy refuses.
+        """
+        if self._live is not None and self._live[0] == settings:
+            return self._live[1]
+        self.release()
+        try:
+            check_fixed_address(settings)
+        except EndpointConfigError as exc:
+            raise EndpointFailure(str(exc), kind="config") from exc
+        client = self._open(settings, attempts=1, read_timeout_s=LIVE_READ_TIMEOUT_S)
+        self._live = (settings, client)
+        return client
+
+    def release(self) -> None:
+        """Close the live client's connection."""
+        live, self._live = self._live, None
+        if live is not None:
+            live[1].close()
 
     def probe(self, config: Mapping[str, Any]) -> dict[str, Any]:
         """Test connection: send a second of silence to the saved settings once.

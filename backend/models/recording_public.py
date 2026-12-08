@@ -236,26 +236,29 @@ class LiveAINoticeRead(BaseModel):
     """A live AI provider that is failing during this capture (#994).
 
     One per provider in the chain that is waiting out a backoff or has
-    stopped. The message is built from the classified reason and worded for
+    stopped, and one for the transcription endpoint writing the live captions
+    (#1143). The message is built from the classified reason and worded for
     the viewer; it never carries the provider's own error text.
     """
 
     # Stable for one provider's kind of failure and the features it names,
     # until the AI settings change, so a client shows each notice once.
     id: str
-    # The live features it holds up: "meeting_edge", "live_naming".
+    # The live features it holds up: "meeting_edge", "live_naming",
+    # "live_captions".
     purposes: list[str]
     provider: str
     model: str
     kind: str
-    # "retrying" until retry_at, or "stopped" until the AI settings change.
+    # "retrying" until retry_at, or "stopped" until the AI settings (or the
+    # transcription endpoint settings) change.
     action: Literal["retrying", "stopped"]
     retry_at: Optional[datetime] = None
     # Who can fix it: "you" (an administrator, or a user's own subscription)
     # or "admin".
     fixable_by: Literal["you", "admin"]
     # The Settings page that fixes it, when the viewer can open it.
-    settings: Optional[Literal["ai-providers", "your-ai"]] = None
+    settings: Optional[Literal["ai-providers", "your-ai", "transcription"]] = None
     message: str
 
 

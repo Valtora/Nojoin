@@ -13,6 +13,7 @@ import torch
 from backend.processing import live_settling as worker
 from backend.processing import transcribe
 from backend.processing.engines.errors import TranscriptionError
+from backend.processing.live_endpoint import ENDPOINT_CAPTURE
 from backend.processing.live_settling_audio import chunk_has_speech, rolling_audio_tail
 from backend.utils.transcript_settling import CapturePublicationToken
 
@@ -277,6 +278,27 @@ def test_cpu_and_actual_fallback_disable_repetition(
     result = worker.run_settling_step(
         _step(tmp_path), {"processing_device": "cpu" if cpu == "explicit" else "auto"}
     )
+    assert not result.handled
+    assert disabled == [6]
+    assert not rolling_lane.observations
+
+
+def test_an_endpoint_capture_turns_settling_off_on_a_gpu_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rolling_lane: Any
+) -> None:
+    # Each settling step would be a request of its own (#1143).
+    disabled: list[int] = []
+    monkeypatch.setattr(
+        worker, "_disable_cpu_episode", lambda step: disabled.append(step.sequence)
+    )
+    monkeypatch.setattr(transcribe, "loaded_transcription_device", lambda _: "cuda")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        worker, "_decode_words", lambda *_: pytest.fail("settling decoded")
+    )
+
+    result = worker.run_settling_step(_step(tmp_path), {ENDPOINT_CAPTURE: True})
+
     assert not result.handled
     assert disabled == [6]
     assert not rolling_lane.observations

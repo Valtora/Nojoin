@@ -60,6 +60,22 @@ describe("live AI notices", () => {
     expect(router.push).toHaveBeenCalledWith("/settings/ai-providers");
   });
 
+  it("opens the Transcription settings for a live captions notice", () => {
+    const captions: LiveAiNotice = {
+      id: "n-captions", purposes: ["live_captions"], provider: "OVHcloud AI Endpoints",
+      model: "whisper-large-v3-turbo", kind: "auth", action: "stopped", retry_at: null,
+      fixable_by: "you", settings: "transcription",
+      message: "Live captions: OVHcloud AI Endpoints refused the key, so this server's engine writes them instead.",
+    };
+
+    renderHook(() => useLiveAiNotices(capture([captions])));
+
+    const [toast] = active();
+    expect(toast).toMatchObject({ type: "error", persistent: true, message: captions.message });
+    act(() => toast.actions?.[0].onClick());
+    expect(router.push).toHaveBeenCalledWith("/settings/transcription");
+  });
+
   it("offers no Settings page to someone who cannot fix it", () => {
     const notification = liveAiNotification(
       { ...stopped, fixable_by: "admin", settings: null }, router.push,

@@ -590,13 +590,14 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     id: "transcription-endpoint",
     label: "Transcription endpoint",
     description:
-      "Send recordings' audio to OVHcloud AI Endpoints, Cloudflare Workers AI or an OpenAI-compatible speech-to-text service for their final transcripts.",
+      "Send recordings' audio to OVHcloud AI Endpoints, Cloudflare Workers AI or an OpenAI-compatible speech-to-text service for their final transcripts or live captions.",
     category: "transcription",
     access: "admin",
     scope: "everyone",
     advanced: "external-credentials",
     settingsKeys: [
       "transcription_endpoint_enabled",
+      "transcription_endpoint_live_enabled",
       "transcription_endpoint_provider",
       "transcription_endpoint_url",
       "transcription_endpoint_model",

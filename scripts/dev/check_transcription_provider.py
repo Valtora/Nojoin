@@ -24,6 +24,13 @@ The clip is the first 30 seconds of ``--audio`` by default (``--start`` and
 into 16 kHz mono first. The script prints the segment and word counts, the
 language and the first words' timings. It never prints the key or the account
 ID. It exits 0 on an answer, 1 when the provider fails and 2 on a usage error.
+
+``--live`` sends the clip as live captions would (#1143): a request every
+``--live-step`` seconds of the clip (default 2), each with the new audio and up
+to ``--live-run-up`` seconds before it (default 5), through the engine's
+one-attempt live request. It prints each request's time to answer and word
+count, then the median and slowest, how many answers had word timings and how
+much audio went for each second of the clip. It stops at the first failure.
 """
 
 from __future__ import annotations
@@ -90,6 +97,15 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--language", default="auto", help="A language code such as en (default auto)."
+    )
+    parser.add_argument(
+        "--live", action="store_true", help="Send the clip as live captions would."
+    )
+    parser.add_argument(
+        "--live-step", type=float, default=2.0, help="New audio per live request."
+    )
+    parser.add_argument(
+        "--live-run-up", type=float, default=5.0, help="Audio before it, at most."
     )
     return parser.parse_args(argv)
 
@@ -158,19 +174,69 @@ def _report(provider: str, clip_s: float, result: dict) -> None:
         print(f"  {word['start']:7.2f} {word['end']:7.2f}  {word['word'].strip()}")
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _arguments(argv)
+def _live(provider: str, clip: Path, config: dict, args: argparse.Namespace) -> int:
+    """Send the clip in live caption requests and report each one."""
+    import statistics
+    import time
+
+    import soundfile
+
+    audio, _ = soundfile.read(clip, dtype="float32")
+    step = int(args.live_step * SAMPLE_RATE)
+    run_up = int(args.live_run_up * SAMPLE_RATE)
+    engine = endpoint_engine(provider)
+    seconds, sent, timed = [], 0, 0
+    for end in range(step, len(audio) + 1, step):
+        piece = audio[max(0, end - step - run_up) : end]
+        started = time.monotonic()
+        try:
+            result = engine.transcribe_live(piece, SAMPLE_RATE, config)
+        except TranscriptionError as exc:
+            print(f"request {len(seconds) + 1} failed: {exc}", file=sys.stderr)
+            return 1
+        seconds.append(time.monotonic() - started)
+        sent += len(piece)
+        words = [w for s in result.get("segments") or [] for w in s.get("words") or []]
+        timed += bool(words)
+        print(
+            f"request {len(seconds):3d}: {len(piece) / SAMPLE_RATE:4.1f} s of audio,"
+            f" answered in {seconds[-1]:5.2f} s, {len(words)} timed words"
+        )
+    if not seconds:
+        return _usage("the clip is shorter than one --live-step.")
+    print(f"provider: {provider}")
+    print(f"requests: {len(seconds)}")
+    print(
+        f"answer time: median {statistics.median(seconds):.2f} s, slowest {max(seconds):.2f} s"
+    )
+    print(f"answers with word timings: {timed} of {len(seconds)}")
+    print(f"audio sent per second of clip: {sent / len(audio):.2f}")
+    return 0
+
+
+def _argument_problem(args: argparse.Namespace) -> str | None:
+    """What is wrong with the arguments or the environment, if anything."""
     key_env = KEY_ENVS[args.provider]
     if args.provider != OPENAI_COMPATIBLE and not os.environ.get(key_env):
-        return _usage(f"{key_env} is not set in this environment.")
+        return f"{key_env} is not set in this environment."
     if args.provider == CLOUDFLARE and not os.environ.get(ACCOUNT_ENV):
-        return _usage(f"{ACCOUNT_ENV} is not set in this environment.")
+        return f"{ACCOUNT_ENV} is not set in this environment."
     if args.provider == OPENAI_COMPATIBLE and not (args.url and args.model):
-        return _usage("the OpenAI-compatible service needs --url and --model.")
+        return "the OpenAI-compatible service needs --url and --model."
     if not args.audio.is_file():
-        return _usage(f"{args.audio} is not a file.")
+        return f"{args.audio} is not a file."
     if args.seconds <= 0:
-        return _usage("--seconds must be above 0.")
+        return "--seconds must be above 0."
+    if args.live_step <= 0 or args.live_run_up < 0:
+        return "--live-step must be above 0 and --live-run-up 0 or more."
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _arguments(argv)
+    problem = _argument_problem(args)
+    if problem:
+        return _usage(problem)
     try:
         config = _config(args)
     except EndpointConfigError as exc:
@@ -189,6 +255,8 @@ def main(argv: list[str] | None = None) -> int:
             return _usage(f"{args.audio} could not be read as audio ({exc}).")
         if clip_s == 0:
             return _usage("the clip is empty; check --start against the file's length.")
+        if args.live:
+            return _live(args.provider, clip, config, args)
         try:
             result = endpoint_engine(args.provider).transcribe(str(clip), config)
         except TranscriptionError as exc:

@@ -54,6 +54,9 @@ from backend.utils.transcription_endpoint import (
     KEY_SETTINGS as TRANSCRIPTION_ENDPOINT_KEY_SETTINGS,
 )
 from backend.utils.transcription_endpoint import (
+    LIVE_ENABLED_KEY as TRANSCRIPTION_ENDPOINT_LIVE_ENABLED_KEY,
+)
+from backend.utils.transcription_endpoint import (
     NORMALISERS as TRANSCRIPTION_ENDPOINT_NORMALISERS,
 )
 from backend.utils.transcription_endpoint import (
@@ -491,6 +494,7 @@ class ConfigManager:
             "auto_analyse_meetings",
             "enable_canonical_transcript_writes",
             TRANSCRIPTION_ENDPOINT_ENABLED_KEY,
+            TRANSCRIPTION_ENDPOINT_LIVE_ENABLED_KEY,
             "telemetry_enabled",
             "telemetry_notice_acknowledged",
             _EXPORT_BRANDING_KEY,

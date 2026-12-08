@@ -192,3 +192,26 @@ def test_the_provider_check_reports_the_answer_but_never_the_key(
     assert "segments: 3" in out.out
     assert "words: 0" not in out.out
     assert KEY not in out.out + out.err
+
+
+def test_the_provider_check_sends_a_clip_as_live_captions_would(
+    monkeypatch, tmp_path, capsys
+):
+    check = _load_script("check_transcription_provider")
+    path = tmp_path / "clip.wav"
+    soundfile.write(
+        path, np.random.default_rng(6).uniform(-0.05, 0.05, 12 * RATE), RATE
+    )
+    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    with _serving() as url:
+        code = check.main(
+            ["--provider", "openai_compatible", "--url", url, "--model", "fake-stt"]
+            + ["--audio", str(path), "--live"]
+        )
+
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    # A request for each 2 s of the 12 s clip, each with up to 5 s before it.
+    assert "requests: 6" in out.out
+    assert "answers with word timings: 6 of 6" in out.out
+    assert "audio sent per second of clip: 2.75" in out.out

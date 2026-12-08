@@ -55,6 +55,11 @@ def _get_engine(name: str):
     return engine
 
 
+def transcription_engine(name: str):
+    """The shared engine instance for ``name``, created on first use."""
+    return _get_engine(name)
+
+
 def transcribe_audio(audio_path: str, config: dict | None = None) -> dict:
     """Transcribe an audio file with the engine selected in config.
 

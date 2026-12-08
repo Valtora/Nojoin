@@ -35,6 +35,23 @@ interface AiTranscriptionSectionProps {
   models: AISettingsModels;
 }
 
+/** What the local engine writes, given where the transcription endpoint sends audio. */
+function engineRole(settings: Settings): string {
+  const final = settings.transcription_endpoint_enabled === true;
+  const live = settings.transcription_endpoint_live_enabled === true;
+  const standIn = "this engine writes live captions only while the endpoint fails, if its model is downloaded.";
+  if (final && live) {
+    return `The speech-to-text engine this server runs. While the transcription endpoint below writes final transcripts and live captions, ${standIn}`;
+  }
+  if (final) {
+    return "The speech-to-text engine this server runs. While the transcription endpoint below is on, it writes live captions only.";
+  }
+  if (live) {
+    return `The speech-to-text engine every recording on this installation uses after it ends. While the transcription endpoint below writes live captions, ${standIn}`;
+  }
+  return "The speech-to-text engine every recording on this installation uses, live and after it ends.";
+}
+
 /** Admin-only "Transcription model" section. */
 export default function AiTranscriptionSection({
   settings,
@@ -93,11 +110,7 @@ export default function AiTranscriptionSection({
     <SettingsCard
       id="transcription-model"
       title="Transcription model"
-      description={
-        settings.transcription_endpoint_enabled
-          ? "The speech-to-text engine this server runs. While the transcription endpoint below is on, it writes live captions only. Choosing one that is not on the server asks whether to download it now."
-          : "The speech-to-text engine every recording on this installation uses, live and after it ends. Choosing one that is not on the server asks whether to download it now."
-      }
+      description={`${engineRole(settings)} Choosing one that is not on the server asks whether to download it now.`}
     >
       <SettingsRow
         id="transcription-engine"

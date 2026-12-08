@@ -108,6 +108,7 @@ class SettingsUpdate(BaseModel):
     transcription_endpoint_ovh_model: Optional[str] = None
     transcription_endpoint_cloudflare_account_id: Optional[str] = None
     transcription_endpoint_cloudflare_model: Optional[str] = None
+    transcription_endpoint_live_enabled: Optional[bool] = None  # live captions (#1143)
     transcription_language: Optional[str] = None
     notes_language: Optional[str] = None
     notes_language_custom_instruction: Optional[str] = None

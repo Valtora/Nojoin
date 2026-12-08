@@ -42,6 +42,24 @@ describe("Refine live words", () => {
     expect(mode).toHaveAccessibleDescription(/high CPU and RAM cost/);
   });
 
+  it("says live captions through the transcription endpoint show whole lines", () => {
+    const { rerender } = render(<LiveTextSettlingSettings settings={{}} isAdmin onPersist={vi.fn()} />);
+    const mode = screen.getByRole("combobox", { name: MODE });
+    expect(mode).not.toHaveAccessibleDescription(/transcription endpoint/);
+
+    rerender(
+      <LiveTextSettlingSettings
+        settings={{ transcription_endpoint_live_enabled: true }}
+        isAdmin
+        onPersist={vi.fn()}
+      />,
+    );
+
+    expect(mode).toHaveAccessibleDescription(
+      /While live captions go to the transcription endpoint, new meetings show whole lines/,
+    );
+  });
+
   it("keeps the timing collapsed under Fine-tune until asked", () => {
     const onPersist = vi.fn();
     render(<LiveTextSettlingSettings settings={{}} isAdmin onPersist={onPersist} />);
