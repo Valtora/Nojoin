@@ -23,7 +23,7 @@ Nojoin records your Meet, Teams and Zoom calls from the browser and transcribes 
 
 ## Quick Start
 
-You need Docker with Compose. An NVIDIA GPU is strongly recommended (GTX 16 or RTX 20 series or newer, driver 580 or newer); CPU-only mode works but is much slower, and needs [one change](docs/DEPLOYMENT.md#cpu-only-deployment) to the compose file. Without a GPU you can also send final transcripts to OVHcloud AI Endpoints, Cloudflare Workers AI or another OpenAI-compatible speech-to-text service ([Transcription Endpoint](docs/ADMIN.md#transcription-endpoint)), though the meeting audio then leaves your server.
+You need Docker with Compose. An NVIDIA GPU is strongly recommended (GTX 16 or RTX 20 series or newer, driver 580 or newer); CPU-only mode works but is much slower, and needs [one change](docs/DEPLOYMENT.md#cpu-only-deployment) to the compose file. Without a GPU you can also send final transcripts, live captions or both to OVHcloud AI Endpoints, Cloudflare Workers AI or another OpenAI-compatible speech-to-text service ([Transcription Endpoint](docs/ADMIN.md#transcription-endpoint)), though the meeting audio then leaves your server.
 
 1. Clone the repository and create your deployment files from the tracked examples.
 

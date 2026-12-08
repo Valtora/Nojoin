@@ -300,7 +300,7 @@ CF_WORKERS_AI_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
   python scripts/dev/check_transcription_provider.py --provider cloudflare --audio clip.wav
 ```
 
-`--provider ovh` needs only the OVHcloud token, and `--provider openai_compatible` also takes `--url` and `--model`. CI never runs it: it spends the provider's allowance.
+`--provider ovh` needs only the OVHcloud token, and `--provider openai_compatible` also takes `--url` and `--model`. `--live` sends the clip as live captions would (#1143), a request for every 2 s of it with up to 5 s of run-up, and prints each request's time to answer and word count, the median and slowest, how many answers had word timings and how much audio went for each second of the clip. CI never runs it: it spends the provider's allowance.
 
 ## Backend Development Notes
 

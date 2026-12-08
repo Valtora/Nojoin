@@ -1,8 +1,9 @@
 """The transcription endpoint's settings (#1086, #1150).
 
 An administrator can send the final transcript of every recording to a hosted
-speech-to-text service in place of the local engine. Live captions keep the
-local engine. There are three providers:
+speech-to-text service in place of the local engine, and, with a separate
+switch, the live captions of every meeting (#1143). Either can be on without
+the other. There are three providers:
 
 - ``openai_compatible``: any OpenAI-compatible ``POST {base}/audio/transcriptions``
   service, a hosted one or a Whisper server on a rented GPU. The administrator
@@ -35,7 +36,8 @@ from urllib.parse import urlparse
 # The providers. Each value is also the engine name the final pipeline runs,
 # beside "whisper", "parakeet" and "canary", and what telemetry reports. None
 # is ever a value of transcription_backend in config.json: that key keeps
-# naming the local engine, which live captions use.
+# naming the local engine, which live captions use unless their own switch
+# sends them to the endpoint (#1143).
 OPENAI_COMPATIBLE = "openai_compatible"
 OVH = "ovh"
 CLOUDFLARE = "cloudflare"
@@ -51,6 +53,8 @@ PROVIDER_LABELS = {
 }
 
 ENABLED_KEY = "transcription_endpoint_enabled"
+# Live captions go to the endpoint too (#1143), whatever ENABLED_KEY says.
+LIVE_ENABLED_KEY = "transcription_endpoint_live_enabled"
 PROVIDER_KEY = "transcription_endpoint_provider"
 URL_KEY = "transcription_endpoint_url"
 MODEL_KEY = "transcription_endpoint_model"
@@ -81,6 +85,7 @@ DEFAULT_CLOUDFLARE_MODEL = "@cf/openai/whisper-large-v3-turbo"
 # Install-wide, admin-only settings, stored in config.json.
 SETTING_KEYS = (
     ENABLED_KEY,
+    LIVE_ENABLED_KEY,
     PROVIDER_KEY,
     URL_KEY,
     MODEL_KEY,
@@ -91,6 +96,7 @@ SETTING_KEYS = (
 
 DEFAULTS: dict[str, Any] = {
     ENABLED_KEY: False,
+    LIVE_ENABLED_KEY: False,
     PROVIDER_KEY: OPENAI_COMPATIBLE,
     URL_KEY: "",
     MODEL_KEY: "",
@@ -322,6 +328,19 @@ def endpoint_enabled(config: Mapping[str, Any]) -> bool:
     return config.get(ENABLED_KEY) is True
 
 
+def endpoint_live_enabled(config: Mapping[str, Any]) -> bool:
+    """Whether live captions go to the endpoint (#1143)."""
+    return config.get(LIVE_ENABLED_KEY) is True
+
+
+def endpoint_model(config: Mapping[str, Any], provider: str | None = None) -> str:
+    """The model the provider is set to use, as stored; empty when unset."""
+    provider = provider or endpoint_provider(config)
+    keys = {OVH: OVH_MODEL_KEY, CLOUDFLARE: CLOUDFLARE_MODEL_KEY}
+    value = config.get(keys.get(provider, MODEL_KEY))
+    return value.strip() if isinstance(value, str) else ""
+
+
 def endpoint_provider(config: Mapping[str, Any]) -> str:
     """The provider the install uses; anything unset or unknown is the generic one."""
     value = config.get(PROVIDER_KEY)
@@ -401,10 +420,11 @@ def check_endpoint_updates(updates: dict[str, Any], saved: Mapping[str, Any]) ->
     """Check and normalise the endpoint settings a save sets, in place.
 
     A new address goes through the outbound policy; the address already saved
-    is not resolved again (#945). The endpoint can be turned on only with the
-    settings its provider needs, so an install never sends audio to a half-set
-    endpoint. The key is not checked here: it lives in ``.env``, and the page
-    and Test connection name the variable when it is missing.
+    is not resolved again (#945). The endpoint can be turned on, for final
+    transcripts or for live captions, only with the settings its provider
+    needs, so an install never sends audio to a half-set endpoint. The key is
+    not checked here: it lives in ``.env``, and the page and Test connection
+    name the variable when it is missing.
 
     Args:
         updates: The save's values; only this module's keys are read.
@@ -426,7 +446,7 @@ def check_endpoint_updates(updates: dict[str, Any], saved: Mapping[str, Any]) ->
             updates[URL_KEY], trusted_url=trusted
         )
     candidate = {key: updates.get(key, saved.get(key)) for key in SETTING_KEYS}
-    if endpoint_enabled(candidate):
+    if endpoint_enabled(candidate) or endpoint_live_enabled(candidate):
         reason = _incomplete_message(candidate)
         if reason:
             raise EndpointConfigError(reason)

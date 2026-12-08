@@ -20,6 +20,7 @@ from backend.processing.live_audio_buffer import (
     _analyze_live_source_channels,
     _build_live_source_channel_evidence,
 )
+from backend.processing.live_endpoint import ENDPOINT_CAPTURE
 from backend.processing.live_limits import DEFAULT_MAX_SEGMENT_S
 from backend.processing.live_settling_audio import (
     chunk_has_speech,
@@ -427,11 +428,15 @@ def run_settling_step(step: SettlingStep, config: dict[str, Any]) -> SettlingSte
         },
     )
     device = loaded_transcription_device(config)
-    if (
-        config.get("processing_device") == "cpu"
-        or device == "cpu"
-        or not torch.cuda.is_available()
-    ) and not cpu_settling_allowed():
+    # An endpoint capture's settling would make a request every step (#1143).
+    if config.get(ENDPOINT_CAPTURE) or (
+        (
+            config.get("processing_device") == "cpu"
+            or device == "cpu"
+            or not torch.cuda.is_available()
+        )
+        and not cpu_settling_allowed()
+    ):
         _disable_cpu_episode(step)
         return SettlingStepResult(False)
     window_s = float(snapshot.policy["window_s"])

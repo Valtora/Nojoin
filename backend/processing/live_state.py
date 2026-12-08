@@ -8,6 +8,8 @@ from sqlalchemy import func
 from sqlmodel import col, select
 
 from backend.models.pipeline import RecordingAudioChunk
+from backend.processing.live_endpoint import STATE_KEY as _STATE_ENDPOINT_KEY
+from backend.processing.live_endpoint import sanitize_entry
 from backend.utils.recording_storage import recording_upload_temp_dir
 
 LIVE_INITIAL_SEQUENCE = 0
@@ -124,6 +126,9 @@ def _normalize_live_state(raw_state: dict | None) -> dict:
             _STATE_LIVE_TITLE_ATTEMPTS_KEY: max(0, live_title_attempts),
         }
     )
+    endpoint = sanitize_entry(raw_state.get(_STATE_ENDPOINT_KEY))
+    if endpoint is not None:
+        default[_STATE_ENDPOINT_KEY] = endpoint
     return default
 
 
@@ -183,6 +188,8 @@ def write_live_state(live_dir, state: dict) -> None:
         state_payload[_STATE_LIVE_TITLE_ATTEMPTS_KEY] = normalized_state[
             _STATE_LIVE_TITLE_ATTEMPTS_KEY
         ]
+    if normalized_state.get(_STATE_ENDPOINT_KEY):
+        state_payload[_STATE_ENDPOINT_KEY] = normalized_state[_STATE_ENDPOINT_KEY]
     with open(state_path, "w", encoding="utf-8") as f:
         json.dump(state_payload, f)
 

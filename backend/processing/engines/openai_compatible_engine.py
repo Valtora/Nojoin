@@ -91,25 +91,31 @@ def _status_failure(
         return EndpointFailure(
             f"{who} refused the API key (HTTP {status})",
             f"Check {settings.key_env} in .env.",
+            kind="auth",
         )
     if status == 404:
         if settings.fixed_address:
             return EndpointFailure(
                 f"{who} does not know the model (HTTP 404)",
                 "Check the model in Settings > Transcription.",
+                kind="unknown_model",
             )
         return EndpointFailure(
             f"{who} has no audio/transcriptions route at this address, or "
             "does not know the model (HTTP 404)",
             "Check the address and model in Settings > Transcription.",
+            kind="unknown_model",
         )
     if status == 413:
         return EndpointFailure(
             f"{who} refused a {upload_bytes / 1_000_000:.1f} MB upload as "
-            "too large (HTTP 413)"
+            "too large (HTTP 413)",
+            kind="refused",
         )
     suffix = f": {detail}" if detail else ""
-    return EndpointFailure(f"{who} refused the request (HTTP {status}){suffix}")
+    return EndpointFailure(
+        f"{who} refused the request (HTTP {status}){suffix}", kind="refused"
+    )
 
 
 class _OpenAIClient:
@@ -169,6 +175,7 @@ class _OpenAIClient:
             raise EndpointFailure(
                 f"{self.http.who}'s answer is not JSON",
                 "" if self.settings.fixed_address else API_HINT,
+                kind="bad_response",
             ) from exc
 
 

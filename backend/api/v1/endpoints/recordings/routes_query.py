@@ -35,6 +35,7 @@ from backend.models.tag import RecordingTag, TagRead
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing.live_ai_backoff import live_ai_notices
+from backend.processing.live_endpoint import live_caption_notices
 from backend.services.calendar_link_service import (
     CANDIDATE_WINDOW_PADDING,
     score_event_match,
@@ -634,6 +635,11 @@ async def get_recording(
     if recording.status in _LIVE_AI_STATUSES:
         notices = await run_in_threadpool(
             live_ai_notices,
+            recording.id,
+            viewer_is_admin=is_admin_role(current_user),
+        )
+        notices += await run_in_threadpool(
+            live_caption_notices,
             recording.id,
             viewer_is_admin=is_admin_role(current_user),
         )

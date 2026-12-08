@@ -28,6 +28,7 @@ from backend.processing.live_audio_buffer import (
     stage_live_audio,
 )
 from backend.processing.live_diarization.setting import live_speaker_labels_requested
+from backend.processing.live_endpoint import LiveCaptions, plan_live_captions
 from backend.processing.live_gap import GapSkip, find_gap_skip
 from backend.processing.live_limits import (
     DEFAULT_FORCED_MAX,
@@ -372,13 +373,16 @@ def _transcribe_live_regions(
     live_config: dict,
     source_channel_labels: dict,
     state: dict,
+    captions: LiveCaptions | None = None,
 ) -> list[dict]:
     """Transcribe each completed speech region into provisional live segments.
 
     Mutates ``state`` and ``source_channel_labels`` to carry the last
     stable speaker label forward. Heavy ML inference imports (silero_vad, the
     engine via transcribe_audio) stay inside this worker-only helper so module
-    import time stays light.
+    import time stays light. An endpoint capture's ``captions`` send the
+    regions in one request; the local engine takes any it did not transcribe,
+    unless the captions are paused (``live_endpoint``).
     """
     import tempfile
 
@@ -390,8 +394,11 @@ def _transcribe_live_regions(
     )
 
     W = context_window_samples
+    sent = captions.send(complete, combined, prev_context, W) if captions else {}
     new_segments: list[dict] = []
-    for sp in complete:
+    for index, sp in enumerate(complete):
+        if index not in sent and captions is not None and captions.paused:
+            continue
         start_sample = seconds_to_samples(sp["start"], LIVE_SAMPLE_RATE)
         end_sample = seconds_to_samples(sp["end"], LIVE_SAMPLE_RATE)
         region = combined[start_sample:end_sample]
@@ -417,55 +424,58 @@ def _transcribe_live_regions(
             source_channel_evidence.to_payload(),
         )
 
-        # Prepend a rolling audio context window so the engine has run-up.
-        left_context = torch.cat([prev_context, combined[:start_sample]])
-        if W > 0:
-            left_context = left_context[-W:]
-        else:
-            left_context = left_context[:0]
-        clip = torch.cat([left_context, region])
-        prefix_s = left_context.numel() / LIVE_SAMPLE_RATE
         region_start_ms = int(round((combined_abs_start + sp["start"]) * 1000.0))
         region_end_ms = int(round((combined_abs_start + sp["end"]) * 1000.0))
+        speaker_label = "UNKNOWN"
+        # The endpoint's results are in the region's own time already.
+        result, prefix_s = sent.get(index), 0.0
+        if result is None:
+            # Prepend a rolling audio context window so the engine has run-up.
+            left_context = torch.cat([prev_context, combined[:start_sample]])
+            if W > 0:
+                left_context = left_context[-W:]
+            else:
+                left_context = left_context[:0]
+            clip = torch.cat([left_context, region])
+            prefix_s = left_context.numel() / LIVE_SAMPLE_RATE
 
-        # Outside the capture's folder, which a Discard removes during the call.
-        clip_fd, clip_path = tempfile.mkstemp(prefix="nojoin-live-", suffix=".wav")
-        os.close(clip_fd)
-        try:
-            from backend.processing.vad import silero_vad
+            # Outside the capture's folder, which a Discard removes during the call.
+            clip_fd, clip_path = tempfile.mkstemp(prefix="nojoin-live-", suffix=".wav")
+            os.close(clip_fd)
+            try:
+                from backend.processing.vad import silero_vad
 
-            tensor = clip if clip.ndim > 1 else clip.unsqueeze(0)
-            silero_vad.save_audio(clip_path, tensor, sampling_rate=LIVE_SAMPLE_RATE)
-            with pipeline_metric_timer(
-                stage="live_asr_region",
-                recording_id=recording_id,
-                payload={
-                    "sequence": sequence,
-                    "region_start_s": round(combined_abs_start + sp["start"], 3),
-                    "region_end_s": round(combined_abs_start + sp["end"], 3),
-                    "prefix_s": round(prefix_s, 3),
-                    "engine": live_config.get("transcription_backend"),
-                },
-                log=logger,
-            ) as metric:
-                result = transcribe_audio(clip_path, config=live_config)
-                device = loaded_transcription_device(live_config)
-                if device is not None:
-                    live_config["_settling_device"] = device
-                metric["payload"]["text_chars"] = len(result.get("text") or "")
-            speaker_label = "UNKNOWN"
+                tensor = clip if clip.ndim > 1 else clip.unsqueeze(0)
+                silero_vad.save_audio(clip_path, tensor, sampling_rate=LIVE_SAMPLE_RATE)
+                with pipeline_metric_timer(
+                    stage="live_asr_region",
+                    recording_id=recording_id,
+                    payload={
+                        "sequence": sequence,
+                        "region_start_s": round(combined_abs_start + sp["start"], 3),
+                        "region_end_s": round(combined_abs_start + sp["end"], 3),
+                        "prefix_s": round(prefix_s, 3),
+                        "engine": live_config.get("transcription_backend"),
+                    },
+                    log=logger,
+                ) as metric:
+                    result = transcribe_audio(clip_path, config=live_config)
+                    device = loaded_transcription_device(live_config)
+                    if device is not None:
+                        live_config["_settling_device"] = device
+                    metric["payload"]["text_chars"] = len(result.get("text") or "")
 
-        except TranscriptionError:
-            # The engine failed on this region, and the failure is logged. Lose
-            # this region only so the lane keeps moving: the final pass
-            # transcribes the whole recording again.
-            continue
-        finally:
-            if os.path.exists(clip_path):
-                try:
-                    os.remove(clip_path)
-                except OSError:
-                    pass
+            except TranscriptionError:
+                # The engine failed on this region, and the failure is logged.
+                # Lose this region only so the lane keeps moving: the final pass
+                # transcribes the whole recording again.
+                continue
+            finally:
+                if os.path.exists(clip_path):
+                    try:
+                        os.remove(clip_path)
+                    except OSError:
+                        pass
 
         text, region_segment_payloads = _prepare_live_region(result, prefix_s)
         if not text:
@@ -785,6 +795,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
             live_config,
             warn_unusable=not _live_lane_has_consumed(state),
         )
+        captions = plan_live_captions(recording_id, sequence, state, live_config)
         speech = detect_speech_segments(
             combined,
             min_silence_duration_ms=LIVE_MIN_SILENCE_MS,
@@ -862,6 +873,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                 live_config=live_config,
                 source_channel_labels=source_channel_labels,
                 state=state,
+                captions=captions,
             )
         )
 

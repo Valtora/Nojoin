@@ -21,7 +21,7 @@ const modelStatus = (downloaded: boolean) => ({
   segmentation: { downloaded: true, path: null, checked_paths: [] },
 });
 
-const renderSection = () => {
+const renderSection = (settings: Settings = { transcription_backend: "whisper" }) => {
   const onPersist = vi.fn().mockResolvedValue(undefined);
   const startPreparation = vi.fn().mockResolvedValue(true);
   const models = {
@@ -31,7 +31,7 @@ const renderSection = () => {
 
   render(
     <AiTranscriptionSection
-      settings={{ transcription_backend: "whisper" } as Settings}
+      settings={settings}
       onPersist={onPersist}
       isAdmin
       models={models}
@@ -93,5 +93,28 @@ describe("AiTranscriptionSection download prompt", () => {
     expect(onPersist).toHaveBeenCalledWith(
       expect.objectContaining({ transcription_backend: "parakeet" }),
     );
+  });
+});
+
+describe("AiTranscriptionSection engine role", () => {
+  beforeEach(() => {
+    getModelsStatus.mockReset();
+  });
+
+  it.each([
+    [{}, "uses, live and after it ends."],
+    [{ transcription_endpoint_enabled: true }, "it writes live captions only."],
+    [
+      { transcription_endpoint_live_enabled: true },
+      "uses after it ends. While the transcription endpoint below writes live captions, this engine writes live captions only while the endpoint fails",
+    ],
+    [
+      { transcription_endpoint_enabled: true, transcription_endpoint_live_enabled: true },
+      "writes final transcripts and live captions, this engine writes live captions only while the endpoint fails",
+    ],
+  ] as const)("says what the engine writes with the endpoint at %j", (endpoint, role) => {
+    renderSection({ transcription_backend: "whisper", ...endpoint });
+
+    expect(screen.getByText((text) => text.includes(role))).toBeTruthy();
   });
 });

@@ -830,7 +830,7 @@ export interface LiveAiNotice {
   /** "you" when the viewer can fix it in Settings, else "admin". */
   fixable_by: "you" | "admin";
   /** The Settings page that fixes it, when the viewer can open it. */
-  settings: "ai-providers" | "your-ai" | null;
+  settings: "ai-providers" | "your-ai" | "transcription" | null;
   message: string;
 }
 
@@ -917,6 +917,7 @@ export interface Settings {
   canary_model?: string;
   /** Install-wide, admin-only: final transcripts go to the transcription endpoint (#1086). */
   transcription_endpoint_enabled?: boolean;
+  transcription_endpoint_live_enabled?: boolean; // Live captions go there too (#1143).
   /** Which service the endpoint is (#1150); unset means the OpenAI-compatible one. */
   transcription_endpoint_provider?: TranscriptionEndpointProvider;
   /** The OpenAI-compatible provider's base address, such as https://api.openai.com/v1. */
