@@ -10,9 +10,9 @@ import {
   AudioNotStartedError,
   effectiveCaptureMode,
   recordingSourceOptions,
+  type CaptureSettings as CaptureSettingsValues,
   type CaptureStartMode,
 } from "@/lib/capture/shared";
-import { isTrustedMicrophoneListing } from "@/lib/capture/sourceReport";
 import { getErrorMessage } from "@/lib/errors";
 
 import SettingsBlock from "./SettingsBlock";
@@ -29,6 +29,7 @@ import { Switch } from "@/components/ui/Switch";
 
 interface MicrophoneOption {
   deviceId: string;
+  /** The browser's own name for the input, blank where it has not named its inputs. */
   label: string;
 }
 
@@ -44,29 +45,45 @@ const ENUMERATION_UNAVAILABLE_MESSAGE =
 const ACCESS_DENIED_MESSAGE =
   "This browser lists its inputs by name only once Nojoin may use the microphone, and that was not allowed. Allow the microphone for this site from the browser's address bar, then select Refresh devices again.";
 
-/** The browser's audio inputs, blank placeholders included. */
+/** Beside a saved name shown while the browser has not named its inputs (issue #1167). */
+const SAVED_NAME_NOTE =
+  "Until then a saved choice shows the name it had when you chose it, whether or not it is connected now.";
+
+/** The browser's audio inputs as it lists them, blank placeholders included. */
 const listMicrophones = async (mediaDevices: MediaDevices): Promise<MicrophoneOption[]> =>
   (await mediaDevices.enumerateDevices())
     .filter((device) => device.kind === "audioinput")
-    .map((device, index) => ({
-      deviceId: device.deviceId,
-      label: device.label || `Microphone ${index + 1}`,
-    }));
+    .map((device) => ({ deviceId: device.deviceId, label: device.label }));
 
 /**
- * Whether a listing names the browser's inputs. Until the page may use the
- * microphone, browsers list a blank placeholder instead (Media Capture and
- * Streams, section 9.2.1). Chromium and Safari name the inputs once microphone
- * permission is granted; Firefox only after a microphone request has succeeded
- * in this page, and then until the page is left, whatever permission it keeps
- * (issue #1163).
+ * Whether a listing names every input it lists, by id and by label. Until the
+ * page may use the microphone, browsers list a blank placeholder instead (Media
+ * Capture and Streams, section 9.2.1). Chromium and Safari name the inputs once
+ * microphone permission is granted; Firefox only after a microphone request has
+ * succeeded in this page, and then until the page is left, whatever permission
+ * it keeps (issue #1163). Firefox's legacy listing, which it still gives a few
+ * sites or a changed preference, has real ids with blank labels until then, so
+ * an id alone is not a name (issue #1167). A listing with no inputs hides none.
  */
 const namesInputs = (microphones: readonly MicrophoneOption[]) =>
-  isTrustedMicrophoneListing(microphones.map((device) => device.deviceId));
+  microphones.every((device) => device.deviceId !== "" && device.label !== "");
+
+/** What a select shows for an input: its name, or a numbered stand-in where the browser gave none. */
+const inputName = (device: MicrophoneOption, index: number) => device.label || `Microphone ${index + 1}`;
+
+/**
+ * What Refresh devices opens so the browser names its inputs: the chosen
+ * microphone, as Start and the input test open it, or else the default input.
+ * Asked for as an ideal, a chosen microphone that has gone opens the default
+ * rather than failing the listing (issue #1167).
+ */
+const accessRequest = (microphoneDeviceId: string | null): MediaStreamConstraints => ({
+  audio: microphoneDeviceId ? { deviceId: microphoneDeviceId } : true,
+});
 
 /** Lists the inputs while a microphone request holds the page's access, then stops it. */
-const listMicrophonesWithAccess = async (mediaDevices: MediaDevices) => {
-  const stream = await mediaDevices.getUserMedia({ audio: true });
+const listMicrophonesWithAccess = async (mediaDevices: MediaDevices, request: MediaStreamConstraints) => {
+  const stream = await mediaDevices.getUserMedia(request);
   try {
     return await listMicrophones(mediaDevices);
   } finally {
@@ -86,13 +103,15 @@ const describeAccessFailure = (error: unknown) => {
 };
 
 /**
- * Lists the inputs. With `withAccess`, a listing of blank placeholders opens
- * the default microphone for a moment so the browser names them, which may ask
- * for permission. Never rejects: a failure comes back as the listing's error.
+ * Lists the inputs. With an `access` request, a listing that does not name
+ * them opens the microphone for a moment so the browser does, which may ask for
+ * permission. So does an empty one, so a browser with no input says so rather
+ * than showing an empty list. Never rejects: a failure comes back as the
+ * listing's error.
  */
 const readMicrophones = async (
   mediaDevices: MediaDevices,
-  withAccess: boolean,
+  access: MediaStreamConstraints | null,
 ): Promise<MicrophoneListing> => {
   let microphones: MicrophoneOption[];
   try {
@@ -100,23 +119,58 @@ const readMicrophones = async (
   } catch (error: unknown) {
     return { microphones: null, error: getErrorMessage(error, "Failed to refresh microphone devices.") };
   }
-  if (!withAccess || namesInputs(microphones) || !mediaDevices.getUserMedia) {
+  if (!access || (microphones.length > 0 && namesInputs(microphones)) || !mediaDevices.getUserMedia) {
     return { microphones, error: null };
   }
   try {
-    return { microphones: await listMicrophonesWithAccess(mediaDevices), error: null };
+    return { microphones: await listMicrophonesWithAccess(mediaDevices, access), error: null };
   } catch (error: unknown) {
     return { microphones, error: describeAccessFailure(error) };
   }
 };
 
 /**
- * What a select shows for a saved input the listing does not include, so the
- * choice stays selected. Only a listing that names its inputs can show it is
- * not connected: placeholders, or no listing yet, prove nothing.
+ * The listing to show once another arrives. The latest one asked for wins,
+ * except that placeholders never replace a listing that names the inputs, and
+ * one that names them replaces placeholders even when a later listing was
+ * asked for meanwhile, such as a devicechange during Refresh devices (#1167).
  */
-const savedInputLabel = (noun: string, microphones: readonly MicrophoneOption[]) =>
-  microphones.length > 0 && namesInputs(microphones) ? `Chosen ${noun} (not connected)` : `Chosen ${noun}`;
+const nextShownListing = (
+  shown: MicrophoneOption[] | null,
+  next: MicrophoneOption[],
+  latest: boolean,
+) => {
+  const shownNamed = shown !== null && namesInputs(shown);
+  if (namesInputs(next)) {
+    return latest || !shownNamed ? next : shown;
+  }
+  return latest && !shownNamed ? next : shown;
+};
+
+/**
+ * Whether a saved input the listing does not include is not connected. Only a
+ * listing that names its inputs can show that. Placeholders, no listing yet and
+ * a saved name prove nothing either way.
+ */
+const showsMissingAsUnplugged = (microphones: readonly MicrophoneOption[] | null) =>
+  microphones !== null && microphones.length > 0 && namesInputs(microphones);
+
+/**
+ * What a select shows for a saved input the listing does not include, so the
+ * choice stays selected: the name saved with it, where there is one.
+ */
+const savedInputLabel = (
+  noun: string,
+  savedLabel: string | null,
+  microphones: readonly MicrophoneOption[] | null,
+) => {
+  const name = savedLabel ?? `Chosen ${noun}`;
+  return showsMissingAsUnplugged(microphones) ? `${name} (not connected)` : name;
+};
+
+/** The browser's name for an input it lists, for saving with the choice; never a stand-in. */
+const listedLabel = (microphones: readonly MicrophoneOption[] | null, deviceId: string | null) =>
+  (deviceId && microphones?.find((device) => device.deviceId === deviceId)?.label) || null;
 
 /** Recording source's choices (#958, #793); `recordingSourceOptions` orders them per browser. */
 const RECORDING_SOURCE_LABELS: Record<CaptureStartMode, string> = {
@@ -214,17 +268,19 @@ const MeterBar = ({
 const AudioDeviceRow = ({
   microphones,
   loopbackDeviceId,
+  loopbackDeviceLabel,
   microphoneDeviceId,
   onChange,
 }: {
-  microphones: MicrophoneOption[];
+  microphones: MicrophoneOption[] | null;
   loopbackDeviceId: string | null;
+  loopbackDeviceLabel: string | null;
   microphoneDeviceId: string | null;
   onChange: (loopbackDeviceId: string | null) => void;
 }) => {
   // Until the page may use the microphone, browsers list blank placeholders (#792, #1163).
-  const named = namesInputs(microphones);
-  const choosable = microphones.filter((device) => device.deviceId !== "");
+  const named = microphones === null || namesInputs(microphones);
+  const choosable = (microphones ?? []).filter((device) => device.deviceId !== "");
   const missing =
     Boolean(loopbackDeviceId) && !choosable.some((device) => device.deviceId === loopbackDeviceId);
   const sameAsMicrophone =
@@ -234,6 +290,9 @@ const AudioDeviceRow = ({
     named
       ? null
       : "The browser lists its inputs only once Nojoin may use the microphone: select Refresh devices and allow it.",
+    !named && missing && loopbackDeviceLabel ? SAVED_NAME_NOTE : null,
+    // A long name can clip "(not connected)" off the select on a narrow screen.
+    missing && showsMissingAsUnplugged(microphones) ? "The chosen device is not connected." : null,
     sameAsMicrophone ? "This is the microphone's input too, so Start will refuse it." : null,
   ].filter(Boolean).join(" ");
 
@@ -256,11 +315,13 @@ const AudioDeviceRow = ({
       >
         <option value="">None</option>
         {missing ? (
-          <option value={loopbackDeviceId!}>{savedInputLabel("device", microphones)}</option>
+          <option value={loopbackDeviceId!}>
+            {savedInputLabel("device", loopbackDeviceLabel, microphones)}
+          </option>
         ) : null}
-        {choosable.map((device) => (
+        {choosable.map((device, index) => (
           <option key={device.deviceId} value={device.deviceId}>
-            {device.label}
+            {inputName(device, index)}
           </option>
         ))}
       </SelectBase>
@@ -282,11 +343,12 @@ export default function CaptureSettings() {
     : settings.startMode;
   // A desktop browser records an audio device beside the microphone (issue #793).
   const audioDevice = support.supported && Boolean(support.loopbackDevice);
-  const [microphones, setMicrophones] = useState<MicrophoneOption[]>([]);
+  // Null until the first listing arrives.
+  const [microphones, setMicrophones] = useState<MicrophoneOption[] | null>(null);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [deviceError, setDeviceError] = useState<string | null>(null);
   // Listings can overlap (the first, devicechange, Refresh devices, the input
-  // test); only the latest one asked for is shown.
+  // test); `nextShownListing` picks which one is shown.
   const listingRequestRef = useRef(0);
   const [previewEnabled, setPreviewEnabled] = useState(false);
   const [previewLevel, setPreviewLevel] = useState(0);
@@ -298,26 +360,54 @@ export default function CaptureSettings() {
   const previewRawAnalyserRef = useRef<AnalyserNode | null>(null);
   const previewFrameRef = useRef<number | null>(null);
 
-  /** Shows a listing unless a later one has been asked for since. */
+  /** Shows a listing where `nextShownListing` prefers it, and its error if it is the latest. */
   const showListing = useCallback((request: number, listing: MicrophoneListing) => {
-    if (request !== listingRequestRef.current) {
-      return;
+    const latest = request === listingRequestRef.current;
+    const next = listing.microphones;
+    if (next) {
+      setMicrophones((shown) => nextShownListing(shown, next, latest));
     }
-    if (listing.microphones) {
-      setMicrophones(listing.microphones);
+    if (latest) {
+      setDeviceError(listing.error);
     }
-    setDeviceError(listing.error);
-    setLoadingDevices(false);
   }, []);
 
   /** Lists the inputs again, as they are now, without asking for anything. */
   const relistMicrophones = useCallback(
     (mediaDevices: MediaDevices) => {
       const request = ++listingRequestRef.current;
-      return readMicrophones(mediaDevices, false).then((listing) => showListing(request, listing));
+      return readMicrophones(mediaDevices, null).then((listing) => showListing(request, listing));
     },
     [showListing],
   );
+
+  // Keeps the browser's names for the saved inputs with them, so a later visit
+  // shows them before the browser names its inputs again (issue #1167). Only a
+  // listing that names its inputs supplies a name, never a stand-in.
+  useEffect(() => {
+    if (!microphones || !namesInputs(microphones)) {
+      return;
+    }
+    const patch: Partial<CaptureSettingsValues> = {};
+    const microphoneLabel = listedLabel(microphones, settings.microphoneDeviceId);
+    if (microphoneLabel && microphoneLabel !== settings.microphoneDeviceLabel) {
+      patch.microphoneDeviceLabel = microphoneLabel;
+    }
+    const loopbackLabel = listedLabel(microphones, settings.loopbackDeviceId);
+    if (loopbackLabel && loopbackLabel !== settings.loopbackDeviceLabel) {
+      patch.loopbackDeviceLabel = loopbackLabel;
+    }
+    if (Object.keys(patch).length > 0) {
+      updateSettings(patch);
+    }
+  }, [
+    microphones,
+    settings.loopbackDeviceId,
+    settings.loopbackDeviceLabel,
+    settings.microphoneDeviceId,
+    settings.microphoneDeviceLabel,
+    updateSettings,
+  ]);
 
   useEffect(() => {
     const mediaDevices = navigator.mediaDevices;
@@ -333,7 +423,7 @@ export default function CaptureSettings() {
     mediaDevices.addEventListener?.("devicechange", handleDeviceChange);
 
     return () => {
-      // A listing still running after this is not shown.
+      // A listing still running after this is no longer the latest.
       listingRequestRef.current += 1;
       mediaDevices.removeEventListener?.("devicechange", handleDeviceChange);
     };
@@ -491,9 +581,9 @@ export default function CaptureSettings() {
   // the current run clears it, so the spinner also needs the test on.
   const previewStarting = previewEnabled && previewLoading;
 
-  // Refresh devices asks for the microphone when the browser has listed only
-  // placeholders, so the inputs can be chosen in Firefox and Safari, and in
-  // Chromium before permission, without knowing to run the input test first.
+  // Refresh devices asks for the microphone when the browser has not named its
+  // inputs, so they can be chosen in Firefox and Safari, and in Chromium before
+  // permission, without knowing to run the input test first.
   const refreshDevices = async () => {
     const mediaDevices = navigator.mediaDevices;
     if (!mediaDevices?.enumerateDevices) {
@@ -503,11 +593,16 @@ export default function CaptureSettings() {
 
     const request = ++listingRequestRef.current;
     setLoadingDevices(true);
-    showListing(request, await readMicrophones(mediaDevices, true));
+    try {
+      showListing(request, await readMicrophones(mediaDevices, accessRequest(settings.microphoneDeviceId)));
+    } finally {
+      setLoadingDevices(false);
+    }
   };
 
-  const namedInputs = namesInputs(microphones);
-  const choosableMicrophones = microphones.filter((device) => device.deviceId !== "");
+  // Before the first listing, nothing is known to be unnamed.
+  const namedInputs = microphones === null || namesInputs(microphones);
+  const choosableMicrophones = (microphones ?? []).filter((device) => device.deviceId !== "");
   const savedMicrophoneMissing =
     Boolean(settings.microphoneDeviceId) &&
     !choosableMicrophones.some((device) => device.deviceId === settings.microphoneDeviceId);
@@ -612,6 +707,10 @@ export default function CaptureSettings() {
           namedInputs
             ? null
             : "Select Refresh devices and allow the microphone to list this browser's inputs by name.",
+          !namedInputs && savedMicrophoneMissing && settings.microphoneDeviceLabel ? SAVED_NAME_NOTE : null,
+          savedMicrophoneMissing && showsMissingAsUnplugged(microphones)
+            ? "The chosen microphone is not connected."
+            : null,
         ].filter(Boolean).join(" ")}
       >
         <SelectBase
@@ -621,24 +720,26 @@ export default function CaptureSettings() {
           data-ui-disabled-fill="control-disabled"
           data-ui-border="full"
           value={settings.microphoneDeviceId || ""}
-          onChange={(event) =>
+          onChange={(event) => {
+            const microphoneDeviceId = event.target.value || null;
             updateSettings({
-              microphoneDeviceId: event.target.value || null,
-            })
-          }
+              microphoneDeviceId,
+              microphoneDeviceLabel: listedLabel(microphones, microphoneDeviceId),
+            });
+          }}
           className={SETTINGS_SELECT_CLASS}
         >
           <option value="">System default</option>
           {/* A saved microphone the listing does not show stays selected. */}
           {savedMicrophoneMissing ? (
             <option value={settings.microphoneDeviceId!}>
-              {savedInputLabel("microphone", microphones)}
+              {savedInputLabel("microphone", settings.microphoneDeviceLabel, microphones)}
             </option>
           ) : null}
           {/* A blank placeholder id would read as System default, so choosing it would save nothing. */}
-          {choosableMicrophones.map((device) => (
+          {choosableMicrophones.map((device, index) => (
             <option key={device.deviceId} value={device.deviceId}>
-              {device.label}
+              {inputName(device, index)}
             </option>
           ))}
         </SelectBase>
@@ -648,8 +749,11 @@ export default function CaptureSettings() {
         <AudioDeviceRow
           microphones={microphones}
           loopbackDeviceId={settings.loopbackDeviceId}
+          loopbackDeviceLabel={settings.loopbackDeviceLabel}
           microphoneDeviceId={settings.microphoneDeviceId}
-          onChange={(loopbackDeviceId) => updateSettings({ loopbackDeviceId })}
+          onChange={(loopbackDeviceId) =>
+            updateSettings({ loopbackDeviceId, loopbackDeviceLabel: listedLabel(microphones, loopbackDeviceId) })
+          }
         />
       ) : null}
 

@@ -466,6 +466,47 @@ describe("capture source picker", () => {
       });
     });
 
+    it("starts from the saved ids on a page where Firefox has named nothing yet (#1167)", async () => {
+      // A fresh visit that skipped Settings: Firefox lists one placeholder.
+      const placeholder = { kind: "audioinput", deviceId: "", label: "", groupId: "" };
+      const monitor = buildTrack("audio", "Monitor of Desk Speakers", { deviceId: "monitor-1" });
+      const microphone = buildTrack("audio", "Desk Microphone", { deviceId: "mic-1" });
+      const mediaDevices = {
+        getDisplayMedia: vi.fn(),
+        getUserMedia: vi.fn()
+          .mockResolvedValueOnce(buildStream({ audioTracks: [monitor] }))
+          .mockResolvedValueOnce(buildStream({ audioTracks: [microphone] })),
+        enumerateDevices: vi.fn().mockResolvedValue([placeholder]),
+      } as unknown as MediaDevices;
+
+      const sources = await pickCaptureSource({
+        mode: "loopback_device",
+        mediaDevices,
+        microphoneDeviceId: "mic-1",
+        settings: {
+          ...LOOPBACK_SETTINGS,
+          microphoneDeviceId: "mic-1",
+          microphoneDeviceLabel: "Desk Microphone",
+          loopbackDeviceLabel: "Monitor of Desk Speakers",
+        },
+      });
+
+      expect(mediaDevices.getUserMedia).toHaveBeenNthCalledWith(1, {
+        audio: expect.objectContaining({ deviceId: { exact: "monitor-1" } }),
+      });
+      expect(mediaDevices.getUserMedia).toHaveBeenNthCalledWith(2, {
+        audio: expect.objectContaining({ deviceId: { exact: "mic-1" } }),
+      });
+      expect(sources.captureReport).toMatchObject({
+        available_microphones: [{ device_id: "", label: "Microphone 1" }],
+        browser_loopback_track: { label: "Monitor of Desk Speakers" },
+        browser_microphone_track: { label: "Desk Microphone" },
+        shared_audio_available: true,
+        notes: [],
+      });
+      sources.release();
+    });
+
     it.each([
       { microphoneDeviceId: "monitor-1", loopbackDeviceId: "monitor-1", why: "the chosen microphone" },
       { microphoneDeviceId: null, loopbackDeviceId: "default", why: "the default input the microphone opens" },
