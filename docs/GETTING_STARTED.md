@@ -6,7 +6,7 @@ The shortest path from a fresh checkout to your first processed meeting. [DEPLOY
 
 - Docker with Compose.
 - An NVIDIA GPU is strongly recommended for transcription and speaker separation: GTX 16 or RTX 20 series or newer, on driver 580 or newer ([GPU requirements](DEPLOYMENT.md#gpu-requirements)). CPU-only works, more slowly.
-- A browser that can record: Chrome on Windows, Linux or macOS, or another Chromium-family browser on Windows or Linux, for shared audio; Firefox or Safari for the microphone, with the meeting's sound through an audio device you set up; a mobile browser for the microphone only. [CAPTURE.md](CAPTURE.md#supported-environments) has the full list. Other browsers can review recordings but cannot record.
+- A browser that can record: Chrome on Windows, Linux or macOS, or another Chromium-family browser on Windows or Linux, for shared audio; Firefox or Safari for the microphone, with the meeting's sound through an audio device you set up ([AUDIO_DEVICE.md](AUDIO_DEVICE.md)); a mobile browser for the microphone only. [CAPTURE.md](CAPTURE.md#supported-environments) has the full list. Other browsers can review recordings but cannot record.
 
 ## 1. Start the Stack
 
