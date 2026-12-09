@@ -38,6 +38,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - An import the server refuses with a coded error shows the server's message in the import dialog, where the page fell to "This page couldn't load". Elsewhere, an error the server explains, such as a recording already in progress, shows its message in place of a generic one (#1015).
 
 - After a pause, the elapsed time counts the short last segment at its real length rather than as 2 s, so a meeting paused many times no longer shows more time than it recorded, or warns that audio is missing when it is not (#881).
+- **Recording source** gains **Microphone and an audio device** in every desktop browser, Firefox and Safari included: it records an input that carries the computer's sound, such as a PipeWire monitor, VB-CABLE or BlackHole, chosen as **Audio device** in **Settings > Recording**, beside the microphone with no share picker. A device that is unplugged pauses the recording, and Resume opens it again (#793).
 
 ### Transcription and speakers
 

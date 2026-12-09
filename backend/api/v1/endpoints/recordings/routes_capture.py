@@ -564,8 +564,9 @@ async def log_capture_source_report(
             "configured_echo_cancellation=%s configured_noise_suppression=%s "
             "configured_auto_gain_control=%s "
             "failure_code=%s failure_message=%s available_microphones=%s "
+            "requested_loopback_device_id=%s requested_loopback_label=%s "
             "browser_microphone_track=%s browser_display_audio_track=%s "
-            "browser_display_video_track=%s notes=%s"
+            "browser_display_video_track=%s browser_loopback_track=%s notes=%s"
         ),
         recording.public_id,
         current_user.id,
@@ -583,9 +584,12 @@ async def log_capture_source_report(
         payload.failure_code,
         payload.failure_message,
         [device.model_dump() for device in payload.available_microphones],
+        payload.requested_loopback_device_id,
+        payload.requested_loopback_label,
         _serialize_capture_track(payload.browser_microphone_track),
         _serialize_capture_track(payload.browser_display_audio_track),
         _serialize_capture_track(payload.browser_display_video_track),
+        _serialize_capture_track(payload.browser_loopback_track),
         payload.notes,
     )
 

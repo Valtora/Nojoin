@@ -491,9 +491,14 @@ class CaptureSourceReportCreate(SQLModel):
     requested_microphone_device_id: Optional[str] = None
     requested_microphone_label: Optional[str] = None
     available_microphones: List[CaptureDeviceReport] = Field(default_factory=list)
+    # The audio device recorded as shared audio, under the browser's
+    # "Microphone and an audio device" source (issue #793).
+    requested_loopback_device_id: Optional[str] = None
+    requested_loopback_label: Optional[str] = None
     browser_microphone_track: Optional[CaptureTrackReport] = None
     browser_display_audio_track: Optional[CaptureTrackReport] = None
     browser_display_video_track: Optional[CaptureTrackReport] = None
+    browser_loopback_track: Optional[CaptureTrackReport] = None
     shared_audio_available: bool = False
     configured_microphone_gain: float = 1.0
     configured_system_gain: float = 1.0

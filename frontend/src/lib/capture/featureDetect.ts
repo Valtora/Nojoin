@@ -20,6 +20,8 @@ export interface FeatureDetectEnvironment {
   } | null;
   /** Capture records through an AudioWorklet tap on the mixer. */
   audioWorkletNodeCtor?: typeof AudioWorkletNode | null;
+  /** Touch points: an iPad's Safari reports itself as a Mac and has several. */
+  maxTouchPoints?: number;
 }
 
 const CHROMIUM_BRANDS = [
@@ -38,6 +40,10 @@ const isChromiumUserAgent = (userAgent: string) =>
 
 const isDesktopCapturePlatform = (platform: string) =>
   /win|windows|linux|mac/i.test(platform);
+
+// iPadOS Safari asks for desktop sites by default, with a Mac's user agent.
+const isTabletPosingAsMac = (userAgent: string, maxTouchPoints: number | undefined) =>
+  /macintosh/i.test(userAgent) && (maxTouchPoints ?? 0) > 1;
 
 const hasChromiumBrand = (brands: UserAgentBrand[] | undefined) => {
   if (!brands || brands.length === 0) {
@@ -64,6 +70,7 @@ const readNavigatorEnvironment = (): FeatureDetectEnvironment => {
     mediaDevices: navigator.mediaDevices,
     audioWorkletNodeCtor:
       typeof AudioWorkletNode === "undefined" ? null : AudioWorkletNode,
+    maxTouchPoints: navigator.maxTouchPoints,
   };
 };
 
@@ -84,17 +91,18 @@ export const detectCaptureSupport = (
   // recognised instead: only desktop Chromium shares tab or system audio.
   // Firefox and Safari share a picture without its sound, and phones cannot
   // share at all, so every other browser records the microphone on its own.
-  const mobile = Boolean(userAgentData?.mobile) || isMobileUserAgent(userAgent);
+  // Any desktop browser can also record a loopback audio device, which is an
+  // ordinary audio input, as the shared audio (issue #793).
+  const mobile =
+    Boolean(userAgentData?.mobile) ||
+    isMobileUserAgent(userAgent) ||
+    isTabletPosingAsMac(userAgent, environment.maxTouchPoints);
+  const desktop = !mobile && isDesktopCapturePlatform(platform);
   const chromium =
     hasChromiumBrand(userAgentData?.brands) || isChromiumUserAgent(userAgent);
-  if (
-    chromium &&
-    !mobile &&
-    isDesktopCapturePlatform(platform) &&
-    mediaDevices.getDisplayMedia
-  ) {
-    return { supported: true, mode: "shared_audio" };
+  if (chromium && desktop && mediaDevices.getDisplayMedia) {
+    return { supported: true, mode: "shared_audio", loopbackDevice: true };
   }
 
-  return { supported: true, mode: "microphone_only" };
+  return { supported: true, mode: "microphone_only", loopbackDevice: desktop };
 };

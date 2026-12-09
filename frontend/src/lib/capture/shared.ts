@@ -1,6 +1,14 @@
 import type { Recording, RecordingId } from "@/types";
 
-export type CaptureMode = "shared_audio" | "microphone_only";
+/**
+ * Where channel 0, the shared-audio channel, comes from: a shared tab, window
+ * or screen, nothing, or a loopback input that carries what the computer plays
+ * (issue #793). The microphone is always channel 1.
+ */
+export type CaptureMode = "shared_audio" | "microphone_only" | "loopback_device";
+
+/** Whether the browser can share a tab's or the system's audio. */
+export type CaptureSupportMode = Exclude<CaptureMode, "loopback_device">;
 
 /**
  * What Start does in a browser that can share audio, from Settings > Recording:
@@ -16,9 +24,17 @@ export type CaptureDisplaySurface = "browser" | "window" | "monitor";
  * - `ask`: Recording source is Ask each time, or the picker was cancelled under it;
  * - `cancelled`: the share picker was cancelled;
  * - `refused`: the browser or the operating system refused the share;
- * - `no_audio`: the share came back without sound.
+ * - `no_audio`: the share came back without sound;
+ * - `device_unset`: no audio device is chosen for Microphone and an audio device;
+ * - `device_unavailable`: the chosen audio device is missing (issue #793).
  */
-export type CaptureSourceChoiceReason = "ask" | "cancelled" | "refused" | "no_audio";
+export type CaptureSourceChoiceReason =
+  | "ask"
+  | "cancelled"
+  | "refused"
+  | "no_audio"
+  | "device_unset"
+  | "device_unavailable";
 
 /** A question about the capture source, open until the user answers it. */
 export interface CaptureSourceChoice {
@@ -32,7 +48,12 @@ export interface CaptureSourceChoice {
 
 export interface CaptureSupport {
   supported: boolean;
-  mode?: CaptureMode;
+  mode?: CaptureSupportMode;
+  /**
+   * A desktop browser, which can record a loopback audio device as a second
+   * input (issue #793). Phones and tablets record the microphone alone.
+   */
+  loopbackDevice?: boolean;
 }
 
 export type CaptureStatus =
@@ -53,6 +74,8 @@ export interface CaptureSettings {
   /** Recording source: what Start records where the browser can share audio. */
   startMode: CaptureStartMode;
   microphoneDeviceId: string | null;
+  /** The loopback input Microphone and an audio device records on channel 0. */
+  loopbackDeviceId: string | null;
   releaseMicrophoneOnPause: boolean;
   microphoneGain: number;
   systemGain: number;
@@ -217,14 +240,49 @@ export const DEFAULT_CAPTURE_LEVELS: CaptureLevels = {
 
 export const DEFAULT_CAPTURE_MODE: CaptureMode = "shared_audio";
 
-const CAPTURE_START_MODES: readonly CaptureStartMode[] = ["shared_audio", "microphone_only", "ask"];
+const CAPTURE_START_MODES: readonly CaptureStartMode[] = [
+  "shared_audio",
+  "microphone_only",
+  "loopback_device",
+  "ask",
+];
+
+const CAPTURE_MODES: readonly CaptureMode[] = ["shared_audio", "microphone_only", "loopback_device"];
 
 const isCaptureStartMode = (value: unknown): value is CaptureStartMode =>
   CAPTURE_START_MODES.includes(value as CaptureStartMode);
 
+/**
+ * The Recording source choices this browser offers, in the order Settings
+ * lists them (#958, #793). Desktop Chromium shares system audio and asks; every
+ * other desktop browser chooses between the microphone and an audio device;
+ * a phone or tablet records its microphone.
+ */
+export const recordingSourceOptions = (support: CaptureSupport): CaptureStartMode[] => {
+  const audioDevice: CaptureStartMode[] = support.supported && support.loopbackDevice
+    ? ["loopback_device"]
+    : [];
+  if (support.supported && support.mode === "shared_audio") {
+    return ["shared_audio", ...audioDevice, "microphone_only", "ask"];
+  }
+  return ["microphone_only", ...audioDevice];
+};
+
+/**
+ * What a requested source records in this browser. One the browser cannot
+ * offer, such as system audio or Ask each time in Firefox, records the
+ * microphone, as it always has there.
+ */
+export const effectiveCaptureMode = (
+  support: CaptureSupport,
+  requested: CaptureStartMode,
+): CaptureStartMode =>
+  recordingSourceOptions(support).includes(requested) ? requested : "microphone_only";
+
 export const DEFAULT_CAPTURE_SETTINGS: CaptureSettings = {
   startMode: DEFAULT_CAPTURE_MODE,
   microphoneDeviceId: null,
+  loopbackDeviceId: null,
   releaseMicrophoneOnPause: false,
   microphoneGain: 1,
   systemGain: 1,
@@ -261,6 +319,10 @@ export const readCaptureSettings = (): CaptureSettings => {
       microphoneDeviceId:
         typeof parsed.microphoneDeviceId === "string"
           ? parsed.microphoneDeviceId
+          : null,
+      loopbackDeviceId:
+        typeof parsed.loopbackDeviceId === "string" && parsed.loopbackDeviceId
+          ? parsed.loopbackDeviceId
           : null,
       releaseMicrophoneOnPause:
         typeof parsed.releaseMicrophoneOnPause === "boolean"
@@ -343,8 +405,8 @@ export const readPausedCaptureContext = (): PausedCaptureContext | null => {
       lastSequence: parsed.lastSequence,
       persistedAt: parsed.persistedAt,
       ...(typeof parsed.epoch === "number" ? { epoch: parsed.epoch } : {}),
-      ...(parsed.mode === "shared_audio" || parsed.mode === "microphone_only"
-        ? { mode: parsed.mode }
+      ...(CAPTURE_MODES.includes(parsed.mode as CaptureMode)
+        ? { mode: parsed.mode as CaptureMode }
         : {}),
     };
   } catch {

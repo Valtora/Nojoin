@@ -4,6 +4,7 @@ import {
   type CaptureMode,
   type CaptureSettings,
 } from "./shared";
+import { LoopbackDeviceError, openLoopbackDevice } from "./loopbackDevice";
 import {
   describeCaptureSettings,
   describeTrack,
@@ -19,6 +20,9 @@ export type PickSourceErrorCode =
   | "selected_microphone_unavailable"
   | "microphone_mismatch"
   | "missing_display_audio"
+  | "loopback_device_unset"
+  | "loopback_device_unavailable"
+  | "loopback_device_failed"
   | "unsupported";
 
 export class PickSourceError extends Error {
@@ -46,6 +50,7 @@ export class PickSourceError extends Error {
 export interface PickSourceOptions {
   mode?: CaptureMode;
   microphoneDeviceId?: string | null;
+  /** Its `loopbackDeviceId` is the audio device `loopback_device` records (issue #793). */
   settings: CaptureSettings;
   mediaDevices?: MediaDevices;
 }
@@ -53,6 +58,8 @@ export interface PickSourceOptions {
 export interface PickedCaptureSources {
   mode: CaptureMode;
   displayStream: MediaStream | null;
+  /** The audio device recorded on channel 0 under `loopback_device`; replaced if it is reopened. */
+  loopbackStream: MediaStream | null;
   microphoneStream: MediaStream;
   captureReport: CaptureSourceReportSnapshot;
   release: () => void;
@@ -132,28 +139,49 @@ const buildCaptureReportSnapshot = (options: {
   requestedMicrophoneLabel: string | null;
   availableMicrophones: Awaited<ReturnType<typeof listAvailableMicrophones>>;
   displayStream: MediaStream | null;
+  loopbackStream?: MediaStream | null;
   microphoneStream: MediaStream | null;
   settings: CaptureSettings;
   notes?: string[];
-}): CaptureSourceReportSnapshot => ({
-  mode: options.mode,
-  requested_microphone_device_id: options.requestedMicrophoneDeviceId,
-  requested_microphone_label: options.requestedMicrophoneLabel,
-  available_microphones: options.availableMicrophones,
-  browser_microphone_track: describeTrack(
-    options.microphoneStream?.getAudioTracks()[0],
-  ),
-  browser_display_audio_track: describeTrack(
-    options.displayStream?.getAudioTracks()[0],
-  ),
-  browser_display_video_track: describeTrack(
-    options.displayStream?.getVideoTracks?.()[0],
-  ),
-  shared_audio_available:
-    (options.displayStream?.getAudioTracks().length ?? 0) > 0,
-  ...describeCaptureSettings(options.settings),
-  notes: [...(options.notes ?? [])],
-});
+}): CaptureSourceReportSnapshot => {
+  const loopbackDeviceId =
+    options.mode === "loopback_device" ? options.settings.loopbackDeviceId : null;
+  return {
+    mode: options.mode,
+    requested_microphone_device_id: options.requestedMicrophoneDeviceId,
+    requested_microphone_label: options.requestedMicrophoneLabel,
+    available_microphones: options.availableMicrophones,
+    requested_loopback_device_id: loopbackDeviceId,
+    requested_loopback_label: loopbackDeviceId
+      ? options.availableMicrophones.find((device) => device.device_id === loopbackDeviceId)?.label ?? null
+      : null,
+    browser_microphone_track: describeTrack(
+      options.microphoneStream?.getAudioTracks()[0],
+    ),
+    browser_display_audio_track: describeTrack(
+      options.displayStream?.getAudioTracks()[0],
+    ),
+    browser_display_video_track: describeTrack(
+      options.displayStream?.getVideoTracks?.()[0],
+    ),
+    browser_loopback_track: describeTrack(options.loopbackStream?.getAudioTracks()[0]),
+    shared_audio_available:
+      (options.displayStream?.getAudioTracks().length ?? 0) > 0 ||
+      (options.loopbackStream?.getAudioTracks().length ?? 0) > 0,
+    ...describeCaptureSettings(options.settings),
+    notes: [...(options.notes ?? [])],
+  };
+};
+
+const LOOPBACK_FAILURE_CODES: Record<LoopbackDeviceError["failure"], PickSourceErrorCode> = {
+  unset: "loopback_device_unset",
+  unavailable: "loopback_device_unavailable",
+  same_as_microphone: "loopback_device_failed",
+  denied: "loopback_device_failed",
+  busy: "loopback_device_failed",
+  mismatch: "loopback_device_failed",
+  failed: "loopback_device_failed",
+};
 
 const readMediaDevices = (
   mode: CaptureMode,
@@ -179,6 +207,7 @@ export const pickCaptureSource = async (
   const mode = options.mode ?? "shared_audio";
   const mediaDevices = readMediaDevices(mode, options.mediaDevices);
   let displayStream: MediaStream | null = null;
+  let loopbackStream: MediaStream | null = null;
   let microphoneStream: MediaStream | null = null;
   let availableMicrophones = [] as Awaited<
     ReturnType<typeof listAvailableMicrophones>
@@ -295,6 +324,37 @@ export const pickCaptureSource = async (
     );
   }
 
+  // The audio device opens before the microphone, as a share does, so a
+  // device that has gone is known before anything else is asked for.
+  if (mode === "loopback_device") {
+    try {
+      loopbackStream = await openLoopbackDevice({
+        deviceId: options.settings.loopbackDeviceId,
+        microphoneDeviceId: options.microphoneDeviceId ?? null,
+        mediaDevices,
+        inputs: availableMicrophones,
+      });
+    } catch (error: unknown) {
+      if (!(error instanceof LoopbackDeviceError)) {
+        throw error;
+      }
+      throw new PickSourceError(
+        LOOPBACK_FAILURE_CODES[error.failure],
+        error.message,
+        buildCaptureReportSnapshot({
+          mode,
+          requestedMicrophoneDeviceId: options.microphoneDeviceId ?? null,
+          requestedMicrophoneLabel,
+          availableMicrophones,
+          displayStream: null,
+          microphoneStream: null,
+          settings: options.settings,
+          notes: [`loopback_device_${error.failure}`],
+        }),
+      );
+    }
+  }
+
   try {
     microphoneStream = await mediaDevices.getUserMedia({
       audio: {
@@ -309,6 +369,7 @@ export const pickCaptureSource = async (
 
   } catch (error: unknown) {
     stopTracks(displayStream);
+    stopTracks(loopbackStream);
     const selectedDeviceUnavailable =
       Boolean(options.microphoneDeviceId) && isUnavailableDeviceError(error);
     throw new PickSourceError(
@@ -326,6 +387,7 @@ export const pickCaptureSource = async (
         requestedMicrophoneLabel,
         availableMicrophones,
         displayStream,
+        loopbackStream,
         microphoneStream: null,
         settings: options.settings,
         notes: [
@@ -357,11 +419,13 @@ export const pickCaptureSource = async (
       requestedMicrophoneLabel,
       availableMicrophones,
       displayStream,
+      loopbackStream,
       microphoneStream,
       settings: options.settings,
       notes: ["microphone_device_id_mismatch_after_grant"],
     });
     stopTracks(displayStream);
+    stopTracks(loopbackStream);
     stopTracks(microphoneStream);
     throw new PickSourceError(
       "microphone_mismatch",
@@ -376,6 +440,7 @@ export const pickCaptureSource = async (
     requestedMicrophoneLabel,
     availableMicrophones,
     displayStream,
+    loopbackStream,
     microphoneStream,
     settings: options.settings,
   });
@@ -383,10 +448,12 @@ export const pickCaptureSource = async (
   const sources: PickedCaptureSources = {
     mode,
     displayStream,
+    loopbackStream,
     microphoneStream,
     captureReport,
     release: () => {
       stopTracks(sources.displayStream);
+      stopTracks(sources.loopbackStream);
       stopTracks(sources.microphoneStream);
     },
   };

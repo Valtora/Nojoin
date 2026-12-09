@@ -20,9 +20,14 @@ export interface CaptureSourceReportSnapshot {
   requested_microphone_device_id: string | null;
   requested_microphone_label: string | null;
   available_microphones: CaptureDeviceReport[];
+  /** The loopback input asked for, under Microphone and an audio device (issue #793). */
+  requested_loopback_device_id: string | null;
+  requested_loopback_label: string | null;
   browser_microphone_track: CaptureTrackReport | null;
   browser_display_audio_track: CaptureTrackReport | null;
   browser_display_video_track: CaptureTrackReport | null;
+  browser_loopback_track: CaptureTrackReport | null;
+  /** Channel 0 has a source: a share's audio or a loopback input. */
   shared_audio_available: boolean;
   configured_microphone_gain: number;
   configured_system_gain: number;

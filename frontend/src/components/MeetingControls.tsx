@@ -8,7 +8,7 @@ import { useConnectivityStore } from "@/lib/connectivity/monitor";
 import { isReachable } from "@/lib/connectivity/reducer";
 import { useCapture, useCaptureState } from "@/lib/capture/CaptureProvider";
 import { isCaptureInterrupted } from "@/lib/capture/recovery";
-import type { CaptureStartMode } from "@/lib/capture/shared";
+import { effectiveCaptureMode, type CaptureStartMode } from "@/lib/capture/shared";
 import { DEMO_MODE, DEMO_RECORDING_OFF } from "@/lib/demo";
 
 import CaptureUnsupportedNotice from "./CaptureUnsupportedNotice";
@@ -38,6 +38,7 @@ type ButtonMode = "start" | "open-settings" | "wait";
 const START_TOOLTIPS: Record<CaptureStartMode, string> = {
   shared_audio: "Start recording your microphone and the meeting's system audio.",
   microphone_only: "Start recording your microphone only.",
+  loopback_device: "Start recording your microphone and the audio device chosen in Settings.",
   ask: "Start a recording and choose what to record.",
 };
 
@@ -70,7 +71,11 @@ export default function MeetingControls({
   const hasPausedBlock = Boolean(pausedRecording && (!runtimeActive || status === "error"));
   const isBusy = status === "starting" || status === "finalizing";
   const unsupported = !support.supported;
-  const microphoneOnly = support.supported && support.mode === "microphone_only";
+  // What Start records in this browser; a browser that cannot share audio
+  // may still record an audio device beside the microphone (issue #793).
+  const startSource = effectiveCaptureMode(support, settings.startMode);
+  const microphoneOnly =
+    support.supported && support.mode === "microphone_only" && startSource === "microphone_only";
 
   // Naming the stage keeps a slow stop legible instead of looking hung.
   const stopStageLabel = !stopStage
@@ -162,7 +167,7 @@ export default function MeetingControls({
               // What Start does follows Recording source in Settings (#958).
               buttonTooltip: microphoneOnly
                 ? "Start a microphone-only recording."
-                : START_TOOLTIPS[settings.startMode],
+                : START_TOOLTIPS[startSource],
             };
 
   const handlePrimaryAction = () => {
@@ -244,7 +249,11 @@ export default function MeetingControls({
             <div className="rounded-2xl border border-status-info-border bg-status-info-bg px-4 py-3 text-sm text-status-info-fg">
               <p className="font-medium">Microphone-only recording</p>
               <p className="mt-1 leading-5 opacity-90">
-                This browser records your microphone only, not audio from other tabs or apps. Keep this tab open and the device awake.
+                This browser records your microphone only, not audio from other tabs or apps.
+                {support.loopbackDevice
+                  ? " To record a meeting app's sound too, choose Microphone and an audio device under Recording source in Settings > Recording."
+                  : ""}{" "}
+                Keep this tab open and the device awake.
               </p>
             </div>
           ) : null}

@@ -92,6 +92,7 @@ describe("noise suppression migration for settings saved before it defaulted off
     expect(settings).toEqual({
       startMode: "shared_audio",
       microphoneDeviceId: "mic-1",
+      loopbackDeviceId: null,
       releaseMicrophoneOnPause: false,
       microphoneGain: 1.4,
       systemGain: 0.8,
@@ -135,6 +136,7 @@ describe("noise suppression migration for settings saved before it defaulted off
     expect(readCaptureSettings()).toEqual({
       startMode: "shared_audio",
       microphoneDeviceId: null,
+      loopbackDeviceId: null,
       releaseMicrophoneOnPause: false,
       microphoneGain: 1,
       systemGain: 1,

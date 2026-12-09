@@ -44,6 +44,11 @@ import {
   type LeftOutAudioStore,
 } from "./leftOutAudio";
 import { CaptureLifecycle, sendPauseBeacon } from "./lifecycle";
+import {
+  LoopbackDeviceError,
+  loopbackDeviceEnded,
+  reconnectLoopbackDevice,
+} from "./loopbackDevice";
 import { createCaptureMixer, type CaptureMixer } from "./mixer";
 import { FLAC_MIME_TYPE } from "./pcm/flacEncoder";
 import { joinFlacSegments } from "./pcm/flacJoin";
@@ -78,6 +83,7 @@ import {
   CaptureResumeSupersededError,
   clearPausedCaptureContext,
   DEFAULT_CAPTURE_LEVELS,
+  effectiveCaptureMode,
   type CaptureCoverageCause,
   type CaptureCoverageWarning,
   type CaptureMode,
@@ -117,6 +123,8 @@ interface ActiveRuntime extends PausedMicrophoneRuntime {
   uploader: SegmentUploader;
   waveform: WaveformMonitor;
   displayTracksCleanup?: () => void;
+  /** Stops listening for the audio device's input ending (issue #793). */
+  loopbackTracksCleanup?: () => void;
   mediaReleased?: boolean;
   /** Tells other tabs of this browser that this capture is live. */
   releaseCaptureLock: () => void;
@@ -428,17 +436,24 @@ const formatCaptureError = (error: unknown) => {
 const UNSUPPORTED_MESSAGE =
   "This browser does not support the capture APIs required for recording.";
 
-// A browser that cannot share audio records its microphone, whatever was asked
-// for. Desktop Chromium records from the source asked for, else the meeting's
-// own after a reload, else Recording source in Settings, which may be to ask.
+// Records from the source asked for, else the meeting's own after a reload,
+// else Recording source in Settings, which may be to ask. A source the browser
+// cannot offer records the microphone: system audio or Ask each time outside
+// desktop Chromium, and an audio device on a phone (issue #793).
 const resolveCaptureMode = (
   support: CaptureState["support"],
   settings: CaptureSettings,
   ...preferred: (CaptureMode | undefined)[]
 ): CaptureStartMode =>
-  support.mode === "microphone_only"
-    ? "microphone_only"
-    : preferred.find((mode) => mode !== undefined) ?? settings.startMode;
+  effectiveCaptureMode(
+    support,
+    preferred.find((mode) => mode !== undefined) ?? settings.startMode,
+  );
+
+/** The warning shown, until dismissed, when the audio device's input ends mid-recording. */
+const LOOPBACK_ENDED_MESSAGE =
+  "The audio device stopped, so Nojoin paused the recording. Everything recorded so far is kept. " +
+  "Reconnect the device, or choose another in Settings > Recording, then select Resume.";
 
 /**
  * What to ask after a share that did not start a capture, or null for a
@@ -457,6 +472,10 @@ const sourceChoiceAfter = (
       return { reason: "refused" };
     case "missing_display_audio":
       return { reason: "no_audio", displaySurface: error.displaySurface };
+    case "loopback_device_unset":
+      return { reason: "device_unset" };
+    case "loopback_device_unavailable":
+      return { reason: "device_unavailable" };
     default:
       return null;
   }
@@ -468,6 +487,8 @@ const SOURCE_CHOICE_DISCARD_REASONS: Record<CaptureSourceChoice["reason"], strin
   cancelled: "display_picker_cancelled",
   refused: "display_capture_refused",
   no_audio: "display_audio_missing",
+  device_unset: "loopback_device_unset",
+  device_unavailable: "loopback_device_unavailable",
 };
 
 export class CaptureController {
@@ -560,7 +581,7 @@ export class CaptureController {
   private owedPauseRetryTimerId: ReturnType<typeof setTimeout> | null = null;
 
   /** A live Resume in flight. A second request shares its outcome. */
-  private pendingResume: Promise<StartCaptureResult> | null = null;
+  private pendingResume: Promise<StartCaptureResult | null> | null = null;
 
   constructor() {
     const pausedContext = readPausedCaptureContext();
@@ -652,6 +673,17 @@ export class CaptureController {
     }
     const track = runtime.sources.displayStream?.getVideoTracks?.()[0];
     return track && track.readyState === "live" ? track : null;
+  };
+
+  /**
+   * The source this tab records `recordingId` from, or null when it is not
+   * capturing it. Read beside `runtimeActive`, which changes with it.
+   */
+  captureMode = (recordingId: RecordingId): CaptureMode | null => {
+    const runtime = this.runtime;
+    return runtime && runtime.recordingId === recordingId && !runtime.mediaReleased
+      ? runtime.sources.mode
+      : null;
   };
 
   subscribe = (listener: StateListener) => {
@@ -828,6 +860,11 @@ export class CaptureController {
       // No request yet: the chooser's own click opens the share picker, with
       // the user activation the picker needs.
       this.setState({ sourceChoice: { action: "start", reason: "ask" } });
+      return null;
+    }
+    if (mode === "loopback_device" && !this.state.settings.loopbackDeviceId) {
+      // Nothing to record the meeting from, so nothing is started.
+      this.setState({ sourceChoice: { action: "start", reason: "device_unset" } });
       return null;
     }
     this.setState({ status: "starting", error: null, sourceChoice: null });
@@ -1055,7 +1092,7 @@ export class CaptureController {
       !this.runtime.mediaReleased &&
       this.state.status === "paused"
     ) {
-      this.pendingResume = this.resumeRuntime(this.runtime, targetRecordingId, ticket);
+      this.pendingResume = this.resumeRuntime(this.runtime, targetRecordingId, ticket, options.mode);
       return this.pendingResume;
     }
 
@@ -1081,9 +1118,13 @@ export class CaptureController {
       heldRuntime?.sources?.mode,
       remembered?.recordingId === targetRecordingId ? remembered.mode : undefined,
     );
-    if (mode === "ask") {
+    if (mode === "ask" || (mode === "loopback_device" && !this.state.settings.loopbackDeviceId)) {
       this.setState({
-        sourceChoice: { action: "resume", reason: "ask", recordingId: targetRecordingId },
+        sourceChoice: {
+          action: "resume",
+          reason: mode === "ask" ? "ask" : "device_unset",
+          recordingId: targetRecordingId,
+        },
       });
       return null;
     }
@@ -1209,7 +1250,12 @@ export class CaptureController {
     }
   };
 
-  private resumeRuntime = async (runtime: ActiveRuntime, recordingId: RecordingId, ticket: number) => {
+  private resumeRuntime = async (
+    runtime: ActiveRuntime,
+    recordingId: RecordingId,
+    ticket: number,
+    mode?: CaptureMode,
+  ): Promise<StartCaptureResult | null> => {
     const released = Boolean(runtime.microphoneReleased);
     const isCurrent = () => this.runtime === runtime && !runtime.mediaReleased &&
       this.state.status === "paused" && ticket === this.captureActionTicket;
@@ -1219,6 +1265,18 @@ export class CaptureController {
       await this.confirmUnconfirmedPause();
       if (released) {
         usedDefault = await reconnectPausedMicrophone(runtime, this.state.settings, isCurrent);
+      }
+      // An audio device whose input ended during the pause, or ended it, is
+      // opened again from Settings, with no fallback (issue #793). Resume
+      // microphone only, chosen when it was not there, goes on without it:
+      // channel 0 stays silent, as in any microphone-only recording.
+      if (loopbackDeviceEnded(runtime.sources)) {
+        if (mode === "microphone_only") {
+          this.continueWithoutLoopbackDevice(runtime);
+        } else {
+          await reconnectLoopbackDevice(runtime, this.state.settings, isCurrent);
+          this.watchLoopbackDevice(runtime);
+        }
       }
       // A context the browser suspended or interrupted during the pause would
       // record nothing, so the server is told only once it renders again.
@@ -1248,6 +1306,23 @@ export class CaptureController {
           ? error : new CaptureResumeSupersededError({ cause: error });
       }
       if (released) releasePausedMicrophone(runtime, true);
+      // An audio device that is not there, or no longer chosen, asks what to
+      // record, as at Start, with the recording left paused.
+      if (
+        error instanceof LoopbackDeviceError &&
+        (error.failure === "unavailable" || error.failure === "unset")
+      ) {
+        this.setState({
+          status: "paused",
+          error: null,
+          sourceChoice: {
+            action: "resume",
+            reason: error.failure === "unset" ? "device_unset" : "device_unavailable",
+            recordingId,
+          },
+        });
+        return null;
+      }
       // A capture that ended elsewhere reports its own message below.
       if (!isEndedForThisTab(error)) {
         this.setState({ status: "paused", error: formatCaptureError(error) });
@@ -1950,7 +2025,8 @@ export class CaptureController {
     await this.disposeRuntime();
 
     const mixer = await createCaptureMixer({
-      displayStream: options.sources.displayStream,
+      // Channel 0: the share's audio, or the audio device (issue #793).
+      displayStream: options.sources.displayStream ?? options.sources.loopbackStream,
       microphoneStream: options.sources.microphoneStream,
       systemGain: this.state.settings.systemGain,
       microphoneGain: this.state.settings.microphoneGain,
@@ -2060,7 +2136,7 @@ export class CaptureController {
       };
     }
 
-    this.runtime = {
+    const runtime: ActiveRuntime = {
       recordingId: options.recordingId,
       epoch: options.epoch,
       ownerId,
@@ -2073,11 +2149,70 @@ export class CaptureController {
       displayTracksCleanup,
       releaseCaptureLock: holdCaptureLock(options.recordingId),
     };
+    this.runtime = runtime;
+    this.watchLoopbackDevice(runtime);
     this.stopCaptureRecheck();
     this.setState({ runtimeActive: true });
     this.startElapsedTimer(options.elapsedSeconds ?? this.state.elapsedSeconds);
     this.lifecycle.updateRecordingId(options.recordingId);
     this.lifecycle.resetGuard();
+  };
+
+  /**
+   * Listens for the audio device's input ending, as it does when the device
+   * is unplugged or the system takes it away. Unlike a share's end, which is
+   * the user stopping it and stops the recording, that pauses the recording
+   * with everything recorded kept, and Resume opens the device again
+   * (issue #793). Called again for each stream a Resume opens.
+   */
+  private watchLoopbackDevice = (runtime: ActiveRuntime) => {
+    runtime.loopbackTracksCleanup?.();
+    runtime.loopbackTracksCleanup = undefined;
+    const tracks = runtime.sources.loopbackStream?.getAudioTracks() ?? [];
+    if (tracks.length === 0) return;
+    const handleEnded = () => {
+      void this.handleLoopbackDeviceEnded(runtime);
+    };
+    for (const track of tracks) {
+      track.addEventListener("ended", handleEnded);
+    }
+    runtime.loopbackTracksCleanup = () => {
+      for (const track of tracks) {
+        track.removeEventListener("ended", handleEnded);
+      }
+    };
+  };
+
+  private continueWithoutLoopbackDevice = (runtime: ActiveRuntime) => {
+    runtime.loopbackTracksCleanup?.();
+    runtime.loopbackTracksCleanup = undefined;
+    runtime.sources.mode = "microphone_only";
+    runtime.captureReport = {
+      ...runtime.captureReport,
+      mode: "microphone_only",
+      shared_audio_available: false,
+      notes: [...runtime.captureReport.notes, "resumed_without_loopback_device"],
+    };
+  };
+
+  private handleLoopbackDeviceEnded = async (runtime: ActiveRuntime) => {
+    // A paused capture opens the device again when it resumes.
+    if (this.runtime !== runtime || runtime.mediaReleased || this.state.status !== "recording") {
+      return;
+    }
+    console.warn("[capture] the audio device's input ended; pausing the recording", runtime.recordingId);
+    useNotificationStore.getState().addNotification({
+      type: "warning",
+      persistent: true,
+      message: LOOPBACK_ENDED_MESSAGE,
+    });
+    try {
+      // As the Pause control does: the tab reads paused at once and the
+      // server is told, now or once it can be reached.
+      await this.pause();
+    } catch (error: unknown) {
+      console.warn("[capture] pausing after the audio device ended failed", error);
+    }
   };
 
   private handleUploaderStalled = async (
@@ -2747,6 +2882,7 @@ export class CaptureController {
     this.stopElapsedTimer();
     runtime.waveform.stop();
     runtime.displayTracksCleanup?.();
+    runtime.loopbackTracksCleanup?.();
     runtime.sources.release();
     await runtime.mixer.dispose();
     this.setState({ levels: DEFAULT_CAPTURE_LEVELS });

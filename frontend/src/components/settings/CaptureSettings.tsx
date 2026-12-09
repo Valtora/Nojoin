@@ -6,7 +6,13 @@ import { Loader2, Mic, RefreshCw } from "lucide-react";
 
 import { startAudioContext } from "@/lib/capture/audioStart";
 import { useCapture } from "@/lib/capture/CaptureProvider";
-import { AudioNotStartedError, type CaptureStartMode } from "@/lib/capture/shared";
+import {
+  AudioNotStartedError,
+  effectiveCaptureMode,
+  recordingSourceOptions,
+  type CaptureStartMode,
+} from "@/lib/capture/shared";
+import { isTrustedMicrophoneListing } from "@/lib/capture/sourceReport";
 import { getErrorMessage } from "@/lib/errors";
 
 import SettingsBlock from "./SettingsBlock";
@@ -26,12 +32,16 @@ interface MicrophoneOption {
   label: string;
 }
 
-/** Recording source's choices, in the order the select lists them (#958). */
-const RECORDING_SOURCE_OPTIONS: { value: CaptureStartMode; label: string }[] = [
-  { value: "shared_audio", label: "Microphone and system audio" },
-  { value: "microphone_only", label: "Microphone only" },
-  { value: "ask", label: "Ask each time" },
-];
+/** Recording source's choices (#958, #793); `recordingSourceOptions` orders them per browser. */
+const RECORDING_SOURCE_LABELS: Record<CaptureStartMode, string> = {
+  shared_audio: "Microphone and system audio",
+  loopback_device: "Microphone and an audio device",
+  microphone_only: "Microphone only",
+  ask: "Ask each time",
+};
+
+/** Before detection settles, and in a browser that cannot record, the select keeps its long-standing choices. */
+const UNDETECTED_SOURCE_OPTIONS: CaptureStartMode[] = ["shared_audio", "microphone_only", "ask"];
 
 const GAIN_MIN = 0;
 const GAIN_MAX = 3;
@@ -109,6 +119,74 @@ const MeterBar = ({
 };
 
 /**
+ * The audio device Microphone and an audio device records as the meeting's
+ * audio (issue #793): an input that carries what the computer plays. It is
+ * chosen from the same inputs as the microphone, but never falls back to the
+ * default one, so a device that is not listed now stays chosen and is named
+ * as such rather than replaced.
+ */
+const AudioDeviceRow = ({
+  microphones,
+  loopbackDeviceId,
+  microphoneDeviceId,
+  onChange,
+}: {
+  microphones: MicrophoneOption[];
+  loopbackDeviceId: string | null;
+  microphoneDeviceId: string | null;
+  onChange: (loopbackDeviceId: string | null) => void;
+}) => {
+  const ids = microphones.map((device) => device.deviceId);
+  // Until the page has microphone permission, browsers list blank placeholders (#792).
+  const named = isTrustedMicrophoneListing(ids);
+  const choosable = microphones.filter((device) => device.deviceId !== "");
+  const missing = Boolean(loopbackDeviceId) && !ids.includes(loopbackDeviceId!);
+  // An empty list may only mean the devices have not been read yet.
+  const knownMissing = missing && ids.length > 0 && named;
+  const sameAsMicrophone =
+    Boolean(loopbackDeviceId) && loopbackDeviceId === (microphoneDeviceId ?? "default");
+  const description = [
+    "Recorded as the meeting's audio with Microphone and an audio device. Choose an input that carries what this computer plays: Monitor of your speakers on Linux, CABLE Output or Stereo Mix on Windows, or BlackHole on a Mac.",
+    named
+      ? null
+      : "The browser names its inputs once Nojoin can use the microphone: run the input test below, then Refresh devices.",
+    sameAsMicrophone ? "This is the microphone's input too, so Start will refuse it." : null,
+  ].filter(Boolean).join(" ");
+
+  return (
+    <SettingsRow
+      id="recording-audio-device"
+      label="Audio device"
+      controlId="recording-audio-device-select"
+      description={description}
+    >
+      <SelectBase
+        id="recording-audio-device-select"
+        aria-describedby="recording-audio-device-select-help"
+        data-ui-fill="control"
+        data-ui-disabled-fill="control-disabled"
+        data-ui-border="full"
+        value={loopbackDeviceId ?? ""}
+        onChange={(event) => onChange(event.target.value || null)}
+        className={SETTINGS_SELECT_CLASS}
+      >
+        <option value="">None</option>
+        {missing ? (
+          <option value={loopbackDeviceId!}>
+            {knownMissing ? "Chosen device (not connected)" : "Chosen device"}
+          </option>
+        ) : null}
+        {choosable.map((device) => (
+          <option key={device.deviceId} value={device.deviceId}>
+            {device.label}
+          </option>
+        ))}
+      </SelectBase>
+    </SettingsRow>
+  );
+};
+
+/**
  * Microphone selection and levels. The browser processing toggles and the
  * quiet-audio reminders are in CaptureProcessingSettings, behind the Advanced
  * gate.
@@ -116,6 +194,12 @@ const MeterBar = ({
 export default function CaptureSettings() {
   const { settings, support, updateSettings } = useCapture();
   const microphoneOnly = support.supported && support.mode === "microphone_only";
+  const sourceOptions = support.supported ? recordingSourceOptions(support) : UNDETECTED_SOURCE_OPTIONS;
+  const sourceValue = support.supported
+    ? effectiveCaptureMode(support, settings.startMode)
+    : settings.startMode;
+  // A desktop browser records an audio device beside the microphone (issue #793).
+  const audioDevice = support.supported && Boolean(support.loopbackDevice);
   const [microphones, setMicrophones] = useState<MicrophoneOption[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [deviceError, setDeviceError] = useState<string | null>(null);
@@ -367,9 +451,11 @@ export default function CaptureSettings() {
       id="recording-input"
       title="Input"
       description={
-        microphoneOnly
+        microphoneOnly && !audioDevice
           ? "The microphone used for recording. This browser records it without shared audio. Nojoin balances levels while recording."
-          : "The microphone used for recording, on its own or alongside shared audio. Nojoin balances levels while recording."
+          : microphoneOnly
+            ? "The microphone used for recording, on its own or alongside an audio device. Nojoin balances levels while recording."
+            : "The microphone used for recording, on its own or alongside shared audio. Nojoin balances levels while recording."
       }
       headerAside={
         <ButtonBase
@@ -400,9 +486,9 @@ export default function CaptureSettings() {
         </SettingsBlock>
       ) : null}
 
-      {/* A browser that cannot share audio is told so rather than offered
-          choices that would do nothing. */}
-      {microphoneOnly ? (
+      {/* A browser with one source is told so rather than offered a choice
+          that would do nothing. */}
+      {sourceOptions.length === 1 ? (
         <SettingsRow
           id="recording-source"
           label="Recording source"
@@ -416,7 +502,13 @@ export default function CaptureSettings() {
           id="recording-source"
           label="Recording source"
           controlId="recording-source-select"
-          description="What Start Meeting records in this browser. Microphone and system audio opens the browser's share picker; Ask each time lets you choose at every Start."
+          description={
+            microphoneOnly
+              ? "What Start Meeting records in this browser, which can't share system audio. Microphone and an audio device also records the audio device below, which can carry a meeting app's sound."
+              : audioDevice
+                ? "What Start Meeting records in this browser. Microphone and system audio opens the browser's share picker; Microphone and an audio device records the audio device below instead; Ask each time lets you choose at every Start."
+                : "What Start Meeting records in this browser. Microphone and system audio opens the browser's share picker; Ask each time lets you choose at every Start."
+          }
         >
           <SelectBase
             id="recording-source-select"
@@ -424,15 +516,15 @@ export default function CaptureSettings() {
             data-ui-fill="control"
             data-ui-disabled-fill="control-disabled"
             data-ui-border="full"
-            value={settings.startMode}
+            value={sourceValue}
             onChange={(event) =>
               updateSettings({ startMode: event.target.value as CaptureStartMode })
             }
             className={SETTINGS_SELECT_CLASS}
           >
-            {RECORDING_SOURCE_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
+            {sourceOptions.map((value) => (
+              <option key={value} value={value}>
+                {RECORDING_SOURCE_LABELS[value]}
               </option>
             ))}
           </SelectBase>
@@ -444,8 +536,12 @@ export default function CaptureSettings() {
         label="Microphone"
         description={
           microphoneOnly
-            ? "Recorded on its own: this browser cannot share system audio."
-            : "Recorded with system audio, or on its own, as Recording source sets."
+            ? audioDevice
+              ? "Recorded on its own, or with the audio device below, as Recording source sets."
+              : "Recorded on its own: this browser cannot share system audio."
+            : audioDevice
+              ? "Recorded with system audio or the audio device below, or on its own, as Recording source sets."
+              : "Recorded with system audio, or on its own, as Recording source sets."
         }
       >
         <SelectBase
@@ -469,12 +565,21 @@ export default function CaptureSettings() {
         </SelectBase>
       </SettingsRow>
 
+      {audioDevice ? (
+        <AudioDeviceRow
+          microphones={microphones}
+          loopbackDeviceId={settings.loopbackDeviceId}
+          microphoneDeviceId={settings.microphoneDeviceId}
+          onChange={(loopbackDeviceId) => updateSettings({ loopbackDeviceId })}
+        />
+      ) : null}
+
       <SettingsRow
         id="recording-release-microphone-on-pause"
         labelId="recording-release-microphone-on-pause-label"
         descriptionId="recording-release-microphone-on-pause-help"
         label="Release the microphone while paused"
-        description="In this browser, free the microphone after Pause so another application can use it. Shared audio stays open. Resume opens the microphone again and may ask for permission."
+        description="In this browser, free the microphone after Pause so another application can use it. Shared audio and any audio device stay open. Resume opens the microphone again and may ask for permission."
         controlClassName={SETTINGS_CONTROL_END}
       >
         <Switch
@@ -500,7 +605,7 @@ export default function CaptureSettings() {
       <SettingsRow
         id="recording-shared-audio-gain"
         label="Shared-audio gain"
-        description="The shared tab or system audio level, relative to your microphone."
+        description="The shared tab, system audio or audio device level, relative to your microphone."
       >
         <GainSlider
           value={settings.systemGain}

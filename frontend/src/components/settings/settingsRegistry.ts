@@ -297,12 +297,12 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
   {
     id: "recording-source",
     label: "Recording source",
-    description: "What Start Meeting records in this browser: your microphone and system audio, your microphone only, or a choice at every Start.",
+    description: "What Start Meeting records in this browser: your microphone and system audio, your microphone and an audio device, your microphone only, or a choice at every Start.",
     category: "recording",
     access: "all",
     scope: "browser",
     defaultValue: DEFAULT_CAPTURE_SETTINGS.startMode,
-    keywords: ["recording source", "system audio", "share", "share picker", "screen share", "tab audio", "microphone only", "mic only", "in-room", "ask each time", "capture source"],
+    keywords: ["recording source", "system audio", "share", "share picker", "screen share", "tab audio", "microphone only", "mic only", "in-room", "ask each time", "capture source", "audio device", "loopback"],
   },
   {
     id: "recording-microphone",
@@ -313,6 +313,16 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     scope: "browser",
     defaultValue: DEFAULT_CAPTURE_SETTINGS.microphoneDeviceId,
     keywords: ["microphone", "mic", "device", "input", "capture", "browser capture"],
+  },
+  {
+    id: "recording-audio-device",
+    label: "Audio device",
+    description: "The input that carries what this computer plays, recorded as the meeting's audio with Microphone and an audio device.",
+    category: "recording",
+    access: "all",
+    scope: "browser",
+    defaultValue: DEFAULT_CAPTURE_SETTINGS.loopbackDeviceId,
+    keywords: ["audio device", "loopback", "monitor", "monitor source", "pipewire", "pulseaudio", "stereo mix", "vb-cable", "virtual cable", "blackhole", "system audio", "firefox", "safari", "native app"],
   },
   {
     id: "recording-release-microphone-on-pause",
@@ -337,7 +347,7 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
   {
     id: "recording-shared-audio-gain",
     label: "Shared-audio gain",
-    description: "The shared tab or system audio level relative to your microphone.",
+    description: "The shared tab, system audio or audio device level relative to your microphone.",
     category: "recording",
     access: "all",
     scope: "browser",
