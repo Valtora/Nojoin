@@ -10,6 +10,12 @@ For a first test recording, follow [Make Your First Recording](GETTING_STARTED.m
 
 Guided tours introduce the dashboard, the recordings list and the transcript view the first time you open each. A tour that comes due while you are typing, in the search box or a note for instance, waits until you have left the field and paused for a moment. Closing one early, with Escape, its close button or a click outside it, counts the same as finishing it. A click outside it in its first second is ignored, and so is an Escape you pressed before it opened, since both were meant for the page the tour opened over. Leave the page while one is open or waiting and it comes back on your next visit. The transcript view's tour opens each tab it describes, in the side column as well, and when it ends you are back on the tabs you were on. **Settings > Help > Restart tours** shows them again, and **Create it again** brings back the Welcome to Nojoin demo meeting if you deleted it.
 
+### Installing Nojoin As An App
+
+Chrome and Edge can install Nojoin as an app that opens in a window of its own, with an icon in the taskbar, Dock or app launcher. Open Nojoin, then choose **Install Nojoin** from the install icon at the right of the address bar or from the browser's menu. The app opens at the dashboard, signed in as you are in the browser, since it shares the browser's cookies. It is the same Nojoin as in a tab and needs the server just as a tab does. To remove it, uninstall it from the menu in the app's title bar.
+
+The browser offers the install only over HTTPS with a certificate it trusts, or on `localhost`. If your Nojoin sits behind a proxy with its own sign-in, such as Cloudflare Access, and the install is never offered, your administrator can let the app's manifest and icons through ([DEPLOYMENT.md](DEPLOYMENT.md#proxies-with-their-own-sign-in)).
+
 ## Dashboard
 
 The dashboard holds:

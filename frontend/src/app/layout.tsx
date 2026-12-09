@@ -15,6 +15,7 @@ export const metadata: Metadata = {
   description: "Self-hosted meeting intelligence platform",
   icons: {
     icon: '/favicon.ico',
+    apple: '/assets/app-icons/apple-touch-icon.png',
   },
 };
 
@@ -22,6 +23,13 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  // The browser's own chrome, such as an installed app's title bar or a
+  // phone's address bar, continues the app's: --rail-bg in tokens.css, for the
+  // system's light or dark setting. public/manifest.webmanifest uses the light one.
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f7f2e9" },
+    { media: "(prefers-color-scheme: dark)", color: "#242424" },
+  ],
 };
 
 export default async function RootLayout({
@@ -34,6 +42,12 @@ export default async function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <head>
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: themeScript }} />
+        {/* Linked here, not through metadata.manifest, so that the browser
+            sends cookies with the request: Next adds crossOrigin only on
+            Vercel previews. Behind a proxy with its own sign-in, such as
+            Cloudflare Access, a request without them gets the sign-in page,
+            and the browser never offers to install the app. */}
+        <link rel="manifest" href="/manifest.webmanifest" crossOrigin="use-credentials" />
       </head>
       <body
         className="antialiased bg-background text-foreground overflow-hidden"

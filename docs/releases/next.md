@@ -261,6 +261,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Building the api and worker images from source needs Docker Engine 28 or later (BuildKit 0.20). The images give every application file mode 644 and every directory 755, whatever modes the checkout has, so a checkout made under a strict umask builds images that start, and a source build no longer copies your `docker-compose.yml` into them (#1114).
 - The worker and worker-io images run Python 3.12 from python-build-standalone, which carries OpenSSL 3.5, in place of Ubuntu's Python 3.12 on OpenSSL 3.0, so their outbound TLS offers the hybrid post-quantum key exchange X25519MLKEM768, as the api image's already does. torch, CUDA and the pinned packages are unchanged (#1134).
 - The api and worker images carry their own FFmpeg 8.1, built from a signed upstream release with only the formats, codecs and filters Nojoin uses, in place of Debian's and Ubuntu's ffmpeg packages and the Mesa and LLVM libraries they pulled in. The api image is about 430 MB smaller and the worker and worker-io images about 290 MB smaller, and every format import accepted before still imports (#1055).
+- Chrome and Edge offer **Install Nojoin** in the address bar, which installs Nojoin as an app in a window of its own. Behind a proxy with its own sign-in, such as Cloudflare Access, the browser sends the proxy's cookie for the app's manifest and icons. If the install is still not offered there, let `/manifest.webmanifest` and `/assets/app-icons/` through without sign-in (#1159).
 
 ## Upgrade
 

@@ -108,7 +108,9 @@ describe("proxy matcher", () => {
       "/_next/static/css/app.css",
       "/_next/image?url=%2Fassets%2FNojoinLogo.png&w=64&q=75",
       "/favicon.ico",
+      "/manifest.webmanifest",
       "/assets/NojoinLogo.png",
+      "/assets/app-icons/icon-512.png",
       "/audio-worklets/pcm-tap.js",
       "/dictionaries/en-GB/index.dic.gz",
       "/styles/optional.css",
@@ -135,6 +137,7 @@ describe("proxy matcher", () => {
       "/oauth/authorize",
       "/assets",
       "/favicon.ico.html",
+      "/manifest.webmanifest.html",
     ]) {
       expect(runs(route), route).toBe(true);
     }
