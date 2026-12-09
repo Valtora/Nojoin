@@ -35,7 +35,9 @@ Browsers that cannot record can still play recordings, edit transcripts, manage 
 - **Windows.** Install a virtual cable such as VB-CABLE, set the meeting app's speaker, or the Windows output, to **CABLE Input**, and choose **CABLE Output** as the audio device. To keep hearing the meeting, open **Sound settings > More sound settings > Recording**, open **CABLE Output**'s **Properties**, and under **Listen** turn on **Listen to this device** with your speakers or headset as playback. **Stereo Mix**, where the sound card offers it, records everything the default output plays with no extra install.
 - **macOS.** Install BlackHole (2ch). In **Audio MIDI Setup**, create a **Multi-Output Device** with your speakers or headset and BlackHole, and make it the output for the meeting app or the whole Mac. Choose **BlackHole 2ch** as the audio device.
 
-Then, in **Settings > Recording**, choose the input as **Audio device**, set **Recording source** to **Microphone and an audio device**, and record a short test. The browser names its inputs only after Nojoin may use the microphone, so run the microphone input test first if the list is empty or unnamed. Choose a different input from the microphone: Nojoin refuses the same one, which would record the room twice. Use headphones, or a meeting app's own echo cancellation, so the meeting's sound does not also reach your microphone.
+Then, in **Settings > Recording**, choose the input as **Audio device**, set **Recording source** to **Microphone and an audio device**, and record a short test. A browser lists its inputs by name only once Nojoin may use the microphone, so in Firefox, in Safari, and in Chromium before you have allowed the microphone, **Microphone** offers only **System default** and **Audio device** only **None**. Select **Refresh devices** and allow the microphone: Nojoin opens it for a moment, lists the inputs and closes it again. Firefox needs this on every visit to the page, since it names inputs only after the page has opened the microphone, whatever it remembers; tick **Remember this decision** in its prompt and **Refresh devices** lists them without asking again. A device you have chosen stays chosen, and is recorded, without being listed again.
+
+Choose a different input from the microphone: Nojoin refuses the same one, which would record the room twice. It also refuses to start when a microphone left at **System default** opens the audio device's input, as it does when the computer's default input is the virtual cable. Use headphones, or a meeting app's own echo cancellation, so the meeting's sound does not also reach your microphone.
 
 Everything the device carries is recorded, notifications and other apps included, so route only the meeting through it where the system lets you. Screen captures need a shared picture, so with an audio device they behave as with **Microphone only**.
 
@@ -193,9 +195,10 @@ Nojoin offers the audio only while the browser is signed in as the account that 
 
 **Settings > Recording** holds the capture settings for this browser:
 
-- **Recording source**: **Microphone and system audio** (the default), **Microphone only** or **Ask each time** ([Supported Environments](#supported-environments)). A browser that cannot share audio shows **Microphone only** with no choice.
+- **Recording source**: **Microphone and system audio** (the default in desktop Chromium), **Microphone and an audio device**, **Microphone only** (the default in Firefox and Safari) or **Ask each time** ([Supported Environments](#supported-environments)). A phone shows **Microphone only** with no choice.
 - **Microphone**, the input mixed with shared audio (**System default** unless you pick one).
 - **Audio device**, in desktop browsers: the input **Microphone and an audio device** records as the meeting's audio, **None** until you choose one ([Recording An Audio Device](#recording-an-audio-device)). It never falls back to another input; a chosen device that is not connected stays chosen and is listed as such.
+- **Refresh devices** lists the inputs again. Where the browser has not named them yet, it asks for the microphone, lists them while it is open and closes it. Until then a saved microphone or audio device shows as **Chosen microphone** or **Chosen device** and stays selected.
 - **Release the microphone while paused**, off by default. Frees the microphone after a pause so another application can use it; shared audio and any audio device stay open. Resume opens the microphone again. A change applies at the next pause, including during a recording.
 - **Microphone gain** and **Shared-audio gain**, which also sets the audio device's level. Nojoin also balances the two levels automatically while recording.
 - **Live microphone input test**, which shows raw and gain-adjusted levels.
@@ -237,7 +240,11 @@ Use a recent Chromium-family browser in a desktop session with PipeWire screen c
 
 ### The audio device is not listed, or records nothing
 
-The browser lists inputs by name only once Nojoin may use the microphone: run the microphone input test in **Settings > Recording**, then select **Refresh devices**. Firefox on Linux lists PipeWire and PulseAudio monitors as ordinary inputs; if one is missing, check that the output it belongs to exists and is not suspended. A device chosen in another browser is not chosen here, since the setting belongs to each browser. If the device records but the meeting is silent, the meeting app plays through another output: point it at the one the device carries.
+The browser lists inputs by name only once Nojoin may use the microphone: select **Refresh devices** in **Settings > Recording** and allow the microphone. If the page says the microphone was not allowed, the browser has blocked it for this site: allow it from the address bar, then select **Refresh devices** again. In Firefox, tick **Remember this decision** so it stops asking. On Windows, an input turned off under **Sound settings > More sound settings > Recording** is not listed. Firefox on Linux lists PipeWire and PulseAudio monitors as ordinary inputs; if one is missing, check that the output it belongs to exists and is not suspended. A device chosen in another browser is not chosen here, since the setting belongs to each browser, and Firefox private windows forget the choice. If the device records but the meeting is silent, the meeting app plays through another output: point it at the one the device carries.
+
+### The microphone opened the same input as the audio device
+
+The microphone is at **System default** and the computer's default input is the audio device itself, so both channels would record the meeting and neither would record you. Choose your microphone in **Settings > Recording**, or set the computer's default input back to it, on Windows under **Settings > System > Sound**, **Input**.
 
 ### The audio device stopped and the recording paused
 

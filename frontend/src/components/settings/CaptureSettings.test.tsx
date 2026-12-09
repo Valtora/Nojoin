@@ -169,7 +169,7 @@ describe("Microphone and an audio device (issue #793)", () => {
 
     expect(optionTexts("Audio device")).toEqual(["None"]);
     expect(screen.getByRole("combobox", { name: "Audio device" })).toHaveAccessibleDescription(
-      /names its inputs once Nojoin can use the microphone/,
+      /lists its inputs only once Nojoin may use the microphone: select Refresh devices/,
     );
   });
 
@@ -193,6 +193,192 @@ describe("Microphone and an audio device (issue #793)", () => {
 
     expect(screen.queryByRole("combobox", { name: "Audio device" })).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: "Recording source" })).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * Firefox lists one blank placeholder input until a microphone request has
+ * succeeded in the page; Chromium and Safari do the same until permission is
+ * granted (issue #1163). These browsers name every input while a stream is live.
+ */
+describe("choosing inputs before the browser names them (issue #1163)", () => {
+  const input = (deviceId: string, label = "") =>
+    ({ kind: "audioinput", deviceId, label, groupId: deviceId }) as MediaDeviceInfo;
+  const PLACEHOLDER = input("");
+  const NAMED = [
+    input("headset-mic", "Headset Microphone"),
+    input("cable-output", "CABLE Output (VB-Audio Virtual Cable)"),
+  ];
+  const optionTexts = (name: string) =>
+    [...(screen.getByRole("combobox", { name }) as HTMLSelectElement).options].map((option) => option.text);
+
+  let opened: MediaStreamTrack[];
+  let mediaDevices: {
+    enumerateDevices: ReturnType<typeof vi.fn>;
+    getUserMedia: ReturnType<typeof vi.fn>;
+    addEventListener: ReturnType<typeof vi.fn>;
+    removeEventListener: ReturnType<typeof vi.fn>;
+  };
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    support = { supported: true, mode: "microphone_only", loopbackDevice: true };
+    opened = [];
+    mediaDevices = {
+      // Named only while a microphone the page opened is live.
+      enumerateDevices: vi.fn(async () =>
+        opened.some((track) => track.readyState === "live") ? NAMED : [PLACEHOLDER],
+      ),
+      getUserMedia: vi.fn(async () => {
+        const track = audioTrack("headset-mic");
+        opened.push(track);
+        return mediaStream(track);
+      }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal("navigator", { mediaDevices });
+  });
+
+  afterEach(() => {
+    support = { supported: true, mode: "shared_audio" };
+  });
+
+  const renderSettings = async () => {
+    controller = new CaptureController();
+    render(<CaptureSettings />);
+    await waitFor(() => expect(mediaDevices.enumerateDevices).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh devices" })).toBeEnabled());
+  };
+
+  it("offers no placeholder as a microphone, since it would save System default", async () => {
+    await renderSettings();
+
+    expect(optionTexts("Microphone")).toEqual(["System default"]);
+    expect(optionTexts("Audio device")).toEqual(["None"]);
+    expect(screen.getByRole("combobox", { name: "Microphone" })).toHaveAccessibleDescription(
+      /Select Refresh devices and allow the microphone/,
+    );
+    expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it("keeps saved inputs selected while the browser has not named them", async () => {
+    window.localStorage.setItem(
+      "nojoin.capture.settings",
+      JSON.stringify({ microphoneDeviceId: "headset-mic", loopbackDeviceId: "cable-output", version: 2 }),
+    );
+    await renderSettings();
+
+    expect(screen.getByRole("combobox", { name: "Microphone" })).toHaveValue("headset-mic");
+    expect(optionTexts("Microphone")).toEqual(["System default", "Chosen microphone"]);
+    expect(screen.getByRole("combobox", { name: "Audio device" })).toHaveValue("cable-output");
+    expect(optionTexts("Audio device")).toEqual(["None", "Chosen device"]);
+    expect(controller.getState().settings).toMatchObject({
+      microphoneDeviceId: "headset-mic",
+      loopbackDeviceId: "cable-output",
+    });
+  });
+
+  it("asks for the microphone at Refresh devices, lists while it is open, then releases it", async () => {
+    await renderSettings();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh devices" }));
+
+    await waitFor(() =>
+      expect(optionTexts("Audio device")).toEqual([
+        "None",
+        "Headset Microphone",
+        "CABLE Output (VB-Audio Virtual Cable)",
+      ]),
+    );
+    expect(mediaDevices.getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: true });
+    expect(opened.map((track) => track.readyState)).toEqual(["ended"]);
+    expect(optionTexts("Microphone")).toEqual([
+      "System default",
+      "Headset Microphone",
+      "CABLE Output (VB-Audio Virtual Cable)",
+    ]);
+    expect(screen.getByRole("combobox", { name: "Microphone" })).not.toHaveAccessibleDescription(
+      /Select Refresh devices/,
+    );
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Microphone" }), {
+      target: { value: "headset-mic" },
+    });
+    fireEvent.change(screen.getByRole("combobox", { name: "Audio device" }), {
+      target: { value: "cable-output" },
+    });
+
+    expect(screen.getByRole("combobox", { name: "Microphone" })).toHaveValue("headset-mic");
+    expect(screen.getByRole("combobox", { name: "Audio device" })).toHaveValue("cable-output");
+    expect(controller.getState().settings).toMatchObject({
+      microphoneDeviceId: "headset-mic",
+      loopbackDeviceId: "cable-output",
+    });
+  });
+
+  it("asks for nothing when the browser already names its inputs", async () => {
+    mediaDevices.enumerateDevices.mockResolvedValue(NAMED);
+    await renderSettings();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh devices" }));
+
+    await waitFor(() => expect(mediaDevices.enumerateDevices).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh devices" })).toBeEnabled());
+    expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    expect(optionTexts("Audio device")).toEqual([
+      "None",
+      "Headset Microphone",
+      "CABLE Output (VB-Audio Virtual Cable)",
+    ]);
+  });
+
+  it("says how to allow the microphone when Refresh devices is refused", async () => {
+    mediaDevices.getUserMedia.mockRejectedValue(
+      Object.assign(new Error("The request is not allowed"), { name: "NotAllowedError" }),
+    );
+    await renderSettings();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh devices" }));
+
+    expect(await screen.findByText(/Allow the microphone for this site/)).toBeInTheDocument();
+    expect(optionTexts("Microphone")).toEqual(["System default"]);
+    expect(optionTexts("Audio device")).toEqual(["None"]);
+  });
+
+  it("names the inputs once the input test has the microphone open", async () => {
+    vi.stubGlobal(
+      "AudioContext",
+      class {
+        state: AudioContextState = "running";
+        resume = vi.fn(async () => {});
+        close = vi.fn(async () => {});
+        createMediaStreamSource = vi.fn(() => ({ connect: vi.fn() }));
+        createGain = vi.fn(() => ({ connect: vi.fn(), gain: { value: 1 } }));
+        createAnalyser = vi.fn(() => ({
+          connect: vi.fn(),
+          fftSize: 256,
+          smoothingTimeConstant: 0,
+          getByteTimeDomainData: (samples: Uint8Array) => samples.fill(128),
+        }));
+      },
+    );
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    await renderSettings();
+
+    fireEvent.click(screen.getByRole("button", { name: "Start input test" }));
+
+    await waitFor(() =>
+      expect(optionTexts("Audio device")).toEqual([
+        "None",
+        "Headset Microphone",
+        "CABLE Output (VB-Audio Virtual Cable)",
+      ]),
+    );
+    expect(opened.map((track) => track.readyState)).toEqual(["live"]);
+    fireEvent.click(screen.getByRole("button", { name: "Stop input test" }));
+    expect(opened.map((track) => track.readyState)).toEqual(["ended"]);
   });
 });
 

@@ -256,6 +256,46 @@ describe("Microphone and an audio device", () => {
     expect(capture.captureMode("rec-1")).toBe("microphone_only");
   });
 
+  it("refuses at Resume a device the microphone already has open (#1163)", async () => {
+    const capture = controller({ microphoneDeviceId: null });
+    await capture.start("Meeting");
+    const mixer = await vi.mocked(createCaptureMixer).mock.results.at(-1)!.value;
+    unplug(monitor);
+    await waitFor(() => expect(capture.getState().status).toBe("paused"));
+    // Chosen while paused: the input the System-default microphone opened.
+    capture.updateSettings({ loopbackDeviceId: "mic-a" });
+    const headset = audioTrack("mic-a");
+    getUserMedia.mockResolvedValueOnce(mediaStream(headset));
+
+    await expect(capture.resume("rec-1")).rejects.toThrow("same input as the audio device");
+
+    expect(headset.stop).toHaveBeenCalledOnce();
+    expect(mixer.replaceSharedAudio).not.toHaveBeenCalled();
+    expect(api.resumeRecordingCapture).not.toHaveBeenCalled();
+    expect(capture.getState()).toMatchObject({
+      status: "paused",
+      error: expect.stringContaining("same input as the audio device"),
+    });
+  });
+
+  it("refuses at Resume a released microphone that reopens as the audio device (#1163)", async () => {
+    const capture = controller({ microphoneDeviceId: null, releaseMicrophoneOnPause: true });
+    await capture.start("Meeting");
+    const mixer = await vi.mocked(createCaptureMixer).mock.results.at(-1)!.value;
+    await capture.pause();
+    expect(microphone.stop).toHaveBeenCalled();
+    // The computer's default input is now the device being recorded.
+    const sameAsDevice = audioTrack("monitor-1");
+    getUserMedia.mockResolvedValueOnce(mediaStream(sameAsDevice));
+
+    await expect(capture.resume("rec-1")).rejects.toThrow("same input as the audio device");
+
+    expect(sameAsDevice.stop).toHaveBeenCalledOnce();
+    expect(mixer.replaceMicrophone).not.toHaveBeenCalled();
+    expect(monitor.readyState).toBe("live");
+    expect(capture.getState().status).toBe("paused");
+  });
+
   it("reopens the saved device after a reload without the share picker", async () => {
     writePausedCaptureContext({
       recordingId: "rec-1", lastSequence: -1, persistedAt: Date.now(), epoch: 3, mode: "loopback_device",
