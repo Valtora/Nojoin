@@ -4,7 +4,7 @@ import {
   type CaptureMode,
   type CaptureSettings,
 } from "./shared";
-import { LoopbackDeviceError, openLoopbackDevice } from "./loopbackDevice";
+import { LoopbackDeviceError, assertSeparateInputs, openLoopbackDevice } from "./loopbackDevice";
 import {
   describeCaptureSettings,
   describeTrack,
@@ -177,6 +177,7 @@ const LOOPBACK_FAILURE_CODES: Record<LoopbackDeviceError["failure"], PickSourceE
   unset: "loopback_device_unset",
   unavailable: "loopback_device_unavailable",
   same_as_microphone: "loopback_device_failed",
+  opened_as_microphone: "loopback_device_failed",
   denied: "loopback_device_failed",
   busy: "loopback_device_failed",
   mismatch: "loopback_device_failed",
@@ -432,6 +433,30 @@ export const pickCaptureSource = async (
       "The browser did not grant the selected microphone. Recording was stopped to avoid using the wrong input.",
       captureReport,
     );
+  }
+
+  // Only now can a microphone left at System default show it opened the audio
+  // device's own input (#1163).
+  try {
+    assertSeparateInputs(microphoneStream, loopbackStream);
+  } catch (error: unknown) {
+    if (!(error instanceof LoopbackDeviceError)) {
+      throw error;
+    }
+    const captureReport = buildCaptureReportSnapshot({
+      mode,
+      requestedMicrophoneDeviceId: options.microphoneDeviceId ?? null,
+      requestedMicrophoneLabel,
+      availableMicrophones,
+      displayStream,
+      loopbackStream,
+      microphoneStream,
+      settings: options.settings,
+      notes: [`loopback_device_${error.failure}`],
+    });
+    stopTracks(loopbackStream);
+    stopTracks(microphoneStream);
+    throw new PickSourceError(LOOPBACK_FAILURE_CODES[error.failure], error.message, captureReport);
   }
 
   const captureReport = buildCaptureReportSnapshot({

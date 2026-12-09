@@ -39,6 +39,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - After a pause, the elapsed time counts the short last segment at its real length rather than as 2 s, so a meeting paused many times no longer shows more time than it recorded, or warns that audio is missing when it is not (#881).
 - **Recording source** gains **Microphone and an audio device** in every desktop browser, Firefox and Safari included: it records an input that carries the computer's sound, such as a PipeWire monitor, VB-CABLE or BlackHole, chosen as **Audio device** in **Settings > Recording**, beside the microphone with no share picker. A device that is unplugged pauses the recording, and Resume opens it again (#793).
+- In Firefox and Safari, and in Chromium before the microphone is allowed, **Refresh devices** in **Settings > Recording** asks for the microphone and lists every input by name, so a **Microphone** and an **Audio device** can be chosen. Choosing a microphone no longer snaps back to **System default**, a saved choice stays selected while the browser has not named its inputs, and **Microphone and an audio device** refuses a microphone at **System default** that opens the audio device's own input (#1163).
 
 ### Transcription and speakers
 

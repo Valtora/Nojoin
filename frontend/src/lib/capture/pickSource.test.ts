@@ -511,6 +511,37 @@ describe("capture source picker", () => {
       expect(monitor.stop).toHaveBeenCalledOnce();
     });
 
+    it("refuses a System-default microphone that opened the audio device's input (#1163)", async () => {
+      // Firefox reports the real input a default request opened, here the
+      // virtual cable the computer has as its default input.
+      const cable = buildTrack("audio", "CABLE Output", { deviceId: "cable-output" });
+      const sameCable = buildTrack("audio", "CABLE Output", { deviceId: "cable-output" });
+      const mediaDevices = {
+        getDisplayMedia: vi.fn(),
+        getUserMedia: vi.fn()
+          .mockResolvedValueOnce(buildStream({ audioTracks: [cable] }))
+          .mockResolvedValueOnce(buildStream({ audioTracks: [sameCable] })),
+        enumerateDevices: vi.fn().mockResolvedValue([
+          { kind: "audioinput", deviceId: "", label: "", groupId: "" },
+        ]),
+      } as unknown as MediaDevices;
+
+      const error = await pickCaptureSource({
+        mode: "loopback_device",
+        mediaDevices,
+        microphoneDeviceId: null,
+        settings: { ...LOOPBACK_SETTINGS, microphoneDeviceId: null, loopbackDeviceId: "cable-output" },
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toMatchObject({
+        code: "loopback_device_failed",
+        message: expect.stringContaining("same input as the audio device"),
+        captureReport: { notes: ["loopback_device_opened_as_microphone"] },
+      });
+      expect(cable.stop).toHaveBeenCalledOnce();
+      expect(sameCable.stop).toHaveBeenCalledOnce();
+    });
+
     it("refuses an input the browser substituted for the chosen device", async () => {
       const other = buildTrack("audio", "Desk Microphone", { deviceId: "mic-1" });
       const mediaDevices = {

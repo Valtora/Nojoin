@@ -19,6 +19,7 @@ export type LoopbackDeviceFailure =
   | "unset"
   | "unavailable"
   | "same_as_microphone"
+  | "opened_as_microphone"
   | "denied"
   | "busy"
   | "mismatch"
@@ -31,6 +32,8 @@ const FAILURE_MESSAGES: Record<LoopbackDeviceFailure, string> = {
     "The audio device chosen in Settings > Recording is not available. Connect it or choose another, then try again.",
   same_as_microphone:
     "The audio device and the microphone are the same input. Choose an audio device that carries the meeting's sound in Settings > Recording.",
+  opened_as_microphone:
+    "The microphone opened the same input as the audio device, so both channels would record the meeting's sound. Choose your microphone in Settings > Recording rather than System default, or set the computer's default input back to it.",
   denied:
     "Permission to record the audio device was denied. Allow microphone access for Nojoin in your browser, then try again.",
   busy:
@@ -130,6 +133,33 @@ export const openLoopbackDevice = async (options: {
   return stream;
 };
 
+const grantedDeviceId = (stream: MediaStream | null | undefined) => {
+  const track = stream?.getAudioTracks()[0];
+  if (!track || track.readyState !== "live" || typeof track.getSettings !== "function") {
+    return null;
+  }
+  return track.getSettings().deviceId || null;
+};
+
+/**
+ * Refuses a microphone that opened the audio device's own input, which would
+ * record the meeting on both channels and the user on neither. Firefox and
+ * Safari report the input a request actually opened, so this catches a
+ * microphone left at System default while the computer's default input is the
+ * audio device, which no listing can show before both open. Chromium reports
+ * its "default" alias instead, which `openLoopbackDevice` refuses up front.
+ * Different ids never match, so nothing else is refused.
+ */
+export const assertSeparateInputs = (
+  microphoneStream: MediaStream | null | undefined,
+  loopbackStream: MediaStream | null | undefined,
+) => {
+  const microphoneId = grantedDeviceId(microphoneStream);
+  if (microphoneId && microphoneId === grantedDeviceId(loopbackStream)) {
+    throw new LoopbackDeviceError("opened_as_microphone");
+  }
+};
+
 /** Whether a capture records an audio device whose input has ended, unplugged or taken by the system. */
 export const loopbackDeviceEnded = (sources: {
   mode: CaptureMode;
@@ -139,7 +169,7 @@ export const loopbackDeviceEnded = (sources: {
   !(sources.loopbackStream?.getAudioTracks().some((track) => track.readyState === "live") ?? false);
 
 export interface LoopbackRuntime {
-  sources: { mode: CaptureMode; loopbackStream: MediaStream | null };
+  sources: { mode: CaptureMode; loopbackStream: MediaStream | null; microphoneStream?: MediaStream | null };
   mixer: Pick<CaptureMixer, "replaceSharedAudio">;
   captureReport: CaptureSourceReportSnapshot;
 }
@@ -176,6 +206,7 @@ export const reconnectLoopbackDevice = async (
     if (!isCurrent()) {
       throw new CaptureResumeSupersededError();
     }
+    assertSeparateInputs(runtime.sources.microphoneStream, stream);
     runtime.mixer.replaceSharedAudio(stream);
   } catch (error) {
     stopStream(stream);
