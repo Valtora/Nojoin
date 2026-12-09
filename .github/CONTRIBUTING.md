@@ -44,7 +44,7 @@ Two rules apply to every pull request:
 A change to behaviour, setup, deployment or support updates the guide that owns the topic in the same pull request. [docs/README.md](../docs/README.md) indexes them. The usual ones:
 
 - Product or UI behaviour: `docs/USAGE.md`, plus the `README.md` screenshots if a captured screen changes. Admin-only settings and operations: `docs/ADMIN.md`.
-- Browser capture: `docs/CAPTURE.md`.
+- Browser capture: `docs/CAPTURE.md`, and `docs/AUDIO_DEVICE.md` for setting up an audio device.
 - Development workflow: `docs/DEVELOPMENT.md` and this file.
 - Deployment, configuration or upgrades: `docs/DEPLOYMENT.md`.
 - Auth, tokens or encryption: `docs/SECURITY.md`.

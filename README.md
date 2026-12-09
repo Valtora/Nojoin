@@ -44,7 +44,7 @@ You need Docker with Compose. An NVIDIA GPU is strongly recommended (GTX 16 or R
 
 4. Open `https://localhost:14443/setup`, enter your `FIRST_RUN_PASSWORD` and complete the wizard. Its last screen checks that your browser can record.
 
-Recording works in Chrome on Windows, Linux and macOS, in other Chromium browsers on Windows and Linux, and with the microphone only in mobile browsers and, unless you set up an audio device for the meeting's sound, in Firefox and Safari; the [capture guide](docs/CAPTURE.md) has the details. Reaching Nojoin from another device needs HTTPS through a reverse proxy, which [Remote Access](docs/DEPLOYMENT.md#remote-access-and-trusted-public-origin) covers. [Getting Started](docs/GETTING_STARTED.md) walks through the whole path.
+Recording works in Chrome on Windows, Linux and macOS, in other Chromium browsers on Windows and Linux, and with the microphone only in mobile browsers and, unless you [set up an audio device](docs/AUDIO_DEVICE.md) for the meeting's sound, in Firefox and Safari; the [capture guide](docs/CAPTURE.md) has the details. Reaching Nojoin from another device needs HTTPS through a reverse proxy, which [Remote Access](docs/DEPLOYMENT.md#remote-access-and-trusted-public-origin) covers. [Getting Started](docs/GETTING_STARTED.md) walks through the whole path.
 
 ## Managed Nojoin
 
@@ -54,6 +54,7 @@ Nojoin's developer will set up an instance on a machine you own and look after i
 
 - [Getting Started](docs/GETTING_STARTED.md)
 - [User Guide](docs/USAGE.md)
+- [Audio Device Setup](docs/AUDIO_DEVICE.md), for recording a meeting's sound in Firefox or Safari
 - [MCP Connector Guide](docs/MCP.md)
 - [Deployment & Configuration](docs/DEPLOYMENT.md)
 - [Documentation Index](docs/README.md), for administration, calendar, backup, architecture and security
