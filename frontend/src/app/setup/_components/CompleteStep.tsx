@@ -176,7 +176,9 @@ export default function CompleteStep({
           <CheckCircle className="w-5 h-5 text-status-success-fg shrink-0 mt-0.5" />
           <p className="text-xs text-status-success-fg leading-relaxed">
             {capture.mode === "microphone_only"
-              ? "This browser can record your microphone. For shared meeting audio, use Chrome on a desktop."
+              ? capture.loopbackDevice
+                ? "This browser can record your microphone, and a meeting app's sound through an audio device chosen in Settings > Recording. To share a tab's or the system's audio, use Chrome on a desktop."
+                : "This browser can record your microphone. For shared meeting audio, use Chrome on a desktop."
               : "This browser can capture shared meeting audio. Start a short test recording to confirm the whole path works."}
           </p>
         </div>

@@ -476,7 +476,11 @@ describe("releasing only the microphone while paused", () => {
       expect(navigator.userAgent).toBe(userAgent);
       expect(typeof AudioWorkletNode).toBe("function");
       const { capture } = await start();
-      expect(capture.getState().support).toEqual({ supported: true, mode: "microphone_only" });
+      expect(capture.getState().support).toEqual({
+        supported: true,
+        mode: "microphone_only",
+        loopbackDevice: false,
+      });
       await capture.pause();
       await capture.resume();
       expect(microphone.readyState).toBe("ended");

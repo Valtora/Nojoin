@@ -80,6 +80,122 @@ describe("Recording source (issue #958)", () => {
   });
 });
 
+describe("Microphone and an audio device (issue #793)", () => {
+  const input = (deviceId: string, label = deviceId) =>
+    ({ kind: "audioinput", deviceId, label, groupId: deviceId }) as MediaDeviceInfo;
+  const listInputs = (devices: MediaDeviceInfo[]) =>
+    vi.stubGlobal("navigator", {
+      mediaDevices: {
+        enumerateDevices: vi.fn().mockResolvedValue(devices),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+  const optionTexts = (name: string) =>
+    [...(screen.getByRole("combobox", { name }) as HTMLSelectElement).options].map((option) => option.text);
+  const renderSettings = async () => {
+    controller = new CaptureController();
+    render(<CaptureSettings />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh devices" })).toBeEnabled());
+  };
+
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    support = { supported: true, mode: "shared_audio" };
+  });
+
+  it("offers it beside system audio in desktop Chromium, and saves the chosen device", async () => {
+    support = { supported: true, mode: "shared_audio", loopbackDevice: true };
+    listInputs([input("mic-a", "Desk Microphone"), input("monitor-1", "Monitor of Desk Speakers")]);
+    await renderSettings();
+
+    expect(optionTexts("Recording source")).toEqual([
+      "Microphone and system audio",
+      "Microphone and an audio device",
+      "Microphone only",
+      "Ask each time",
+    ]);
+    const device = screen.getByRole("combobox", { name: "Audio device" });
+    expect(device).toHaveValue("");
+    expect(optionTexts("Audio device")).toEqual(["None", "Desk Microphone", "Monitor of Desk Speakers"]);
+
+    fireEvent.change(device, { target: { value: "monitor-1" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Recording source" }), {
+      target: { value: "loopback_device" },
+    });
+
+    expect(controller.getState().settings).toMatchObject({
+      startMode: "loopback_device",
+      loopbackDeviceId: "monitor-1",
+    });
+    expect(JSON.parse(window.localStorage.getItem("nojoin.capture.settings") ?? "{}")).toMatchObject({
+      startMode: "loopback_device",
+      loopbackDeviceId: "monitor-1",
+    });
+  });
+
+  it("gives desktop Firefox and Safari a real choice, defaulting to the microphone", async () => {
+    support = { supported: true, mode: "microphone_only", loopbackDevice: true };
+    window.localStorage.setItem("nojoin.capture.settings", JSON.stringify({ startMode: "ask", version: 2 }));
+    await renderSettings();
+
+    const select = screen.getByRole("combobox", { name: "Recording source" });
+    expect(optionTexts("Recording source")).toEqual(["Microphone only", "Microphone and an audio device"]);
+    // A choice this browser cannot make records the microphone, and shows so.
+    expect(select).toHaveValue("microphone_only");
+    expect(screen.getByRole("combobox", { name: "Audio device" })).toBeInTheDocument();
+  });
+
+  it("keeps a chosen device that is not connected, and names it so", async () => {
+    support = { supported: true, mode: "microphone_only", loopbackDevice: true };
+    window.localStorage.setItem(
+      "nojoin.capture.settings",
+      JSON.stringify({ startMode: "loopback_device", loopbackDeviceId: "monitor-1", version: 2 }),
+    );
+    listInputs([input("mic-a", "Desk Microphone")]);
+    await renderSettings();
+
+    expect(screen.getByRole("combobox", { name: "Audio device" })).toHaveValue("monitor-1");
+    expect(optionTexts("Audio device")).toEqual(["None", "Chosen device (not connected)", "Desk Microphone"]);
+  });
+
+  it("lists no blank placeholder before the page may use the microphone (#792)", async () => {
+    support = { supported: true, mode: "microphone_only", loopbackDevice: true };
+    listInputs([input(""), input("")]);
+    await renderSettings();
+
+    expect(optionTexts("Audio device")).toEqual(["None"]);
+    expect(screen.getByRole("combobox", { name: "Audio device" })).toHaveAccessibleDescription(
+      /names its inputs once Nojoin can use the microphone/,
+    );
+  });
+
+  it("warns when the audio device is the microphone too", async () => {
+    support = { supported: true, mode: "microphone_only", loopbackDevice: true };
+    window.localStorage.setItem(
+      "nojoin.capture.settings",
+      JSON.stringify({ microphoneDeviceId: "mic-a", loopbackDeviceId: "mic-a", version: 2 }),
+    );
+    listInputs([input("mic-a", "Desk Microphone")]);
+    await renderSettings();
+
+    expect(screen.getByRole("combobox", { name: "Audio device" })).toHaveAccessibleDescription(
+      /microphone's input too/,
+    );
+  });
+
+  it("offers no audio device on a phone", async () => {
+    support = { supported: true, mode: "microphone_only", loopbackDevice: false };
+    await renderSettings();
+
+    expect(screen.queryByRole("combobox", { name: "Audio device" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Recording source" })).not.toBeInTheDocument();
+  });
+});
+
 describe("microphone release setting", () => {
   it("starts off and keeps the choice for the next page load", async () => {
     window.localStorage.clear();

@@ -30,6 +30,8 @@ const meter = vi.hoisted(() => {
 
 // A shared tab or screen has a picture track; a microphone-only capture has none.
 const sharedPicture = vi.hoisted(() => ({ track: {} as MediaStreamTrack | null }));
+// The source the capture records from: an audio device has no picture either.
+const source = vi.hoisted(() => ({ mode: null as string | null }));
 
 vi.mock("@/lib/capture/CaptureProvider", () => ({
   useCapture: () => ({
@@ -37,6 +39,7 @@ vi.mock("@/lib/capture/CaptureProvider", () => ({
     runtimeActive: true,
     support: { supported: true, mode: "shared_audio" },
     displayVideoTrack: () => sharedPicture.track,
+    captureMode: () => source.mode,
   }),
 }));
 
@@ -57,6 +60,7 @@ function renderWaveform(liveTextMark: string | null = null) {
 afterEach(() => {
   vi.useRealTimers();
   sharedPicture.track = {} as MediaStreamTrack;
+  source.mode = null;
 });
 
 describe("LiveAudioWaveform", () => {
@@ -118,6 +122,21 @@ describe("LiveAudioWaveform", () => {
 
     expect(screen.getByText("Audio has been quiet for a bit")).toBeTruthy();
     expect(screen.getByText(/keep the microphone near the speaker/)).toBeTruthy();
+    expect(screen.queryByText(/browser share picker/)).toBeNull();
+  });
+
+  it("points at the audio device for a capture recording one (issue #793)", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
+    sharedPicture.track = null;
+    source.mode = "loopback_device";
+    renderWaveform();
+
+    vi.setSystemTime(new Date("2026-01-01T12:00:21Z"));
+    act(() => meter.sample(level(1)));
+
+    expect(screen.getByText(/plays through the audio device chosen in Settings > Recording/)).toBeTruthy();
+    expect(screen.queryByText(/keep the microphone near the speaker/)).toBeNull();
     expect(screen.queryByText(/browser share picker/)).toBeNull();
   });
 });

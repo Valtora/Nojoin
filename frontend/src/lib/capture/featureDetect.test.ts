@@ -22,7 +22,7 @@ describe("capture feature detection", () => {
         mediaDevices: { getDisplayMedia: displayMedia, getUserMedia: userMedia },
         audioWorkletNodeCtor,
       }),
-    ).toEqual({ supported: true, mode: "shared_audio" });
+    ).toEqual({ supported: true, mode: "shared_audio", loopbackDevice: true });
   });
 
   it("detects Chrome on macOS as shared-audio capture", () => {
@@ -38,7 +38,7 @@ describe("capture feature detection", () => {
         mediaDevices: { getDisplayMedia: displayMedia, getUserMedia: userMedia },
         audioWorkletNodeCtor,
       }),
-    ).toEqual({ supported: true, mode: "shared_audio" });
+    ).toEqual({ supported: true, mode: "shared_audio", loopbackDevice: true });
   });
 
   it("allows non-Chrome Chromium browsers on macOS as best-effort shared-audio capture", () => {
@@ -54,7 +54,7 @@ describe("capture feature detection", () => {
         mediaDevices: { getDisplayMedia: displayMedia, getUserMedia: userMedia },
         audioWorkletNodeCtor,
       }),
-    ).toEqual({ supported: true, mode: "shared_audio" });
+    ).toEqual({ supported: true, mode: "shared_audio", loopbackDevice: true });
   });
 
   // Real browsers expose getDisplayMedia on desktop, but only Chromium's share
@@ -62,45 +62,53 @@ describe("capture feature detection", () => {
   it.each([
     {
       name: "Firefox on Linux",
+      audioDevice: true,
       userAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
       displayMedia: true,
     },
     {
       name: "Firefox on Windows",
+      audioDevice: true,
       userAgent:
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:131.0) Gecko/20100101 Firefox/131.0",
       displayMedia: true,
     },
     {
       name: "Firefox on macOS",
+      audioDevice: true,
       userAgent:
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:131.0) Gecko/20100101 Firefox/131.0",
       displayMedia: true,
     },
     {
       name: "Safari on macOS",
+      audioDevice: true,
       userAgent:
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
       displayMedia: true,
     },
     {
       name: "Firefox on Android",
+      audioDevice: false,
       userAgent: "Mozilla/5.0 (Android 14; Mobile; rv:131.0) Gecko/131.0 Firefox/131.0",
       displayMedia: false,
     },
     {
       name: "Safari on iPhone",
+      audioDevice: false,
       userAgent:
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
       displayMedia: false,
     },
     {
       name: "Firefox on iPhone",
+      audioDevice: false,
       userAgent:
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/131.0 Mobile/15E148 Safari/605.1.15",
       displayMedia: false,
     },
-  ])("records only the microphone in $name", ({ userAgent, displayMedia: hasDisplayMedia }) => {
+  ])("records no shared audio in $name", ({ userAgent, displayMedia: hasDisplayMedia, audioDevice }) => {
+    // A desktop browser can still record a loopback audio device (issue #793).
     expect(
       detectCaptureSupport({
         userAgent,
@@ -109,7 +117,19 @@ describe("capture feature detection", () => {
           : { getUserMedia: userMedia },
         audioWorkletNodeCtor,
       }),
-    ).toEqual({ supported: true, mode: "microphone_only" });
+    ).toEqual({ supported: true, mode: "microphone_only", loopbackDevice: audioDevice });
+  });
+
+  it("keeps an iPad, whose Safari poses as a Mac, on its microphone alone", () => {
+    expect(
+      detectCaptureSupport({
+        userAgent:
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+        mediaDevices: { getDisplayMedia: displayMedia, getUserMedia: userMedia },
+        audioWorkletNodeCtor,
+        maxTouchPoints: 5,
+      }),
+    ).toEqual({ supported: true, mode: "microphone_only", loopbackDevice: false });
   });
 
   it("records only the microphone in a mobile Chromium browser other than Chrome", () => {
@@ -125,7 +145,7 @@ describe("capture feature detection", () => {
         mediaDevices: { getDisplayMedia: displayMedia, getUserMedia: userMedia },
         audioWorkletNodeCtor,
       }),
-    ).toEqual({ supported: true, mode: "microphone_only" });
+    ).toEqual({ supported: true, mode: "microphone_only", loopbackDevice: false });
   });
 
   it.each([
@@ -177,7 +197,7 @@ describe("capture feature detection", () => {
         mediaDevices: { getUserMedia: userMedia },
         audioWorkletNodeCtor,
       }),
-    ).toEqual({ supported: true, mode: "microphone_only" });
+    ).toEqual({ supported: true, mode: "microphone_only", loopbackDevice: false });
   });
 
   it("detects Chrome iOS as microphone-only capture", () => {
@@ -188,7 +208,7 @@ describe("capture feature detection", () => {
         mediaDevices: { getUserMedia: userMedia },
         audioWorkletNodeCtor,
       }),
-    ).toEqual({ supported: true, mode: "microphone_only" });
+    ).toEqual({ supported: true, mode: "microphone_only", loopbackDevice: false });
   });
 
   it("refuses a browser that cannot run the capture worklet", () => {

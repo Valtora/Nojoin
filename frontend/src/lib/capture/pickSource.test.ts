@@ -346,4 +346,183 @@ describe("capture source picker", () => {
       expect(getUserMedia).not.toHaveBeenCalled();
     });
   });
+
+  describe("recording an audio device beside the microphone (issue #793)", () => {
+    const LOOPBACK_SETTINGS = {
+      ...DEFAULT_CAPTURE_SETTINGS,
+      microphoneDeviceId: "mic-1",
+      loopbackDeviceId: "monitor-1",
+    };
+    const inputs = [
+      { kind: "audioinput", deviceId: "mic-1", label: "Desk Microphone", groupId: "a" },
+      { kind: "audioinput", deviceId: "monitor-1", label: "Monitor of Desk Speakers", groupId: "b" },
+    ];
+
+    it("opens exactly the chosen device, with voice processing off, before the microphone", async () => {
+      const monitor = buildTrack("audio", "Monitor of Desk Speakers", { deviceId: "monitor-1" });
+      const microphone = buildTrack("audio", "Desk Microphone", { deviceId: "mic-1" });
+      const loopbackStream = buildStream({ audioTracks: [monitor] });
+      const microphoneStream = buildStream({ audioTracks: [microphone] });
+      const mediaDevices = {
+        getDisplayMedia: vi.fn(),
+        getUserMedia: vi.fn()
+          .mockResolvedValueOnce(loopbackStream)
+          .mockResolvedValueOnce(microphoneStream),
+        enumerateDevices: vi.fn().mockResolvedValue(inputs),
+      } as unknown as MediaDevices;
+
+      const sources = await pickCaptureSource({
+        mode: "loopback_device",
+        mediaDevices,
+        microphoneDeviceId: "mic-1",
+        settings: LOOPBACK_SETTINGS,
+      });
+
+      expect(mediaDevices.getDisplayMedia).not.toHaveBeenCalled();
+      expect(mediaDevices.getUserMedia).toHaveBeenNthCalledWith(1, {
+        audio: {
+          deviceId: { exact: "monitor-1" },
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+      expect(mediaDevices.getUserMedia).toHaveBeenNthCalledWith(2, {
+        audio: expect.objectContaining({ deviceId: { exact: "mic-1" } }),
+      });
+      expect(sources).toMatchObject({
+        mode: "loopback_device",
+        displayStream: null,
+        loopbackStream,
+        microphoneStream,
+      });
+      expect(sources.captureReport).toMatchObject({
+        mode: "loopback_device",
+        requested_loopback_device_id: "monitor-1",
+        requested_loopback_label: "Monitor of Desk Speakers",
+        browser_loopback_track: { label: "Monitor of Desk Speakers" },
+        browser_display_audio_track: null,
+        shared_audio_available: true,
+      });
+
+      sources.release();
+      expect(monitor.stop).toHaveBeenCalledOnce();
+      expect(microphone.stop).toHaveBeenCalledOnce();
+    });
+
+    it("asks for nothing when no device is chosen", async () => {
+      const mediaDevices = {
+        getDisplayMedia: vi.fn(),
+        getUserMedia: vi.fn(),
+        enumerateDevices: vi.fn().mockResolvedValue(inputs),
+      } as unknown as MediaDevices;
+
+      await expect(
+        pickCaptureSource({
+          mode: "loopback_device",
+          mediaDevices,
+          settings: { ...LOOPBACK_SETTINGS, loopbackDeviceId: null },
+        }),
+      ).rejects.toMatchObject({ code: "loopback_device_unset" } satisfies Partial<PickSourceError>);
+      expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    });
+
+    it("refuses a device the named listing no longer has, without falling back", async () => {
+      const mediaDevices = {
+        getDisplayMedia: vi.fn(),
+        getUserMedia: vi.fn(),
+        enumerateDevices: vi.fn().mockResolvedValue([inputs[0]]),
+      } as unknown as MediaDevices;
+
+      const error = await pickCaptureSource({
+        mode: "loopback_device",
+        mediaDevices,
+        settings: LOOPBACK_SETTINGS,
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toMatchObject({
+        code: "loopback_device_unavailable",
+        captureReport: { notes: ["loopback_device_unavailable"], shared_audio_available: false },
+      });
+      expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    });
+
+    it("leaves a device behind blank placeholder ids to the exact request (#792)", async () => {
+      const placeholder = { kind: "audioinput", deviceId: "", label: "", groupId: "" };
+      const mediaDevices = {
+        getDisplayMedia: vi.fn(),
+        getUserMedia: vi.fn().mockRejectedValue(
+          Object.assign(new Error("Requested device not found"), { name: "OverconstrainedError" }),
+        ),
+        enumerateDevices: vi.fn().mockResolvedValue([placeholder]),
+      } as unknown as MediaDevices;
+
+      await expect(
+        pickCaptureSource({ mode: "loopback_device", mediaDevices, settings: LOOPBACK_SETTINGS }),
+      ).rejects.toMatchObject({ code: "loopback_device_unavailable" } satisfies Partial<PickSourceError>);
+      expect(mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+      expect(mediaDevices.getUserMedia).toHaveBeenCalledWith({
+        audio: expect.objectContaining({ deviceId: { exact: "monitor-1" } }),
+      });
+    });
+
+    it.each([
+      { microphoneDeviceId: "monitor-1", loopbackDeviceId: "monitor-1", why: "the chosen microphone" },
+      { microphoneDeviceId: null, loopbackDeviceId: "default", why: "the default input the microphone opens" },
+    ])("refuses $why as the audio device", async ({ microphoneDeviceId, loopbackDeviceId }) => {
+      const mediaDevices = {
+        getDisplayMedia: vi.fn(),
+        getUserMedia: vi.fn(),
+        enumerateDevices: vi.fn().mockResolvedValue(inputs),
+      } as unknown as MediaDevices;
+
+      await expect(
+        pickCaptureSource({
+          mode: "loopback_device",
+          mediaDevices,
+          microphoneDeviceId,
+          settings: { ...LOOPBACK_SETTINGS, microphoneDeviceId, loopbackDeviceId },
+        }),
+      ).rejects.toMatchObject({
+        code: "loopback_device_failed",
+        message: expect.stringContaining("the same input"),
+      } satisfies Partial<PickSourceError>);
+      expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    });
+
+    it("stops the opened device when the microphone then fails", async () => {
+      const monitor = buildTrack("audio", "Monitor of Desk Speakers", { deviceId: "monitor-1" });
+      const mediaDevices = {
+        getDisplayMedia: vi.fn(),
+        getUserMedia: vi.fn()
+          .mockResolvedValueOnce(buildStream({ audioTracks: [monitor] }))
+          .mockRejectedValueOnce(Object.assign(new Error("denied"), { name: "NotAllowedError" })),
+        enumerateDevices: vi.fn().mockResolvedValue(inputs),
+      } as unknown as MediaDevices;
+
+      await expect(
+        pickCaptureSource({
+          mode: "loopback_device",
+          mediaDevices,
+          microphoneDeviceId: "mic-1",
+          settings: LOOPBACK_SETTINGS,
+        }),
+      ).rejects.toBeInstanceOf(PickSourceError);
+      expect(monitor.stop).toHaveBeenCalledOnce();
+    });
+
+    it("refuses an input the browser substituted for the chosen device", async () => {
+      const other = buildTrack("audio", "Desk Microphone", { deviceId: "mic-1" });
+      const mediaDevices = {
+        getDisplayMedia: vi.fn(),
+        getUserMedia: vi.fn().mockResolvedValue(buildStream({ audioTracks: [other] })),
+        enumerateDevices: vi.fn().mockResolvedValue(inputs),
+      } as unknown as MediaDevices;
+
+      await expect(
+        pickCaptureSource({ mode: "loopback_device", mediaDevices, settings: LOOPBACK_SETTINGS }),
+      ).rejects.toMatchObject({ code: "loopback_device_failed" } satisfies Partial<PickSourceError>);
+      expect(other.stop).toHaveBeenCalledOnce();
+    });
+  });
 });
