@@ -49,6 +49,15 @@ browser draws native controls (a `<select>` popup, checkboxes, radios, range thu
 pickers) and no selector reaches inside them, so without `color-scheme` they render light in
 dark mode.
 
+**The browser's own chrome continues the rail.** The root layout sets `theme-color` to
+`--rail-bg` for the system's light or dark setting, so an installed app's title bar and a
+phone's address bar run into the rail and the phone header below them. The app manifest
+(`frontend/public/manifest.webmanifest`) takes the light `--rail-bg` as its theme colour and
+the light `--background` as the window's colour before the page paints. These follow the
+operating system, not the in-app **Theme**, palette or style, and `appManifest.test.tsx` fails
+if they drift from `tokens.css`. The app icons in `frontend/public/assets/app-icons/` come from
+the logo: run `node scripts/generate-app-icons.mjs` in `frontend/` again after the logo changes.
+
 **A vendor's colours are overridden through the vendor's own selectors.** react-datepicker
 colours its time column and popover arrow through long selectors, and a shorter override loses
 to them, which left the time list white in dark mode. `globals.css` repeats the library's

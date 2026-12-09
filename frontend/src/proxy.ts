@@ -78,10 +78,10 @@ function opensInOwnGroup(pathname: string): boolean {
 }
 
 export const config = {
-  // Skip Next's static output and the files in public/ only. A path that
-  // merely ends in a file extension, such as /recordings/12.png, still renders
-  // a page, so it gets the CSP like any other.
+  // Skip Next's static output and the files in public/ only, the app
+  // manifest among them. A path that merely ends in a file extension, such as
+  // /recordings/12.png, still renders a page, so it gets the CSP like any other.
   matcher: [
-    "/((?!_next/static/|_next/image|favicon\\.ico$|assets/|audio-worklets/|dictionaries/|styles/).*)",
+    "/((?!_next/static/|_next/image|favicon\\.ico$|manifest\\.webmanifest$|assets/|audio-worklets/|dictionaries/|styles/).*)",
   ],
 };

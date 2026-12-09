@@ -649,6 +649,19 @@ Tailscale Serve publishes Nojoin to your tailnet over HTTPS with a Tailscale-iss
 
 The tailnet certificate is browser-trusted, so the origin is a secure context and live capture works from the remote device. Serve needs HTTPS certificates enabled for the tailnet in the Tailscale admin console.
 
+### Proxies With Their Own Sign-In
+
+An edge proxy can ask people to sign in before it passes their requests on, as Cloudflare Access, Authelia and oauth2-proxy do. Nojoin does not read the proxy's identity, so people sign in to Nojoin as well.
+
+[Installing Nojoin as an app](USAGE.md#installing-nojoin-as-an-app) needs the browser to fetch the app manifest and its icons in the background. The web app links the manifest with `crossorigin="use-credentials"`, so Chrome and Edge send the proxy's session cookie with that request, and Chromium sends cookies with icon requests too. A browser that fetched them without the cookie would get the proxy's sign-in page in their place and never offer the install.
+
+If **Install Nojoin** does not appear in the address bar behind such a proxy, open DevTools, then **Application > Manifest**. A manifest that fails to parse, or icons that fail to load, usually mean the proxy answered with its sign-in page. Let these paths through without sign-in. They hold only the app's name, colours and icons:
+
+- `/manifest.webmanifest`
+- `/assets/app-icons/`
+
+In Cloudflare Access, that is a second self-hosted application for those paths on the same hostname, with a **Bypass** policy. A more specific path takes precedence over the application that covers the whole site.
+
 ### Trusted Proxy IPs for Rate Limiting
 
 Nojoin finds each client's address by walking the `X-Forwarded-For` chain back through the proxies in `NOJOIN_TRUSTED_PROXIES` ([Change for Remote or Reverse-Proxy Deployments](#change-for-remote-or-reverse-proxy-deployments)). By default only the bundled proxy is trusted.
