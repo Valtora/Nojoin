@@ -484,6 +484,17 @@ export default function TranscriptView({
       ({ segmentId }) =>
         segmentId === editing.editingSpeakerLineId || segmentId === editing.editingTextId,
     );
+  // While lines settle during capture, the lines show it themselves (#1165).
+  // Once capture ends nothing settles any more: processing makes the final
+  // transcript from the audio.
+  const liveHint =
+    !live || segments.length === 0
+      ? null
+      : !segments.some((segment) => segment.settling_required)
+        ? "Provisional. Corrected when the recording is processed."
+        : live.capturing
+          ? null
+          : "The full transcript is being made. Your corrections are kept.";
 
   return (
     <div id="transcript-view" data-testid={live ? "live-transcript-panel" : undefined}
@@ -507,15 +518,7 @@ export default function TranscriptView({
         onReplaceAll={editing.handleFindReplaceSubmit}
       />
 
-      {live && segments.length > 0 ? <p className="px-4 py-2 text-xs text-contrast-helper">
-        {!segments.some((segment) => segment.settling_required)
-          ? "Provisional. Corrected when the recording is processed."
-          // Once capture ends nothing settles any more: processing makes the
-          // final transcript from the audio.
-          : live.capturing
-            ? "Lines settle as the conversation continues. Your corrections are kept."
-            : "The full transcript is being made. Your corrections are kept."}
-      </p> : null}
+      {liveHint ? <p className="px-4 py-2 text-xs text-contrast-helper">{liveHint}</p> : null}
       {live?.liveBehind && !live.isPaused ? <p role="status" className="px-4 py-2 text-sm text-contrast-helper">
         Live transcript is behind the recording. Nothing is lost: the full transcript is made after the meeting ends.
       </p> : null}
