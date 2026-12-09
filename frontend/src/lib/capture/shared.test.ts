@@ -92,7 +92,9 @@ describe("noise suppression migration for settings saved before it defaulted off
     expect(settings).toEqual({
       startMode: "shared_audio",
       microphoneDeviceId: "mic-1",
+      microphoneDeviceLabel: null,
       loopbackDeviceId: null,
+      loopbackDeviceLabel: null,
       releaseMicrophoneOnPause: false,
       microphoneGain: 1.4,
       systemGain: 0.8,
@@ -136,7 +138,9 @@ describe("noise suppression migration for settings saved before it defaulted off
     expect(readCaptureSettings()).toEqual({
       startMode: "shared_audio",
       microphoneDeviceId: null,
+      microphoneDeviceLabel: null,
       loopbackDeviceId: null,
+      loopbackDeviceLabel: null,
       releaseMicrophoneOnPause: false,
       microphoneGain: 1,
       systemGain: 1,
@@ -163,6 +167,51 @@ describe("noise suppression migration for settings saved before it defaulted off
     expect(settings.noiseSuppression).toBe(false);
     expect(settings.microphoneGain).toBe(1.4);
     setItem.mockRestore();
+  });
+});
+
+describe("device names kept with the chosen inputs (issue #1167)", () => {
+  it("keeps each name with its device", () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        microphoneDeviceId: "headset-mic",
+        microphoneDeviceLabel: "Headset Microphone",
+        loopbackDeviceId: "cable-output",
+        loopbackDeviceLabel: "CABLE Output (VB-Audio Virtual Cable)",
+        version: 2,
+      }),
+    );
+
+    expect(readCaptureSettings()).toMatchObject({
+      microphoneDeviceId: "headset-mic",
+      microphoneDeviceLabel: "Headset Microphone",
+      loopbackDeviceId: "cable-output",
+      loopbackDeviceLabel: "CABLE Output (VB-Audio Virtual Cable)",
+    });
+  });
+
+  it.each([
+    { why: "without its device", saved: { microphoneDeviceLabel: "Headset Microphone", loopbackDeviceLabel: "CABLE Output" } },
+    { why: "that is blank", saved: { microphoneDeviceId: "headset-mic", microphoneDeviceLabel: " ", loopbackDeviceId: "cable-output", loopbackDeviceLabel: "" } },
+    { why: "that is not text", saved: { microphoneDeviceId: "headset-mic", microphoneDeviceLabel: 3, loopbackDeviceId: "cable-output", loopbackDeviceLabel: {} } },
+  ])("reads no name $why", ({ saved }) => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...saved, version: 2 }));
+
+    expect(readCaptureSettings()).toMatchObject({ microphoneDeviceLabel: null, loopbackDeviceLabel: null });
+  });
+
+  it("reads settings saved before names were kept as they are, without saving them again", () => {
+    const raw = JSON.stringify({ microphoneDeviceId: "headset-mic", loopbackDeviceId: "cable-output", version: 2 });
+    window.localStorage.setItem(STORAGE_KEY, raw);
+
+    expect(readCaptureSettings()).toMatchObject({
+      microphoneDeviceId: "headset-mic",
+      microphoneDeviceLabel: null,
+      loopbackDeviceId: "cable-output",
+      loopbackDeviceLabel: null,
+    });
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(raw);
   });
 });
 

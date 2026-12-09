@@ -523,7 +523,9 @@ describe("capture controller", () => {
       settings: {
         startMode: "shared_audio",
         microphoneDeviceId: null,
+        microphoneDeviceLabel: null,
         loopbackDeviceId: null,
+        loopbackDeviceLabel: null,
         releaseMicrophoneOnPause: false,
         microphoneGain: 1,
         systemGain: 1,

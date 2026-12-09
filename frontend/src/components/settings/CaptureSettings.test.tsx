@@ -382,6 +382,257 @@ describe("choosing inputs before the browser names them (issue #1163)", () => {
   });
 });
 
+/**
+ * Refresh devices in real Firefox, and the names of saved inputs on a later
+ * visit, when Firefox has not yet named its inputs in the page (issue #1167).
+ */
+describe("Refresh devices and saved input names (issue #1167)", () => {
+  const input = (deviceId: string, label = "") =>
+    ({ kind: "audioinput", deviceId, label, groupId: deviceId }) as MediaDeviceInfo;
+  const PLACEHOLDER = input("");
+  const NAMED = [
+    input("headset-mic", "Headset Microphone"),
+    input("cable-output", "CABLE Output (VB-Audio Virtual Cable)"),
+  ];
+  const optionTexts = (name: string) =>
+    [...(screen.getByRole("combobox", { name }) as HTMLSelectElement).options].map((option) => option.text);
+  const saved = () => JSON.parse(window.localStorage.getItem("nojoin.capture.settings") ?? "{}") as Record<string, unknown>;
+
+  let opened: MediaStreamTrack[];
+  let unnamed: () => MediaDeviceInfo[];
+  let onDeviceChange: (() => void) | null;
+  let mediaDevices: {
+    enumerateDevices: ReturnType<typeof vi.fn>;
+    getUserMedia: ReturnType<typeof vi.fn>;
+    addEventListener: ReturnType<typeof vi.fn>;
+    removeEventListener: ReturnType<typeof vi.fn>;
+  };
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    support = { supported: true, mode: "microphone_only", loopbackDevice: true };
+    opened = [];
+    unnamed = () => [PLACEHOLDER];
+    onDeviceChange = null;
+    mediaDevices = {
+      // Named once a microphone the page opened has been live, as Firefox does.
+      enumerateDevices: vi.fn(async () => (opened.length > 0 ? NAMED : unnamed())),
+      getUserMedia: vi.fn(async () => {
+        const track = audioTrack("headset-mic");
+        opened.push(track);
+        return mediaStream(track);
+      }),
+      addEventListener: vi.fn((type: string, listener: () => void) => {
+        if (type === "devicechange") onDeviceChange = listener;
+      }),
+      removeEventListener: vi.fn(),
+    };
+    vi.stubGlobal("navigator", { mediaDevices });
+  });
+
+  afterEach(() => {
+    support = { supported: true, mode: "shared_audio" };
+  });
+
+  const renderSettings = async () => {
+    controller = new CaptureController();
+    const view = render(<CaptureSettings />);
+    await waitFor(() => expect(mediaDevices.enumerateDevices).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh devices" })).toBeEnabled());
+    return view;
+  };
+
+  const refresh = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Refresh devices" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh devices" })).toBeEnabled());
+  };
+
+  it("asks for the microphone when the browser lists ids without names", async () => {
+    // Firefox's legacy listing, for a few sites or a changed preference.
+    unnamed = () => [input("headset-mic"), input("cable-output")];
+    await renderSettings();
+    await waitFor(() => expect(optionTexts("Audio device")).toEqual(["None", "Microphone 1", "Microphone 2"]));
+    expect(screen.getByRole("combobox", { name: "Microphone" })).toHaveAccessibleDescription(
+      /Select Refresh devices and allow the microphone/,
+    );
+
+    await refresh();
+
+    expect(mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+    expect(optionTexts("Audio device")).toEqual([
+      "None",
+      "Headset Microphone",
+      "CABLE Output (VB-Audio Virtual Cable)",
+    ]);
+  });
+
+  it("asks for the microphone when the browser lists no input", async () => {
+    unnamed = () => [];
+    await renderSettings();
+
+    await refresh();
+
+    expect(mediaDevices.getUserMedia).toHaveBeenCalledOnce();
+    expect(optionTexts("Microphone")).toEqual([
+      "System default",
+      "Headset Microphone",
+      "CABLE Output (VB-Audio Virtual Cable)",
+    ]);
+  });
+
+  it("opens the chosen microphone, as Start does, rather than the default input", async () => {
+    window.localStorage.setItem(
+      "nojoin.capture.settings",
+      JSON.stringify({ microphoneDeviceId: "headset-mic", version: 2 }),
+    );
+    await renderSettings();
+
+    await refresh();
+
+    expect(mediaDevices.getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: { deviceId: "headset-mic" } });
+    expect(opened.map((track) => track.readyState)).toEqual(["ended"]);
+    expect(optionTexts("Microphone")).toEqual([
+      "System default",
+      "Headset Microphone",
+      "CABLE Output (VB-Audio Virtual Cable)",
+    ]);
+  });
+
+  it("keeps the names when a device change lists placeholders while Refresh devices waits", async () => {
+    await renderSettings();
+    mediaDevices.getUserMedia.mockImplementationOnce(async () => {
+      // The browser reports a device change before it grants the request.
+      onDeviceChange?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const track = audioTrack("headset-mic");
+      opened.push(track);
+      return mediaStream(track);
+    });
+
+    await refresh();
+
+    // The device change's listing, taken before access and finished first, did not replace the names.
+    expect(mediaDevices.enumerateDevices).toHaveBeenCalledTimes(4);
+    expect(optionTexts("Audio device")).toEqual([
+      "None",
+      "Headset Microphone",
+      "CABLE Output (VB-Audio Virtual Cable)",
+    ]);
+  });
+
+  it("saves each choice with its name and shows the names on the next visit", async () => {
+    const firstVisit = await renderSettings();
+    await refresh();
+    fireEvent.change(screen.getByRole("combobox", { name: "Microphone" }), {
+      target: { value: "headset-mic" },
+    });
+    fireEvent.change(screen.getByRole("combobox", { name: "Audio device" }), {
+      target: { value: "cable-output" },
+    });
+    expect(saved()).toMatchObject({
+      microphoneDeviceId: "headset-mic",
+      microphoneDeviceLabel: "Headset Microphone",
+      loopbackDeviceId: "cable-output",
+      loopbackDeviceLabel: "CABLE Output (VB-Audio Virtual Cable)",
+    });
+    firstVisit.unmount();
+
+    // A new page: the browser has opened nothing in it yet.
+    opened = [];
+    mediaDevices.getUserMedia.mockClear();
+    mediaDevices.enumerateDevices.mockClear();
+    await renderSettings();
+
+    // Shown as saved, not as connected.
+    for (const name of ["Microphone", "Audio device"]) {
+      await waitFor(() =>
+        expect(screen.getByRole("combobox", { name })).toHaveAccessibleDescription(
+          /a saved choice shows the name it had when you chose it, whether or not it is connected now/,
+        ),
+      );
+    }
+    expect(screen.getByRole("combobox", { name: "Microphone" })).toHaveValue("headset-mic");
+    expect(optionTexts("Microphone")).toEqual(["System default", "Headset Microphone"]);
+    expect(screen.getByRole("combobox", { name: "Audio device" })).toHaveValue("cable-output");
+    expect(optionTexts("Audio device")).toEqual(["None", "CABLE Output (VB-Audio Virtual Cable)"]);
+    expect(mediaDevices.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it("names choices saved before names were kept once a listing names them", async () => {
+    window.localStorage.setItem(
+      "nojoin.capture.settings",
+      JSON.stringify({ microphoneDeviceId: "headset-mic", loopbackDeviceId: "cable-output", version: 2 }),
+    );
+    await renderSettings();
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Microphone" })).toHaveAccessibleDescription(/Select Refresh devices/),
+    );
+    expect(optionTexts("Microphone")).toEqual(["System default", "Chosen microphone"]);
+    expect(saved()).not.toHaveProperty("microphoneDeviceLabel");
+
+    await refresh();
+
+    await waitFor(() =>
+      expect(saved()).toMatchObject({
+        microphoneDeviceLabel: "Headset Microphone",
+        loopbackDeviceLabel: "CABLE Output (VB-Audio Virtual Cable)",
+      }),
+    );
+  });
+
+  it("calls saved inputs missing from a named listing not connected, by their saved names", async () => {
+    window.localStorage.setItem(
+      "nojoin.capture.settings",
+      JSON.stringify({
+        microphoneDeviceId: "desk-mic",
+        microphoneDeviceLabel: "Desk Microphone",
+        loopbackDeviceId: "monitor-1",
+        loopbackDeviceLabel: "Monitor of Desk Speakers",
+        version: 2,
+      }),
+    );
+    unnamed = () => NAMED;
+    await renderSettings();
+
+    expect(screen.getByRole("combobox", { name: "Audio device" })).toHaveValue("monitor-1");
+    await waitFor(() => expect(optionTexts("Audio device")).toHaveLength(4));
+    expect(optionTexts("Audio device")).toEqual([
+      "None",
+      "Monitor of Desk Speakers (not connected)",
+      "Headset Microphone",
+      "CABLE Output (VB-Audio Virtual Cable)",
+    ]);
+    expect(optionTexts("Microphone")).toEqual([
+      "System default",
+      "Desk Microphone (not connected)",
+      "Headset Microphone",
+      "CABLE Output (VB-Audio Virtual Cable)",
+    ]);
+    // Said beside each select too, which can clip the end of a long name.
+    expect(screen.getByRole("combobox", { name: "Audio device" })).toHaveAccessibleDescription(
+      /The chosen device is not connected\./,
+    );
+    expect(screen.getByRole("combobox", { name: "Microphone" })).toHaveAccessibleDescription(
+      /The chosen microphone is not connected\./,
+    );
+    expect(screen.getByRole("combobox", { name: "Audio device" })).not.toHaveAccessibleDescription(
+      /whether or not it is connected/,
+    );
+  });
+
+  it("never saves a stand-in name for an input the browser has not named", async () => {
+    unnamed = () => [input("headset-mic"), input("cable-output")];
+    await renderSettings();
+    await waitFor(() => expect(optionTexts("Audio device")).toEqual(["None", "Microphone 1", "Microphone 2"]));
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Audio device" }), {
+      target: { value: "cable-output" },
+    });
+
+    expect(saved()).toMatchObject({ loopbackDeviceId: "cable-output", loopbackDeviceLabel: null });
+  });
+});
+
 describe("microphone release setting", () => {
   it("starts off and keeps the choice for the next page load", async () => {
     window.localStorage.clear();

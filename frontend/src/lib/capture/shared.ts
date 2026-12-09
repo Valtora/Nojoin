@@ -74,8 +74,17 @@ export interface CaptureSettings {
   /** Recording source: what Start records where the browser can share audio. */
   startMode: CaptureStartMode;
   microphoneDeviceId: string | null;
+  /**
+   * The browser's name for the chosen microphone, from the last listing that
+   * named it. Shown while the browser has not named its inputs on this visit,
+   * as Firefox does until the page has opened the microphone (issue #1167). It
+   * says nothing about whether the microphone is connected now.
+   */
+  microphoneDeviceLabel: string | null;
   /** The loopback input Microphone and an audio device records on channel 0. */
   loopbackDeviceId: string | null;
+  /** The browser's name for the chosen loopback input, as `microphoneDeviceLabel` is for the microphone. */
+  loopbackDeviceLabel: string | null;
   releaseMicrophoneOnPause: boolean;
   microphoneGain: number;
   systemGain: number;
@@ -282,7 +291,9 @@ export const effectiveCaptureMode = (
 export const DEFAULT_CAPTURE_SETTINGS: CaptureSettings = {
   startMode: DEFAULT_CAPTURE_MODE,
   microphoneDeviceId: null,
+  microphoneDeviceLabel: null,
   loopbackDeviceId: null,
+  loopbackDeviceLabel: null,
   releaseMicrophoneOnPause: false,
   microphoneGain: 1,
   systemGain: 1,
@@ -296,9 +307,14 @@ const PAUSED_CAPTURE_STORAGE_KEY = "nojoin.capture.paused-recording";
 /**
  * Saved with the settings. Settings saved without it predate noise suppression
  * defaulting off (#709). Every save then wrote the old default, on, alongside
- * whatever else changed, so a stored `true` there is not a choice.
+ * whatever else changed, so a stored `true` there is not a choice. A field
+ * added since, such as the device names (#1167), reads as its default where it
+ * is missing, so it needs no new version.
  */
 const CAPTURE_SETTINGS_VERSION = 2;
+
+const readDeviceLabel = (value: unknown) =>
+  typeof value === "string" && value.trim() ? value : null;
 
 export const readCaptureSettings = (): CaptureSettings => {
   if (typeof window === "undefined") {
@@ -314,16 +330,22 @@ export const readCaptureSettings = (): CaptureSettings => {
     const parsed = JSON.parse(raw) as Partial<CaptureSettings> & {
       version?: unknown;
     };
+    const microphoneDeviceId =
+      typeof parsed.microphoneDeviceId === "string"
+        ? parsed.microphoneDeviceId
+        : null;
+    const loopbackDeviceId =
+      typeof parsed.loopbackDeviceId === "string" && parsed.loopbackDeviceId
+        ? parsed.loopbackDeviceId
+        : null;
     const settings: CaptureSettings = {
       startMode: isCaptureStartMode(parsed.startMode) ? parsed.startMode : DEFAULT_CAPTURE_MODE,
-      microphoneDeviceId:
-        typeof parsed.microphoneDeviceId === "string"
-          ? parsed.microphoneDeviceId
-          : null,
-      loopbackDeviceId:
-        typeof parsed.loopbackDeviceId === "string" && parsed.loopbackDeviceId
-          ? parsed.loopbackDeviceId
-          : null,
+      microphoneDeviceId,
+      // A name belongs to its device. Settings saved before names were kept
+      // (issue #1167) have none, and gain one at the next listing that names it.
+      microphoneDeviceLabel: microphoneDeviceId ? readDeviceLabel(parsed.microphoneDeviceLabel) : null,
+      loopbackDeviceId,
+      loopbackDeviceLabel: loopbackDeviceId ? readDeviceLabel(parsed.loopbackDeviceLabel) : null,
       releaseMicrophoneOnPause:
         typeof parsed.releaseMicrophoneOnPause === "boolean"
           ? parsed.releaseMicrophoneOnPause
