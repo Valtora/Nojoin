@@ -154,7 +154,7 @@ If either is missing or doubled, see [Troubleshooting](#troubleshooting).
 ## Browser Notes
 
 - **Chrome, Edge and other Chromium browsers** can also record a meeting tab or the whole screen's sound with **Microphone and system audio**, which needs none of this setup ([CAPTURE.md](CAPTURE.md#choosing-tab-window-or-entire-screen)). On Linux they list no monitors, so use the virtual input from [When The Browser Lists No Monitor](#when-the-browser-lists-no-monitor).
-- **Firefox** names its inputs only after Nojoin has opened the microphone on that visit, so changing a device means selecting **Refresh devices** each time. With **Remember this decision** ticked it lists them without asking. A device you have chosen stays chosen, and is recorded, without being listed again. Private windows forget the choice.
+- **Firefox** names its inputs only after Nojoin has opened the microphone on that visit. On a later visit Settings shows your chosen microphone and device under the names they had when you chose them, so select **Refresh devices** only to change one. With **Remember this decision** ticked it lists them without asking. A device you have chosen stays chosen, and is recorded, without being listed again. Private windows forget the choice.
 - **Safari** names its inputs only once the microphone is allowed for the site, so select **Refresh devices** there too.
 
 ## Troubleshooting
