@@ -50,6 +50,10 @@ Pick the headset by name rather than **Default Playback Device**. If the default
 
 Listen stays on, so the meeting app can stay on CABLE Input for every call, recorded or not. Without it you hear nothing from the meeting, though Nojoin still records it.
 
+### Check The Cable
+
+Play something through the meeting app, or through the app you set to CABLE Input, and watch the **Recording** tab of the **Sound** window. The level meter beside **CABLE Output** moves while it plays. If it stays still, nothing is reaching the cable and Nojoin will record silence on that side, even though you can hear the sound: check the app's output device again.
+
 ### Stereo Mix Instead
 
 Some sound cards have a **Stereo Mix** input, which records everything that sound card plays, from every app, with nothing to install. If the **Recording** tab of the **Sound** window doesn't show it, right-click the list, choose **Show Disabled Devices**, then right-click **Stereo Mix** and choose **Enable**. Choose **Stereo Mix** as Nojoin's **Audio device**.
@@ -187,6 +191,7 @@ Recording one input on both channels would lose your voice, so Nojoin refuses to
 ### One side is silent in the recording
 
 - **The meeting is silent and your voice is there.** The meeting app plays somewhere other than the device. Check its speaker setting ([Before You Start](#before-you-start)). On Windows, the **Recording** tab of the **Sound** window shows a level meter beside **CABLE Output** that moves while the meeting plays. On a Mac, check that **Use** is ticked for **BlackHole 2ch** in the Multi-Output Device. On Linux, check that you chose the monitor of the output the meeting plays through. During a recording, **pavucontrol**'s **Recording** tab shows which input each of the browser's recording streams reads from.
+- **The meeting is in the recording, but only faintly on your microphone's side.** A headset microphone can pick up the meeting from your headphones, and Nojoin raises quiet input, so the meeting can be transcribed from the microphone while the device records nothing. Treat it as the case above: the meeting is not reaching the device.
 - **The meeting is there but faint.** Raise **Shared-audio gain** in **Settings > Recording**.
 - **Your voice is silent and the meeting is there.** Check that **Microphone** in **Settings > Recording** names your microphone and that it isn't muted on the headset or by the system, then check its level with **Start input test**.
 
