@@ -3,11 +3,13 @@ import logging
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
 from backend.api.params import RowId
 from backend.core.task_dispatch import dispatch_task
 from backend.models.calendar import CalendarEvent
+from backend.models.notes_output import NotesOutput
 from backend.models.recording import (
     SPEAKER_INFERENCE_STEP,
     Recording,
@@ -264,6 +266,13 @@ async def reprocess_recording(
         lambda session: _load_transcript(session, recording.id, lock=True)
     )
     _ensure_reprocessable(recording, transcript)
+    outputs = await db.execute(
+        select(NotesOutput.notes_status, NotesOutput.updated_at).where(
+            NotesOutput.recording_id == recording.id
+        )
+    )
+    if any(generation_active(status, updated_at) for status, updated_at in outputs):
+        raise HTTPException(status_code=409, detail=REPROCESS_NOTES_GENERATING_MESSAGE)
 
     engine_name = body.transcription_backend
     if body.transcription_backend in ENDPOINT_ENGINES:

@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -113,6 +114,7 @@ function validateSettings(settings: Settings): string | null {
 
 export default function SettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings>({});
+  const lastSavedSettings = useRef<Settings>({});
   const [loading, setLoading] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isSuperuser, setIsSuperuser] = useState(false);
@@ -149,7 +151,21 @@ export default function SettingsProvider({ children }: { children: ReactNode }) 
     serialize: (value) => JSON.stringify(value),
     validate: validateSettings,
     save: async (value) => {
-      await updateSettings(value);
+      // Compare at execution time: both save schedules and queued edits share
+      // the last successful local snapshot, never a stale whole-object write.
+      const snapshot = structuredClone(value);
+      const changed = Object.fromEntries(
+        Object.entries(snapshot).filter(
+          ([key, next]) =>
+            JSON.stringify(next) !== JSON.stringify(lastSavedSettings.current[key]),
+        ),
+      );
+      if (Object.keys(changed).length > 0) {
+        await updateSettings(changed);
+      }
+      // The merged response may include another tab's edits. It must not turn
+      // those into apparent local changes on the next save.
+      lastSavedSettings.current = snapshot;
       setCachedUserTimeZone(value.timezone);
     },
     pendingMessage: "Changes pending...",
@@ -176,6 +192,7 @@ export default function SettingsProvider({ children }: { children: ReactNode }) 
         }
 
         const settingsData = (await getSettings()) || {};
+        lastSavedSettings.current = structuredClone(settingsData);
         setSettings(settingsData);
         setCachedUserTimeZone(settingsData.timezone);
         setForcePasswordChange(false);

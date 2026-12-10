@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Callable, Mapping, Optional, Sequence, TypeVar
 
 from backend.utils.context_window import ContextWindowExceededError
+from backend.utils.glossary_suggestions import glossary_parts_prompt
 from backend.utils.languages import build_output_language_prompt_section
 from backend.utils.meeting_intelligence import (
     AutomaticMeetingIntelligenceRequest,
@@ -181,9 +182,10 @@ class LongMeetingContext:
 
     ``request`` is set for the automatic pipeline, whose drafts also name
     speakers and whose final call also writes the title; Regenerate Notes
-    leaves it None. Every answer is Markdown, with any names and the title in
-    tagged lines (see ``_split_tagged``): a small model held to JSON output
-    over dozens of calls loops on a token, and Ollama aborts the answer.
+    leaves it None. Notes answers are Markdown, with any names and the title
+    in tagged lines (see ``_split_tagged``): a small model held to JSON output
+    over dozens of notes calls loops on a token, and Ollama aborts the answer.
+    A structured output overrides the notes format for both drafts and merges.
     """
 
     speaker_mapping: str
@@ -195,6 +197,7 @@ class LongMeetingContext:
     language: str
     notes_spec: str
     request: Optional[AutomaticMeetingIntelligenceRequest] = None
+    output_spec_override: Optional[str] = None
 
 
 def context_for_notes(  # noqa: PLR0913 - one argument per prompt section
@@ -209,12 +212,17 @@ def context_for_notes(  # noqa: PLR0913 - one argument per prompt section
     return LongMeetingContext(
         speaker_mapping=speaker_mapping_table,
         metadata=build_meeting_metadata_prompt_section(notes_context.metadata),
-        glossary=build_glossary_prompt_section(notes_context.glossary),
+        glossary=build_glossary_prompt_section(
+            notes_context.glossary,
+            for_notes=not bool(notes_context.output_spec_override),
+        ),
         user_notes=build_user_notes_prompt_section(user_notes),
         meeting_context=build_meeting_context_prompt_section(meeting_context),
         documents=build_documents_prompt_section(notes_context.documents),
         language=build_output_language_prompt_section(output_language_instruction),
-        notes_spec=build_notes_body_spec(notes_context.notes_sections),
+        notes_spec=notes_context.output_spec_override
+        or build_notes_body_spec(notes_context.notes_sections),
+        output_spec_override=notes_context.output_spec_override,
     )
 
 
@@ -300,6 +308,12 @@ def build_part_prompt(
     of the meeting, so a server that reuses a cached prompt prefix reads it
     once.
     """
+    if context.output_spec_override:
+        return glossary_parts_prompt(
+            _shared_blocks(context, documents=True),
+            context.output_spec_override,
+            part.text,
+        )
     request = context.request
     labels = request.unresolved_speakers if request is not None else ()
     if request is None:
@@ -395,6 +409,12 @@ def build_merge_prompt(  # noqa: PLR0913 - the merge's scope, length and speaker
     also writes the title and settles the ``disputed`` speaker labels from the
     names the parts gave them.
     """
+    if context.output_spec_override:
+        return glossary_parts_prompt(
+            _shared_blocks(context, documents=False),
+            context.output_spec_override,
+            "\n\n".join(item.text for item in items),
+        )
     request = context.request
     scope = (
         "the whole meeting"

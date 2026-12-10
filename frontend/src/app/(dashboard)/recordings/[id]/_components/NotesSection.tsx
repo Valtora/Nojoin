@@ -5,7 +5,7 @@ import { ButtonBase } from "@/components/ui/nativeBases";
 import { memo, useState } from "react";
 import { FileText, RefreshCw, X } from "lucide-react";
 
-import NotesView from "@/components/NotesView";
+import NotesOutputsView from "@/components/NotesOutputsView";
 import RichTextEditor from "@/components/RichTextEditor";
 import NotesGenerationControl from "@/components/NotesGenerationControl";
 import { canEditRecording } from "@/lib/sharing/access";
@@ -59,9 +59,11 @@ export default function NotesSection({
   // Dismissal is local and deliberately not persisted: the banner is advice,
   // not a task, and it reappears on reload while the notes remain stale.
   const [dismissed, setDismissed] = useState(false);
+  const [primarySelected, setPrimarySelected] = useState(true);
   // Editors generate notes too, on their own AI settings.
   const canGenerate = canEditRecording(recording);
   const showStaleBanner =
+    primarySelected &&
     canGenerate &&
     !inFlight &&
     !isGenerating &&
@@ -114,7 +116,8 @@ export default function NotesSection({
         {hasRetainedPublication && recording.transcript?.notes ?
           <ReadOnlyNotes content={recording.transcript.notes} editable={false} onChange={ignoreChange} /> :
           <p className="m-auto p-6 text-center text-sm text-contrast-helper">Meeting notes will be available once processing finishes. Add your own notes beneath the transcript.</p>}
-      </> : <NotesView
+      </> : <NotesOutputsView
+        onPrimarySelected={setPrimarySelected}
         recordingId={recording.id}
         notes={recording.transcript?.notes || null}
         notesRevision={recording.transcript?.notes_revision}
