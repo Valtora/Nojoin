@@ -136,7 +136,7 @@ On every start the api and worker entrypoints check that the data directory and 
     --entrypoint chown redis -R redis:redis /data
   ```
 
-A fresh `model_cache` or `redis_data` volume takes the ownership its image gives the mount point, so only an install from before 3.2.0 needs these ([Upgrading From Before 3.2.0](#upgrading-from-before-320)). Until 3.2.0 Redis ran as root, because the example's `command:` skips the image's own switch to its `redis` user, and Redis writes `dump.rdb` readable by its owner alone. `postgres_data` needs nothing: PostgreSQL's entrypoint has always switched to its `postgres` user, which owns the database files. Some bind-mount backends, such as a Windows drive under Docker Desktop, ignore ownership and let any user write; the check passes there.
+A fresh `model_cache` or `redis_data` volume takes the ownership its image gives the mount point, so only an install from before 4.0.0 needs these ([Upgrading From Before 4.0.0](#upgrading-from-before-400)). Until 4.0.0 Redis ran as root, because the example's `command:` skips the image's own switch to its `redis` user, and Redis writes `dump.rdb` readable by its owner alone. `postgres_data` needs nothing: PostgreSQL's entrypoint has always switched to its `postgres` user, which owns the database files. Some bind-mount backends, such as a Windows drive under Docker Desktop, ignore ownership and let any user write; the check passes there.
 
 The application under `/app`, the entrypoint scripts included, belongs to root and is read-only to `appuser`, which can write only to `/app/data`, the model cache, `/tmp` and its home directory. The images give every file there mode 644 and every directory 755 as they copy it in, whatever modes the checkout has, so an image built from a checkout made under a strict umask such as `077` still starts. `docker compose exec` runs as `appuser` too, unless given `--user`.
 
@@ -295,7 +295,7 @@ Prefork children are also replaced after 500 tasks (`worker_max_tasks_per_child`
 
 A recycle never interrupts or loses a task, and the new child re-imports what its first task needs. The task limit bounds how far an undetected leak can grow, and the memory limit hands back what a heavy task left behind. Raise either limit for a lane whose tasks are slow to warm up, and lower it for one whose tasks are memory-hungry.
 
-A `docker-compose.yml` from before 3.2.0 keeps fixed pools. To adopt autoscaling, replace `--concurrency=<n>` with `--autoscale=<n>,1` and add `--max-memory-per-child=400000` on `worker-cpu`, `worker-io` and `worker-parse`, as `docker-compose.example.yml` has them.
+A `docker-compose.yml` from before 4.0.0 keeps fixed pools. To adopt autoscaling, replace `--concurrency=<n>` with `--autoscale=<n>,1` and add `--max-memory-per-child=400000` on `worker-cpu`, `worker-io` and `worker-parse`, as `docker-compose.example.yml` has them.
 
 ### Idle Worker Restart
 
@@ -312,7 +312,7 @@ It logs one line as it goes, `Idle for 15.4 minutes: restarting this worker in p
 
 The next task loads its models again. The first live caption of a capture that starts after a restart arrives about 14 seconds after its segment, against about 12.5 seconds when the models were only released, and about 20 seconds with live speaker labels. Final transcripts are unaffected.
 
-Set `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES` in `.env` in minutes, or `0` to turn the restart off. The shipped compose file passes it to `worker-gpu` alone. A `docker-compose.yml` from before 3.2.0 does not pass it, so the worker restarts after the default 15 minutes until you add `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES: ${NOJOIN_WORKER_IDLE_RECYCLE_MINUTES:-}` to `worker-gpu`'s `environment:` block.
+Set `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES` in `.env` in minutes, or `0` to turn the restart off. The shipped compose file passes it to `worker-gpu` alone. A `docker-compose.yml` from before 4.0.0 does not pass it, so the worker restarts after the default 15 minutes until you add `NOJOIN_WORKER_IDLE_RECYCLE_MINUTES: ${NOJOIN_WORKER_IDLE_RECYCLE_MINUTES:-}` to `worker-gpu`'s `environment:` block.
 
 Only a solo pool restarts this way; the prefork lanes shed children instead ([Worker Child Recycling](#worker-child-recycling)). While **Settings > System and logs** is open, it asks `worker-gpu` for its processing device every 30 seconds, and each of those requests is a task, so close the page to see the worker restart.
 
@@ -716,8 +716,8 @@ Nojoin publishes `ghcr.io/valtora/nojoin-api`, `nojoin-worker`, `nojoin-worker-i
 Verify the cosign signature, replacing the version as needed. Use cosign 3.0 or later: cosign 2 reports `no signatures found` for these images. A release image is signed by the release workflow running for that release's tag, so require that tag and the `push` that started the run:
 
 ```bash
-cosign verify ghcr.io/valtora/nojoin-api:3.2.0 \
-  --certificate-identity "https://github.com/Valtora/Nojoin/.github/workflows/release.yml@refs/tags/v3.2.0" \
+cosign verify ghcr.io/valtora/nojoin-api:4.0.0 \
+  --certificate-identity "https://github.com/Valtora/Nojoin/.github/workflows/release.yml@refs/tags/v4.0.0" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-github-workflow-trigger push
 ```
@@ -770,7 +770,7 @@ If your `docker-compose.yml` has its own `build:` directives, run `docker compos
 
 These run on the first start after the upgrade and need no action unless a note says so.
 
-#### Upgrading From Before 3.2.0
+#### Upgrading From Before 4.0.0
 
 - **No root and no Docker socket (#1113).** The api and worker images run as uid 10001 from their first process, where they started as root and switched to uid 1000; nginx, PostgreSQL and Redis run as unprivileged users too, and the socket proxy is gone, because the log viewer now reads log files ([Container Privileges](#container-privileges), [Service Logs](#service-logs)). nginx listens on 8080 and 8443 inside its container; the host ports stay 14141 and 14443, but a proxy that reaches `nojoin-nginx` on Docker's network must move to the new ports. The bundled nginx's certificate moves from `nginx/` to `data/tls/`, which the api fills on its first start if it is empty. An existing install needs, once, with the stack stopped and in the directory that holds `docker-compose.yml`:
   1. `git pull`, for the new `nginx/nginx.conf` and `docker/init-ssl.sh`. Under a strict umask, make them readable to nginx's uid as [Data Directory Ownership](#data-directory-ownership) shows.

@@ -75,7 +75,7 @@ describe("prepareReleaseNotes", () => {
   });
 });
 
-// A body from 3.2.0 on, as release.yml fills the template.
+// A body from 4.0.0 on, as release.yml fills the template.
 const SHORT_BODY = [
   "<!--",
   "Maintainer: the body of the GitHub release.",

@@ -61,7 +61,7 @@ set_seed_env() {
     fi
 }
 
-# From 3.2.0 the api image runs as uid 10001 from its first process, so it
+# From 4.0.0 the api image runs as uid 10001 from its first process, so it
 # cannot take the seed's data directory itself, and this script has no sudo.
 # While the directory belongs to anyone else, a one-off container gives it to
 # that uid: chown runs as root there, with no network and only the capabilities

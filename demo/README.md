@@ -46,7 +46,7 @@ The fixtures are a snapshot of the API at capture time. A release that changes a
 
 1. pulls that release's API and frontend images and points the seed instance at them;
 2. checks out the release tag in the demo's clone;
-3. gives the seed's `data/` to uid 10001, the user the api image runs as from 3.2.0, when it belongs to anyone else. The script has no sudo, so a one-off container runs `chown` as root, with no network and only the capabilities `chown` needs; the seed's own services never run as root for it;
+3. gives the seed's `data/` to uid 10001, the user the api image runs as from 4.0.0, when it belongs to anyone else. The script has no sudo, so a one-off container runs `chown` as root, with no network and only the capabilities `chown` needs; the seed's own services never run as root for it;
 4. starts the seed instance without its workers, so a refresh never touches the GPU, captures into a fresh directory, and stops the seed instance;
 5. swaps the new fixtures in only if the capture is complete, then rebuilds and recreates the demo from the tag;
 6. checks the public demo answers, and if it does not, puts the previous fixtures back;

@@ -227,7 +227,7 @@ async def resolve_token_user(
     """The account a verified user token was issued to, or None.
 
     Tokens name the account by its id (``uid``). A token minted before that
-    claim existed (before 3.2.0) names it only by username (``sub``), which
+    claim existed (before 4.0.0) names it only by username (``sub``), which
     can pass to another account. Such a token is still honoured until it
     expires, 12 hours at most, so an upgrade signs nobody out, but only for
     an account created before it was issued; the caller also checks its
