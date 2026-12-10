@@ -4,7 +4,7 @@ This guide covers day-to-day use of Nojoin once it is deployed and you have an a
 
 ## First Run
 
-The first time you sign in, Nojoin shows its [terms of use](LEGAL.md) in place of the app, after you change a temporary password if an administrator gave you one. Each person accepts them for themselves, once. The notice cannot be closed: **I accept** opens Nojoin where you were going, and **Sign out** leaves. Until you accept, Nojoin will not start a recording or import audio for you, from the web app or the API. If your account existed before Nojoin 3.2.0, you are asked the next time you open it; a recording you were already making carries on to the end, and the terms appear after it. The account that set Nojoin up accepted them during setup and is not asked again.
+The first time you sign in, Nojoin shows its [terms of use](LEGAL.md) in place of the app, after you change a temporary password if an administrator gave you one. Each person accepts them for themselves, once. The notice cannot be closed: **I accept** opens Nojoin where you were going, and **Sign out** leaves. Until you accept, Nojoin will not start a recording or import audio for you, from the web app or the API. If your account existed before Nojoin 4.0.0, you are asked the next time you open it; a recording you were already making carries on to the end, and the terms appear after it. The account that set Nojoin up accepted them during setup and is not asked again.
 
 For a first test recording, follow [Make Your First Recording](GETTING_STARTED.md#5-make-your-first-recording). [CAPTURE.md](CAPTURE.md) lists the supported browsers and covers choosing what to share.
 
@@ -584,7 +584,7 @@ Notifications appear at the bottom right, or across the bottom of a phone's scre
 
 ## Updates
 
-**Settings > Updates** shows the installed version, the latest release and each release's notes, from GitHub Releases when the server can reach GitHub. The installed and latest releases are open, and older ones expand when you choose them. A release's image digests sit closed under **Container images**, and from 3.2.0 its list of commits under **Commits**, with a link to the release's full notes in [docs/releases](releases/README.md).
+**Settings > Updates** shows the installed version, the latest release and each release's notes, from GitHub Releases when the server can reach GitHub. The installed and latest releases are open, and older ones expand when you choose them. A release's image digests sit closed under **Container images**, and from 4.0.0 its list of commits under **Commits**, with a link to the release's full notes in [docs/releases](releases/README.md).
 
 When a newer release is out, owners and administrators get a persistent notification about it each time they open Nojoin:
 

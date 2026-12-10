@@ -1,6 +1,6 @@
-"""An install from before 3.2.0 upgrades with the commands the guide gives.
+"""An install from before 4.0.0 upgrades with the commands the guide gives.
 
-Before 3.2.0 Redis ran as root and left a dump.rdb only root can read, and the
+Before 4.0.0 Redis ran as root and left a dump.rdb only root can read, and the
 workers' model cache belonged to uid 1000. The release smoke seeds both and
 runs the one-off commands in scripts/release.py's UPGRADE_COMMANDS, so these
 tests hold the guide, the services' own messages and the smoke to the same
@@ -87,13 +87,13 @@ def _joined(text: str) -> str:
 def test_the_guide_gives_the_commands_the_smoke_runs(name):
     guide = DEPLOYMENT.read_text()
     command = release_script.UPGRADE_COMMANDS[name]
-    upgrade = _section(guide, "#### Upgrading From Before 3.2.0")
+    upgrade = _section(guide, "#### Upgrading From Before 4.0.0")
     assert f"`{command}`" in upgrade
     assert command in _joined(_section(guide, "## Data Directory Ownership"))
 
 
 def test_the_guide_gives_the_commands_in_the_smoke_order():
-    upgrade = _section(DEPLOYMENT.read_text(), "#### Upgrading From Before 3.2.0")
+    upgrade = _section(DEPLOYMENT.read_text(), "#### Upgrading From Before 4.0.0")
     positions = [upgrade.index(c) for c in release_script.UPGRADE_COMMANDS.values()]
     assert positions == sorted(positions)
 

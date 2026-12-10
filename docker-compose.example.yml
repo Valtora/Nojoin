@@ -147,7 +147,7 @@ services:
     container_name: nojoin-redis
     image: redis:alpine
     # The image's redis user, uid 999, which owns a new redis_data volume.
-    # Before 3.2.0 this command, which skips the image's own switch to that
+    # Before 4.0.0 this command, which skips the image's own switch to that
     # user, ran Redis as root, and Redis writes dump.rdb readable by its owner
     # alone. The loop stops the start with the command that gives an older
     # volume back, rather than let Redis exit on a file it cannot read.

@@ -38,7 +38,7 @@ Protocol version: **1**.
   "v": 1,
   "op": "update_event",
   "session": {"uid": "...", "access_token": "...", "refresh_token": "...", "key_passphrase": "..."},
-  "client": {"user_agent": "Nojoin/3.2.0", "timeout_ms": 28000, "api_base_url": null},
+  "client": {"user_agent": "Nojoin/4.0.0", "timeout_ms": 28000, "api_base_url": null},
   "args": {}
 }
 ```

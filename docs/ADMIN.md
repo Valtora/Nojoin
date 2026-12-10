@@ -26,9 +26,9 @@ Passwords need at least 8 characters, and one made entirely of whitespace is ref
 
 ### Terms of Use
 
-Every account except the setup account accepts the [terms of use](LEGAL.md) for itself the first time it signs in, Owners and Admins included, whether it joined through an invitation or was created in the users table. Someone with a temporary password changes it first. Accounts that existed before 3.2.0 are asked at their next visit; the setup account accepted during setup and is not asked again. Until an account accepts, it sees the terms in place of every page, with **Sign out** the only other choice, and Nojoin refuses to start a recording or import audio for it, through the API too ([SECURITY.md](SECURITY.md#terms-of-use-acceptance)). A recording already running carries on.
+Every account except the setup account accepts the [terms of use](LEGAL.md) for itself the first time it signs in, Owners and Admins included, whether it joined through an invitation or was created in the users table. Someone with a temporary password changes it first. Accounts that existed before 4.0.0 are asked at their next visit; the setup account accepted during setup and is not asked again. Until an account accepts, it sees the terms in place of every page, with **Sign out** the only other choice, and Nojoin refuses to start a recording or import audio for it, through the API too ([SECURITY.md](SECURITY.md#terms-of-use-acceptance)). A recording already running carries on.
 
-The users table's **Terms accepted** column shows the day each account accepted, in your timezone, or **Not yet accepted**. The setup account of an installation set up before 3.2.0 has no recorded date and shows a dash. Nobody can accept for someone else, and no setting changes or clears the date.
+The users table's **Terms accepted** column shows the day each account accepted, in your timezone, or **Not yet accepted**. The setup account of an installation set up before 4.0.0 has no recorded date and shows a dash. Nobody can accept for someone else, and no setting changes or clears the date.
 
 ## Single Sign-On
 
@@ -158,7 +158,7 @@ Every provider shares three controls:
 - **Send live captions to the endpoint** sends the live captions of meetings started after it is on ([Live Captions Through the Endpoint](#live-captions-through-the-endpoint)). It needs the provider's settings filled in too, and works with or without the switch above.
 - **Test connection** sends one second of silence to the saved provider and says whether it answered. Silence often comes back with no words, so it cannot always tell whether the provider gives word timings. A key that is not set is named by its variable. While either switch is on and the chosen provider's token is not set, the card warns that every final transcript would fail, or, with live captions alone, that they could not use the endpoint. It tests what is saved, whether the endpoint is on or off. It runs in the API with a 30-second limit and no retry, so the page does not wait behind a meeting on the GPU queue.
 
-Each provider's key reaches the containers only if your `docker-compose.yml` passes it, with `OVH_AI_ENDPOINTS_TOKEN: ${OVH_AI_ENDPOINTS_TOKEN:-}`, `CF_WORKERS_AI_TOKEN: ${CF_WORKERS_AI_TOKEN:-}` and `TRANSCRIPTION_ENDPOINT_API_KEY: ${TRANSCRIPTION_ENDPOINT_API_KEY:-}` in the shared `x-shared-app-environment` block that the api and the workers use, as `docker-compose.example.yml` has them. A `docker-compose.yml` copied before 3.2.0 lacks those lines ([DEPLOYMENT.md](DEPLOYMENT.md#upgrading-from-before-320)).
+Each provider's key reaches the containers only if your `docker-compose.yml` passes it, with `OVH_AI_ENDPOINTS_TOKEN: ${OVH_AI_ENDPOINTS_TOKEN:-}`, `CF_WORKERS_AI_TOKEN: ${CF_WORKERS_AI_TOKEN:-}` and `TRANSCRIPTION_ENDPOINT_API_KEY: ${TRANSCRIPTION_ENDPOINT_API_KEY:-}` in the shared `x-shared-app-environment` block that the api and the workers use, as `docker-compose.example.yml` has them. A `docker-compose.yml` copied before 4.0.0 lacks those lines ([DEPLOYMENT.md](DEPLOYMENT.md#upgrading-from-before-400)).
 
 ##### OVHcloud AI Endpoints
 

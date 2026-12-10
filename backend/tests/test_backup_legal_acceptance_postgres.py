@@ -48,7 +48,7 @@ def engine(
     )
     monkeypatch.setattr(runtime, "sync_engine", engine)
     monkeypatch.setattr(runtime, "PathManager", lambda: paths)
-    monkeypatch.setattr(runtime, "get_app_version", lambda: "3.2.0")
+    monkeypatch.setattr(runtime, "get_app_version", lambda: "4.0.0")
     try:
         yield engine
     finally:
@@ -70,7 +70,7 @@ def _forget(engine: Engine, *usernames: str) -> None:
 
 
 def _archive_without_the_column(archive_path: str) -> str:
-    path = runtime.PathManager().user_data_directory / "before-3.2.0.zip"
+    path = runtime.PathManager().user_data_directory / "before-4.0.0.zip"
     with zipfile.ZipFile(archive_path) as source, zipfile.ZipFile(path, "w") as target:
         for name in source.namelist():
             payload = source.read(name)

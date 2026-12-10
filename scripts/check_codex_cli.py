@@ -2,7 +2,7 @@
 """Check that the Codex CLI in a worker-io image still has every tool off.
 
     python3 scripts/check_codex_cli.py nojoin-worker-io:local
-    python3 scripts/check_codex_cli.py ghcr.io/valtora/nojoin-worker-io:3.2.0
+    python3 scripts/check_codex_cli.py ghcr.io/valtora/nojoin-worker-io:4.0.0
 
 The image installs the newest Codex CLI when it is built, so a Codex release
 can change what the driver's switches do. This runs

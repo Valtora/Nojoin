@@ -7,7 +7,7 @@
  * keeps no raw HTML, so both are rewritten here as plain Markdown.
  *
  * Two shapes are in use. Up to 3.1.0 the body opened with the image digests
- * and ended with the commit list under a Changes heading. From 3.2.0 it is a
+ * and ended with the commit list under a Changes heading. From 4.0.0 it is a
  * short summary, with the digests and the commit list folded into two
  * `<details>` blocks at the end.
  */
@@ -22,12 +22,12 @@ export interface PreparedReleaseNotes {
   notes: string;
   /**
    * The commits since the previous release, shown collapsed. Only bodies from
-   * 3.2.0 on keep them apart; in an older body they are part of `notes`.
+   * 4.0.0 on keep them apart; in an older body they are part of `notes`.
    */
   commits?: string;
 }
 
-/** The `<summary>` of each folded block in a body from 3.2.0 on. */
+/** The `<summary>` of each folded block in a body from 4.0.0 on. */
 export const IMAGES_SUMMARY = "Container images";
 export const COMMITS_SUMMARY = "Commits";
 
@@ -105,7 +105,7 @@ function foldedBlocks(text: string): FoldedBlock[] {
   return blocks;
 }
 
-/** A body from 3.2.0 on: the summary open, digests and commits folded. */
+/** A body from 4.0.0 on: the summary open, digests and commits folded. */
 function prepareShortNotes(
   text: string,
   blocks: FoldedBlock[],
