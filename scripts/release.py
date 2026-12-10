@@ -47,7 +47,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -393,12 +393,18 @@ def wait_for_ci(commits: list[str]) -> dict[str, tuple[str, str]]:
     return states
 
 
-def check_ci(release: Release) -> None:
+def check_ci(release: Release, accept_red: Sequence[str] = ()) -> None:
     """Require a green CI gate on every commit since the previous release.
 
     CI on main only runs the jobs whose paths a push touched, so the release
     commit's own run is not enough: a version bump runs the docs checks and
     nothing else. Every commit in the range has to have passed.
+
+    ``accept_red`` names commits the maintainer has chosen to release past,
+    each by its SHA or a prefix of at least seven characters: one whose CI
+    cannot go green again, such as a test that fails on a dependency released
+    after it and fixed in a later commit. Each one must be in the range and
+    must be red, and the log names it.
     """
     span = (
         f"{release.previous_tag}..{release.sha}"
@@ -410,11 +416,27 @@ def check_ci(release: Release) -> None:
         commits = commits[:1]
     # Any commit in the range can still be under CI: a release usually follows
     # its version bump within minutes, and sometimes a late fix as well.
-    failures = [
-        f"{commit[:7]}: {conclusion or status}"
-        for commit, (status, conclusion) in wait_for_ci(commits).items()
-        if status != "completed" or conclusion != "success"
-    ]
+    waived: dict[str, str] = {}
+    for prefix in accept_red:
+        matches = [commit for commit in commits if commit.startswith(prefix.lower())]
+        if len(prefix) < 7 or len(matches) != 1:
+            raise ReleaseError(
+                f"--accept-red {prefix} names no single commit since "
+                f"{release.previous_tag or 'the first commit'}"
+            )
+        waived[matches[0]] = prefix
+    failures = []
+    for commit, (status, conclusion) in wait_for_ci(commits).items():
+        green = status == "completed" and conclusion == "success"
+        if commit in waived:
+            if green:
+                raise ReleaseError(
+                    f"--accept-red {waived[commit]} is green: drop the waiver"
+                )
+            state = conclusion or status
+            print(f"   accepted red by --accept-red: {commit[:7]} ({state})")
+        elif not green:
+            failures.append(f"{commit[:7]}: {conclusion or status}")
     if failures:
         raise ReleaseError(
             "CI gate is not green on every commit since "
@@ -1144,7 +1166,7 @@ def release_flow(args: argparse.Namespace, timings: list[tuple[str, float]]) -> 
             f"   {release.tag} from {release.sha[:7]}, previous {release.previous_tag}"
         )
         try:
-            check_ci(release)
+            check_ci(release, args.accept_red)
         except ReleaseError as error:
             if not args.dry_run:
                 raise
@@ -1181,6 +1203,13 @@ def main() -> int:
         "--no-wait",
         action="store_true",
         help="push the tag without watching release.yml",
+    )
+    parser.add_argument(
+        "--accept-red",
+        action="append",
+        default=[],
+        metavar="SHA",
+        help="release past this commit's red CI gate; repeat for each commit",
     )
     parser.add_argument(
         "--ref",

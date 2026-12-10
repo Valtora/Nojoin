@@ -98,7 +98,7 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "subprocess", SimpleNamespace(run=fake.subprocess_run))
     monkeypatch.setattr(module, "resolve_release", resolve_release)
     monkeypatch.setattr(module, "check_registry_login", lambda: None)
-    monkeypatch.setattr(module, "check_ci", lambda release: None)
+    monkeypatch.setattr(module, "check_ci", lambda release, accept_red=(): None)
     monkeypatch.setattr(module, "prepare_worktree", prepare_worktree)
     monkeypatch.setattr(module, "layout_config", lambda layout: CONFIG)
     monkeypatch.setattr(module, "scan_images", fake.step("scan"))
@@ -112,7 +112,11 @@ def host(monkeypatch, tmp_path):
 
 def _release_flow(*, dry_run):
     args = argparse.Namespace(
-        version="9.9.9", dry_run=dry_run, ref="origin/main", no_wait=False
+        version="9.9.9",
+        dry_run=dry_run,
+        ref="origin/main",
+        no_wait=False,
+        accept_red=[],
     )
     return release_script.release_flow(args, [])
 
