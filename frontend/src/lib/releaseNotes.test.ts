@@ -178,7 +178,9 @@ describe("prepareReleaseNotes on a short body", () => {
 
     expect(images).toContain("sha256:abc");
     expect(commits).toContain("ccc3333");
-    expect(notes.startsWith("### ")).toBe(true);
+    // The title goes; an opening line before the first section may stay.
+    expect(notes).not.toMatch(/^## /);
+    expect(notes).toContain("### Upgrade");
     expect(notes).toContain("docs/releases/9.9.0.md");
     expect(notes).not.toMatch(/sha256|ccc3333|\{\{/);
   });
