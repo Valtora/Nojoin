@@ -12,7 +12,7 @@ and on a beat tick, for one older than the claim expiry (issue #828).
 
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from uuid import UUID
 
@@ -64,6 +64,7 @@ def claim_heartbeat(
     *,
     interval: float = CLAIM_HEARTBEAT_INTERVAL_SECONDS,
     run_id: str | UUID | None = None,
+    renew: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     """Renew the transcript's ``field`` claim every ``interval`` while the block runs.
 
@@ -73,13 +74,17 @@ def claim_heartbeat(
     with the block, or with the process when the worker is lost, which is what
     lets a lost run's claim expire. backend.core.single_flight renews its
     Redis keys the same way.
+    A supplied renewal callback replaces the default transcript renewal.
     """
     stop = threading.Event()
 
     def beat() -> None:
         while not stop.wait(interval):
             try:
-                renew_transcript_claim(recording_id, field, run_id=run_id)
+                if renew is None:
+                    renew_transcript_claim(recording_id, field, run_id=run_id)
+                else:
+                    renew()
             except Exception:  # noqa: BLE001 -- boundary: a missed renewal only brings the expiry closer; the run goes on
                 logger.warning(
                     "Could not renew the %s claim of recording %s",

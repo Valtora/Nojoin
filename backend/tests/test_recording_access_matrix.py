@@ -134,6 +134,10 @@ ROUTE_ACCESS = {
     ("PUT", "/transcripts/{recording_id}/notes"): EDIT,
     ("POST", "/transcripts/{recording_id}/notes/cancel"): EDIT,
     ("POST", "/transcripts/{recording_id}/notes/generate"): EDIT,
+    ("GET", "/transcripts/{recording_id}/notes/outputs"): VIEW,
+    ("PUT", "/transcripts/{recording_id}/notes/outputs/{output_id}"): EDIT,
+    ("DELETE", "/transcripts/{recording_id}/notes/outputs/{output_id}"): EDIT,
+    ("POST", "/transcripts/{recording_id}/notes/outputs/{output_id}/cancel"): EDIT,
     ("POST", "/transcripts/{recording_id}/replace"): EDIT,
     ("PUT", "/transcripts/{recording_id}/segments"): EDIT,
     ("PUT", "/transcripts/{recording_id}/segments/{segment_index}"): EDIT,
@@ -310,6 +314,12 @@ REQUESTS: dict[tuple[str, str], dict] = {
         "json": {"notes_run_id": "00000000-0000-4000-8000-000000000001"}
     },
     ("PUT", "/transcripts/{recording_id}/notes"): {"json": {"notes": "Notes"}},
+    ("PUT", "/transcripts/{recording_id}/notes/outputs/{output_id}"): {
+        "json": {"notes": "Notes"}
+    },
+    ("POST", "/transcripts/{recording_id}/notes/outputs/{output_id}/cancel"): {
+        "json": {"notes_run_id": "00000000-0000-4000-8000-000000000001"}
+    },
     ("POST", "/transcripts/{recording_id}/replace"): {
         "json": {"find_text": "a", "replace_text": "b"}
     },

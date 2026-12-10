@@ -42,6 +42,7 @@ from backend.utils.canonical_pipeline import (
 from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.public_ids import SegmentIdConflictError
 from backend.utils.config_manager import is_meeting_edge_enabled
+from backend.utils.notes_revision import notes_revision, save_notes
 from backend.utils.speaker_assignment import (
     matches_speaker_name,
     reconcile_segment_assignment,
@@ -56,6 +57,7 @@ from .helpers import (
     TranscriptSegmentsUpdate,
     TranscriptSegmentTextUpdate,
     _apply_find_replace,
+    _apply_find_replace_to_notes_outputs,
     _canonical_transcript_writes_enabled,
     _dispatch_meeting_edge_refresh,
     _get_owned_recording,
@@ -640,11 +642,12 @@ async def find_and_replace(
     if not find_text:
         raise HTTPException(status_code=400, detail="Find text cannot be empty")
 
-    staged = transcript
-    if settling_required(transcript):
-        staged = Transcript(
-            segments=copy.deepcopy(transcript.segments), notes=transcript.notes
-        )
+    base_notes_revision = notes_revision(transcript.notes)
+    staged = Transcript(
+        segments=copy.deepcopy(transcript.segments),
+        notes=transcript.notes,
+        text=transcript.text,
+    )
     before = [segment.get("text") for segment in staged.segments or []]
     _apply_find_replace(staged, find_text, replace_text, case_sensitive, use_regex)
     # The lines this changed are the person's own edit, so they go through the
@@ -655,13 +658,14 @@ async def find_and_replace(
         if segment.get("id") and segment.get("text") != text
     }
 
-    if (
+    canonical_write = (
         settling_required(transcript)
         or _canonical_transcript_writes_enabled()
         and (
             live_projection or recording_ready_for_canonical_backfill(recording.status)
         )
-    ):
+    )
+    if canonical_write:
         await db.run_sync(
             lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
         )
@@ -672,8 +676,11 @@ async def find_and_replace(
             text_edit_ids=replaced_ids,
         )
 
-    if staged is not transcript:
-        transcript.notes = staged.notes
+    else:
+        transcript.segments = staged.segments
+        transcript.text = staged.text
+    await db.run_sync(save_notes, recording.id, staged.notes or "", base_notes_revision)
+    await _apply_find_replace_to_notes_outputs(db, recording.id, replace_request)
 
     db.add(transcript)
     await db.execute(change_sequence_bump(recording.id))
