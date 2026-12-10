@@ -259,9 +259,10 @@ export default function NotesView({
       );
   }, []);
 
-  // Handle right-click on misspelt words
+  // Handle right-click on misspelt words. A correction edits the notes, so
+  // read-only notes keep the browser's own menu.
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || readOnly) return;
 
     const handleContextMenu = (event: MouseEvent) => {
       const view = editor.view;
@@ -289,7 +290,7 @@ export default function NotesView({
     editorDom.addEventListener("contextmenu", handleContextMenu);
     return () =>
       editorDom.removeEventListener("contextmenu", handleContextMenu);
-  }, [editor]);
+  }, [editor, readOnly]);
 
   // Calculate matches when findText or editor content changes
   useEffect(() => {
@@ -509,9 +510,11 @@ export default function NotesView({
       <SurfaceBase data-ui-fill="card" kind="pane" className="bg-surface-card border-b-2 border-control-border shadow-card z-10 flex flex-col">
         {/* Row 1: Header & Global Actions */}
         <div className="px-3 md:px-6 py-3 flex flex-wrap items-center justify-between gap-2">
-          {/* Formatting Toolbar */}
+          {/* Formatting Toolbar. Read-only notes show no tool that changes
+              them: a Tiptap command applies whether or not the editor takes
+              typing. */}
           <div className="flex flex-wrap items-center gap-1">
-            {editor && (
+            {editor && !readOnly && (
               <>
                 <ButtonBase
                   onClick={() => editor.chain().focus().toggleBold().run()}
@@ -591,7 +594,7 @@ export default function NotesView({
               />
             ) : null}
             <div className="w-px h-4 bg-surface-card mx-1" />
-            <ButtonBase
+            {!readOnly && <><ButtonBase
               onClick={onUndo}
               disabled={!canUndo}
               className="p-2 text-contrast-helper hover:text-contrast-muted rounded-md hover:bg-surface-inset transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
@@ -606,7 +609,7 @@ export default function NotesView({
               title="Redo"
             >
               <Redo2 className="w-4 h-4" />
-            </ButtonBase>
+            </ButtonBase></>}
             <div className="w-px h-4 bg-surface-card mx-1" />
             <ButtonBase
               onClick={() => {
@@ -629,7 +632,7 @@ export default function NotesView({
             >
               <Search className="w-4 h-4" />
             </ButtonBase>
-            <ButtonBase
+            {!readOnly && <ButtonBase
               onClick={() => {
                 if (showReplace) {
                   setShowReplace(false);
@@ -643,11 +646,12 @@ export default function NotesView({
               title="Find & Replace"
             >
               <ArrowRightLeft className="w-4 h-4" />
-            </ButtonBase>
+            </ButtonBase>}
           </div>
         </div>
 
-        {/* Row 2: Search & Replace Controls */}
+        {/* Row 2: Search & Replace Controls. Replacing waits for notes that
+            can be edited, should they turn read-only with the row open. */}
         {(showSearch || showReplace) && (
           <div className="px-3 md:px-6 pb-3 flex flex-wrap items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-200 border-t border-control-border pt-3">
             <div className="relative min-w-40 flex-[1_1_11rem]">
@@ -687,7 +691,7 @@ export default function NotesView({
                 </SurfaceBase>
               )}
             </div>
-            {showReplace && (
+            {showReplace && !readOnly && (
               <div className="relative min-w-40 flex-[1_1_11rem]">
                 <ArrowRightLeft className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-contrast-icon-muted" />
                 <InputBase
@@ -700,7 +704,7 @@ export default function NotesView({
                 />
               </div>
             )}
-            {showReplace && (
+            {showReplace && !readOnly && (
               <div className="flex flex-wrap items-center gap-2">
                 {/* Settings Toggle */}
                 <div className="relative">
