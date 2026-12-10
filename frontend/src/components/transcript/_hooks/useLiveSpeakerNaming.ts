@@ -8,6 +8,7 @@ import {
 import { getErrorDetail } from "@/lib/errors";
 import { useNotificationStore } from "@/lib/notificationStore";
 import type { RecordingId } from "@/types";
+import { dispatchSpeakerNamesChanged } from "@/lib/speakerEvents";
 
 export interface LiveSpeakerNaming {
   /** Names live speaker `label`; a failure is reported, never thrown. */
@@ -40,6 +41,7 @@ export function useLiveSpeakerNaming(
     async (label: string, name: string, createPerson = false) => {
       try {
         applyNames(await nameLiveSpeaker(recordingId, label, name, createPerson));
+        dispatchSpeakerNamesChanged(recordingId);
         peopleNames.current = null;
         try { await onAccepted?.(); }
         catch (error) { console.error("Failed to refresh accepted speaker naming", error); }
@@ -63,6 +65,7 @@ export function useLiveSpeakerNaming(
         const answer = await mergeLiveSpeaker(recordingId, label, intoLabel);
         applyNames(answer.live_speaker_names);
         applyMerges?.(answer.live_speaker_merges ?? {});
+        dispatchSpeakerNamesChanged(recordingId);
         try { await onAccepted?.(); }
         catch (error) { console.error("Failed to refresh after merging live speakers", error); }
         return true;

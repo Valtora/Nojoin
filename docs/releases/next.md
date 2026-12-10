@@ -73,6 +73,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Notes and AI providers
 
+- **Add notes set** in **Notes** creates another set from a different template, with its own edits, export and generation controls; owners and editors can manage sets, and people with view access can read them (#794).
+- Extra notes sets can be generated during capture and final processing, with a label showing how much of the transcript they cover; regenerate explicitly to include later speech, while capture and **Stop** continue independently (#796).
 - A meeting has a one- or two-sentence summary, shown under its title, in the agenda, and when you point at it in the recordings list, **Recent Meetings** or the calendar. It comes from the same call as the title and notes. **Live title and summary** under **Settings > Notes and live assistance** also titles a live meeting and summarises it so far after 5 minutes of recording by default, with one extra call to your AI provider. Choose **Off** to keep titles for final processing. A name you chose stays either way (#771).
 - **Test connection** under **Settings > AI providers** with no model selected says the provider is reachable and asks you to choose a model, in grey, where it read as a passed test (#1009).
 - With AI on a Claude or ChatGPT subscription, the live speaker naming ask stops after 90 s and **Generate structure** after 180 s, where both ran for up to 300 s (#1013).

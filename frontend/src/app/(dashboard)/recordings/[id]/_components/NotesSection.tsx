@@ -2,14 +2,15 @@
 
 import type { NotesSaveOutcome } from "@/lib/notesSave";
 import { ButtonBase } from "@/components/ui/nativeBases";
-import { memo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { FileText, RefreshCw, X } from "lucide-react";
 
-import NotesView from "@/components/NotesView";
+import NotesOutputsView from "@/components/NotesOutputsView";
 import RichTextEditor from "@/components/RichTextEditor";
 import NotesGenerationControl from "@/components/NotesGenerationControl";
 import { canEditRecording } from "@/lib/sharing/access";
 import type { Recording } from "@/types";
+import { useStableCallback } from "@/components/transcript/_hooks/useStableCallback";
 
 const ReadOnlyNotes = memo(RichTextEditor);
 const ignoreChange = () => undefined;
@@ -20,6 +21,7 @@ interface NotesSectionProps {
   canExport?: boolean;
   inFlight?: boolean;
   hasRetainedPublication?: boolean;
+  hasTranscriptText?: boolean;
   isGenerating: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -45,6 +47,8 @@ export default function NotesSection({
   canExport = true,
   inFlight = false,
   hasRetainedPublication = false,
+  hasTranscriptText = Boolean(recording.transcript?.text?.trim() ||
+    recording.transcript?.segments?.some((segment) => segment.text.trim())),
   isGenerating,
   canUndo,
   canRedo,
@@ -59,9 +63,39 @@ export default function NotesSection({
   // Dismissal is local and deliberately not persisted: the banner is advice,
   // not a task, and it reappears on reload while the notes remain stale.
   const [dismissed, setDismissed] = useState(false);
+  const [primarySelected, setPrimarySelected] = useState(true);
   // Editors generate notes too, on their own AI settings.
   const canGenerate = canEditRecording(recording);
+  // Only scalar notes state and stable event handlers cross the sets boundary.
+  // Live transcript updates and playback ticks must not redraw its editor.
+  const changeNotes = useStableCallback(onNotesChange);
+  const generateNotes = useStableCallback(onGenerateNotes);
+  const cancelNotes = useStableCallback(async (runId: string) => { await onCancelNotes?.(runId); });
+  const findAndReplace = useStableCallback(onFindAndReplace);
+  const undo = useStableCallback(onUndo);
+  const redo = useStableCallback(onRedo);
+  const exportNotes = useStableCallback(onExport);
+  const notes = recording.transcript?.notes || null;
+  const transcriptCompleted = recording.transcript?.transcript_status === "completed";
+  const notesGenerating = recording.transcript?.notes_status === "generating";
+  const notesRunId = recording.transcript?.notes_run_id;
+  const notesProgress = recording.transcript?.notes_progress ?? null;
+  const hasCancel = Boolean(onCancelNotes);
+  const primaryContent = useMemo(() => inFlight ? <>
+    {canGenerate && (transcriptCompleted || (notesGenerating && notesRunId)) &&
+      <div className="flex justify-end border-b border-control-border px-3 py-3 md:px-6">
+        <NotesGenerationControl label={notes?.trim() ? "Regenerate Notes" : "Generate Notes"}
+          isGenerating={isGenerating} step={notesProgress}
+          notesRunId={notesRunId} onGenerate={generateNotes} onCancel={hasCancel ? cancelNotes : undefined} />
+      </div>}
+    {hasRetainedPublication && notes ?
+      <ReadOnlyNotes content={notes} editable={false} onChange={ignoreChange} /> :
+      <p className="m-auto p-6 text-center text-sm text-contrast-helper">Meeting notes will be available once processing finishes. Add your own notes beneath the transcript.</p>}
+  </> : undefined, [inFlight, canGenerate, transcriptCompleted, notesGenerating, notesRunId, notes,
+    isGenerating, notesProgress, generateNotes, hasCancel, cancelNotes, hasRetainedPublication]);
+  const setsReadOnly = !canGenerate || inFlight && hasRetainedPublication;
   const showStaleBanner =
+    primarySelected &&
     canGenerate &&
     !inFlight &&
     !isGenerating &&
@@ -103,37 +137,29 @@ export default function NotesSection({
           </ButtonBase>
         </div>
       )}
-      {inFlight ? <>
-        {canGenerate && (recording.transcript?.transcript_status === "completed" ||
-          (recording.transcript?.notes_status === "generating" && recording.transcript.notes_run_id)) &&
-          <div className="flex justify-end border-b border-control-border px-3 py-3 md:px-6">
-            <NotesGenerationControl label={recording.transcript?.notes?.trim() ? "Regenerate Notes" : "Generate Notes"}
-              isGenerating={isGenerating} step={recording.transcript?.notes_progress ?? null}
-              notesRunId={recording.transcript?.notes_run_id} onGenerate={onGenerateNotes} onCancel={onCancelNotes} />
-          </div>}
-        {hasRetainedPublication && recording.transcript?.notes ?
-          <ReadOnlyNotes content={recording.transcript.notes} editable={false} onChange={ignoreChange} /> :
-          <p className="m-auto p-6 text-center text-sm text-contrast-helper">Meeting notes will be available once processing finishes. Add your own notes beneath the transcript.</p>}
-      </> : <NotesView
+      <NotesOutputsView
+        onPrimarySelected={setPrimarySelected}
+        primaryContent={primaryContent}
+        allowCreateOutput={hasTranscriptText}
         recordingId={recording.id}
-        notes={recording.transcript?.notes || null}
+        notes={notes}
         notesRevision={recording.transcript?.notes_revision}
-        onNotesChange={onNotesChange}
-        onGenerateNotes={onGenerateNotes}
-        onCancelNotes={onCancelNotes}
-        notesRunId={recording.transcript?.notes_run_id}
-        onFindAndReplace={onFindAndReplace}
-        onUndo={onUndo}
-        onRedo={onRedo}
+        onNotesChange={changeNotes}
+        onGenerateNotes={generateNotes}
+        onCancelNotes={hasCancel ? cancelNotes : undefined}
+        notesRunId={notesRunId}
+        onFindAndReplace={findAndReplace}
+        onUndo={undo}
+        onRedo={redo}
         canUndo={canUndo}
         canRedo={canRedo}
         isGenerating={isGenerating}
-        generatingStep={recording.transcript?.notes_progress}
-        onExport={onExport}
+        generatingStep={notesProgress}
+        onExport={exportNotes}
         disableExport={!canExport}
-        canGenerate={canGenerate}
-        readOnly={!canGenerate}
-      />}
+        canGenerate={!setsReadOnly}
+        readOnly={setsReadOnly}
+      />
     </div>
   );
 }
