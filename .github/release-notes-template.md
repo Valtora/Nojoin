@@ -14,21 +14,22 @@ and What's new at five bullets of at most 40 words each
 
 ## Nojoin {{VERSION}}
 
+Nojoin 4.0.0 is the biggest update in a while, with single sign-on, meeting sharing, calendar writes, cloud transcription and a lot more besides.
+
 ### Before you upgrade
 
-<!-- One line for each breaking change and each step an operator must take, from Breaking changes and Upgrade in the full notes. Write "Nothing to do before upgrading." when there are none. -->
-
-- **Each user accepts the terms of use.** Every account except the setup account accepts them once before it can record or import, and until then the API answers its new captures and imports with 403, so an API client acting for it needs that person to accept in the web app (#1007).
+- **Nothing in the stack runs as root.** Before starting 4.0.0, give `data/` and the `model_cache` volume to uid 10001 and `redis_data` to Redis' user, and apply the Compose change, as [Upgrading From Before 4.0.0](https://github.com/Valtora/Nojoin/blob/main/docs/DEPLOYMENT.md#upgrading-from-before-400) shows. Until then the api, the workers and Redis stop (#1113).
+- **Each user accepts the terms of use once** before they can record or import (#1007).
+- **The MCP connector asks for sign-in from the first request.** Mark the server for OAuth in Codex Desktop, or set `MCP_ANONYMOUS_DISCOVERY=true` (#1092).
+- **`list_calendar_events` lists selected calendars only**, and **`mcp:write` now covers calendar writes** (#1094).
 
 ### What's new
 
-<!-- At most five bullets, one sentence each, with no issue numbers. -->
-
-- A name the AI suggests for a live speaker is withdrawn when the line it quoted moves to another speaker, and turning the suggestions off hides names already offered.
-- **Test connection** with no model selected says the provider is reachable and asks you to choose a model, where it read as a passed test.
-- On a Claude or ChatGPT subscription, the live naming ask stops after 90 s and **Generate structure** after 180 s, where both ran for up to 300 s.
-- **Max Speakers** keeps its hint behind an "i" beside the box in the live toolbar, the import dialog and the reprocess dialog.
-- An import the server refuses shows the server's message in the dialog, where the page fell to an error screen.
+- Sign in through your own OpenID Connect provider, such as Authentik or Keycloak, and share a meeting with other people on your installation to view or edit.
+- Send transcription to OVHcloud AI Endpoints, Cloudflare Workers AI or any OpenAI-compatible speech-to-text service, for final transcripts and, if you choose, live captions.
+- Assistants connected over MCP can create, change and cancel events in Proton Calendar, and anything that would email attendees waits for your approval in Nojoin.
+- Import up to 20 audio files at once, as separate recordings or joined into one, and play back a meeting from another tab or device while it is still recording.
+- Each meeting gets a one-line summary under its title, and Nojoin installs as an app from Chrome and Edge.
 
 ### Upgrade
 
