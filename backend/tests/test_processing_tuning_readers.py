@@ -33,7 +33,7 @@ def _fake_silero(monkeypatch) -> dict:
     monkeypatch.setattr(
         vad_module.silero_vad, "get_speech_timestamps", _get_speech_timestamps
     )
-    monkeypatch.setattr(vad_module.silero_vad, "save_audio", _save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", _save_audio)
     return captured
 
 

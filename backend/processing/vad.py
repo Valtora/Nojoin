@@ -236,7 +236,9 @@ def mute_non_speech_segments(
         if processed_audio_tensor.ndim == 1:
             processed_audio_tensor = processed_audio_tensor.unsqueeze(0)
 
-        silero_vad.save_audio(
+        from backend.utils.audio import save_wav_pcm16
+
+        save_wav_pcm16(
             output_wav_path, processed_audio_tensor, sampling_rate=sampling_rate
         )
 

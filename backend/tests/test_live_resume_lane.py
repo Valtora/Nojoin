@@ -173,7 +173,7 @@ def resume_lane(
     )
     monkeypatch.setattr(live_persistence, "is_meeting_edge_enabled", lambda *_a: False)
     monkeypatch.setattr(vad, "safe_read_audio", _read_audio)
-    monkeypatch.setattr(vad.silero_vad, "save_audio", _save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", _save_audio)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(
         transcribe,

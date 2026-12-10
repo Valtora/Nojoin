@@ -49,12 +49,12 @@ def _transcribe_region(
     import soundfile as sf
     import torch
 
-    from backend.processing import forced_alignment, vad
+    from backend.processing import forced_alignment
 
     def save(path: str, tensor: Any, *, sampling_rate: int) -> None:
         sf.write(path, tensor.squeeze(0).numpy(), sampling_rate)
 
-    monkeypatch.setattr(vad.silero_vad, "save_audio", save)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", save)
     monkeypatch.setattr(
         forced_alignment, "align_transcription", lambda result, *_args: result
     )

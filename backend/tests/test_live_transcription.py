@@ -1159,7 +1159,6 @@ def _patch_live_deps(
 
     speech_map: callable(combined_tensor) -> list[{"start", "end"}].
     """
-    import silero_vad
 
     from backend.processing import transcribe as transcribe_module
     from backend.processing import vad as vad_module
@@ -1170,7 +1169,7 @@ def _patch_live_deps(
         vad_module, "detect_speech_segments", lambda audio, *a, **k: speech_map(audio)
     )
     monkeypatch.setattr(vad_module, "safe_read_audio", audio_store.read_audio)
-    monkeypatch.setattr(silero_vad, "save_audio", audio_store.save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", audio_store.save_audio)
     monkeypatch.setattr(
         live_persistence, "is_meeting_edge_enabled", lambda user_settings=None: False
     )
@@ -1533,7 +1532,6 @@ def test_a_speech_region_ends_on_the_sample_the_buffer_is_cut_at(monkeypatch, tm
     (``int(32001 / 16000 * 16000)`` is 32000) dropped the 32,001st sample from
     the region while the carry started after it.
     """
-    import silero_vad
     import torch
 
     from backend.models.recording import RecordingStatus
@@ -1556,7 +1554,7 @@ def test_a_speech_region_ends_on_the_sample_the_buffer_is_cut_at(monkeypatch, tm
         saved_lengths[Path(path).name] = tensor.shape[-1]
         save_audio(path, tensor, sampling_rate=sampling_rate)
 
-    monkeypatch.setattr(silero_vad, "save_audio", recording_save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", recording_save_audio)
     audio_store.save_audio(str(temp_dir / "0.wav"), torch.zeros(3 * 16000))
     session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, _FakeTranscript()))
 
@@ -1758,10 +1756,8 @@ def test_live_failure_path_records_recoverable_outcome(monkeypatch, tmp_path):
         lambda audio, *a, **k: [{"start": 0.0, "end": 1.0}],
     )
 
-    import silero_vad
-
     monkeypatch.setattr(vad_module, "safe_read_audio", audio_store.read_audio)
-    monkeypatch.setattr(silero_vad, "save_audio", audio_store.save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", audio_store.save_audio)
 
     def boom(path, config=None):
         raise RuntimeError("engine exploded")
@@ -2446,9 +2442,8 @@ def test_live_writes_context_wav_and_excludes_prefix_text(monkeypatch, tmp_path)
     )
 
     monkeypatch.setattr(vad_module, "safe_read_audio", audio_store.read_audio)
-    import silero_vad
 
-    monkeypatch.setattr(silero_vad, "save_audio", audio_store.save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", audio_store.save_audio)
     monkeypatch.setattr(
         live_persistence, "is_meeting_edge_enabled", lambda user_settings=None: False
     )
@@ -3073,7 +3068,7 @@ def test_mute_non_speech_segments_uses_configured_vad_parameters(tmp_path, monke
     def fake_save_audio(path, tensor, sampling_rate=16000):
         sf.write(path, np.zeros(16000, dtype="float32"), sampling_rate)
 
-    monkeypatch.setattr(vad_module.silero_vad, "save_audio", fake_save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", fake_save_audio)
 
     captured = {}
 

@@ -378,7 +378,7 @@ def _transcribe_live_regions(
     """Transcribe each completed speech region into provisional live segments.
 
     Mutates ``state`` and ``source_channel_labels`` to carry the last
-    stable speaker label forward. Heavy ML inference imports (silero_vad, the
+    stable speaker label forward. Heavy ML inference imports (torch, the
     engine via transcribe_audio) stay inside this worker-only helper so module
     import time stays light. An endpoint capture's ``captions`` send the
     regions in one request; the local engine takes any it did not transcribe,
@@ -443,10 +443,10 @@ def _transcribe_live_regions(
             clip_fd, clip_path = tempfile.mkstemp(prefix="nojoin-live-", suffix=".wav")
             os.close(clip_fd)
             try:
-                from backend.processing.vad import silero_vad
+                from backend.utils.audio import save_wav_pcm16
 
                 tensor = clip if clip.ndim > 1 else clip.unsqueeze(0)
-                silero_vad.save_audio(clip_path, tensor, sampling_rate=LIVE_SAMPLE_RATE)
+                save_wav_pcm16(clip_path, tensor, sampling_rate=LIVE_SAMPLE_RATE)
                 with pipeline_metric_timer(
                     stage="live_asr_region",
                     recording_id=recording_id,

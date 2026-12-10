@@ -112,12 +112,12 @@ def test_real_live_lane_dispatches_canary_and_publishes_evidence(
 ) -> None:
     import torch
 
-    from backend.processing import live_transcribe, vad
+    from backend.processing import live_transcribe
 
     def save(path: str, tensor: Any, *, sampling_rate: int) -> None:
         sf.write(path, tensor.squeeze(0).numpy(), sampling_rate, subtype="FLOAT")
 
-    monkeypatch.setattr(vad.silero_vad, "save_audio", save)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", save)
     if failure:
         monkeypatch.setattr(
             forced_aligner_model, "align_audio", lambda *_args, **_kwargs: []
@@ -200,9 +200,11 @@ def test_native_live_lane_retains_head_repetition_and_confidence_payload(
 ) -> None:
     import torch
 
-    from backend.processing import live_transcribe, vad
+    from backend.processing import live_transcribe
 
-    monkeypatch.setattr(vad.silero_vad, "save_audio", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "backend.utils.audio.save_wav_pcm16", lambda *_args, **_kwargs: None
+    )
     source = {
         "text": "yes yes yes please",
         "segments": [

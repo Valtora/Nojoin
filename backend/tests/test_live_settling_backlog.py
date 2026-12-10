@@ -12,7 +12,7 @@ from sqlalchemy import Engine
 from sqlmodel import Session
 
 from backend.models.recording import RecordingStatus
-from backend.processing import forced_aligner_model, live_transcribe, transcribe, vad
+from backend.processing import forced_aligner_model, live_transcribe, transcribe
 from backend.processing import live_settling as worker
 from backend.processing.live_diarization import step as labels_worker
 from backend.processing.live_persistence import LivePublicationResult
@@ -421,7 +421,7 @@ def test_canary_settling_off_repeated_words_agree_after_live_task(
     def save(path: str, audio: Any, *, sampling_rate: int) -> None:
         sf.write(path, audio.squeeze(0).numpy(), sampling_rate, subtype="FLOAT")
 
-    monkeypatch.setattr(vad.silero_vad, "save_audio", save)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", save)
     transcript = SimpleNamespace(segments=[], settling_state=None)
     session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, transcript))
     _run_live_task(monkeypatch, 42, 0, session)

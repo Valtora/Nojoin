@@ -40,7 +40,6 @@ def worker_db(
     settling_engine: Engine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Any:
     from backend.core import db
-    from backend.processing import vad
 
     recording_id = _seed(settling_engine)
     with Session(settling_engine) as session:
@@ -51,8 +50,7 @@ def worker_db(
     monkeypatch.setattr(transcribe, "loaded_transcription_device", lambda _: "cuda")
     monkeypatch.setattr(worker, "_speaker_evidence", lambda _: None)
     monkeypatch.setattr(
-        vad.silero_vad,
-        "save_audio",
+        "backend.utils.audio.save_wav_pcm16",
         lambda path, audio, sampling_rate: sf.write(
             path, audio.squeeze(0).numpy(), sampling_rate
         ),

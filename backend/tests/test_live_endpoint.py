@@ -556,10 +556,9 @@ def test_the_lane_writes_one_line_per_region_from_one_request(
 def test_a_failed_request_hands_the_run_to_the_local_engine(
     lane, monkeypatch, tmp_path
 ):
-    from backend.processing import vad
 
     lane.engine = _FakeEngine(EndpointFailure("down", kind="timeout"))
-    monkeypatch.setattr(vad.silero_vad, "save_audio", lambda *_a, **_k: None)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", lambda *_a, **_k: None)
     monkeypatch.setattr(
         transcribe,
         "transcribe_audio",

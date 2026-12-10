@@ -24,7 +24,7 @@ from sqlmodel import Session, select
 from backend.models.recording import Recording
 from backend.models.transcript import Transcript
 from backend.processing import live_settling as worker
-from backend.processing import live_transcribe, vad
+from backend.processing import live_transcribe
 from backend.processing.engines import whisper_engine
 from backend.processing.engines.base import CAPTURE_LANGUAGE
 from backend.processing.live_settling_language import (
@@ -99,8 +99,7 @@ def capture(
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(worker, "_speaker_evidence", lambda _: None)
     monkeypatch.setattr(
-        vad.silero_vad,
-        "save_audio",
+        "backend.utils.audio.save_wav_pcm16",
         lambda path, audio, sampling_rate: sf.write(
             path, audio.squeeze(0).numpy(), sampling_rate
         ),
