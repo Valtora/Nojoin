@@ -12,16 +12,22 @@ vi.mock("@/lib/api", () => ({
 }));
 
 // The editor is stubbed so a test can report any content as an editor update,
-// and read the content NotesView last gave it.
+// and read the content NotesView last gave it. A test of the formatting tools,
+// which wait for a ready editor, sets realEditor.on for the real one.
+const realEditor = vi.hoisted(() => ({ on: false }));
 let reportUpdate: (content: string) => void = () => {};
 let editorContent: string | null = null;
-vi.mock("./RichTextEditor", () => ({
-  default: ({ content, onChange }: { content: string; onChange: (content: string) => void }) => {
-    reportUpdate = onChange;
-    editorContent = content;
-    return null;
-  },
-}));
+vi.mock("./RichTextEditor", async (importOriginal) => {
+  const { default: RichTextEditor } = await importOriginal<typeof import("./RichTextEditor")>();
+  return {
+    default: (props: ComponentProps<typeof RichTextEditor>) => {
+      if (realEditor.on) return <RichTextEditor {...props} />;
+      reportUpdate = props.onChange;
+      editorContent = props.content;
+      return null;
+    },
+  };
+});
 
 const NOTES = "## Summary\n\n- First point";
 
@@ -263,5 +269,44 @@ describe("NotesView with someone else editing the same notes", () => {
 
     await act(async () => choose({ choice: "theirs" }));
     expect(editorContent).toBe(OTHERS);
+  });
+});
+
+describe("NotesView on notes the caller can only read", () => {
+  beforeEach(() => {
+    realEditor.on = true;
+  });
+
+  afterEach(() => {
+    realEditor.on = false;
+  });
+
+  // Each of these changes the notes. Search and export only read them.
+  const EDITING_TOOLS = [
+    "Bold", "Italic", "Underline", "Bullet List", "Numbered List", "Link", "Table",
+    "Undo", "Redo", "Find & Replace",
+  ];
+
+  // NotesSection passes readOnly for a meeting shared to view. A shared
+  // meeting its owner archived or put in the bin is one: the server shares it
+  // to view until it comes back, so the page can turn read-only while an
+  // editor has it open, as here (#1093).
+  it("keeps only search and export once the notes are read-only", async () => {
+    const view = renderNotes(vi.fn(), { canUndo: true, canRedo: true });
+    // The formatting tools arrive with the ready editor.
+    await screen.findByTitle("Bold");
+    for (const tool of EDITING_TOOLS) expect(screen.getByTitle(tool)).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle("Find & Replace"));
+    expect(screen.getByRole("button", { name: "Replace All" })).toBeInTheDocument();
+
+    view.rerender(notesView(vi.fn(), { readOnly: true, canGenerate: false, canUndo: true, canRedo: true }));
+
+    for (const tool of EDITING_TOOLS) expect(screen.queryByTitle(tool)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Replace...")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Replace All" })).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Find...")).toBeInTheDocument();
+    expect(screen.getByTitle("Search")).toBeInTheDocument();
+    expect(screen.getByTitle("Export Notes")).toBeEnabled();
+    expect(screen.getByRole("textbox", { name: "Meeting notes" })).toHaveAttribute("aria-readonly", "true");
   });
 });
