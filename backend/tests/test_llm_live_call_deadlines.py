@@ -23,6 +23,10 @@ import requests
 
 import backend.worker.tasks as tasks_module
 from backend.processing.llm_backends import ollama as ollama_module
+from backend.processing.llm_backends.anthropic import (
+    ANTHROPIC_CONNECT_TIMEOUT_SECONDS,
+    ANTHROPIC_READ_TIMEOUT_SECONDS,
+)
 from backend.processing.llm_backends.base import LLMBackend, live_call_backend
 from backend.processing.llm_backends.factory import SecondaryLLMBackend
 from backend.tests.live_naming_fixtures import ONE
@@ -124,10 +128,10 @@ def _anthropic(outcome: str) -> tuple[Any, Transport]:
             "usage": {"input_tokens": 1, "output_tokens": 1},
         },
     )
-    backend = object.__new__(AnthropicLLMBackend)
-    backend.model = "claude-test"
-    backend.client = anthropic.Anthropic(
-        api_key="not-used",
+    # The backend's own client, timeout included; only its host and transport
+    # are replaced.
+    backend = AnthropicLLMBackend(api_key="not-used", model="claude-test")
+    backend.client = backend.client.with_options(
         base_url="https://anthropic.example.test",
         http_client=http_lib.Client(transport=http_lib.MockTransport(transport)),
     )
@@ -382,9 +386,9 @@ def test_a_live_ollama_call_with_no_time_left_sends_no_repair(monkeypatch):
         ("gemini", "speaker_suggestions", 1, SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS),
         ("ollama", "meeting_edge", 1, TIMEOUT),
         ("ollama", "speaker_suggestions", 1, TIMEOUT),
-        # Notes and chat text: Anthropic streams with the SDK's own timeout
-        # and retries, and Gemini sets no timeout.
-        ("anthropic", "generate_text", 3, 600),
+        # Notes and chat text: Anthropic streams with its client's timeout and
+        # the SDK's retries, and Gemini sets no timeout.
+        ("anthropic", "generate_text", 3, ANTHROPIC_READ_TIMEOUT_SECONDS),
         ("openai", "generate_text", 3, TIMEOUT),
         ("gemini", "generate_text", 1, None),
         ("ollama", "generate_text", 1, TIMEOUT),
@@ -430,6 +434,44 @@ def test_speaker_suggestions_after_processing_have_a_timeout(provider, monkeypat
     assert transport.requests >= 1
     assert {_read_timeout(sent) for sent in transport.timeouts} == {
         SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS
+    }
+
+
+TRANSCRIPT = "[00:01] SPEAKER_00: The budget is agreed."
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(
+            lambda backend: backend.generate_meeting_notes(TRANSCRIPT, {}),
+            id="notes",
+        ),
+        pytest.param(
+            lambda backend: list(
+                backend.ask_question_streaming("What was agreed?", "", TRANSCRIPT)
+            ),
+            id="streaming-chat",
+        ),
+        pytest.param(
+            lambda backend: backend.infer_meeting_title(TRANSCRIPT), id="title"
+        ),
+    ],
+)
+def test_an_anthropic_call_without_its_own_timeout_has_nojoins(call):
+    """Not the SDK's default, which moved under us once.
+
+    anthropic 2.19.0 began ending a stream that is silent for five minutes, not
+    ten, when the caller sets no timeout of its own.
+    """
+    backend, transport = _anthropic("quick-500")
+
+    with pytest.raises(RuntimeError):
+        call(backend)
+
+    assert transport.requests == 3
+    assert {(sent["connect"], sent["read"]) for sent in transport.timeouts} == {
+        (ANTHROPIC_CONNECT_TIMEOUT_SECONDS, ANTHROPIC_READ_TIMEOUT_SECONDS)
     }
 
 

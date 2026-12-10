@@ -64,6 +64,15 @@ SPEAKER_SUGGESTIONS_MAX_TOKENS = 4096
 MEETING_EDGE_MAX_TOKENS = 8192
 MEETING_TITLE_MAX_TOKENS = 2048
 
+# The timeout of every request that does not set its own: notes, chat, the
+# title, reading images and listing models. Ten minutes to wait for a reply or
+# for the next part of a stream, five seconds to connect, as the SDK's default
+# was until anthropic 2.19.0 began ending a stream that is silent for five
+# minutes when the caller sets no timeout. Set on the client, so the SDK's
+# defaults no longer decide it.
+ANTHROPIC_READ_TIMEOUT_SECONDS = 600.0
+ANTHROPIC_CONNECT_TIMEOUT_SECONDS = 5.0
+
 # No request carries ``temperature``, ``top_p`` or ``top_k``. API version
 # 2026-10-21, which ``anthropic`` 2.x sends, answers 400 to any of them on every
 # model, even at the default, so every model samples at the provider default.
@@ -110,7 +119,13 @@ class AnthropicLLMBackend(LLMBackend):
             )
         self.api_key = api_key
         self.model = model or None
-        self.client = anthropic.Anthropic(api_key=self.api_key)
+        self.client = anthropic.Anthropic(
+            api_key=self.api_key,
+            timeout=anthropic.Timeout(
+                ANTHROPIC_READ_TIMEOUT_SECONDS,
+                connect=ANTHROPIC_CONNECT_TIMEOUT_SECONDS,
+            ),
+        )
 
     def for_live_calls(self) -> "AnthropicLLMBackend":
         """A copy that sends each live call once, within its timeout.
@@ -399,7 +414,7 @@ class AnthropicLLMBackend(LLMBackend):
                 model=self.model,
                 messages=[{"role": "user", "content": prompt}],
                 # Only a live call (the live title) is held to its timeout;
-                # notes and chat keep the SDK's own.
+                # notes and chat keep the client's ten minutes.
                 **({"timeout": timeout} if self._live_calls else {}),
             )
             return _response_text(response)
