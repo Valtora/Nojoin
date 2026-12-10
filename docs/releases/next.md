@@ -42,6 +42,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Deployment and dependencies
 
+- The workers no longer log TorchCodec's warning that `bits_per_sample` is not supported. Nojoin writes its working WAV files as 16-bit PCM itself, sample for sample as before (#1178).
+
 ## Upgrade
 
 <!-- Steps beyond the usual upgrade commands, which the release body and DEPLOYMENT.md give. -->

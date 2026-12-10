@@ -389,7 +389,7 @@ def _carry_over_live_buffer(
     for the next run is that sample, so no sample is carried that the origin
     has already passed. A cut that is the whole buffer carries nothing.
     """
-    from backend.processing.vad import silero_vad
+    from backend.utils.audio import save_wav_pcm16
 
     W = context_window_samples
     cut_sample = min(
@@ -402,7 +402,7 @@ def _carry_over_live_buffer(
             if new_buffer_channels.ndim > 1
             else new_buffer_channels.unsqueeze(0)
         )
-        silero_vad.save_audio(buffer_path, tensor, sampling_rate=LIVE_SAMPLE_RATE)
+        save_wav_pcm16(buffer_path, tensor, sampling_rate=LIVE_SAMPLE_RATE)
     elif os.path.exists(buffer_path):
         try:
             os.remove(buffer_path)
@@ -427,7 +427,7 @@ def _carry_over_live_buffer(
             if consumed_channels.ndim > 1
             else consumed_channels.unsqueeze(0)
         )
-        silero_vad.save_audio(context_path, tensor, sampling_rate=LIVE_SAMPLE_RATE)
+        save_wav_pcm16(context_path, tensor, sampling_rate=LIVE_SAMPLE_RATE)
     elif os.path.exists(context_path):
         try:
             os.remove(context_path)

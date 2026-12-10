@@ -3,7 +3,7 @@ import logging
 import os
 import shutil
 import subprocess
-from typing import List
+from typing import Any, List
 
 from backend.utils.media_commands import FFMPEG, FFPROBE
 
@@ -36,6 +36,43 @@ def load_audio(path: str, *, channels_first: bool = True):
     elif channels_first:
         tensor = tensor.t()
     return tensor.contiguous(), sample_rate
+
+
+def save_wav_pcm16(path: str, audio: Any, *, sampling_rate: int) -> None:
+    """Write float audio to ``path`` as a 16-bit PCM WAV file.
+
+    Used instead of silero_vad.save_audio, whose torchaudio.save(...,
+    bits_per_sample=16) goes through torchcodec's encoder since torchaudio 2.9.
+    That encoder ignores bits_per_sample and warns, so the bit depth came only
+    from its WAV default. ``audio`` is a torch tensor or numpy array in silero's
+    layout: 1-D is mono and 2-D is ``(channels, frames)``. Samples are scaled
+    by 32768, rounded and clipped to the int16 range, as FFmpeg converts float
+    to 16-bit, so a sample outside [-1, 1] clips instead of wrapping. numpy and
+    soundfile are imported lazily, as in load_audio.
+    """
+    import numpy as np
+    import soundfile as sf
+
+    if hasattr(audio, "detach"):
+        audio = audio.detach().cpu().numpy()
+    samples = np.asarray(audio, dtype=np.float32)
+    if samples.ndim == 2:
+        samples = samples.T
+    elif samples.ndim != 1:
+        raise ValueError(
+            f"Expected mono or (channels, frames) audio, got shape {samples.shape}"
+        )
+    # Scaling by a power of two is exact in float32, so only the rounding moves
+    # an in-range sample, by at most half a 16-bit step.
+    pcm = np.rint(samples * np.float32(32768.0))
+    np.clip(pcm, -32768.0, 32767.0, out=pcm)
+    sf.write(
+        path,
+        pcm.astype(np.int16, order="C"),
+        sampling_rate,
+        format="WAV",
+        subtype="PCM_16",
+    )
 
 
 def ensure_ffmpeg_in_path():

@@ -227,14 +227,14 @@ def _decode_words(
         loaded_transcription_device,
         transcribe_audio,
     )
-    from backend.processing.vad import silero_vad
+    from backend.utils.audio import save_wav_pcm16
 
     # Outside the capture's folder, which a Discard removes during the call.
     fd, name = tempfile.mkstemp(prefix="nojoin-settling-", suffix=".wav")
     os.close(fd)
     path = Path(name)
     try:
-        silero_vad.save_audio(str(path), audio.unsqueeze(0), sampling_rate=16000)
+        save_wav_pcm16(str(path), audio.unsqueeze(0), sampling_rate=16000)
         result = transcribe_audio(str(path), config=config)
         record_heard_language(config, result)
         device = loaded_transcription_device(config)

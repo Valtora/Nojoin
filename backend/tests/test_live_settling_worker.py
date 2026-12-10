@@ -312,7 +312,7 @@ def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
     backend: str,
     alignment_failure: bool,
 ) -> None:
-    from backend.processing import forced_alignment, vad
+    from backend.processing import forced_alignment
 
     step = replace(_step(tmp_path, sequence=0), audio_end_ms=8000)
     source = {
@@ -352,8 +352,7 @@ def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
     monkeypatch.setattr(transcribe, "_ENGINE_REGISTRY", {backend: engine})
     monkeypatch.setattr(forced_alignment, "align_transcription", align)
     monkeypatch.setattr(
-        vad.silero_vad,
-        "save_audio",
+        "backend.utils.audio.save_wav_pcm16",
         lambda path, audio, sampling_rate: sf.write(
             path, audio.squeeze(0).numpy(), sampling_rate
         ),
@@ -477,7 +476,6 @@ def test_manifest_checkpoint_dispatches_intelligence_for_public_rolling_changes(
 def test_redecoded_words_keep_their_own_audio_source_when_the_window_changes_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from backend.processing import vad
 
     step = _step(tmp_path, sequence=1)
     microphone = np.zeros((32000, 2), np.float32)
@@ -506,8 +504,7 @@ def test_redecoded_words_keep_their_own_audio_source_when_the_window_changes_sou
     )
     monkeypatch.setattr(transcribe, "loaded_transcription_device", lambda _: "cuda")
     monkeypatch.setattr(
-        vad.silero_vad,
-        "save_audio",
+        "backend.utils.audio.save_wav_pcm16",
         lambda path, audio, sampling_rate: sf.write(
             path, audio.squeeze(0).numpy(), sampling_rate
         ),
