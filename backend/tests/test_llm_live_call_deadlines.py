@@ -29,6 +29,7 @@ from backend.processing.llm_backends.anthropic import (
 )
 from backend.processing.llm_backends.base import LLMBackend, live_call_backend
 from backend.processing.llm_backends.factory import SecondaryLLMBackend
+from backend.processing.llm_backends.gemini import GEMINI_TIMEOUT_SECONDS
 from backend.tests.live_naming_fixtures import ONE
 from backend.tests.test_live_speaker_naming_llm import (
     AI_SETTINGS,
@@ -45,7 +46,9 @@ from backend.tests.test_meeting_edge_toggle import (
     _run_live_edge_refresh,
 )
 from backend.utils.meeting_edge import MeetingEdgeRequest
+from backend.utils.meeting_intelligence import AutomaticMeetingIntelligenceRequest
 from backend.utils.speaker_name_suggestions import SPEAKER_SUGGESTIONS_TIMEOUT_SECONDS
+from backend.utils.vision import VisionImage
 
 TIMEOUT = 90
 MEETING_EDGE_REPLY = json.dumps(
@@ -387,10 +390,11 @@ def test_a_live_ollama_call_with_no_time_left_sends_no_repair(monkeypatch):
         ("ollama", "meeting_edge", 1, TIMEOUT),
         ("ollama", "speaker_suggestions", 1, TIMEOUT),
         # Notes and chat text: Anthropic streams with its client's timeout and
-        # the SDK's retries, and Gemini sets no timeout.
+        # the SDK's retries, and Gemini makes one attempt with its client's
+        # timeout (#1174).
         ("anthropic", "generate_text", 3, ANTHROPIC_READ_TIMEOUT_SECONDS),
         ("openai", "generate_text", 3, TIMEOUT),
-        ("gemini", "generate_text", 1, None),
+        ("gemini", "generate_text", 1, GEMINI_TIMEOUT_SECONDS),
         ("ollama", "generate_text", 1, TIMEOUT),
     ],
 )
@@ -472,6 +476,78 @@ def test_an_anthropic_call_without_its_own_timeout_has_nojoins(call):
     assert transport.requests == 3
     assert {(sent["connect"], sent["read"]) for sent in transport.timeouts} == {
         (ANTHROPIC_CONNECT_TIMEOUT_SECONDS, ANTHROPIC_READ_TIMEOUT_SECONDS)
+    }
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(
+            lambda backend: backend.generate_meeting_notes(TRANSCRIPT, {}),
+            id="notes",
+        ),
+        pytest.param(
+            lambda backend: backend.generate_meeting_intelligence(
+                AutomaticMeetingIntelligenceRequest(
+                    resolved_transcript=TRANSCRIPT,
+                    unresolved_speakers=("SPEAKER_00",),
+                )
+            ),
+            id="meeting-intelligence",
+        ),
+        pytest.param(
+            lambda backend: backend.generate_text("Describe the main topic."),
+            id="generate-text",
+        ),
+        pytest.param(
+            lambda backend: backend.generate_text_from_images(
+                "Describe the page.",
+                [VisionImage(data=b"png", media_type="image/png")],
+            ),
+            id="image-text",
+        ),
+        pytest.param(
+            lambda backend: backend.ask_question_about_meeting(
+                "What was agreed?", "", TRANSCRIPT
+            ),
+            id="chat",
+        ),
+        pytest.param(
+            lambda backend: list(
+                backend.ask_question_streaming("What was agreed?", "", TRANSCRIPT)
+            ),
+            id="streaming-chat",
+        ),
+        pytest.param(
+            lambda backend: backend.infer_meeting_title(TRANSCRIPT), id="title"
+        ),
+    ],
+)
+def test_a_gemini_call_without_its_own_timeout_has_nojoins(call, monkeypatch):
+    """Not none at all, which is what google-genai sends when given none.
+
+    Notes, chat, the title and the rest sent no timeout, so a stalled
+    connection never returned and kept its worker busy (#1174).
+    """
+    backend, transport = _gemini("quick-500", monkeypatch)
+
+    with pytest.raises(RuntimeError):
+        call(backend)
+
+    assert transport.requests == 1
+    assert {_read_timeout(sent) for sent in transport.timeouts} == {
+        GEMINI_TIMEOUT_SECONDS
+    }
+
+
+def test_listing_gemini_models_has_the_clients_timeout(monkeypatch):
+    backend, transport = _gemini("quick-500", monkeypatch)
+
+    assert backend.list_models() == []
+
+    assert transport.requests == 1
+    assert {_read_timeout(sent) for sent in transport.timeouts} == {
+        GEMINI_TIMEOUT_SECONDS
     }
 
 

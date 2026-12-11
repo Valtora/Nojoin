@@ -49,6 +49,16 @@ from backend.processing.llm_backends.provider_errors import (
 # HttpOptions, such as a timeout, keeps the client's version.
 GEMINI_API_VERSION = "v1beta"
 
+# The timeout of every request that does not set its own: notes, meeting
+# intelligence, chat, the title, reading images, generate_text outside a live
+# call and listing models. google-genai sends a request that gives none with no
+# timeout at all, so a stalled connection never returned (#1174). Ten minutes,
+# as Anthropic's client waits for a reply (#1173). google-genai also sends it
+# as X-Server-Timeout, so it bounds the whole request, not each read. Set on the
+# client; a call that sets its own (the live calls, Meeting Edge, the speaker
+# suggestions, the analysis, Test connection's probe) keeps it.
+GEMINI_TIMEOUT_SECONDS = 600
+
 
 class GeminiLLMBackend(LLMBackend):
     provider_id = "gemini"
@@ -74,7 +84,10 @@ class GeminiLLMBackend(LLMBackend):
         self.genai = genai
         self.client = genai.Client(
             api_key=self.api_key,
-            http_options=genai.types.HttpOptions(api_version=GEMINI_API_VERSION),
+            http_options=genai.types.HttpOptions(
+                api_version=GEMINI_API_VERSION,
+                timeout=GEMINI_TIMEOUT_SECONDS * 1000,
+            ),
         )
 
     def for_live_calls(self) -> "GeminiLLMBackend":
@@ -317,7 +330,7 @@ class GeminiLLMBackend(LLMBackend):
                 "No Gemini model configured. Please select a model in Settings."
             )
         # Only a live call (the live title) is held to its timeout; notes and
-        # chat keep the client's own.
+        # chat keep the client's ten minutes.
         live_config = (
             {
                 "config": self.genai.types.GenerateContentConfig(
