@@ -30,6 +30,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
+- In a live transcript, editing a line that sits between two still-settling lines of one speaker no longer lets those two lines join into one around it (#1036).
+
 ### Meetings, tags and search
 
 ### Notes and AI providers
