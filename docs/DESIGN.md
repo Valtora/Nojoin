@@ -401,6 +401,10 @@ Anything that overlays other content takes its z-index from a token, through a p
 | `--z-popover` | 55 | a context menu or popover that can open from inside a dialog |
 | `--z-tour` | 10001 | the guided tour, above driver.js's own overlay at 10000 |
 
+The tour sits above dialogs, so it never shares the page with one (#1162). `TourGuide` holds a tour
+back while a modal dialog is open and ends a tour when a dialog opens during it. It finds a dialog by
+the `aria-modal` that Headless UI gives every `Modal`.
+
 Toasts rest at the bottom right, across the bottom on a phone. A bar docked at the foot of the
 screen, such as the recordings list's batch bar, takes its ref from `useToastClearance`
 (`lib/toastClearance.ts`), and `NotificationToast` raises its stack above any such bar it would

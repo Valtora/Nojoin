@@ -28,6 +28,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Recording and capture
 
+- A first-visit tour no longer covers a dialog, such as **Choose what to record** after **Start Meeting**. A tour due while a dialog is open waits until it has closed, and a dialog opened while a tour is showing closes the tour, which comes back on your next visit (#1162).
+
 ### Transcription and speakers
 
 ### Meetings, tags and search
