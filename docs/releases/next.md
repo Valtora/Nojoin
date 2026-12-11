@@ -32,9 +32,13 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
+- In a live transcript, editing a line that sits between two still-settling lines of one speaker no longer lets those two lines join into one around it (#1036).
+
 ### Meetings, tags and search
 
 ### Notes and AI providers
+
+- A Gemini request for notes, a meeting title, a chat answer or the text of an attached document's images now gives up after 10 minutes when Gemini stops answering, and goes to the secondary provider if one is set or fails with an error. Until now it could wait for ever, and the notes, chat or document stayed in progress until Nojoin was restarted (#1174).
 
 ### People, tasks and calendar
 
