@@ -97,7 +97,7 @@ RUN go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -buildid=" 
 # encoders, muxers and filters are the ones backend/ and Whisper run. The only
 # video codecs are the image ones for the cover art an MP3 or FLAC upload can
 # carry into its playback proxy: JPEG, PNG, BMP and GIF in, PNG out.
-FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS ffmpeg
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS ffmpeg
 
 ARG FFMPEG_VERSION=8.1.4
 ARG FFMPEG_SHA256=8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
