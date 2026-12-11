@@ -3,7 +3,7 @@ sqlmodel==0.0.50
 # through the asyncio extra.
 sqlalchemy[asyncio]==2.1.10
 # The workers' driver (backend/core/db.py names it in the sync URL).
-psycopg[binary]==3.3.9
+psycopg[binary]==3.3.10
 asyncpg==0.32.0
 python-dotenv==1.2.4
 PyJWT==2.15.1
