@@ -28,17 +28,11 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Recording and capture
 
-- A first-visit tour no longer covers a dialog, such as **Choose what to record** after **Start Meeting**. A tour due while a dialog is open waits until it has closed, and a dialog opened while a tour is showing closes the tour, which comes back on your next visit (#1162).
-
 ### Transcription and speakers
-
-- In a live transcript, editing a line that sits between two still-settling lines of one speaker no longer lets those two lines join into one around it (#1036).
 
 ### Meetings, tags and search
 
 ### Notes and AI providers
-
-- A Gemini request for notes, a meeting title, a chat answer or the text of an attached document's images now gives up after 10 minutes when Gemini stops answering, and goes to the secondary provider if one is set or fails with an error. Until now it could wait for ever, and the notes, chat or document stayed in progress until Nojoin was restarted (#1174).
 
 ### People, tasks and calendar
 
@@ -47,9 +41,6 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### API and MCP
 
 ### Deployment and dependencies
-
-- The workers no longer log TorchCodec's warning that `bits_per_sample` is not supported. Nojoin writes its working WAV files as 16-bit PCM itself, sample for sample as before (#1178).
-- After `docker compose stop` the `api` container exits 0 again, as it did before 4.0.0, and the `frontend` exits 0 rather than 143, so a monitor that treats a non-zero exit as a failure no longer flags a clean stop. A crash, or a container killed after the stop timeout, still exits non-zero (#1182).
 
 ## Upgrade
 
