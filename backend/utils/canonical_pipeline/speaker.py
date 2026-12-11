@@ -849,6 +849,7 @@ def update_recording_speaker_identity(
         recording_id=recording_id,
         old_names=list(old_display_names.values()),
         new_name=resolved_new_name,
+        labels=[diarization_label],
     )
 
     return library_updates

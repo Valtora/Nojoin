@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import select
 
@@ -46,6 +47,9 @@ from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.live_compatibility import (
     has_deferred_live_projection,
     prepare_live_compatibility_mutation,
+)
+from backend.utils.canonical_pipeline.notes_propagation import (
+    propagate_speaker_merge_to_notes,
 )
 from backend.utils.canonical_pipeline.public_ids import SegmentIdConflictError
 from backend.utils.reprocess_publication import (
@@ -282,6 +286,27 @@ async def _settling_recordings(
     }
 
 
+def _merge_by_label_into_notes(
+    sync_session: Session,
+    recording_id: int,
+    source_label: str,
+    target_label: str,
+    actor_user_id: int | None,
+) -> None:
+    """The canonical merge, carried into the meeting notes as well (#1197)."""
+    merged, survivor = merge_recording_speakers_by_label(
+        sync_session,
+        recording_id=recording_id,
+        source_diarization_label=source_label,
+        target_diarization_label=target_label,
+        actor_user_id=actor_user_id,
+        source="api",
+    )
+    propagate_speaker_merge_to_notes(
+        sync_session, recording_id=recording_id, source=merged, target=survivor
+    )
+
+
 async def _merge_local_speakers(
     db: AsyncSession,
     recording_id: int,
@@ -306,13 +331,12 @@ async def _merge_local_speakers(
     ):
         try:
             await db.run_sync(
-                lambda sync_session: merge_recording_speakers_by_label(
+                lambda sync_session: _merge_by_label_into_notes(
                     sync_session,
-                    recording_id=recording_id,
-                    source_diarization_label=source_label,
-                    target_diarization_label=target_label,
-                    actor_user_id=actor_user_id,
-                    source="api",
+                    recording_id,
+                    source_label,
+                    target_label,
+                    actor_user_id,
                 )
             )
         except (LookupError, ValueError):
@@ -397,6 +421,14 @@ async def _merge_local_speakers(
     source_speaker.embedding = None
     source_speaker.embedding_speech_seconds = added_seconds
     db.add(source_speaker)
+    await db.run_sync(
+        lambda sync_session: propagate_speaker_merge_to_notes(
+            sync_session,
+            recording_id=recording_id,
+            source=source_speaker,
+            target=target_speaker,
+        )
+    )
 
 
 async def _carry_drift_refusals(

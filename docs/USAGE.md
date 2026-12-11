@@ -317,7 +317,7 @@ Strong voice matches show the plain name without **Suggested** or a **Confirm** 
 
 A person's voiceprint learns only from names you give or confirm: a voice match links the speaker but leaves the voiceprint as it is until you give or confirm the name. A name taken as given or shown plain by a strong match has no **Confirm**, so it leaves the voiceprint as it is until you rename the speaker, even to the same name. Links made before this change still count as confirmed. To let those update voiceprints too, as earlier versions did, turn on **Learn voiceprints from unconfirmed names** in the same card.
 
-Renaming a speaker updates the transcript and the AI meeting notes; your own notes are left alone. The notes change wherever the old name appears as a whole word, so if the old name was an ordinary phrase, regenerate the notes after renaming.
+Renaming a speaker updates the transcript and the AI meeting notes; your own notes are left alone. The notes change wherever the old name appears as a whole word, and wherever they still show the speaker's label, such as `SPEAKER_01` or `N:L1`, so if the old name was an ordinary phrase, regenerate the notes after renaming. Merging a speaker into another does the same: the merged speaker's name and label read as the other speaker's name, unless that speaker is still **Speaker N**, when a real name stays and only the label changes. The AI notes show a speaker the AI could not name as the transcript does, such as **Speaker 1**, never by its label.
 
 ### Undoing An Automatic Merge
 

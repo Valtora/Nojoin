@@ -11,6 +11,7 @@ from sqlmodel import Session
 
 import backend.worker.tasks as tasks_module
 from backend.tests.sqlite_schemas import (
+    RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
     SPEAKER_NAME_EVENTS_SCHEMA,
     TIMELINE_NOTES_SCHEMA,
 )
@@ -507,6 +508,74 @@ def test_generate_notes_task_writes_a_meeting_too_long_for_one_call_in_parts(
         assert captured["overflow"] is refusal
         assert captured["timeout"] == 300
         assert "Remember the launch date" in captured["user_notes"]
+    finally:
+        verification_engine.dispose()
+
+
+def test_a_label_copied_into_regenerated_notes_reads_as_the_prompt_named_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stub_text_embedding,
+) -> None:
+    """The prompt's speaker table maps each label to its name, and a model can
+    copy a label from it into the prose. The notes, and their search index,
+    say what the transcript says instead (#1197)."""
+    monkeypatch.setattr(tasks_module.config_manager, "get_all", lambda: {})
+    engine = _create_notes_task_database(
+        tmp_path,
+        owner_settings={"llm_provider": "ollama", "ollama_model": "qwen3:14b"},
+        transcript_segments=[
+            {"start": 0.0, "end": 1.5, "speaker": "N:L0", "text": "Hello team."},
+            {"start": 1.5, "end": 3.0, "speaker": "N:L1", "text": "Morning."},
+        ],
+    )
+    with engine.begin() as connection:
+        connection.execute(text(RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA))
+        for speaker_id, label, local_name, name in (
+            (1, "N:L0", None, "Speaker 1"),
+            (2, "N:L1", "Alice Example", None),
+        ):
+            connection.execute(
+                text(
+                    "INSERT INTO recording_speakers (id, created_at, updated_at, "
+                    "public_id, recording_id, diarization_label, local_name, name) "
+                    "VALUES (:id, :now, :now, :public_id, 1, :label, :local, :name)"
+                ),
+                {
+                    "id": speaker_id,
+                    "now": _utc_now_naive(),
+                    "public_id": f"rs-{speaker_id}",
+                    "label": label,
+                    "local": local_name,
+                    "name": name,
+                },
+            )
+
+    class FakeLLM:
+        def generate_meeting_notes(self, transcript, speaker_mapping, **kwargs):
+            return "## Summary\nN:L0 greeted N:L1."
+
+    monkeypatch.setattr(tasks_module, "get_sync_session", lambda: Session(engine))
+    monkeypatch.setattr(
+        "backend.processing.llm_backends.factory.get_llm_backend",
+        lambda *args, **kwargs: FakeLLM(),
+    )
+
+    verification_engine = create_engine(str(engine.url), future=True)
+    try:
+        _run_generate_notes_task(engine)
+
+        with Session(verification_engine) as session:
+            notes = session.exec(
+                text("SELECT notes FROM transcripts WHERE transcripts.id = 1")
+            ).one()[0]
+
+        assert notes.startswith(
+            "## Summary\nSpeaker 1 greeted Alice Example.\n\n## User Notes\n"
+        )
+        assert stub_text_embedding.calls == [
+            ["## Summary\nSpeaker 1 greeted Alice Example."]
+        ]
     finally:
         verification_engine.dispose()
 

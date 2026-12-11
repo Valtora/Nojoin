@@ -434,6 +434,31 @@ async def test_not_name_puts_back_speaker_n_and_drops_a_voice_match(
     assert (await _suggestions(session_maker))[0]["status"] == "rejected"
 
 
+async def test_not_name_carries_into_the_notes_label_and_all(
+    client, session_maker
+) -> None:
+    """The notes say "Speaker 2" again wherever they named Bob, and wherever
+    they still hold the speaker's raw label (#1197)."""
+    await _seed(session_maker, people=[{"id": 8, "name": "Bob"}])
+    await _offer(session_maker, 2, "Bob", source="voiceprint", person=8)
+    await _set(
+        session_maker,
+        "UPDATE transcripts SET notes = :notes WHERE recording_id = 1",
+        notes="## Summary\nBob raised it and SPEAKER_01 agreed.",
+    )
+
+    response = await _review(client, "SPEAKER_01", "reject")
+
+    assert response.status_code == 200, response.text
+    async with session_maker() as session:
+        notes = (
+            await session.execute(
+                text("SELECT notes FROM transcripts WHERE recording_id = 1")
+            )
+        ).scalar_one()
+    assert notes == "## Summary\nSpeaker 2 raised it and Speaker 2 agreed."
+
+
 async def test_a_plain_voiceprint_name_can_be_dismissed_but_not_confirmed(
     client: AsyncClient, session_maker: Any
 ) -> None:
