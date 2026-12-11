@@ -8,9 +8,9 @@ onnx-asr==0.12.0
 silero-vad==6.3
 numpy==2.4.6
 pandas==3.1.2
-openai>=3.61.0
-anthropic>=2.15.0
-google-genai>=3.6.1
+openai>=3.66.0
+anthropic>=2.18.0
+google-genai>=3.8.0
 watchdog==7.1.1
 
 # Document parsing. pypdfium2 (PDFium) reads PDF text and renders pages for the
@@ -47,16 +47,16 @@ pytorch-lightning==2.6.6
 # import it, and without a pin the venv uses the PyTorch base image's 2026.2.0
 # copy. docker/Dockerfile.worker upgrades that copy too.
 fsspec==2026.9.0
-opentelemetry-api==1.45.2
-opentelemetry-sdk==1.45.2
-opentelemetry-exporter-otlp==1.45.2
+opentelemetry-api==1.46.1
+opentelemetry-sdk==1.46.1
+opentelemetry-exporter-otlp==1.46.1
 # Arrives with opentelemetry-exporter-otlp. Pinned because 1.84.1 is the first
 # release whose bundled roots.pem drops the distrusted emSign ECC Root CA - G3
 # (#585), and an image built while 1.84.0 was current would otherwise keep it.
 grpcio==1.86.0
 pyannote-core==6.1.0
 pyannote-database==6.3.0
-pyannote-metrics==4.2.0
+pyannote-metrics==4.3.0
 pyannote-pipeline==4.1.0
 # Held on 2.x: 3.0 requires numpy>=2.5.3, and numpy is held below 2.5 (see
 # .github/dependabot.yml).
@@ -69,7 +69,7 @@ safetensors==0.8.0
 # Native Nemotron inference. No broad Transformers extras or NeMo dependency.
 # Dependabot moves this pin; run the opt-in Nemotron inference regression
 # (docs/DEVELOPMENT.md) to check a bump's outputs.
-transformers==5.24.1
+transformers==5.27.0
 librosa==1.0.1
 soxr==1.2.0
 lazy-loader==0.6
@@ -95,7 +95,7 @@ pyannoteai-sdk==0.4.0
 torchaudio==2.11.1
 # PyPI builds torchcodec against the CUDA of PyPI's torch. docker/Dockerfile.worker
 # swaps it for the CPU build of this version, which links no CUDA library.
-torchcodec==0.17.0
+torchcodec==1.0.0
 
 # Text embeddings (backend/processing/text_embedding.py), followed by the rest
 # of what fastembed declares, pinned so that the resolve does not drift.
@@ -106,6 +106,6 @@ fastembed==0.9.1
 onnxruntime==1.32.0
 tokenizers==0.23.3
 loguru==0.7.3
-mmh3==5.3.1
+mmh3==5.3.2
 py-rust-stemmers==0.1.8
 tqdm==4.70.1
