@@ -36,6 +36,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Notes and AI providers
 
+- A Gemini request for notes, a meeting title, a chat answer or the text of an attached document's images now gives up after 10 minutes when Gemini stops answering, and goes to the secondary provider if one is set or fails with an error. Until now it could wait for ever, and the notes, chat or document stayed in progress until Nojoin was restarted (#1174).
+
 ### People, tasks and calendar
 
 ### Settings and administration
