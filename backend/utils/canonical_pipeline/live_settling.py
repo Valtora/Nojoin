@@ -95,7 +95,8 @@ class _Projection:
     decide: DecideSpeaker | None = None
     closing: Closing | None = None
     activity: NativeActivity | None = None
-    # Immutable rows the pass did not read, as context for the correction.
+    # Immutable rows the pass did not read, as context for the correction and
+    # as line breaks.
     context: tuple[TranscriptUtterance, ...] = ()
     metadata: dict[str, Any] | None = None
     decode_id: str | None = None
@@ -305,7 +306,11 @@ def _project(
         words,
         decisions,
         closing=context.closing is not None,
-        barriers=[row.start_ms for row in rows if not mutable_row(row)],
+        # A locked line the read left out ends the open line before it too, so
+        # the words either side of an edited line never join (#1036).
+        barriers=[
+            row.start_ms for row in (*rows, *context.context) if not mutable_row(row)
+        ],
         boundaries=replace(
             _line_boundaries(
                 mutable,
@@ -595,12 +600,9 @@ def project_live_settling_speakers(
     # This read leaves out locked lines. The one before the open lines may hold
     # the sentence end that starts their first speaker change, and one a person
     # locked among them bounds the words either side of it, as it does in
-    # publication, which reads it.
-    context = (
-        locked_context(session, transcript.recording_id, rows)
-        if activity is not None
-        else ()
-    )
+    # publication, which reads it. That bound is a line break whether or not
+    # the correction runs, so the context is read either way (#1036).
+    context = locked_context(session, transcript.recording_id, rows)
     result = _project(
         session,
         _Projection(
