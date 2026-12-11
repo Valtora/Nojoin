@@ -82,7 +82,8 @@ describe("ImportAudioModal", () => {
 
     finish();
     await screen.findByText(/success/i);
-    expect(before()).toBe(false);
+    // The listener goes in the effect cleanup, which can run after the commit that renders the result.
+    await vi.waitFor(() => expect(before()).toBe(false));
   });
 
   it("still rejects a format the backend cannot import", () => {
@@ -528,7 +529,7 @@ describe("ImportAudioModal with several files (#993)", () => {
     finish();
 
     await screen.findByRole("button", { name: "Done" });
-    expect(before()).toBe(false);
+    await vi.waitFor(() => expect(before()).toBe(false));
     expect(onClose).not.toHaveBeenCalled();
   });
 });
