@@ -22,6 +22,7 @@ from backend.utils.meeting_notes import (
     resolve_recording_speaker_name,
     strip_leading_title_heading,
 )
+from backend.utils.notes_speaker_labels import replace_speaker_terms
 from backend.utils.nul_chars import json_loads_without_nul
 from backend.utils.prompt_blocks import render_prompt_blocks
 from backend.utils.speaker_names.sources import inferred_name_may_be_replaced
@@ -368,20 +369,14 @@ def apply_speaker_mapping_to_notes(
     Weaker models (notably the local Ollama fallback) sometimes return a correct
     mapping but still leave the raw ``SPEAKER_XX`` label in the prose. This makes
     the notes robust to that: for every mapped label we substitute the raw label
-    token with its name. Labels absent from the mapping (the model was not
-    confident) are intentionally left untouched, matching the prompt contract.
+    token with its name. A label absent from the mapping (the model was not
+    confident) is left for the worker, which gives it the name the transcript
+    shows (``backend.utils.notes_speaker_labels``).
     """
-    if not notes_markdown or not speaker_mapping:
-        return notes_markdown
-
-    # Single left-to-right pass over a whole-word alternation so a replacement
-    # is never re-scanned (avoids cascading when a name contains a label-like
-    # token). Longest labels first so e.g. SPEAKER_10 wins over SPEAKER_1.
-    labels = sorted(speaker_mapping, key=len, reverse=True)
-    pattern = re.compile(
-        r"\b(" + "|".join(re.escape(label) for label in labels) + r")\b"
+    notes, _ = replace_speaker_terms(
+        notes_markdown, speaker_mapping, labels=speaker_mapping.keys()
     )
-    return pattern.sub(lambda match: speaker_mapping[match.group(1)], notes_markdown)
+    return notes
 
 
 def finalise_automatic_meeting_intelligence_result(

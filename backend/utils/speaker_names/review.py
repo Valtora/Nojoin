@@ -115,7 +115,11 @@ def dismiss_pending_name(
     if list_active_utterances(session, recording_id):
         refresh_transcript_projection_from_canonical(session, recording_id)
     propagate_speaker_rename_to_notes(
-        session, recording_id=recording_id, old_names=[dismissed], new_name=speaker.name
+        session,
+        recording_id=recording_id,
+        old_names=[dismissed],
+        new_name=speaker.name,
+        labels=[speaker.diarization_label],
     )
     return speaker.name
 

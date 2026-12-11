@@ -173,7 +173,11 @@ def _apply_automatic_meeting_intelligence_result(
     if result.gist is not None:
         recording.gist = result.gist
         recording.gist_live = False
-    transcript.notes = result.notes_markdown
+    # A label the model left unmapped reads as the transcript shows it, so a
+    # later rename finds it by that name too (#1197).
+    transcript.notes = name_speaker_labels(
+        result.notes_markdown, transcript_names_by_label(speakers)
+    )
     transcript.notes_status = "completed"
     transcript.notes_run_id = None
     transcript.notes_progress = None

@@ -17,6 +17,11 @@ string substitution is not safe in general:
   wrote themselves is a different act from updating text a model produced.
 * It skips a rename whose old name is short enough to collide by accident, and
   skips the no-op case where the name has not actually changed.
+* It also replaces the speaker's raw diarisation label (``N:L1``), which the
+  notes hold when the speaker was unnamed as they were written: the prompt
+  shows unnamed speakers by label (#1197). Only labels Nojoin makes are
+  matched (``backend.utils.notes_speaker_labels``), and ``SPEAKER_1`` never
+  matches inside ``SPEAKER_10`` or ``C:SPEAKER_1``.
 
 None of that makes it safe against a display name that is also an ordinary
 phrase. A speaker called "NASA Communications" renamed to a person's name will
@@ -26,14 +31,21 @@ only thing that can rewrite prose correctly, and it costs an inference call
 and discards notes the user may be happy with.
 """
 
-import re
 from typing import Any
 
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import select
 
+from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.utils.meeting_notes import split_user_notes_section
+from backend.utils.notes_speaker_labels import (
+    is_machine_speaker_label,
+    replace_speaker_terms,
+)
+from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
+
+from .constants import _recording_speaker_display_name
 
 # Below this length a name is more likely to collide with ordinary words than
 # to be a real reference, even on a word boundary. Initials and short handles
@@ -47,24 +59,34 @@ def propagate_speaker_rename_to_notes(
     recording_id: int,
     old_names: list[str | None],
     new_name: str,
+    labels: list[str | None] | tuple[str | None, ...] = (),
 ) -> int:
-    """Rewrite a renamed speaker's old name in the generated notes.
+    """Rewrite a renamed speaker's old name, and its label, in the generated notes.
 
-    Returns the number of replacements made, for the caller to record.
+    ``labels`` are the speaker's diarisation labels; any that is not a label
+    Nojoin makes is ignored. Returns the number of replacements made, for the
+    caller to record.
     """
     resolved_new_name = (new_name or "").strip()
     if not resolved_new_name:
         return 0
 
-    candidates = {
-        name.strip()
+    replacements = {
+        name.strip(): resolved_new_name
         for name in old_names
         if name
-        and name.strip()
         and name.strip() != resolved_new_name
         and len(name.strip()) >= _MIN_REPLACEABLE_NAME
     }
-    if not candidates:
+    label_terms = {
+        label.strip()
+        for label in labels
+        if label
+        and is_machine_speaker_label(label)
+        and label.strip() != resolved_new_name
+    }
+    replacements.update(dict.fromkeys(label_terms, resolved_new_name))
+    if not replacements:
         return 0
 
     transcript = session.execute(
@@ -76,17 +98,45 @@ def propagate_speaker_rename_to_notes(
     # The ``## User Notes`` section quotes the user's own notes, so it is left
     # exactly as they wrote it.
     notes, user_notes_section = split_user_notes_section(transcript.notes)
-    replacements = 0
-    # Longest first, so a rename from "Mark Clampin" does not get pre-empted by
-    # a shorter candidate that is a prefix of it.
-    for old_name in sorted(candidates, key=len, reverse=True):
-        pattern = re.compile(rf"(?<!\w){re.escape(old_name)}(?!\w)")
-        notes, count = pattern.subn(resolved_new_name, notes)
-        replacements += count
+    notes, replaced = replace_speaker_terms(notes, replacements, labels=label_terms)
 
-    if replacements:
+    if replaced:
         transcript.notes = notes + user_notes_section
         flag_modified(transcript, "notes")
         session.add(transcript)
 
-    return replacements
+    return replaced
+
+
+def propagate_speaker_merge_to_notes(
+    session: Any,
+    *,
+    recording_id: int,
+    source: RecordingSpeaker,
+    target: RecordingSpeaker,
+) -> int:
+    """Carry a merge into the generated notes: the source now reads as the target.
+
+    The source's label and name become the name the target's lines show, and
+    so does the target's own label, which the notes still hold when the target
+    was unnamed as they were written. A source with a real name merged into a
+    target that has none keeps its name in the notes: the transcript shows
+    "Speaker 2" for those lines now, but swapping a person's name in the prose
+    for a placeholder would only lose who the notes are about.
+    A target that shows only its raw label leaves the notes alone, since
+    writing a label into them is what this is here to undo.
+    """
+    target_name = _recording_speaker_display_name(session, target)
+    if is_machine_speaker_label(target_name):
+        return 0
+    source_name = _recording_speaker_display_name(session, source)
+    keeps_name = is_placeholder_speaker_name(
+        target_name
+    ) and not is_placeholder_speaker_name(source_name)
+    return propagate_speaker_rename_to_notes(
+        session,
+        recording_id=recording_id,
+        old_names=[] if keeps_name else [source_name],
+        new_name=target_name,
+        labels=[source.diarization_label, target.diarization_label],
+    )

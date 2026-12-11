@@ -89,6 +89,10 @@ from backend.utils.meeting_notes import (
     format_segments_for_llm,
     meeting_event_context_from_calendar_event,
 )
+from backend.utils.notes_speaker_labels import (
+    name_speaker_labels,
+    transcript_names_by_label,
+)
 from backend.utils.notes_templates import (
     ResolvedNotesTemplate,
     build_notes_prompt_context,

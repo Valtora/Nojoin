@@ -193,6 +193,7 @@ def generate_notes_task(
         if transcript is None:
             session.rollback()
             return
+        notes = name_speaker_labels(notes, speaker_map)
         transcript.notes = append_user_notes_section(notes, appendix)
         transcript.notes_status = "completed"
         transcript.notes_run_id = None

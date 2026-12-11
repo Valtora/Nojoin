@@ -335,6 +335,7 @@ async def apply_recording_speaker_update(  # noqa: PLR0913 - one keyword per cal
             recording_id=recording.id,
             old_names=list(old_display_names.values()),
             new_name=update.global_speaker_name,
+            labels=[rs.diarization_label for rs in recording_speakers],
         )
     )
 
