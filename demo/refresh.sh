@@ -28,7 +28,7 @@ source "$DEMO_REFRESH_ENV"
 : "${DEMO_URL:?}"             # the public demo, e.g. https://demo.nojoin.co.uk
 STATE_FILE="${STATE_FILE:-$FIXTURES_DIR.release}"
 LOCK_FILE="${LOCK_FILE:-$FIXTURES_DIR.lock}"
-# The seed services a capture needs. Workers stay stopped, so a refresh never
+# The seed services a capture needs. The workers are left out, so a refresh never
 # touches the GPU.
 SEED_SERVICES="${SEED_SERVICES:-db redis api frontend nginx}"
 IMAGE_REGISTRY="${IMAGE_REGISTRY:-ghcr.io/valtora}"
@@ -140,11 +140,13 @@ main() {
     seed up -d $SEED_SERVICES >/dev/null 2>&1 || fail "the seed instance did not start"
     wait_for "$SEED_URL/login" || fail "the seed instance did not answer"
 
+    # Down rather than stop, so no stopped seed containers sit between refreshes.
+    # Never -v: the seed's database lives in its named volumes.
     if ! capture "$FIXTURES_DIR.next"; then
-        seed stop >/dev/null 2>&1 || true
+        seed down >/dev/null 2>&1 || true
         fail "the capture failed or came back short; the demo is unchanged"
     fi
-    seed stop >/dev/null 2>&1 || true
+    seed down >/dev/null 2>&1 || true
 
     rm -rf "$FIXTURES_DIR.prev"
     [ -d "$FIXTURES_DIR" ] && mv "$FIXTURES_DIR" "$FIXTURES_DIR.prev"
