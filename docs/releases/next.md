@@ -43,6 +43,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Deployment and dependencies
 
 - The workers no longer log TorchCodec's warning that `bits_per_sample` is not supported. Nojoin writes its working WAV files as 16-bit PCM itself, sample for sample as before (#1178).
+- After `docker compose stop` the `api` container exits 0 again, as it did before 4.0.0, and the `frontend` exits 0 rather than 143, so a monitor that treats a non-zero exit as a failure no longer flags a clean stop. A crash, or a container killed after the stop timeout, still exits non-zero (#1182).
 
 ## Upgrade
 
