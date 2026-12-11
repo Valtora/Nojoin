@@ -47,9 +47,12 @@ COPY --from=builder /app/public ./public
 # https://nextjs.org/docs/advanced-features/output-file-tracing
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+# Next exits 143 after a clean stop on SIGTERM; this preload makes that exit 0,
+# so `docker stop` does not leave the container looking failed (#1182).
+COPY scripts/stop-exit-code.mjs ./stop-exit-code.mjs
 
 USER nextjs
 
 EXPOSE 14141
 
-CMD ["node", "server.js"]
+CMD ["node", "--import", "./stop-exit-code.mjs", "server.js"]
