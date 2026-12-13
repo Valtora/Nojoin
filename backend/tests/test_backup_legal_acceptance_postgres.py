@@ -48,6 +48,9 @@ def engine(
     )
     monkeypatch.setattr(runtime, "sync_engine", engine)
     monkeypatch.setattr(runtime, "PathManager", lambda: paths)
+    monkeypatch.setattr(
+        runtime, "upload_recordings_directory", lambda: paths.recordings_directory
+    )
     monkeypatch.setattr(runtime, "get_app_version", lambda: "4.0.0")
     try:
         yield engine

@@ -1,9 +1,11 @@
 """Deciding whether the cached archive still matches the installation.
 
 A fingerprint is a digest of everything a backup would carry: the rows of every archived
-table, the size and modification time of each audio and document file, the redacted
-``config.json``, the calendar provider settings read from the environment, and the app
-and archive format versions. Two fingerprints are equal only when an archive built now
+table, the rows of the unarchived tables whose content travels inside transcript rows
+(naming acts, and the canonical lines of a capture with word settling), the size and
+modification time of each audio and document file, the redacted ``config.json``, the
+calendar provider settings read from the environment, and the app and archive format
+versions. Two fingerprints are equal only when an archive built now
 would hold the same data as the cached one, apart from what this module deliberately
 leaves out.
 
@@ -70,6 +72,12 @@ FINGERPRINT_IGNORED_COLUMNS: Dict[str, frozenset[str]] = {
     "calendar_sources": frozenset(
         {"sync_cursor", "last_synced_at", "sync_window_start", "sync_window_end"}
     ),
+    # Copied from the identity provider's claims at every single sign-on
+    # (services/oidc_accounts.py). The link to the account is what a restore
+    # needs, and the next sign-in writes these again.
+    "user_identities": frozenset(
+        {"email", "display_name", "groups", "last_sign_in_at"}
+    ),
 }
 
 
@@ -82,9 +90,16 @@ def _digest_columns(table_name: str, model_cls: Type[SQLModel]) -> List[Any]:
 
 
 def _table_digest(
-    session: Session, table_name: str, model_cls: Type[SQLModel], dialect: str
+    session: Session,
+    table_name: str,
+    model_cls: Type[SQLModel],
+    dialect: str,
+    where: Any = None,
 ) -> List[Any]:
-    """Return ``[row count, digest]`` for one table, in primary-key order."""
+    """Return ``[row count, digest]`` for one table, in primary-key order.
+
+    ``where`` limits the digest to the rows it selects.
+    """
     table = model_cls.__table__  # type: ignore[attr-defined]
     columns = _digest_columns(table_name, model_cls)
     primary_key = list(table.primary_key.columns)
@@ -103,16 +118,52 @@ def _table_digest(
                 )
             ),
         ).select_from(table)
+        if where is not None:
+            statement = statement.where(where)
         count, digest = session.execute(statement).one()
         return [int(count), digest]
 
+    rows = select(*columns).order_by(*primary_key)
+    if where is not None:
+        rows = rows.where(where)
     hasher = hashlib.sha256()
     count = 0
-    for row in session.execute(select(*columns).order_by(*primary_key)):
+    for row in session.execute(rows):
         hasher.update(json.dumps(list(row), default=str).encode())
         hasher.update(b"\n")
         count += 1
     return [count, hasher.hexdigest()]
+
+
+def _carried_row_digests(session: Session, dialect: str) -> Dict[str, List[Any]]:
+    """Digest the rows of unarchived tables whose content an archive still carries.
+
+    Naming acts travel with transcript rows (``live_transcripts.py``), and
+    whether a user's act still stands depends on the acts after it, of any
+    source, so the whole table counts. A transcript whose canonical lines are
+    its words is archived from those lines, which an edit can change without
+    touching the transcript row, so the lines of those recordings count too.
+    """
+    event = runtime.SpeakerNameEvent
+    utterance = runtime.TranscriptUtterance
+    transcript = runtime.Transcript
+    state = transcript.settling_state
+    settling_recordings = select(transcript.recording_id).where(
+        state["eligible"].as_boolean().is_(True),
+        state["policy"]["enabled"].as_boolean().is_(True),
+    )
+    return {
+        "speaker_name_events": _table_digest(
+            session, "speaker_name_events", event, dialect
+        ),
+        "transcript_utterances": _table_digest(
+            session,
+            "transcript_utterances",
+            utterance,
+            dialect,
+            where=utterance.recording_id.in_(settling_recordings),
+        ),
+    }
 
 
 def _file_state(path: str | None) -> List[Any] | None:
@@ -208,6 +259,7 @@ def compute_fingerprint(
         "include_audio": include_audio,
         "archive_quality": archive_quality,
         "tables": tables,
+        "carried": _carried_row_digests(session, dialect),
         "audio": _audio_file_states(session, recordings_dir) if include_audio else None,
         "documents": _document_file_states(session, documents_dir),
         "config": _config_digest(path_manager.config_path),

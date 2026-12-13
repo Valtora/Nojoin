@@ -32,6 +32,7 @@ from backend.models.document_page import DocumentPage  # noqa: F401
 from backend.models.mcp_write_audit import McpWriteAudit  # noqa: F401
 from backend.models.notes_template import NotesTemplate  # noqa: F401
 from backend.models.people_tag import PeopleTag, PeopleTagLink  # noqa: F401
+from backend.models.pipeline import TranscriptUtterance  # noqa: F401
 from backend.models.recording import Recording  # noqa: F401
 from backend.models.recording_restore_request import (  # noqa: F401
     RecordingRestoreRequest,
@@ -42,6 +43,7 @@ from backend.models.speaker import (  # noqa: F401
     RecordingSpeaker,
     RecordingSpeakerDriftRefusal,
 )
+from backend.models.speaker_name_event import SpeakerNameEvent  # noqa: F401
 from backend.models.tag import RecordingTag, Tag  # noqa: F401
 from backend.models.task import UserTask, UserTaskRecording, UserTaskTag  # noqa: F401
 from backend.models.timeline_note import TimelineNote, TimelineNoteTombstone
@@ -49,6 +51,7 @@ from backend.models.transcript import Transcript  # noqa: F401
 from backend.models.user import User  # noqa: F401
 from backend.models.user_identity import UserIdentity  # noqa: F401
 from backend.utils.path_manager import PathManager  # noqa: F401
+from backend.utils.recording_storage import recordings_root_dir
 from backend.utils.version import get_installed_version
 
 MODELS: List[Tuple[str, Type[SQLModel]]] = [
@@ -117,6 +120,17 @@ def documents_directory(path_manager: Any) -> Any:
     if directory is not None:
         return directory
     return path_manager.user_data_directory / "documents"
+
+
+def upload_recordings_directory() -> Path:
+    """Where uploads keep recordings, which a clearing restore empties too.
+
+    ``recordings_root_dir()`` follows ``RECORDINGS_DIR`` and the working
+    directory, while the restore writes to the path manager's recordings
+    directory, which follows the data directory. They are one directory unless
+    either moves.
+    """
+    return recordings_root_dir(create=False)
 
 
 def backup_export_directory(path_manager: Any) -> Any:

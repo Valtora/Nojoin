@@ -166,6 +166,12 @@ def _refuse_paths_leaving_their_directory(member: str, data: Any) -> None:
             )
 
 
+# Kept by a clearing restore. Users are kept so nobody is locked out, and with
+# them their single sign-on links, without which an SSO user's next sign-in
+# would create a second account beside the kept one.
+_KEPT_BY_CLEAR = frozenset({"users", "user_identities"})
+
+
 def _restore_clear_existing_data(session: Any, state: "_RestoreState") -> None:
     """Wipe non-user tables inside the restore's own transaction.
 
@@ -179,7 +185,7 @@ def _restore_clear_existing_data(session: Any, state: "_RestoreState") -> None:
 
     logger.info("Clearing existing data...")
     for table_name, model_cls in reversed(runtime.MODELS):
-        if table_name == "users":
+        if table_name in _KEPT_BY_CLEAR:
             continue
         session.exec(delete(model_cls))
 
@@ -222,11 +228,33 @@ def _restore_extract_files(zipf: zipfile.ZipFile, state: "_RestoreState") -> Non
     logger.info("File extraction complete.")
 
 
+# Settings that describe the machine rather than the library, which a clearing
+# restore keeps as this installation has them: where its worker, web app and
+# recordings are, the processor and audio devices it uses, and the telemetry
+# choice made here, with when the notice was shown and under which policy, which
+# decide whether that choice predates the heartbeat (utils/telemetry.py).
+MACHINE_CONFIG_KEYS = frozenset(
+    {
+        "processing_device",
+        "web_app_url",
+        "worker_url",
+        "recordings_directory",
+        "default_input_device_index",
+        "default_output_device_index",
+        "telemetry_enabled",
+        "telemetry_notice_acknowledged",
+        "telemetry_notice_first_shown_at",
+        "telemetry_policy_version",
+    }
+)
+
+
 def _restore_config(zipf: zipfile.ZipFile, state: "_RestoreState") -> None:
     """Merge the archived config in, on a clearing restore only.
 
     config.json is a flat map that ConfigManager filters to known keys on load and
-    which never holds secrets, so a plain update is enough -- with one exception:
+    which never holds secrets, so a plain update is enough -- with two exceptions.
+    This machine's own settings (MACHINE_CONFIG_KEYS) are kept. And
     install_notes_template_id is a primary key from the source installation, and
     ids are reassigned on restore. Carried across unchanged it would point at
     whichever template happens to hold that id here, silently applying the wrong
@@ -239,6 +267,11 @@ def _restore_config(zipf: zipfile.ZipFile, state: "_RestoreState") -> None:
         new_config = json.loads(zipf.read("config.json"))
         if not isinstance(new_config, dict):
             return
+        new_config = {
+            key: value
+            for key, value in new_config.items()
+            if key not in MACHINE_CONFIG_KEYS
+        }
 
         if "install_notes_template_id" in new_config:
             old_id = new_config.get("install_notes_template_id")
@@ -255,6 +288,40 @@ def _restore_config(zipf: zipfile.ZipFile, state: "_RestoreState") -> None:
             config_path.write_text(json.dumps(new_config, indent=2))
     except Exception as e:  # noqa: BLE001 -- boundary: the config member is optional; the restore still completes
         logger.error(f"Failed to restore config: {e}")
+
+
+def _directories_to_clear(state: "_RestoreState") -> List[Path]:
+    """The directories a clearing restore empties once its transaction commits.
+
+    Its recordings and documents directories, and the directory uploads keep
+    recordings in when that is another one (``RECORDINGS_DIR``, or a data
+    directory moved by ``NOJOIN_DATA_DIR``). That one is left alone if it holds
+    the data, documents or restore recordings directory, so a variable pointed
+    too high cannot take them with it.
+    """
+    recordings_dir = Path(os.fspath(state.recordings_dir))
+    documents_dir = Path(os.fspath(state.documents_dir))
+    directories = [recordings_dir, documents_dir]
+    if state.upload_recordings_dir is None:
+        return directories
+
+    upload_dir = Path(os.fspath(state.upload_recordings_dir)).expanduser().resolve()
+    if not upload_dir.is_dir():
+        return directories
+    kept = [
+        Path(os.fspath(path)).expanduser().resolve()
+        for path in (state.user_data_dir, documents_dir, recordings_dir)
+    ]
+    if upload_dir == kept[-1]:
+        return directories
+    if any(upload_dir == path or upload_dir in path.parents for path in kept):
+        logger.warning(
+            "Not emptying the upload recordings directory %s: it holds the data, "
+            "documents or restore recordings directory.",
+            upload_dir,
+        )
+        return directories
+    return [recordings_dir, upload_dir, documents_dir]
 
 
 def _restore_apply_pending_moves(state: "_RestoreState") -> None:
@@ -329,6 +396,72 @@ def _note_replaced_files(
             )
         ).all()
         state.replaced_document_paths.extend(path for path in paths if path)
+
+
+def _note_replaced_task_links(
+    session: Any, state: "_RestoreState", recording_ids: List[int]
+) -> None:
+    """Record the task links of the meetings an overwrite is about to delete.
+
+    The links go with the meetings by cascade, tasks the archive does not hold
+    included. Each comes back on the meeting that replaces its own
+    (``_relink_replaced_task_links``), found by the identities they share.
+    """
+    link = runtime.UserTaskRecording
+    recording = runtime.Recording
+    for id_batch in bind_batches(sorted(recording_ids)):
+        rows = session.exec(
+            select(
+                link.task_id,
+                link.recording_name,
+                recording.audio_path,
+                recording.meeting_uid,
+                recording.public_id,
+            )
+            .join(recording, recording.id == link.recording_id)
+            .where(link.recording_id.in_(id_batch))
+            .order_by(link.id)
+        ).all()
+        for task_id, recording_name, audio_path, meeting_uid, public_id in rows:
+            keys = _get_recording_match_keys(audio_path, meeting_uid, public_id)
+            if keys:
+                state.replaced_task_links.append(
+                    (task_id, recording_name, frozenset(keys))
+                )
+
+
+def _relink_replaced_task_links(session: Any, state: "_RestoreState") -> None:
+    """Put each task link an overwrite deleted on the meeting that replaced its own.
+
+    A link the archive restored already is kept once. A meeting the archive's
+    copy did not replace, because its row failed to insert, keeps no link.
+    """
+    link = runtime.UserTaskRecording
+    for task_id, recording_name, keys in state.replaced_task_links:
+        replacement_id = next(
+            (
+                state.restored_recording_keys[key]
+                for key in sorted(keys)
+                if key in state.restored_recording_keys
+            ),
+            None,
+        )
+        if replacement_id is None:
+            continue
+        existing = session.exec(
+            select(link.id)
+            .where(link.task_id == task_id)
+            .where(link.recording_id == replacement_id)
+        ).first()
+        if existing is None:
+            session.add(
+                link(
+                    task_id=task_id,
+                    recording_id=replacement_id,
+                    recording_name=recording_name,
+                )
+            )
+            session.flush()
 
 
 def _keep_document_files_still_named(session: Any, state: "_RestoreState") -> None:
@@ -450,6 +583,7 @@ def _restore_preflight_overwrite(
                 f"Overwrite: Pre-deleting {len(existing_ids)} conflicting recordings."
             )
             _note_replaced_files(session, state, existing_ids)
+            _note_replaced_task_links(session, state, existing_ids)
             # Delete via the Recording table so the configured
             # ON DELETE cascades remove dependent rows.
             session.exec(

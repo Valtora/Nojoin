@@ -35,3 +35,5 @@ class _RowContext:
     pending_audio_source: str | None = None
     #: Self-referential speaker merge target, reattached in a second pass.
     old_recording_speaker_merge_id: Any = None
+    #: Standing naming acts an archived transcript row carried beside its columns.
+    archived_name_anchors: list[dict[str, Any]] | None = None

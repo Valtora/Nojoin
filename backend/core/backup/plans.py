@@ -71,6 +71,9 @@ class _DocumentPlan:
     # Document.file_path as stored on the row -> archive member path.
     arcname_by_file_path: Dict[str, str] = field(default_factory=dict)
     missing_files: int = 0
+    # Documents whose file was found but maps to an archive member another
+    # document already claimed, so the row is archived without it.
+    colliding_files: int = 0
 
 
 def _within_any(path: str, roots: Tuple[Path, ...]) -> bool:
@@ -245,6 +248,13 @@ def _build_document_plan(
 
         arcname = _build_backup_document_path(file_path)
         if not arcname or arcname in claimed_arcnames:
+            logger.warning(
+                "Document file maps to archive member %r, which another document "
+                "already uses; archiving metadata only: %s",
+                arcname,
+                file_path,
+            )
+            plan.colliding_files += 1
             continue
 
         claimed_arcnames.add(arcname)
