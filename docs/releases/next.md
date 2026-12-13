@@ -40,6 +40,11 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Settings and administration
 
+- Restoring a backup a second time no longer adds a second copy of each task, notes structure, calendar invitation record and assistant change-log entry, and a restored task keeps its link to a meeting **Skip** kept (#PR).
+- **Overwrite** now replaces only meetings. Calendars and their sign-ins, people, voiceprints and tags merge as **Skip** does, and a task linked to a replaced meeting is linked to its replacement (#PR).
+- **Clear all existing data** keeps each kept user's single sign-on link and this machine's own settings, such as the processing device and the web app address, and also empties a separate uploads folder (#PR).
+- A backup now carries the names you gave speakers and the suggested names you removed on every recording, not only those that used word settling, and a restored meeting's analytics no longer read as out of date or hide a later edit (#PR).
+
 ### API and MCP
 
 ### Deployment and dependencies
@@ -51,6 +56,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ## Migration
 
 <!-- Each Alembic revision by id and what it adds or changes, new or retired config keys and environment variables, and the backup format. -->
+
+- The backup format stays at 3. A transcript row in a new archive can carry its speakers' naming acts under `name_anchors`, which an older release ignores (#PR).
 
 - `b7e4c1a9d2f6` changes no table. In each meeting's AI notes, outside **User Notes**, it replaces a speaker's label with the name the transcript shows for that speaker, and leaves a label it cannot name for certain as it is. An archive made before the upgrade restores its notes with their labels: renaming the speaker, even to the same name, or regenerating the notes names them (#1197).
 
