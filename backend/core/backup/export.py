@@ -263,7 +263,7 @@ def _create_backup_sync(request: _ExportRequest) -> Tuple[str, Dict[str, Any]]:
                 else 0,
                 "recordings_audio_failed": failed_audio + audio_plan.colliding_audio,
                 "documents_without_files": document_plan.missing_files,
-                "documents_failed": failed_documents,
+                "documents_failed": failed_documents + document_plan.colliding_files,
             }
             backup_info = {
                 "format_version": BACKUP_FORMAT_VERSION,

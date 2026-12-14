@@ -404,6 +404,51 @@ def restore_backup_task(
             logger.warning("Failed to release restore lock: %s", e)
 
 
+def _align_restored_analytics_watermarks(session, recording_id: int) -> None:
+    """Point a restored meeting's analytics at the lines the restore rebuilt.
+
+    Each analytics tier stores the transcript event id it was measured against,
+    and reads as stale once a later event exists. The restored value is an id
+    from the source installation, which the rebuilt lines' ids here have no
+    relation to: it could mark a meeting stale, and so re-measure delivery on
+    its next read, or hide a later edit. So it is set to this installation's
+    latest event for the recording, and a restored meeting reads as fresh until
+    it is edited.
+    """
+    from backend.utils.canonical_pipeline.queries import (
+        get_canonical_transcript_revision,
+    )
+
+    try:
+        transcript = session.exec(
+            select(Transcript)
+            .where(Transcript.recording_id == recording_id)
+            .with_for_update()
+        ).first()
+        payload = getattr(transcript, "analytics_payload", None)
+        if not isinstance(payload, dict):
+            session.rollback()
+            return
+        revision = get_canonical_transcript_revision(session, recording_id)
+        payload = dict(payload)
+        if "event_watermark" in payload:
+            payload["event_watermark"] = revision
+        ai_block = payload.get("ai")
+        if isinstance(ai_block, dict) and "event_watermark" in ai_block:
+            payload["ai"] = {**ai_block, "event_watermark": revision}
+        transcript.analytics_payload = payload
+        flag_modified(transcript, "analytics_payload")
+        session.add(transcript)
+        session.commit()
+    except Exception as e:  # noqa: BLE001 -- boundary: stale-looking analytics must not stop the rest of the restore finalisation
+        session.rollback()
+        logger.error(
+            "Could not align the analytics of restored recording %s: %s",
+            recording_id,
+            e,
+        )
+
+
 @celery_app.task(
     name="backend.worker.tasks.finalize_restored_recording_task",
     base=DatabaseTask,
@@ -440,6 +485,8 @@ def finalize_restored_recording_task(self, recording_id: int, needs_proxy: bool 
         logger.error(
             "Canonical backfill failed for restored recording %s: %s", recording_id, e
         )
+    else:
+        _align_restored_analytics_watermarks(session, recording_id)
 
     # 2. Rebuild the RAG index for the transcript and every attached document.
     # Re-index, do not re-parse: document_pages is archived, so the parsed text

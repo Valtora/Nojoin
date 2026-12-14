@@ -230,8 +230,9 @@ UNARCHIVED_TABLES: Dict[str, str] = {
     "recording_speaker_aliases": "Canonical pipeline state; rebuilt.",
     "speaker_correction_events": "Canonical pipeline audit history; not rebuilt.",
     "speaker_name_events": (
-        "Naming audit history; not rebuilt. The names themselves are on "
-        "recording_speakers."
+        "Naming audit history. The names are on recording_speakers, and each "
+        "recording's standing user acts travel with its transcript row "
+        "(backup/live_transcripts.py) and are rebuilt from it; machine rows are not."
     ),
     "diarization_window_results": "Canonical pipeline state; rebuilt.",
     "diarization_window_turns": "Canonical pipeline state; rebuilt.",

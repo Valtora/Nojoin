@@ -7,6 +7,7 @@ record so the row's children follow the record that was kept.
 
 import logging
 import os
+from typing import Any
 from uuid import uuid4
 
 from sqlmodel import select
@@ -155,6 +156,7 @@ def _resolve_recordings_identity(ctx: "_RowContext") -> "RowOutcome":
             ]:
                 ctx.state.existing_recordings_by_identity.pop(stale_key, None)
             stages._note_replaced_files(ctx.session, ctx.state, [existing_rec.id])
+            stages._note_replaced_task_links(ctx.session, ctx.state, [existing_rec.id])
             ctx.session.delete(existing_rec)
             ctx.session.flush()
         else:
@@ -404,8 +406,75 @@ def _resolve_recording_restore_requests_identity(
     return RowOutcome.INSERT
 
 
+def _map_onto(ctx: "_RowContext", existing: Any) -> "RowOutcome":
+    """Map the archive row onto a row already here, or let it be inserted."""
+    if existing is None:
+        return RowOutcome.INSERT
+    if ctx.old_id is not None:
+        ctx.state.id_map[ctx.table_name][ctx.old_id] = existing.id
+    return RowOutcome.HANDLED
+
+
+def _matching_row(ctx: "_RowContext", *columns: str) -> Any:
+    """The first row here whose values in ``columns`` equal the archive row's.
+
+    Values are compared as the model types them, so a timestamp read from the
+    archive's JSON meets the stored one. A NULL matches a NULL.
+    """
+    candidate = ctx.model_cls.model_validate(ctx.item_data)
+    statement = select(ctx.model_cls)
+    for column in columns:
+        attribute = getattr(ctx.model_cls, column)
+        value = getattr(candidate, column)
+        statement = statement.where(
+            attribute.is_(None) if value is None else attribute == value
+        )
+    return ctx.session.exec(statement.order_by(ctx.model_cls.id)).first()
+
+
+def _resolve_user_tasks_identity(ctx: "_RowContext") -> "RowOutcome":
+    """Keep one copy of a task: its owner's task with the same title and creation time.
+
+    Tasks have no identifier that survives a restore, so a second restore of
+    one archive would otherwise add each task again, with its tags and links.
+    """
+    return _map_onto(ctx, _matching_row(ctx, "user_id", "created_at", "title"))
+
+
+def _resolve_notes_templates_identity(ctx: "_RowContext") -> "RowOutcome":
+    """Keep one copy of a notes structure, matched on its scope, owner, name and age."""
+    return _map_onto(ctx, _matching_row(ctx, "scope", "user_id", "created_at", "name"))
+
+
+def _resolve_calendar_attendee_invites_identity(ctx: "_RowContext") -> "RowOutcome":
+    """Keep the invite record already here for this calendar, event and address.
+
+    The three are unique together, so a second row would fail its insert.
+    """
+    return _map_onto(
+        ctx, _matching_row(ctx, "calendar_source_id", "event_uid", "email")
+    )
+
+
+def _resolve_mcp_write_audit_identity(ctx: "_RowContext") -> "RowOutcome":
+    """Keep one copy of a change-log entry.
+
+    An entry with an idempotency key is unique on it for its user. One without
+    is matched on its user, time and what it did.
+    """
+    if ctx.item_data.get("idempotency_key") is not None:
+        return _map_onto(ctx, _matching_row(ctx, "user_id", "idempotency_key"))
+    return _map_onto(
+        ctx, _matching_row(ctx, "user_id", "created_at", "area", "tool", "action")
+    )
+
+
 #: Tables whose incoming rows must be reconciled with existing records first.
 IDENTITY_RESOLVERS = {
+    "calendar_attendee_invites": _resolve_calendar_attendee_invites_identity,
+    "mcp_write_audit": _resolve_mcp_write_audit_identity,
+    "notes_templates": _resolve_notes_templates_identity,
+    "user_tasks": _resolve_user_tasks_identity,
     "recording_restore_requests": _resolve_recording_restore_requests_identity,
     "user_identities": _resolve_user_identities_identity,
     "recording_shares": _resolve_recording_shares_identity,

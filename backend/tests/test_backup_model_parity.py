@@ -175,3 +175,24 @@ def test_deferred_columns_are_self_referential() -> None:
             assert actual.get(column) == model.__tablename__, (
                 f"{table_key}.{column} is deferred but does not reference its own table"
             )
+
+
+def test_every_archived_table_has_a_harness_surrogate() -> None:
+    # The SQLite backup tests restore through the surrogates, so a table with none
+    # is restored by no test there and its resolvers never run. That is how a
+    # second restore came to add every task, template, invite and change-log
+    # entry again unnoticed.
+    from backend.tests.backup_harness import TEST_MODELS
+
+    archived = [table_key for table_key, _ in MODELS]
+    surrogates = [table_key for table_key, _ in TEST_MODELS]
+    missing = sorted(set(archived) - set(surrogates))
+
+    assert not missing, (
+        f"These archived tables have no surrogate in backup_harness.TEST_MODELS: "
+        f"{missing}. Add one, in MODELS order."
+    )
+    assert surrogates == archived, (
+        "backup_harness.TEST_MODELS must list the archived tables in MODELS order, "
+        "which is the order a restore inserts them in."
+    )

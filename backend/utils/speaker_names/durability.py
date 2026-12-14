@@ -96,6 +96,18 @@ def restore_name_anchors(session: Any, recording_id: int) -> None:
     ):
         return
     anchors = (transcript.settling_state or {}).get("name_anchors") or []
+    rebuild_name_anchor_rows(session, recording_id, anchors)
+
+
+def rebuild_name_anchor_rows(
+    session: Any, recording_id: int, anchors: list[dict[str, Any]]
+) -> None:
+    """Add a user row for each anchor not already on the recording.
+
+    A restore calls this once the recording's speakers exist and the anchors'
+    person IDs are remapped: through restore_name_anchors for a settled
+    transcript, and with the anchors an archived row carried for any other.
+    """
     existing = set(
         session.execute(
             select(SpeakerNameEvent.public_id).where(

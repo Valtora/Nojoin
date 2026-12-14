@@ -293,6 +293,53 @@ def test_an_owner_who_takes_names_as_given_gets_them_confirmed(session) -> None:
     assert [(e["source"], e["authority"]) for e in _events(session)] == [("auto", 35)]
 
 
+def test_a_suggestion_names_only_people_in_the_meeting_owners_library(
+    session,
+) -> None:
+    session.execute(
+        text(
+            """
+            INSERT INTO users (
+                id, created_at, updated_at, username, hashed_password, is_active,
+                is_superuser, force_password_change, role, token_version, settings,
+                has_seen_demo_recording
+            ) VALUES (1, :now, :now, 'owner', 'hash', 1, 1, 0, 'owner', 0,
+                      :settings, 0),
+                     (2, :now, :now, 'other', 'hash', 1, 0, 0, 'user', 0, '{}', 0)
+            """
+        ),
+        {"now": _now(), "settings": json.dumps({"confirm_suggested_names": True})},
+    )
+    session.execute(
+        text(
+            """
+            INSERT INTO global_speakers (
+                id, created_at, updated_at, user_id, name, is_voiceprint_locked
+            ) VALUES (5, :now, :now, 2, 'Alex Example', 0),
+                     (6, :now, :now, 1, 'Bob Example', 0)
+            """
+        ),
+        {"now": _now()},
+    )
+
+    _apply(
+        session,
+        _suggestion("Alex Example", suggested_global_speaker_id=5),
+        _suggestion("Bob Example", 2, suggested_global_speaker_id=6),
+    )
+
+    first, second = session.get(RecordingSpeaker, 1), session.get(RecordingSpeaker, 2)
+    assert (first.local_name, first.global_speaker_id) == ("Alex Example", None)
+    assert second.global_speaker_id == 6
+    events = session.execute(
+        text(
+            "SELECT recording_speaker_id, global_speaker_id FROM speaker_name_events"
+            " ORDER BY id"
+        )
+    ).all()
+    assert [tuple(event) for event in events] == [(1, None), (2, 6)]
+
+
 def test_a_pending_name_keeps_the_speaker_n_the_run_gave(session) -> None:
     from backend.utils.canonical_pipeline.unmerge import placeholder_speaker_name
 
