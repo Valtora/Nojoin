@@ -27,6 +27,7 @@ from .final_segments import (
     drop_unheard_words,
     final_merge_config,
 )
+from .live_between_stages import run_waiting_live_work
 from .notes_handoff import defer_automatic_notes
 from .side_runs import release_holds_among
 from .speaker_assignment import assign_and_identify_speakers
@@ -379,6 +380,8 @@ def _finalize_transcript_and_notes(
         # Notes failures cannot roll back a successful transcript publication.
         session.commit()
         ctx.final_transcript_published = True
+    if llm_config.provider and not _meeting_intelligence_runs_on_io(llm_config):
+        run_waiting_live_work(ctx, "notes")  # generated inline, as Ollama's are
 
     recording_speakers = session.exec(
         select(RecordingSpeaker).where(RecordingSpeaker.recording_id == recording.id)
@@ -605,6 +608,7 @@ def process_recording_task(
         )
         enable_diarization = merged_config.get("enable_diarization", True)
         release_diarization_vram()
+        run_waiting_live_work(ctx, "transcription")
 
         # --- Stage: transcription (ASR) ---
         transcription_result = _run_final_asr_stage(
@@ -614,6 +618,7 @@ def process_recording_task(
             engine_override,
         )
         release_asr_vram()
+        run_waiting_live_work(ctx, "speakers")
 
         # --- Stage: merge & save ---
         self.update_state(state="PROCESSING", meta={"progress": 85, "stage": "Saving"})

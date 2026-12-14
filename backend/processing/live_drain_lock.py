@@ -68,12 +68,12 @@ def recording_live_drain_lock(recording_dir: Path) -> Iterator[bool]:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def drain_live_recording(task: Task, recording_id: int, sequence: int) -> None:
-    """Protect checkpoint read, audio promotion, recovery and checkpoint write.
+def drain_live_recording_now(recording_id: int, sequence: int) -> bool:
+    """Drain one capture as its live task would; False only if the lock is busy.
 
-    A holder snapshots its run before inference, so a contending upload may not
-    be in that snapshot. Retry it even if no later chunk arrives; contention is
-    outside ordinary run-failure recovery and must never mark audio spent.
+    Celery's live task and final processing's pause between stages (#1201)
+    both drain through here, so a run behaves the same whichever started it.
+    Protects checkpoint read, audio promotion, recovery and checkpoint write.
     """
     from backend.core.db import get_sync_session
     from backend.models.recording import Recording, RecordingStatus
@@ -89,12 +89,24 @@ def drain_live_recording(task: Task, recording_id: int, sequence: int) -> None:
         session.close()
     if status not in {RecordingStatus.UPLOADING, RecordingStatus.PAUSED}:
         _skip_live_drain(recording_id, sequence, "not_uploading", status=status)
-        return
+        return True
     temp_dir = lt.recording_upload_temp_dir(recording_id, create=False)
     if not temp_dir.exists():
         _skip_live_drain(recording_id, sequence, "upload_buffer_missing")
-        return
+        return True
     with recording_live_drain_lock(temp_dir) as acquired:
         if not acquired:
-            raise task.retry(countdown=1)
+            return False
         lt._transcribe_segment_live(recording_id, sequence)
+    return True
+
+
+def drain_live_recording(task: Task, recording_id: int, sequence: int) -> None:
+    """Drain from a live task, retrying it while another drain holds the lock.
+
+    A holder snapshots its run before inference, so a contending upload may not
+    be in that snapshot. Retry it even if no later chunk arrives; contention is
+    outside ordinary run-failure recovery and must never mark audio spent.
+    """
+    if not drain_live_recording_now(recording_id, sequence):
+        raise task.retry(countdown=1)

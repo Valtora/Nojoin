@@ -3984,7 +3984,7 @@ async def test_worker_finalize_survives_a_later_stage_failure(
                 recording,
                 transcript,
                 final_segments,
-                None,
+                SimpleNamespace(provider=None),
                 {},
             )
         # The worker's catch-all handler rolls back before recording the error.
