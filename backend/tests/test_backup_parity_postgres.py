@@ -31,6 +31,7 @@ from backend.models.document import Document
 from backend.models.document_page import DocumentPage
 from backend.models.mcp_write_audit import McpWriteAudit
 from backend.models.notes_template import NotesTemplate
+from backend.models.pipeline import TranscriptUtterance
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.recording_restore_request import RecordingRestoreRequest
 from backend.models.recording_share import RecordingShare
@@ -377,6 +378,25 @@ def test_the_fingerprint_follows_what_the_archive_carries(engine: Engine) -> Non
     assert changed(
         "UPDATE transcript_utterances SET text = 'Evening all.'"
         " WHERE recording_id = {settled}"
+    )
+    # The settling projection rewrites a line's evidence alone when nothing
+    # public changes, which moves only updated_at among the columns read.
+    with Session(engine) as session:
+        before = _fingerprint()
+        line = session.exec(
+            select(TranscriptUtterance).where(
+                TranscriptUtterance.recording_id == ids["settled"]
+            )
+        ).first()
+        assert line is not None
+        line.confidence_payload = {**(line.confidence_payload or {}), "generation": "2"}
+        session.add(line)
+        session.commit()
+    assert _fingerprint() != before
+    # The evidence column itself is not read, which keeps the digest cheap.
+    assert not changed(
+        "UPDATE transcript_utterances SET confidence_payload ="
+        ' \'{{"generation": "3"}}\' WHERE recording_id = {settled}'
     )
     # Any other transcript is archived from its own row.
     assert not changed(

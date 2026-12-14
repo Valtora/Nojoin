@@ -20,6 +20,7 @@ import pytest
 from sqlmodel import Session, func, select
 
 import backend.core.backup.export as backup_export
+import backend.core.backup.fingerprint as backup_fingerprint
 import backend.core.backup.runtime as backup_runtime
 from backend.core.backup import BackupManager
 from backend.core.backup.format import ARCHIVE_QUALITY_COMPRESSED
@@ -801,6 +802,49 @@ def test_a_single_sign_on_leaves_the_fingerprint_as_it_was(
         session.commit()
 
     assert _fingerprint() == before
+
+
+def test_the_fingerprint_reads_the_line_columns_every_change_moves() -> None:
+    """A new column on canonical lines needs a decision here, as these had."""
+    from backend.models.pipeline import TranscriptUtterance
+
+    digested = backup_fingerprint._carried_utterance_columns(TranscriptUtterance)
+    names = [column.name for column in digested]
+
+    assert names == [
+        "id",
+        "updated_at",
+        "revision",
+        "last_utterance_event_id",
+        "text",
+        "recording_speaker_id",
+        "speaker_label",
+        "state",
+        "manual_text_locked",
+        "manual_speaker_locked",
+        "start_ms",
+        "end_ms",
+    ]
+    every_column = {column.name for column in TranscriptUtterance.__table__.columns}
+    assert every_column - set(names) == {
+        "confidence_payload",
+        "created_at",
+        "public_id",
+        "recording_id",
+        "sort_key",
+        "diarization_label",
+        "source_kind",
+        "processing_run_id",
+        "last_diarization_window_result_id",
+        "overlap_group_id",
+        "overlap_rank",
+        "text_last_edit_source",
+        "speaker_last_edit_source",
+        "speaker_assignment_source",
+        "speaker_assignment_authority",
+        "text_confidence",
+        "speaker_confidence",
+    }
 
 
 def test_the_fingerprint_sees_naming_acts_and_a_settled_captures_lines(

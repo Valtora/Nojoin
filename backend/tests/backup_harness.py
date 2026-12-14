@@ -529,6 +529,17 @@ class TestTranscriptUtterance(TestBase, table=True):
     )
     text: str = ""
     revision: int = 1
+    last_utterance_event_id: Optional[int] = None
+    recording_speaker_id: Optional[int] = None
+    speaker_label: Optional[str] = None
+    state: str = "stable"
+    manual_text_locked: bool = False
+    manual_speaker_locked: bool = False
+    start_ms: int = 0
+    end_ms: int = 0
+    confidence_payload: Optional[dict[str, Any]] = Field(
+        default=None, sa_column=Column(JSON, nullable=True)
+    )
 
 
 class TestDocument(TestBase, table=True):
