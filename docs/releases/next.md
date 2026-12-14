@@ -58,7 +58,6 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 <!-- Each Alembic revision by id and what it adds or changes, new or retired config keys and environment variables, and the backup format. -->
 
 - The backup format stays at 3. A transcript row in a new archive can carry its speakers' naming acts under `name_anchors`, which an older release ignores (#1199).
-
 - `b7e4c1a9d2f6` changes no table. In each meeting's AI notes, outside **User Notes**, it replaces a speaker's label with the name the transcript shows for that speaker, and leaves a label it cannot name for certain as it is. An archive made before the upgrade restores its notes with their labels: renaming the speaker, even to the same name, or regenerating the notes names them (#1197).
 
 ## Rollback
