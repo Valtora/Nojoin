@@ -23,6 +23,7 @@ from backend.services.recording_access import (
     require_recording,
     resolve_grant,
 )
+from backend.utils.analytics_payload import delivery_for_speakers
 from backend.utils.analytics_preferences import is_auto_remeasure_delivery_enabled
 from backend.utils.canonical_pipeline import (
     ensure_canonical_backfill,
@@ -205,7 +206,8 @@ async def read_recording_analytics(db: AsyncSession, recording, transcript) -> d
     await db.commit()
 
     payload = transcript.analytics_payload or {}
-    delivery = payload.get("delivery")
+    # A speaker merged away since the measurement keeps no figures of its own.
+    delivery = delivery_for_speakers(payload.get("delivery"), analytics["speakers"])
     ai = payload.get("ai")
     audio_overlap = payload.get("audio_overlap")
     return {

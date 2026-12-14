@@ -105,6 +105,35 @@ def final_merge_config(
     }
 
 
+def _place_unattributed_lines(
+    final_segments: list[dict],
+    line_break_pause_s: float | None,
+    resume_boundaries_ms: list[int],
+    recording_id: int,
+) -> None:
+    """Give lines the diariser missed the speaker they run on from (#1205).
+
+    ``line_break_pause_s`` is None when no line came from diarisation, and
+    then there is no speaker to give.
+    """
+    from backend.processing.unattributed_lines import place_unattributed_lines
+
+    if line_break_pause_s is None:
+        return
+    placement = place_unattributed_lines(
+        final_segments,
+        line_break_pause_s=line_break_pause_s,
+        resume_boundaries_ms=resume_boundaries_ms,
+    )
+    if placement.bridged_lines or placement.run_on_lines or placement.left_lines:
+        record_pipeline_metric(
+            stage="final_unattributed_lines",
+            recording_id=recording_id,
+            payload=placement.as_payload(),
+            log=logger,
+        )
+
+
 def combine_and_consolidate_segments(
     transcription_result: dict,
     diarization_result,
@@ -122,7 +151,9 @@ def combine_and_consolidate_segments(
     settings) supplies the single-word flip smoothing limits and diarised pause
     boundaries, including short-segment folding. Raw ASR fallback keeps the
     default consolidation policy. Its ``resume_boundaries_ms`` (the capture
-    resume cuts) are breaks that no line or short-segment fold crosses.
+    resume cuts) are breaks that no line or short-segment fold crosses. A line
+    the merge leaves ``UNKNOWN`` next to attributed speech then takes a speaker
+    from it (``backend/processing/unattributed_lines.py``).
     """
     from backend.utils.transcript_utils import (
         combine_transcription_diarization,
@@ -174,17 +205,23 @@ def combine_and_consolidate_segments(
                 fallback_segment["alignment_error"] = seg["alignment_error"]
             combined_segments.append(fallback_segment)
 
+    resume_boundaries_ms = (config or {}).get(RESUME_BOUNDARIES, [])
     final_segments = [
         segment
-        for group in resume_segment_groups(
-            combined_segments, (config or {}).get(RESUME_BOUNDARIES, [])
-        )
+        for group in resume_segment_groups(combined_segments, resume_boundaries_ms)
         for segment in consolidate_diarized_transcript(group, **consolidation_options)
     ]
+    _place_unattributed_lines(
+        final_segments,
+        consolidation_options.get("line_break_pause_s"),
+        resume_boundaries_ms,
+        recording_id,
+    )
 
-    # The cluster label the diariser gave each line. Speaker assignment and the
-    # merge pass rewrite ``speaker`` to the survivor's label; this one is kept
-    # on the utterance so an automatic merge can be undone.
+    # The cluster label the diariser gave each line, or the one a line the
+    # diariser missed was placed with. Speaker assignment and the merge pass
+    # rewrite ``speaker`` to the survivor's label; this one is kept on the
+    # utterance so an automatic merge can be undone.
     for segment in final_segments:
         label = str(segment.get("speaker") or "").strip()
         if label and label.upper() != "UNKNOWN":
