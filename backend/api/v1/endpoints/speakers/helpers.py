@@ -43,6 +43,9 @@ from backend.utils.canonical_pipeline import (
     merge_recording_speakers_by_label,
     recording_ready_for_canonical_backfill,
 )
+from backend.utils.canonical_pipeline.background import (
+    mark_notes_stale_for_background,
+)
 from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.live_compatibility import (
     has_deferred_live_projection,
@@ -66,6 +69,58 @@ logger = logging.getLogger(__name__)
 # The older extract_embedding_task still answers with a bare vector, for an API
 # older than its worker.
 MEASURED_EXTRACTION_TASK = "backend.worker.tasks.extract_measured_embedding_task"
+
+
+async def _speaker_is_background(
+    db: AsyncSession, recording_id: int, diarization_label: str
+) -> bool:
+    """Whether the recording's speaker with this label is in the background.
+
+    Linking a background speaker to a person names it without offering its
+    voice to the person's voiceprint (#1204).
+    """
+    flags = await db.execute(
+        select(RecordingSpeaker.is_background).where(
+            RecordingSpeaker.recording_id == recording_id,
+            RecordingSpeaker.diarization_label == diarization_label,
+        )
+    )
+    return any(flags.scalars())
+
+
+async def _flag_notes_if_lines_cross_background(
+    db: AsyncSession, recording_id: int, diarization_labels: List[str]
+) -> None:
+    """Mark the notes out of date when a merge or unmerge is about to carry lines
+    between a background speaker and one in the foreground.
+
+    Called before the change, while a merged speaker still names its target.
+    """
+    speakers = (
+        (
+            await db.execute(
+                select(RecordingSpeaker).where(
+                    RecordingSpeaker.recording_id == recording_id,
+                    RecordingSpeaker.diarization_label.in_(diarization_labels),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    flags = {bool(speaker.is_background) for speaker in speakers}
+    targets = [s.merged_into_id for s in speakers if s.merged_into_id is not None]
+    if targets:
+        target_flags = await db.execute(
+            select(RecordingSpeaker.is_background).where(
+                RecordingSpeaker.id.in_(targets)
+            )
+        )
+        flags |= {bool(flag) for flag in target_flags.scalars()}
+    if len(flags) > 1:
+        await db.run_sync(
+            lambda session: mark_notes_stale_for_background(session, recording_id)
+        )
 
 
 async def _get_owned_recording(
@@ -170,9 +225,10 @@ async def _load_segments_for_speaker_work(
             or recording_ready_for_canonical_backfill(recording.status)
         )
     ):
+        # Speaker work writes every line back, those in the background too.
         return await db.run_sync(
             lambda sync_session: build_transcript_segments_for_read(
-                sync_session, recording.id
+                sync_session, recording.id, include_background=True
             )
         )
     return _copy_transcript_segments(getattr(transcript, "segments", None))

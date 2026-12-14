@@ -154,6 +154,8 @@ export interface RecordingSpeaker extends BaseDBModel {
   global_speaker?: GlobalSpeaker;
   color?: string;
   merged_into_id?: number | null;
+  /** The user moved this speaker, and the lines that follow it, to the background (#1204). */
+  is_background?: boolean;
   /**
    * Which surface last named this speaker: "api" for the web app, "mcp" for a
    * connected assistant. Null or absent where the name came from the pipeline
@@ -348,6 +350,16 @@ export interface TranscriptUtterance extends LiveTranscriptSettling {
    */
   text_edit_source?: string | null;
   speaker_edit_source?: string | null;
+  /**
+   * The line is in the background (#1204): the transcript leaves it out until
+   * "Show background" is on, and notes, chat, search and analytics skip it.
+   * It is the line's own choice when background_override is set, else its
+   * speaker's.
+   */
+  background?: boolean;
+  /** The line's own choice: true or false whatever its speaker, null to follow it. */
+  background_override?: boolean | null;
+  background_edit_source?: string | null;
   speaker_confidence?: number | null;
   /**
    * Which capture channel carried this audio, when the live lane could tell.
@@ -434,6 +446,16 @@ export interface TranscriptSegment extends LiveTranscriptSettling {
    */
   text_edit_source?: string | null;
   speaker_edit_source?: string | null;
+  /**
+   * The line is in the background (#1204): the transcript leaves it out until
+   * "Show background" is on, and notes, chat, search and analytics skip it.
+   * It is the line's own choice when background_override is set, else its
+   * speaker's.
+   */
+  background?: boolean;
+  /** The line's own choice: true or false whatever its speaker, null to follow it. */
+  background_override?: boolean | null;
+  background_edit_source?: string | null;
   speaker_confidence?: number | null;
   /**
    * Which capture channel carried this audio, when the live lane could tell.
@@ -636,6 +658,11 @@ export interface Transcript extends BaseDBModel {
    * never triggers one, since that spends provider quota and overwrites edits.
    */
   notes_stale_documents?: boolean;
+  /**
+   * Lines moved to or back from the background after these notes were
+   * generated. Prompts a regenerate, as above, so several moves cost one run.
+   */
+  notes_stale_background?: boolean;
   /**
    * pending, processing, completed or error. Only a capture's transcript is
    * "processing", from its start until its run publishes; an import's and a
@@ -1860,6 +1887,8 @@ export interface AnalyticsMetrics {
   silence: { speech_ms: number; silence_ms: number; silence_share: number };
   // Finalised UNKNOWN lines left out because the transcript view hides them.
   unattributed: { utterance_count: number; speech_ms: number };
+  // Lines the user moved to the background as noise, also left out.
+  background?: { utterance_count: number; speech_ms: number };
   overlap: {
     overlapped_ms: number;
     overlap_share: number;

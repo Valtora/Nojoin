@@ -215,6 +215,19 @@ export default function TranscriptSection({
       split: (segment, wordId) => write(() => lineActions.splitTranscriptLine(recordingId, segment, wordId)),
     };
   }, [recordingId, refreshSelectedReader, readOnly, lineActions]);
+  // Only a processed recording takes background choices (#1204); the server
+  // refuses them while it records or processes.
+  const canSetBackground = !readOnly && recording.status === RecordingStatus.PROCESSED && !presentFeed;
+  const setLineBackground = useCallback(async (segment: TranscriptSegment, background: boolean) => {
+    if (!canSetBackground) return false;
+    const saved = await lineActions.backgroundTranscriptLine(recordingId, segment, background);
+    if (saved) {
+      refreshSelectedReader();
+      // The notes are now out of date; the recording read says so.
+      if (liveTranscript) onRefresh();
+    }
+    return saved;
+  }, [canSetBackground, lineActions, recordingId, refreshSelectedReader, liveTranscript, onRefresh]);
   const paused = recording.status === RecordingStatus.PAUSED || recording.client_status === ClientStatus.PAUSED;
   const hasLoaded = liveTranscript?.hasLoaded ?? false;
   const liveBehind = activeCapture && (liveTranscript?.liveBehind ?? false);
@@ -346,6 +359,7 @@ export default function TranscriptSection({
             onReviewSpeakerName={reviewSpeakerName}
             onUpdateSegmentText={(segment, text) => !readOnly && onUpdateSegmentText(segment, text)}
             onSplitSegment={liveLineHandlers.split}
+            onSetLineBackground={canSetBackground ? setLineBackground : undefined}
             onFindAndReplace={onFindAndReplace}
             speakerColors={speakerColors}
             onUndo={onUndo}

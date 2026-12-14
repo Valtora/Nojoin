@@ -39,6 +39,22 @@ interface NotesSectionProps {
   onExport: () => void;
 }
 
+const DOCUMENTS_CHANGED =
+  "A document was added, or a note's file turned on or off for the notes, after these notes were written, so they do not reflect it yet.";
+const BACKGROUND_CHANGED =
+  "Speakers or lines were moved to or back from the background after these notes were written, so they do not reflect it yet.";
+const BOTH_CHANGED =
+  "Documents and background speakers or lines changed after these notes were written, so they do not reflect them yet.";
+
+/** Why the generated notes are out of date, or null while they are current. */
+function staleNotesReason(recording: Recording): string | null {
+  const documents = !!recording.transcript?.notes_stale_documents;
+  const background = !!recording.transcript?.notes_stale_background;
+  if (documents && background) return BOTH_CHANGED;
+  if (documents) return DOCUMENTS_CHANGED;
+  return background ? BACKGROUND_CHANGED : null;
+}
+
 export default function NotesSection({
   active,
   recording,
@@ -57,16 +73,18 @@ export default function NotesSection({
   onExport,
 }: NotesSectionProps) {
   // Dismissal is local and deliberately not persisted: the banner is advice,
-  // not a task, and it reappears on reload while the notes remain stale.
-  const [dismissed, setDismissed] = useState(false);
+  // not a task, and it reappears on reload while the notes remain stale. A
+  // new reason brings it back.
+  const staleReason = staleNotesReason(recording);
+  const [dismissedReason, setDismissedReason] = useState<string | null>(null);
   // Editors generate notes too, on their own AI settings.
   const canGenerate = canEditRecording(recording);
   const showStaleBanner =
     canGenerate &&
     !inFlight &&
     !isGenerating &&
-    !dismissed &&
-    !!recording.transcript?.notes_stale_documents &&
+    staleReason !== null &&
+    dismissedReason !== staleReason &&
     !!recording.transcript?.notes;
 
   return (
@@ -80,9 +98,7 @@ export default function NotesSection({
         <div className="flex items-start gap-3 border-b border-status-warning-border bg-status-warning-bg px-4 py-3">
           <FileText className="mt-0.5 h-4 w-4 flex-shrink-0 text-status-warning-fg" />
           <p className="min-w-0 flex-1 text-sm text-status-warning-fg">
-            A document was added, or a note&apos;s file turned on or off for the
-            notes, after these notes were written, so they do not reflect it yet.
-            Regenerating will overwrite any edits you have made.
+            {staleReason} Regenerating will overwrite any edits you have made.
           </p>
           <ButtonBase
             data-ui-fill="status-warning"
@@ -95,7 +111,7 @@ export default function NotesSection({
           </ButtonBase>
           <ButtonBase
             type="button"
-            onClick={() => setDismissed(true)}
+            onClick={() => setDismissedReason(staleReason)}
             aria-label="Dismiss"
             className="flex-shrink-0 rounded-lg p-1 text-status-warning-fg transition-colors hover:bg-status-warning-bg"
           >

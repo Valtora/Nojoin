@@ -40,6 +40,10 @@ from .router import router
 
 logger = logging.getLogger(__name__)
 
+BACKGROUND_VOICEPRINT_DETAIL = (
+    "This speaker is in the background. Restore it before working with its voiceprint."
+)
+
 
 async def _own_people(db: AsyncSession, user_id: int) -> list[GlobalSpeaker]:
     """The user's own people, the only ones a voiceprint is matched against."""
@@ -113,6 +117,8 @@ async def extract_voiceprint(
 
     if not rec_speaker:
         raise HTTPException(status_code=404, detail="Speaker not found in recording")
+    if rec_speaker.is_background:
+        raise HTTPException(status_code=409, detail=BACKGROUND_VOICEPRINT_DETAIL)
 
     statement = select(Transcript).where(Transcript.recording_id == recording.id)
     result = await db.execute(statement)
@@ -133,6 +139,8 @@ async def extract_voiceprint(
 
     for seg in transcript_segments:
         seg_speaker = seg.get("speaker", "")
+        if seg.get("background") is True:
+            continue
         if seg_speaker == diarization_label or seg_speaker == speaker_name:
             speaker_segments.append((seg["start"], seg["end"]))
 
@@ -249,6 +257,8 @@ async def apply_voiceprint_action(
 
     if not rec_speaker:
         raise HTTPException(status_code=404, detail="Speaker not found in recording")
+    if rec_speaker.is_background:
+        raise HTTPException(status_code=409, detail=BACKGROUND_VOICEPRINT_DETAIL)
 
     if not rec_speaker.embedding:
         raise HTTPException(
@@ -393,7 +403,10 @@ async def extract_all_voiceprints(
     result = await db.execute(statement)
     all_speakers = result.scalars().all()
 
-    speakers_needing_voiceprint = [s for s in all_speakers if not s.embedding]
+    # A background speaker's voice teaches nobody (#1204).
+    speakers_needing_voiceprint = [
+        s for s in all_speakers if not s.embedding and not s.is_background
+    ]
 
     if not speakers_needing_voiceprint:
         return {
@@ -425,6 +438,8 @@ async def extract_all_voiceprints(
         speaker_segments = []
         for seg in transcript_segments:
             seg_speaker = seg.get("speaker", "")
+            if seg.get("background") is True:
+                continue
             if (
                 seg_speaker == rec_speaker.diarization_label
                 or seg_speaker == speaker_name

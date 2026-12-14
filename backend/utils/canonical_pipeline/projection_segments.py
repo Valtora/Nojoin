@@ -1,5 +1,6 @@
 """Construction and updates of canonical transcript projection segments."""
 
+from .background import background_fields
 from .constants import *
 from .segmentation import *
 
@@ -35,6 +36,7 @@ def _build_projection_segment(
             "text_manually_edited": utterance.manual_text_locked,
             "text_edit_source": utterance.text_last_edit_source,
             "speaker_edit_source": utterance.speaker_last_edit_source,
+            **background_fields(utterance, recording_speaker),
             "speaker_state": _speaker_state_for_utterance(
                 utterance, projection=source_segment
             ),

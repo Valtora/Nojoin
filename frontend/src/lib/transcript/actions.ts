@@ -1,7 +1,8 @@
-import { Merge, Pencil, Play, Scissors, StickyNote, UserRound, type LucideIcon } from "lucide-react";
+import { Eye, EyeOff, Merge, Pencil, Play, Scissors, StickyNote, UserRound, type LucideIcon } from "lucide-react";
 
 /** What a transcript line's ⋯ menu can offer. */
-export type LineActionId = "note" | "editText" | "changeSpeaker" | "mergeSpeaker" | "split" | "play";
+export type LineActionId =
+  | "note" | "editText" | "changeSpeaker" | "mergeSpeaker" | "split" | "play" | "toBackground" | "restoreLine";
 
 /** What a line and its view allow. */
 export interface LineActionContext {
@@ -21,6 +22,10 @@ export interface LineActionContext {
   canSplit?: boolean;
   /** The line's live speaker can be merged into another live speaker of the capture. */
   canMerge?: boolean;
+  /** The line can be moved to the background or restored: a processed recording the person can edit. */
+  canBackground?: boolean;
+  /** The line is in the background now, so it offers Restore rather than the move. */
+  background?: boolean;
 }
 
 export interface LineAction {
@@ -78,6 +83,20 @@ export const LINE_ACTIONS: readonly LineAction[] = [
     label: "Play from here",
     icon: Play,
     when: ({ view, canPlay }) => view === "finished" && canPlay,
+  },
+  {
+    // Noise such as a television: the transcript leaves it out until Show
+    // background is on, and notes, chat, search and analytics skip it (#1204).
+    id: "toBackground",
+    label: "Move to background",
+    icon: EyeOff,
+    when: ({ view, canBackground, background }) => view === "finished" && canBackground === true && !background,
+  },
+  {
+    id: "restoreLine",
+    label: "Restore",
+    icon: Eye,
+    when: ({ view, canBackground, background }) => view === "finished" && canBackground === true && background === true,
   },
 ];
 

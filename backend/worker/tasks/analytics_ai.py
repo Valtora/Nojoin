@@ -79,7 +79,7 @@ def _build_analysis_inputs(session, recording) -> dict[str, Any]:
         speaker_key,
         split_analysed_utterances,
     )
-    from backend.utils.canonical_pipeline import list_active_utterances
+    from backend.utils.canonical_pipeline.background import list_foreground_utterances
 
     analytics = compute_recording_analytics(session, recording)
     allowlist = build_speaker_allowlist(analytics["speakers"])
@@ -88,7 +88,7 @@ def _build_analysis_inputs(session, recording) -> dict[str, Any]:
     }
 
     utterances, _ = split_analysed_utterances(
-        list_active_utterances(session, recording.id)
+        list_foreground_utterances(session, recording.id)
     )
     lines: list[str] = []
     texts: list[str] = []

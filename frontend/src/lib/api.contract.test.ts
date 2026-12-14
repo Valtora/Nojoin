@@ -219,6 +219,8 @@ describe("api public surface", () => {
         "seedDemoData",
         "setNoteFileUseInNotes",
         "setRecordingTranscriptionLanguage",
+        "setSpeakersBackground",
+        "setUtteranceBackground",
         "setupSystem",
         "softDeleteRecording",
         "splitLocalSpeaker",

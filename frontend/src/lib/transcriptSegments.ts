@@ -193,6 +193,11 @@ export const transcriptSegmentFromUtterance = (
     text_manually_edited: utterance.text_manually_edited,
     text_edit_source: utterance.text_edit_source,
     speaker_edit_source: utterance.speaker_edit_source,
+    ...(utterance.background !== undefined ? { background: utterance.background } : {}),
+    ...(utterance.background_override !== undefined
+      ? { background_override: utterance.background_override } : {}),
+    ...(utterance.background_edit_source !== undefined
+      ? { background_edit_source: utterance.background_edit_source } : {}),
     speaker_confidence: utterance.speaker_confidence,
     source_channel: utterance.source_channel,
     text_confidence: utterance.text_confidence,

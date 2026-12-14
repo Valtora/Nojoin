@@ -479,6 +479,8 @@ def _owner_name(owner: Any) -> Optional[str]:
 async def get_transcript(recording_id: str) -> dict[str, Any]:
     """Get the full speaker-attributed transcript of a recording.
 
+    Lines the user moved to the background, as noise, are left out.
+
     Args:
         recording_id: The recording's string id from list_recordings.
     """
@@ -540,8 +542,10 @@ async def get_transcript_utterances(
     the same structured contract the web client synchronises on: stable
     utterance ids, millisecond timestamps, per-utterance state, revision and
     edit-provenance flags, the recording's speaker list, a recording-level
-    `revision` cursor, and `tombstones` (ids of utterances removed or
-    superseded since the supplied cursor).
+    `revision` cursor, and `tombstones` (ids of utterances removed,
+    superseded or moved to the background since the supplied cursor).
+    Utterances the user moved to the background, as noise, are left out; one
+    restored since the cursor comes back as a changed utterance.
 
     Intended for tools that keep their own copy of a transcript in sync:
     store the returned `revision`, and pass it back as `after_revision` on
@@ -589,7 +593,11 @@ async def get_transcript_utterances(
         )
 
     result = payload.model_dump()
-    utterances = result["utterances"]
+    background = [u["id"] for u in result["utterances"] if u.get("background")]
+    utterances = [u for u in result["utterances"] if not u.get("background")]
+    if after_revision:
+        known = set(result["tombstones"])
+        result["tombstones"] += [i for i in background if i not in known]
     # Applied below and dropped: its keys are raw live labels.
     live_names = result.pop("live_speaker_names", None) or {}
     for utterance in utterances:

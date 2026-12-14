@@ -50,4 +50,31 @@ describe("generated notes eligibility", () => {
     expect(onGenerateNotes).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Finished notes editor")).toBeInTheDocument();
   });
+
+  it("offers one regenerate after speakers or lines move to the background", () => {
+    const onGenerateNotes = vi.fn().mockResolvedValue(undefined);
+    const recording = (stale: { documents?: boolean; background?: boolean }) => ({
+      id: "rec-1", status: RecordingStatus.PROCESSED,
+      transcript: { notes: "Old generated notes", notes_stale_documents: stale.documents,
+        notes_stale_background: stale.background },
+    }) as Recording;
+    const panel = (stale: { documents?: boolean; background?: boolean }) => (
+      <NotesSection active recording={recording(stale)} inFlight={false} isGenerating={false}
+        canUndo={false} canRedo={false} onNotesChange={vi.fn()} onGenerateNotes={onGenerateNotes}
+        onFindAndReplace={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExport={vi.fn()} />
+    );
+    const view = render(panel({}));
+    expect(screen.queryByRole("button", { name: "Regenerate" })).not.toBeInTheDocument();
+
+    view.rerender(panel({ background: true }));
+    expect(screen.getByText(/moved to or back from the background/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("button", { name: "Regenerate" })).not.toBeInTheDocument();
+
+    // A document arriving as well is a new reason, so the banner comes back.
+    view.rerender(panel({ background: true, documents: true }));
+    expect(screen.getByText(/Documents and background speakers or lines changed/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    expect(onGenerateNotes).toHaveBeenCalledTimes(1);
+  });
 });

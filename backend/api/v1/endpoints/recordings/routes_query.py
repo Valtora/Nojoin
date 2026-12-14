@@ -564,9 +564,10 @@ async def get_recording(
     transcript_text_override: str | None = None
     speakers_override = None
     if recording.transcript is not None:
+        # The transcript view offers "Show background", so it reads every line.
         transcript_segments_override = await db.run_sync(
             lambda sync_session: build_transcript_segments_for_read(
-                sync_session, recording.id
+                sync_session, recording.id, include_background=True
             )
         )
         transcript_text_override = await db.run_sync(

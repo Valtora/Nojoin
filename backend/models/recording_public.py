@@ -86,6 +86,8 @@ class RecordingSpeakerPublicRead(PublicModel):
     has_voiceprint: bool = False
     merged_into_id: Optional[int] = None
     speaker_status: str = "active"
+    # The user moved this speaker to the background (#1204).
+    is_background: bool = False
     speaker_kind: str = "automated"
     first_seen_ms: Optional[int] = None
     last_seen_ms: Optional[int] = None
@@ -168,6 +170,9 @@ class TranscriptPublicRead(PublicModel):
     # or a note's file was switched since, so they no longer reflect what
     # notes generation would read.
     notes_stale_documents: bool = False
+    # True when lines moved to or back from the background after these notes
+    # were written (#1204).
+    notes_stale_background: bool = False
     transcript_status: str = "pending"
     error_message: Optional[str] = None
 
@@ -427,6 +432,7 @@ def serialize_recording_speaker(
         has_voiceprint=speaker.has_voiceprint,
         merged_into_id=speaker.merged_into_id,
         speaker_status=speaker.speaker_status,
+        is_background=bool(getattr(speaker, "is_background", False)),
         speaker_kind=speaker.speaker_kind,
         first_seen_ms=speaker.first_seen_ms,
         last_seen_ms=speaker.last_seen_ms,
@@ -497,6 +503,9 @@ def serialize_transcript(
         ),
         notes_run_id=transcript.notes_run_id if notes_status == GENERATING else None,
         notes_stale_documents=bool(getattr(transcript, "notes_stale_documents", False)),
+        notes_stale_background=bool(
+            getattr(transcript, "notes_stale_background", False)
+        ),
         transcript_status=transcript.transcript_status,
         error_message=(
             transcript.error_message

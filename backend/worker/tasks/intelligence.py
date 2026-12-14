@@ -198,8 +198,9 @@ def generate_notes_task(
         transcript.notes_status = "completed"
         transcript.notes_run_id = None
         transcript.notes_progress = None
-        # Freshly generated notes reflect every READY document by definition.
+        # Fresh notes reflect every READY document and background line (#1204).
         transcript.notes_stale_documents = False
+        transcript.notes_stale_background = False
         transcript.set_notes_error_message(None)
         # Provenance: which template produced these notes, and its text at the
         # time, so a later edit or deletion cannot rewrite the record.
@@ -466,7 +467,7 @@ def index_transcript_task(self, recording_id: int):
         recording_id,
         transcript=transcript,
     )
-    if not transcript or not segments:
+    if not transcript:
         return
 
     speakers = session.exec(
@@ -546,6 +547,7 @@ def index_transcript_task(self, recording_id: int):
             )
 
         if not chunks_to_embed:
+            session.commit()  # Drops old chunks once every line is background (#1204).
             return
 
         from backend.processing.text_embedding import get_text_embedding_service

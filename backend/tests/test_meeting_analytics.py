@@ -441,12 +441,16 @@ class TestUnattributedLines:
         )
 
     @staticmethod
-    def _analyse(monkeypatch, lines):
+    def _analyse(monkeypatch, lines, background=()):
         from types import SimpleNamespace
 
         from backend.services.meeting_analytics import query
 
-        monkeypatch.setattr(query, "list_active_utterances", lambda session, rid: lines)
+        monkeypatch.setattr(
+            query,
+            "split_background_utterances",
+            lambda session, rid: (lines, list(background)),
+        )
         directory = {
             f"rs:{pk}": {
                 "speaker_key": f"rs:{pk}",
@@ -490,6 +494,25 @@ class TestUnattributedLines:
         reasons = (analytics["attribution_warning"] or {}).get("reasons", [])
         assert {r["code"] for r in reasons} == {"speaker_cap_bound"}
 
+    def test_background_lines_are_counted_apart_from_unattributed(self, monkeypatch):
+        lines = [
+            self._line(1, "SPEAKER_01", 0, 10_000),
+            self._line(None, "UNKNOWN", 10_000, 10_400),
+        ]
+        television = [self._line(2, "SPEAKER_02", 11_000, 14_000)]
+
+        analytics = self._analyse(monkeypatch, lines, background=television)
+
+        assert [s["speaker_key"] for s in analytics["speakers"]] == ["rs:1"]
+        assert analytics["metrics"]["unattributed"] == {
+            "utterance_count": 1,
+            "speech_ms": 400,
+        }
+        assert analytics["metrics"]["background"] == {
+            "utterance_count": 1,
+            "speech_ms": 3_000,
+        }
+
     def test_a_live_line_and_an_all_unknown_transcript_stay(self, monkeypatch):
         live = self._line(None, "UNKNOWN", 0, 5_000, state="provisional")
         analytics = self._analyse(
@@ -504,7 +527,7 @@ class TestUnattributedLines:
         assert analytics["metrics"]["unattributed"]["utterance_count"] == 0
 
     def test_delivery_measures_the_same_lines(self, monkeypatch):
-        import backend.utils.canonical_pipeline as canonical_pipeline
+        from backend.utils.canonical_pipeline import background as background_lines
         from backend.worker.tasks.analytics import _load_delivery_utterances
 
         lines = [
@@ -512,7 +535,9 @@ class TestUnattributedLines:
             self._line(None, "UNKNOWN", 10_000, 10_400),
         ]
         monkeypatch.setattr(
-            canonical_pipeline, "list_active_utterances", lambda session, rid: lines
+            background_lines,
+            "list_foreground_utterances",
+            lambda session, rid: lines,
         )
 
         rows = _load_delivery_utterances(None, 1)
