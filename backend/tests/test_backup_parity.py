@@ -557,6 +557,71 @@ def test_transcript_json_names_the_restored_speakers_people_and_users(
     ]
 
 
+def test_overlap_speakers_in_older_transcript_evidence_name_the_restored_speakers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rolling = {
+        "overlapping_recording_speaker_ids": [81, 999],
+        "speaker_state": "stable",
+    }
+    source = _install(tmp_path, monkeypatch, "source")
+    with Session(source.sync_engine) as session:
+        _add(
+            session,
+            TestUser(id=1, username="alice", hashed_password="x"),
+            TestRecording(
+                id=40,
+                name="Weekly sync",
+                audio_path="data/recordings/weekly-sync.wav",
+                user_id=1,
+            ),
+            TestRecordingSpeaker(
+                id=80, recording_id=40, diarization_label="SPEAKER_00"
+            ),
+            TestRecordingSpeaker(
+                id=81, recording_id=40, diarization_label="SPEAKER_01"
+            ),
+            TestTranscript(
+                id=90,
+                recording_id=40,
+                segments=[
+                    {
+                        "speaker": "SPEAKER_00",
+                        "recording_speaker_id": 80,
+                        "confidence_payload": {
+                            "rolling_diarization": rolling,
+                            "source_channel": "microphone",
+                        },
+                    },
+                    {"speaker": "SPEAKER_01", "recording_speaker_id": 81},
+                ],
+            ),
+        )
+        session.commit()
+    zip_path = _back_up()
+    target = _install(tmp_path, monkeypatch, "target")
+
+    result = _restore(zip_path)
+
+    assert result["status"] == "completed", result
+    with Session(target.sync_engine) as session:
+        second = session.exec(
+            select(TestRecordingSpeaker).where(
+                TestRecordingSpeaker.diarization_label == "SPEAKER_01"
+            )
+        ).one()
+        transcript = session.exec(select(TestTranscript)).one()
+    assert second.id != 81
+    assert transcript.segments[0]["confidence_payload"] == {
+        "rolling_diarization": {
+            "overlapping_recording_speaker_ids": [second.id, None],
+            "speaker_state": "stable",
+        },
+        "source_channel": "microphone",
+    }
+    assert "confidence_payload" not in transcript.segments[1]
+
+
 def test_calendar_merges_carry_every_current_column(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

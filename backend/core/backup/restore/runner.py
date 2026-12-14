@@ -115,6 +115,45 @@ def _remap_json_ids(
     return remapped
 
 
+_OVERLAP_IDS_KEY = "overlapping_recording_speaker_ids"
+
+
+def _restored_id(value: Any, ids: Dict[int, int]) -> int | None:
+    try:
+        return ids.get(int(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _remap_overlap_speaker_ids(segments: Any, speaker_ids: Dict[int, int]) -> Any:
+    """Point the overlap speakers in each segment's evidence at the restored speakers.
+
+    Rolling diarisation, removed in #427, stored them by id in older recordings'
+    ``confidence_payload``, and overlap labels are still read from them
+    (``segmentation._stored_overlap_labels``, which skips a null).
+    """
+    if not isinstance(segments, list):
+        return segments
+    remapped = []
+    for segment in segments:
+        payload = (
+            segment.get("confidence_payload") if isinstance(segment, dict) else None
+        )
+        rolling = (
+            payload.get("rolling_diarization") if isinstance(payload, dict) else None
+        )
+        ids = rolling.get(_OVERLAP_IDS_KEY) if isinstance(rolling, dict) else None
+        if isinstance(ids, list):
+            rolling = {
+                **rolling,
+                _OVERLAP_IDS_KEY: [_restored_id(value, speaker_ids) for value in ids],
+            }
+            payload = {**payload, "rolling_diarization": rolling}
+            segment = {**segment, "confidence_payload": payload}
+        remapped.append(segment)
+    return remapped
+
+
 def _prepare_transcript_row(
     item_data: Dict[str, Any], id_map: Dict[str, Dict[int, int]]
 ) -> Dict[str, Any]:
@@ -135,6 +174,10 @@ def _prepare_transcript_row(
     ):
         if column in prepared:
             prepared[column] = _remap_json_ids(prepared[column], targets, id_map)
+    if "segments" in prepared:
+        prepared["segments"] = _remap_overlap_speaker_ids(
+            prepared["segments"], id_map.get("recording_speakers", {})
+        )
     return prepared
 
 
