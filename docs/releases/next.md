@@ -32,6 +32,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - With **Refine live words** on, the live transcript now keeps what was said while live transcription was behind, for example while the server processed another recording. Before, it kept only the last 10 seconds of that stretch (**Audio checked again**), so notes taken during it had no lines beside them until the meeting was processed (#1200).
 - Live transcription now catches up between the steps of another recording's processing, so it falls behind for one step at most instead of stopping until that processing ends. Each catch-up adds a few seconds to the other recording's processing (#1201).
+- Speech the speaker model missed now takes the speaker of the speech it runs on from, or of the speaker on both sides of it. Before, processing left it with no speaker, so on a long meeting with many people minutes of real speech were hidden from the transcript and left out of analytics. Reprocess a meeting to apply it (#1205).
 
 ### Meetings, tags and search
 
@@ -50,6 +51,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Taking a backup now also warns when attached documents were archived without their files, because a file was missing on disk, could not be read, or would have taken another document's name in the archive (#1199).
 
 ### API and MCP
+
+- `get_meeting_analytics` no longer lists delivery figures under a key such as `rs:12` for a speaker merged into another after the figures were measured, and the **Analytics** tab no longer counts that speaker in its delivery comparisons (#1205).
 
 ### Deployment and dependencies
 

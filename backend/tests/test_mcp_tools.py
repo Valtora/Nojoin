@@ -2817,6 +2817,45 @@ async def test_get_meeting_analytics_returns_measured_delivery_by_name(
     assert "rs:1" not in delivery["speakers"]
 
 
+@pytest.mark.anyio
+async def test_get_meeting_analytics_leaves_out_delivery_of_a_speaker_merged_away(
+    session_maker, test_user: User, mcp_context
+):
+    """Figures measured before a merge, for a speaker with no lines now (#1205)."""
+    from backend.mcp_server.tools_analytics import get_meeting_analytics
+
+    bind_mcp_identity(test_user)
+    public_id = await seed_recording_with_speakers(session_maker, user_id=test_user.id)
+    await seed_analytics_transcript(session_maker)
+
+    async with session_maker() as session:
+        transcript = (
+            await session.execute(
+                select(Transcript).where(Transcript.recording_id == 1)
+            )
+        ).scalar_one()
+        transcript.analytics_status = "completed"
+        transcript.analytics_payload = {
+            "method_version": 1,
+            "event_watermark": 1,
+            "delivery": {
+                "speakers": {
+                    "rs:1": {"words_per_minute": 150},
+                    # SPEAKER_02, merged into SPEAKER_00 after the measurement.
+                    "rs:3": {"words_per_minute": 134},
+                },
+            },
+        }
+        session.add(transcript)
+        await session.commit()
+
+    speakers = (await get_meeting_analytics(public_id))["delivery"]["speakers"]
+
+    assert len(speakers) == 1
+    assert [figures["words_per_minute"] for figures in speakers.values()] == [150]
+    assert "rs:3" not in speakers
+
+
 AI_ANALYSIS_BLOCK = {
     "method_version": 1,
     "computed_at": "2026-08-10T09:00:00Z",
