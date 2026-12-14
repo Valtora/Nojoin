@@ -29,6 +29,7 @@ from backend.utils.reprocess_publication import (
 
 from .constants import *  # noqa: F403
 from .final_asr import mark_transcript_without_speech
+from .live_between_stages import run_waiting_live_work
 
 if TYPE_CHECKING:
     from pyannote.core import Annotation
@@ -143,6 +144,7 @@ def run_vad_stage(
         if not vad_input_path:
             raise RuntimeError("VAD preprocessing failed")
         temp_files.append(vad_input_path)
+        run_waiting_live_work(ctx, "vad")
 
         vad_output_path = vad_input_path.replace("_vad.wav", "_vad_processed.wav")
         vad_success, speech_duration = mute_non_speech_segments(
@@ -183,6 +185,7 @@ def run_vad_stage(
     for path in (result.transcription_audio_path, result.diarization_audio_path):
         if not os.path.exists(path):
             raise FileNotFoundError(f"Processed audio file missing: {path}")
+    run_waiting_live_work(ctx, "diarisation")
     return result
 
 

@@ -154,7 +154,7 @@ def test_final_result_is_published_only_with_canonical_projection(
                 recording,
                 transcript,
                 [_final_segment("whisper")],
-                None,
+                SimpleNamespace(provider=None),
                 {"text": "Goodbye world", "language": "en"},
             )
         session.rollback()
@@ -357,7 +357,7 @@ def test_canonical_rollback_switch_keeps_settled_final_protection_and_unmarked_p
                 session.get(Recording, recording_id),
                 transcript,
                 [_final_segment("whisper")],
-                None,
+                SimpleNamespace(provider=None),
                 {"text": "Goodbye world"},
             )
         session.rollback()

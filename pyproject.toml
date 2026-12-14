@@ -106,6 +106,7 @@ files = [
     "backend/utils/notes_speaker_labels.py",
     "backend/utils/speaker_names/live.py",
     "backend/utils/word_text.py",
+    "backend/worker/tasks/live_between_stages.py",
 ]
 
 [tool.ruff]
