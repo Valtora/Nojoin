@@ -52,6 +52,7 @@ from backend.processing.live_settling import (
     SettlingStep,
     close_paused_tail,
     run_settling_step,
+    unsettled_regions,
 )
 from backend.processing.live_state import (
     _STATE_SOURCE_CHANNEL_LABELS_KEY,
@@ -707,7 +708,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         )
         return
 
-    # Drain capture ingestion; rolling ASR observes only the latest chunk step.
+    # Drain capture ingestion; rolling ASR steps through it a window at a time.
     run = []
     n = next_expected
     while os.path.exists(str(temp_dir / f"{n}.wav")):
@@ -846,6 +847,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                 speech,
                 expected_token,
                 source_channel_labels,
+                first_sequence=run[0],
             ),
             live_config,
         )
@@ -857,6 +859,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         label_retention_s = settling.window_s if settling.handled else 0.0
         if settling.handled:
             complete, cut_point = [], combined_len
+        complete = unsettled_regions(complete, combined_abs_start, settling)
         new_segments = (
             []
             if settling.handled

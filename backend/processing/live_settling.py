@@ -1,4 +1,4 @@
-"""Run one latest-chunk rolling decode outside the transcript publication fence."""
+"""Run a drained run's rolling decodes outside the transcript publication fence."""
 
 from __future__ import annotations
 
@@ -23,9 +23,11 @@ from backend.processing.live_audio_buffer import (
 from backend.processing.live_endpoint import ENDPOINT_CAPTURE
 from backend.processing.live_limits import DEFAULT_MAX_SEGMENT_S
 from backend.processing.live_settling_audio import (
+    chunk_ends_ms,
     chunk_has_speech,
     rolling_audio_tail,
     rolling_channel_tail,
+    settling_step_ends,
 )
 from backend.processing.live_settling_language import (
     CAPTURE_LANGUAGE_KEY,
@@ -34,6 +36,7 @@ from backend.processing.live_settling_language import (
     record_heard_language,
     step_language,
 )
+from backend.processing.pipeline_metrics import pipeline_metric_timer
 from backend.processing.processing_tuning import LINE_BREAK_PAUSE_KEY, resolve_tuning
 from backend.utils.canonical_pipeline.live_labels import LiveLabelDecision
 from backend.utils.live_word_settling import plan_settling_window
@@ -51,7 +54,12 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SettlingStep:
-    """Capture-clock inputs shared with the completed-region lane."""
+    """Capture-clock inputs shared with the completed-region lane.
+
+    ``first_sequence``: the run's first drained chunk. A run longer than the
+    window steps through from it (``settling_step_ends``); without it the run
+    takes its one step at ``sequence``.
+    """
 
     recording_id: int
     sequence: int
@@ -62,6 +70,7 @@ class SettlingStep:
     vad_regions: list[dict[str, Any]]
     expected_token: CapturePublicationToken
     source_channel_labels: dict[str, str] | None = None
+    first_sequence: int | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +79,8 @@ class SettlingStepResult:
 
     ``paused``: the step published into a paused episode, whose words the live
     task locks once this chunk's speaker labels have run (``close_paused_tail``).
+    ``settled_until_ms``: settling stopped partway through a backlog after its
+    steps had covered the audio up to here (``unsettled_regions``).
     """
 
     handled: bool
@@ -77,6 +88,7 @@ class SettlingStepResult:
     window_s: float = 10.0
     public_changed: bool = False
     paused: bool = False
+    settled_until_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -408,16 +420,9 @@ def _silence_start(
     return max([start, *ends])
 
 
-def run_settling_step(step: SettlingStep, config: dict[str, Any]) -> SettlingStepResult:
-    """Decode the latest capture step once; failures retain the accepted hypothesis."""
-    import torch
-
-    from backend.processing.transcribe import loaded_transcription_device
-
-    snapshot = _episode_snapshot(step)
-    if isinstance(snapshot, SettlingStepResult):
-        return snapshot
-    snapshot = replace(
+def _run_policy(snapshot: EpisodeSnapshot, config: dict[str, Any]) -> EpisodeSnapshot:
+    """The episode's policy with this run's line limits."""
+    return replace(
         snapshot,
         policy={
             **snapshot.policy,
@@ -427,6 +432,23 @@ def run_settling_step(step: SettlingStep, config: dict[str, Any]) -> SettlingSte
             LINE_BREAK_PAUSE_KEY: resolve_tuning(config, LINE_BREAK_PAUSE_KEY),
         },
     )
+
+
+def run_settling_step(step: SettlingStep, config: dict[str, Any]) -> SettlingStepResult:
+    """Decode the run's capture steps; failures retain the accepted hypothesis.
+
+    A run that fits in the window is one step, its latest chunk. A backlog
+    longer than the window is decoded from its start in steps half a window
+    apart (#1200), each a step of its own as if the lane had kept up.
+    """
+    import torch
+
+    from backend.processing.transcribe import loaded_transcription_device
+
+    snapshot = _episode_snapshot(step)
+    if isinstance(snapshot, SettlingStepResult):
+        return snapshot
+    snapshot = _run_policy(snapshot, config)
     device = loaded_transcription_device(config)
     # An endpoint capture's settling would make a request every step (#1143).
     if config.get(ENDPOINT_CAPTURE) or (
@@ -439,11 +461,127 @@ def run_settling_step(step: SettlingStep, config: dict[str, Any]) -> SettlingSte
     ):
         _disable_cpu_episode(step)
         return SettlingStepResult(False)
+    evidence = _speaker_evidence(step)
+    steps = _run_steps(step, float(snapshot.policy["window_s"]))
+    if len(steps) == 1:
+        return _settle(step, snapshot, config, evidence)
+    with pipeline_metric_timer(
+        stage="live_settling_backlog",
+        recording_id=step.recording_id,
+        payload={
+            "sequence": step.sequence,
+            "first_sequence": step.first_sequence,
+            "steps": len(steps),
+            "audio_start_ms": round(step.combined_start_s * 1000),
+            "audio_end_ms": step.audio_end_ms,
+        },
+        log=logger,
+    ):
+        return _settle_backlog(steps, config, evidence)
+
+
+def _run_steps(step: SettlingStep, window_s: float) -> list[SettlingStep]:
+    """The steps a run takes, oldest first: itself alone unless it outran the window."""
+    start_ms = round(step.combined_start_s * 1000)
+    window_ms = round(window_s * 1000)
+    if step.first_sequence is None or step.audio_end_ms - window_ms <= start_ms:
+        return [step]
+    ends = settling_step_ends(
+        chunk_ends_ms(
+            step.temp_dir, step.first_sequence, step.sequence, step.audio_end_ms
+        ),
+        start_ms,
+        window_ms,
+    )
+    earlier = [
+        replace(
+            step,
+            sequence=sequence,
+            audio_end_ms=end_ms,
+            vad_regions=_regions_until(step, end_ms),
+        )
+        for sequence, end_ms in ends[:-1]
+    ]
+    return [*earlier, step]
+
+
+def _regions_until(step: SettlingStep, end_ms: int) -> list[dict[str, Any]]:
+    """The run's VAD regions as an earlier step sees them, cut at its end.
+
+    Speech that continues past the step's end leaves it no trailing silence.
+    """
+    end_s = end_ms / 1000 - step.combined_start_s
+    return [
+        {**region, "end": min(float(region["end"]), end_s)}
+        for region in step.vad_regions
+        if float(region["start"]) < end_s
+    ]
+
+
+def _settle_backlog(
+    steps: list[SettlingStep], config: dict[str, Any], evidence: Any
+) -> SettlingStepResult:
+    """Take a backlog's steps in order, each against the episode the last left.
+
+    Each step rereads the episode, so one an earlier attempt of this run
+    already published is a duplicate and adds nothing. Settling turning off
+    partway (an actual CPU fallback) hands the rest to the legacy lane from the
+    end of the last step taken.
+    """
+    result = SettlingStepResult(True)
+    for index, step in enumerate(steps):
+        snapshot = _episode_snapshot(step)
+        outcome = (
+            snapshot
+            if isinstance(snapshot, SettlingStepResult)
+            else _settle(step, _run_policy(snapshot, config), config, evidence)
+        )
+        if not outcome.accepted:
+            return outcome
+        if not outcome.handled:
+            return replace(
+                outcome,
+                settled_until_ms=steps[index - 1].audio_end_ms if index else None,
+            )
+        result = SettlingStepResult(
+            True,
+            window_s=outcome.window_s,
+            public_changed=result.public_changed or outcome.public_changed,
+            paused=result.paused or outcome.paused,
+        )
+    return result
+
+
+def unsettled_regions(
+    regions: list[dict[str, Any]], combined_start_s: float, result: SettlingStepResult
+) -> list[dict[str, Any]]:
+    """The completed regions the legacy lane still owes a run settling gave up.
+
+    All of them, unless settling stopped partway through a backlog: its earlier
+    steps published words up to ``settled_until_ms``, so the legacy lane starts
+    there and no word is published twice.
+    """
+    if result.settled_until_ms is None:
+        return regions
+    cut_s = result.settled_until_ms / 1000 - combined_start_s
+    return [
+        {**region, "start": max(float(region["start"]), cut_s)}
+        for region in regions
+        if float(region["end"]) > cut_s
+    ]
+
+
+def _settle(
+    step: SettlingStep,
+    snapshot: EpisodeSnapshot,
+    config: dict[str, Any],
+    evidence: Any,
+) -> SettlingStepResult:
+    """Decode one step's unlocked window while it holds speech, else expire it."""
     window_s = float(snapshot.policy["window_s"])
     audio, _ = rolling_audio_tail(step.temp_dir, step.sequence, window_s)
     end_s = step.audio_end_ms / 1000
     available_start_s = end_s - audio.numel() / 16000
-    evidence = _speaker_evidence(step)
     vad_spans = [
         (step.combined_start_s + region["start"], step.combined_start_s + region["end"])
         for region in step.vad_regions
