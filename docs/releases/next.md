@@ -44,6 +44,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - **Overwrite** now replaces only meetings. Calendars and their sign-ins, people, voiceprints and tags merge as **Skip** does, and a task linked to a replaced meeting is linked to its replacement (#1199).
 - **Clear all existing data** keeps each kept user's single sign-on link and this machine's own settings, such as the processing device and the web app address, and also empties a separate uploads folder (#1199).
 - A backup now carries the names you gave speakers and the suggested names you removed on every recording, not only those that used word settling, and a restored meeting's analytics no longer read as out of date or hide a later edit (#1199).
+- Taking a backup now also warns when attached documents were archived without their files, because a file was missing on disk, could not be read, or would have taken another document's name in the archive (#1199).
 
 ### API and MCP
 
