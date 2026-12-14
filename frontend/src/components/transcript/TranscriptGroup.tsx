@@ -63,6 +63,8 @@ export interface TranscriptLineShared {
   /** Plays on from a line's start, in seconds; null where playback is off. */
   onPlayFrom: ((startSeconds: number) => void) | null;
   onSplitSegment: ((segment: TranscriptSegment, wordId: string) => Promise<boolean>) | null;
+  /** Moves a line to the background or restores it; null or absent where lines can't be. */
+  onSetBackground?: ((segment: TranscriptSegment, background: boolean) => Promise<boolean>) | null;
 }
 
 /** "Alex", "Alex and Blair", "Alex, Blair, and Sam". */
@@ -177,6 +179,7 @@ function TranscriptGroup({
         onAddNote={lineShared.onAddNote}
         onPlayFrom={lineShared.onPlayFrom}
         onSplitSegment={lineShared.onSplitSegment}
+        onSetBackground={lineShared.onSetBackground ?? null}
         editor={isEditingSpeaker || isEditingText ? editor : null}
         live={lineShared.live}
         liveLine={lineShared.liveLines?.get(segmentId)}

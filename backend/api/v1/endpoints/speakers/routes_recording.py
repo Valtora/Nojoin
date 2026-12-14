@@ -67,6 +67,7 @@ from .helpers import (
     SpeakerSplitRequest,
     SpeakerUpdate,
     _canonical_transcript_writes_enabled,
+    _flag_notes_if_lines_cross_background,
     _get_owned_recording,
     _load_segments_for_speaker_work,
     _mark_pending_speaker_suggestions_superseded,
@@ -75,10 +76,13 @@ from .helpers import (
     _recording_transcript,
     _require_recording_speaker_mutations_supported,
     _serialize_recording_speakers,
+    _speaker_is_background,
 )
 from .router import router
 
 logger = logging.getLogger(__name__)
+
+BACKGROUND_PROMOTE_DETAIL = "Restore this speaker before adding it to People."
 
 
 @router.put(
@@ -157,6 +161,10 @@ async def apply_recording_speaker_update(  # noqa: PLR0913 - one keyword per cal
     global_speaker = result.scalar_one_or_none()
 
     action_transcript = await _recording_transcript(db, recording.id)
+    # A background speaker's voice teaches nobody (#1204).
+    teaches = not await _speaker_is_background(
+        db, recording.id, update.diarization_label
+    )
 
     if settling_required(action_transcript) or (
         _canonical_transcript_writes_enabled()
@@ -174,7 +182,7 @@ async def apply_recording_speaker_update(  # noqa: PLR0913 - one keyword per cal
                     ),
                     actor_user_id=current_user.id,
                     merge_global_embedding_alpha=(
-                        0.3 if global_speaker is not None else None
+                        0.3 if global_speaker is not None and teaches else None
                     ),
                     source=source,
                 )
@@ -259,7 +267,7 @@ async def apply_recording_speaker_update(  # noqa: PLR0913 - one keyword per cal
             if not owns_library:
                 # The owner's voiceprint stays theirs; the link is still judged.
                 judge_drift(rs, global_speaker)
-            elif rs.embedding:
+            elif rs.embedding and not rs.is_background:
                 library_update = offer_linked_voiceprint(
                     global_speaker,
                     rs,
@@ -476,6 +484,8 @@ async def promote_speaker_to_global(
         raise HTTPException(
             status_code=404, detail="Speaker not found in this recording"
         )
+    if recording_speaker.is_background:
+        raise HTTPException(status_code=409, detail=BACKGROUND_PROMOTE_DETAIL)
 
     action_transcript = await _recording_transcript(db, recording.id)
 
@@ -644,6 +654,8 @@ async def merge_recording_speakers(
             detail=f"Target speaker '{merge_data.target_speaker_label}' not found",
         )
 
+    labels = [merge_data.source_speaker_label, merge_data.target_speaker_label]
+    await _flag_notes_if_lines_cross_background(db, recording.id, labels)
     await _merge_local_speakers(
         db,
         recording.id,
@@ -730,6 +742,7 @@ async def unmerge_merged_recording_speaker(
             detail="Canonical utterances are not available for this recording",
         )
 
+    await _flag_notes_if_lines_cross_background(db, recording.id, [diarization_label])
     try:
         await db.run_sync(
             lambda sync_session: unmerge_recording_speaker(

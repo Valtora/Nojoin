@@ -100,6 +100,13 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
         "update_transcript_segment_text",
         "TranscriptPublicRead",
     ),
+    # Moving speakers and lines to the background (#1204).
+    (
+        "/{recording_id}/speakers/background",
+        ("POST",),
+        "set_recording_speakers_background",
+        "TranscriptPublicRead",
+    ),
     ("/{recording_id}/timeline-notes", ("GET",), "list_timeline_notes", "list"),
     (
         "/{recording_id}/timeline-notes",
@@ -142,6 +149,12 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
         ("GET",),
         "get_transcript_utterances",
         "TranscriptUtteranceListRead",
+    ),
+    (
+        "/{recording_id}/utterances/{utterance_id}/background",
+        ("PATCH",),
+        "set_transcript_utterance_background",
+        "TranscriptPublicRead",
     ),
     (
         "/{recording_id}/utterances/{utterance_id}/locks",

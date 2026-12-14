@@ -62,6 +62,7 @@ CREATE TABLE transcripts (
     notes_progress VARCHAR(255),
     notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN NOT NULL DEFAULT 0,
+    notes_stale_background BOOLEAN NOT NULL DEFAULT 0,
     transcript_status VARCHAR NOT NULL, error_message TEXT,
     analytics_payload JSON,
     analytics_status VARCHAR NOT NULL DEFAULT 'pending',

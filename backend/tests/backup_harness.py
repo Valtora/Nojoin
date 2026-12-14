@@ -535,6 +535,7 @@ class TestTranscriptUtterance(TestBase, table=True):
     state: str = "stable"
     manual_text_locked: bool = False
     manual_speaker_locked: bool = False
+    background_override: Optional[bool] = None
     start_ms: int = 0
     end_ms: int = 0
     confidence_payload: Optional[dict[str, Any]] = Field(

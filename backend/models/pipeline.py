@@ -424,6 +424,17 @@ class TranscriptUtterance(BaseDBModel, table=True):
     overlap_rank: Optional[int] = Field(default=0)
     manual_text_locked: bool = Field(default=False)
     manual_speaker_locked: bool = Field(default=False)
+    # The user's own choice for this line (#1204): True moves it to the
+    # background whatever its speaker, False keeps it in the transcript though
+    # its speaker is in the background, and NULL follows the speaker
+    # (RecordingSpeaker.is_background). backend/utils/canonical_pipeline/
+    # background.py is the one place that reads the two together.
+    background_override: Optional[bool] = Field(
+        default=None, sa_column=Column(Boolean, nullable=True)
+    )
+    background_edit_source: Optional[str] = Field(
+        default=None, sa_column=Column(String(32))
+    )
     # Which surface authored the edit the corresponding lock is pinning:
     # "api" for the web app, "mcp" for a connected assistant. NULL is a real
     # state, not a missing value - it means no attributable edit, which is

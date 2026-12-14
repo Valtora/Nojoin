@@ -105,6 +105,7 @@ UTTERANCE_DIGEST_COLUMNS = (
     "state",
     "manual_text_locked",
     "manual_speaker_locked",
+    "background_override",
     "start_ms",
     "end_ms",
 )

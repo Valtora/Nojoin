@@ -93,6 +93,7 @@ type TranscriptLineProps = Pick<IndexedTranscriptSegment, "segment" | "index" | 
   onAddNote: ((note: OutboxDraft) => string | null) | null;
   onPlayFrom: ((startSeconds: number) => void) | null;
   onSplitSegment: ((segment: TranscriptSegment, wordId: string) => Promise<boolean>) | null;
+  onSetBackground?: ((segment: TranscriptSegment, background: boolean) => Promise<boolean>) | null;
   /** The open editor, for a line that shows it; null on every other line. */
   editor: TranscriptOpenEditor | null;
 };
@@ -133,6 +134,7 @@ function TranscriptLine({
   onAddNote,
   onPlayFrom,
   onSplitSegment,
+  onSetBackground = null,
   editor,
   live,
   liveLine,
@@ -314,6 +316,7 @@ function TranscriptLine({
           onAddNote={onAddNote}
           onPlayFrom={onPlayFrom}
           onSplitSegment={onSplitSegment}
+          onSetBackground={onSetBackground}
           readOnly={readOnly}
           isEditingText={isEditingText}
           isChangingSpeaker={popoverAnchor !== null}
@@ -338,7 +341,7 @@ function TranscriptLine({
           isProvisional
             ? "border-dashed border-2 shadow-card"
             : ""
-        }`}
+        }${!live && segment.background === true ? " opacity-60" : ""}`}
       >
         {isEditingText && editor ? (
           <TextareaBase

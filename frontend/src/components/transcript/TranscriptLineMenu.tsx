@@ -40,6 +40,8 @@ interface TranscriptLineMenuProps {
   /** Plays on from a time in seconds; null where playback is off. */
   onPlayFrom: ((startSeconds: number) => void) | null;
   onSplitSegment?: ((segment: TranscriptSegment, wordId: string) => Promise<boolean>) | null;
+  /** Moves the line to the background, or restores it; null where it can't be. */
+  onSetBackground?: ((segment: TranscriptSegment, background: boolean) => Promise<boolean>) | null;
   isEditingText: boolean;
   /** The line's speaker popover is open. */
   isChangingSpeaker: boolean;
@@ -60,6 +62,7 @@ export default function TranscriptLineMenu({
   onAddNote,
   onPlayFrom,
   onSplitSegment = null,
+  onSetBackground = null,
   readOnly = false,
   isEditingText,
   isChangingSpeaker,
@@ -114,6 +117,8 @@ export default function TranscriptLineMenu({
     mergeSpeaker: (trigger) => setLineEdit({ kind: "mergeSpeaker", anchor: trigger, segment }),
     play: () => onPlayFrom?.(segment.start),
     split: (trigger) => setLineEdit({ kind: "split", anchor: trigger, segment }),
+    toBackground: () => void onSetBackground?.(segment, true),
+    restoreLine: () => void onSetBackground?.(segment, false),
   };
 
   const liveCanEdit = !readOnly && live?.lineHandlers !== undefined && segment.settling_required === true &&
@@ -134,6 +139,8 @@ export default function TranscriptLineMenu({
       onSplitSegment !== null) && splitWords(segment).length > 0,
     settlingRequired: segment.settling_required,
     canMerge,
+    canBackground: !live && !readOnly && onSetBackground !== null && !!segment.id,
+    background: segment.background === true,
     disabledReason: settling ? LINE_SETTLING_REASON : undefined,
   }).map((action) => ({ ...action, onSelect: run[action.id] }));
   // An editor submits against the line as it opened, so a line changed since

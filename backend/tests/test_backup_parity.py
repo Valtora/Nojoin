@@ -887,6 +887,7 @@ def test_the_fingerprint_reads_the_line_columns_every_change_moves() -> None:
         "state",
         "manual_text_locked",
         "manual_speaker_locked",
+        "background_override",
         "start_ms",
         "end_ms",
     ]
@@ -905,6 +906,7 @@ def test_the_fingerprint_reads_the_line_columns_every_change_moves() -> None:
         "overlap_rank",
         "text_last_edit_source",
         "speaker_last_edit_source",
+        "background_edit_source",
         "speaker_assignment_source",
         "speaker_assignment_authority",
         "text_confidence",

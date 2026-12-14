@@ -20,6 +20,18 @@ from .segmentation import *
 from .speaker import *
 
 
+def _segment_background_override(segment: dict[str, Any]) -> bool | None:
+    value = segment.get("background_override")
+    return value if isinstance(value, bool) else None
+
+
+def _segment_background_edit_source(segment: dict[str, Any]) -> str | None:
+    if _segment_background_override(segment) is None:
+        return None
+    value = segment.get("background_edit_source")
+    return value[:32] if isinstance(value, str) and value else None
+
+
 def replace_utterances_from_segments(
     session,
     *,
@@ -161,6 +173,10 @@ def replace_utterances_from_segments(
             speaker_last_edit_source=_segment_edit_source(
                 segment, "speaker_edit_source", locked=manual_speaker_locked
             ),
+            # A line's own background choice (#1204), which a backup carries in
+            # its segment and a restore rebuilds the line from.
+            background_override=_segment_background_override(segment),
+            background_edit_source=_segment_background_edit_source(segment),
             speaker_assignment_source=_resolve_segment_speaker_assignment_source(
                 segment,
                 source=source,

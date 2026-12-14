@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo, type ComponentProps } from "react";
-import type { Recording, RecordingSpeaker } from "@/types";
+import { RecordingStatus, type Recording, type RecordingSpeaker } from "@/types";
 import { isLiveCaptureInProgress } from "@/lib/liveCapture";
 import { ownsRecording } from "@/lib/sharing/access";
 import SpeakerPanel from "@/components/SpeakerPanel";
@@ -39,6 +39,7 @@ export default function RecordingSpeakers({ recording, liveTranscript, readOnly 
   const panelSpeakers = useMemo(() => [...speakers], [speakers]);
   return <SpeakerPanel {...props} speakers={panelSpeakers} disableEditing={readOnly || props.disableEditing}
     ownsLibrary={owner}
+    canSetBackground={!readOnly && !props.disableEditing && recording.status === RecordingStatus.PROCESSED}
     liveSpeakerNames={liveTranscript?.liveSpeakerNames}
     onRenameLiveSpeaker={capturing ? naming.renameLiveSpeaker : undefined}
     onMergeLiveSpeaker={capturing ? naming.mergeLiveSpeaker : undefined}

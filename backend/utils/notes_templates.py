@@ -381,7 +381,8 @@ def build_meeting_metadata(
 
     Placeholder speaker names (``SPEAKER_00``, ``Unknown``) are dropped rather
     than listed: telling the model that a participant is called "SPEAKER_01"
-    invites it to write that into the notes.
+    invites it to write that into the notes. So is a speaker the user moved
+    to the background (#1204), which is noise rather than a participant.
     """
     recorded_at = getattr(recording, "created_at", None)
     if recorded_at is not None and timezone_name:
@@ -389,6 +390,8 @@ def build_meeting_metadata(
 
     participants: list[str] = []
     for speaker in speakers or []:
+        if getattr(speaker, "is_background", False):
+            continue
         name = resolve_recording_speaker_name(speaker)
         if name and not is_placeholder_speaker_name(name):
             if name not in participants:

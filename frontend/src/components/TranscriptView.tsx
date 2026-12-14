@@ -78,6 +78,12 @@ interface TranscriptViewProps {
     text: string,
   ) => void | boolean | Promise<void | boolean>;
   onSplitSegment?: (segment: TranscriptSegment, wordId: string) => Promise<boolean>;
+  /**
+   * Moves a line to the background or restores it (#1204); without it the
+   * lines offer neither. Background lines are left out until Show background
+   * is on, whether or not this is given.
+   */
+  onSetLineBackground?: (segment: TranscriptSegment, background: boolean) => Promise<boolean>;
   onFindAndReplace: (
     find: string,
     replace: string,
@@ -145,6 +151,7 @@ export default function TranscriptView({
   onReviewSpeakerName,
   onUpdateSegmentText,
   onSplitSegment,
+  onSetLineBackground,
   onFindAndReplace,
   speakerColors: speakerColorsProp,
   onUndo,
@@ -204,6 +211,20 @@ export default function TranscriptView({
   );
   const overlapBySegment = useMemo(() => indexOverlaps(segments), [segments]);
 
+  // Lines moved to the background (#1204) are left out of the finished view
+  // until Show background is on, and then shown dimmed. Find searches only
+  // the lines shown.
+  const [showBackground, setShowBackground] = useState(false);
+  const backgroundCount = useMemo(
+    () => (isLive ? 0 : segments.filter((segment) => segment.background === true).length),
+    [segments, isLive],
+  );
+  const leaveOutBackground = backgroundCount > 0 && !showBackground;
+  const searchSegments = useMemo(
+    () => (leaveOutBackground ? segments.filter((segment) => segment.background !== true) : segments),
+    [segments, leaveOutBackground],
+  );
+
   // Memoised on the lines, so a playback tick hands every line the same item
   // and the same group, and an unchanged line does not redraw.
   const displaySegments = useMemo(() => {
@@ -211,14 +232,17 @@ export default function TranscriptView({
 
     // Map to preserve original indices before filtering
     const indexedSegments = indexSegments(segments);
+    const shownSegments = leaveOutBackground
+      ? indexedSegments.filter(({ segment }) => segment.background !== true)
+      : indexedSegments;
 
     return hasKnownSpeakers && !isLive
-      ? indexedSegments.filter(
+      ? shownSegments.filter(
           ({ segment }) =>
             segment.speaker !== "UNKNOWN" || segment.provisional === true || isDiarisationPending(segment),
         )
-      : indexedSegments;
-  }, [segments, isLive]);
+      : shownSegments;
+  }, [segments, isLive, leaveOutBackground]);
 
   const recentSegmentKeys = new Set(useRecentSegmentKeys(displaySegments).split(LINE_KEY_SEPARATOR));
 
@@ -236,7 +260,7 @@ export default function TranscriptView({
     jumpToLatest,
   } = useTranscriptScroll({ segments, activeSegmentKey, liveFollow: !!live, growth: timelineNotes });
 
-  const search = useTranscriptSearch({ segments, showSearch, scrollSegmentIntoView });
+  const search = useTranscriptSearch({ segments: searchSegments, showSearch, scrollSegmentIntoView });
 
   const editing = useTranscriptEditing({
     segments,
@@ -427,6 +451,9 @@ export default function TranscriptView({
   const canSplit = onSplitSegment !== undefined;
   const splitSegment = useStableCallback(async (segment: TranscriptSegment, wordId: string) =>
     await onSplitSegment?.(segment, wordId) ?? false);
+  const canSetBackground = onSetLineBackground !== undefined;
+  const setLineBackground = useStableCallback(async (segment: TranscriptSegment, background: boolean) =>
+    await onSetLineBackground?.(segment, background) ?? false);
   const lineShared = useMemo<TranscriptLineShared>(
     () => ({
       readOnly,
@@ -446,6 +473,7 @@ export default function TranscriptView({
       onAddNote: canAddNote ? addNote : null,
       onPlayFrom: disableSegmentPlayback ? null : playFrom,
       onSplitSegment: canSplit ? splitSegment : null,
+      onSetBackground: canSetBackground ? setLineBackground : null,
     }),
     [
       readOnly,
@@ -469,6 +497,8 @@ export default function TranscriptView({
       playFrom,
       canSplit,
       splitSegment,
+      canSetBackground,
+      setLineBackground,
     ],
   );
   const lineKeys = (
@@ -516,6 +546,9 @@ export default function TranscriptView({
         isSubmitting={editing.isSubmitting}
         onReplaceCurrent={editing.handleReplaceCurrent}
         onReplaceAll={editing.handleFindReplaceSubmit}
+        backgroundCount={backgroundCount}
+        showBackground={showBackground}
+        onToggleBackground={() => setShowBackground((shown) => !shown)}
       />
 
       {liveHint ? <p className="px-4 py-2 text-xs text-contrast-helper">{liveHint}</p> : null}
@@ -547,13 +580,15 @@ export default function TranscriptView({
                 <Radio className="h-4 w-4" />
               </div>
               <div className="text-sm font-semibold text-foreground">
-                {live?.capturing ? live.isPaused ? "Recording is paused." : "Listening." : emptyStateTitle}
+                {live?.capturing ? live.isPaused ? "Recording is paused." : "Listening."
+                  : leaveOutBackground ? "Every line is in the background." : emptyStateTitle}
               </div>
-              {(live?.capturing || emptyStateDescription) && (
+              {(live?.capturing || leaveOutBackground || emptyStateDescription) && (
                 <div className="mt-1 text-sm leading-5 text-contrast-helper">
                   {live?.capturing ? live.hasLoaded
                     ? "Text appears a few seconds behind the conversation, as each sentence completes."
-                    : "Loading the transcript so far." : emptyStateDescription}
+                    : "Loading the transcript so far."
+                    : leaveOutBackground ? "Turn on Show background to see them." : emptyStateDescription}
                 </div>
               )}
             </div>

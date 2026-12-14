@@ -138,6 +138,7 @@ ROUTE_ACCESS = {
     ("PUT", "/transcripts/{recording_id}/segments"): EDIT,
     ("PUT", "/transcripts/{recording_id}/segments/{segment_index}"): EDIT,
     ("PUT", "/transcripts/{recording_id}/segments/{segment_index}/text"): EDIT,
+    ("POST", "/transcripts/{recording_id}/speakers/background"): EDIT,
     ("GET", "/transcripts/{recording_id}/timeline-notes"): VIEW,
     ("POST", "/transcripts/{recording_id}/timeline-notes"): EDIT,
     ("DELETE", "/transcripts/{recording_id}/timeline-notes/{note_id}"): EDIT,
@@ -146,6 +147,7 @@ ROUTE_ACCESS = {
     ("PATCH", "/transcripts/{recording_id}/timeline-notes/{note_id}/attachment"): EDIT,
     ("POST", "/transcripts/{recording_id}/timeline-notes/{note_id}/attachment"): EDIT,
     ("GET", "/transcripts/{recording_id}/utterances"): VIEW,
+    ("PATCH", "/transcripts/{recording_id}/utterances/{utterance_id}/background"): EDIT,
     ("DELETE", "/transcripts/{recording_id}/utterances/{utterance_id}/locks"): EDIT,
     ("PATCH", "/transcripts/{recording_id}/utterances/{utterance_id}/speaker"): EDIT,
     ("POST", "/transcripts/{recording_id}/utterances/{utterance_id}/split"): EDIT,
@@ -320,6 +322,9 @@ REQUESTS: dict[tuple[str, str], dict] = {
     ("PUT", "/transcripts/{recording_id}/segments/{segment_index}/text"): {
         "json": {"text": "Hello"}
     },
+    ("POST", "/transcripts/{recording_id}/speakers/background"): {
+        "json": {"diarization_labels": ["SPEAKER_00"], "background": True}
+    },
     ("POST", "/transcripts/{recording_id}/timeline-notes"): {
         "json": {"kind": "point", "body": "Note", "anchor_ms": 0}
     },
@@ -332,6 +337,9 @@ REQUESTS: dict[tuple[str, str], dict] = {
     ): _UPLOAD,
     ("PATCH", "/transcripts/{recording_id}/timeline-notes/{note_id}/attachment"): {
         "json": {"use_in_notes": True}
+    },
+    ("PATCH", "/transcripts/{recording_id}/utterances/{utterance_id}/background"): {
+        "json": {"background": True}
     },
     ("PATCH", "/transcripts/{recording_id}/utterances/{utterance_id}/speaker"): {
         "json": {"new_speaker_name": "Ann"}

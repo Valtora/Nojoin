@@ -433,6 +433,8 @@ async def get_meeting_analytics(recording_id: str) -> dict[str, Any]:
         "utterance_count": metrics["utterance_count"],
         # UNKNOWN lines the transcript view hides, left out of every figure.
         "unattributed_utterance_count": metrics["unattributed"]["utterance_count"],
+        # Lines the user moved to the background as noise, also left out.
+        "background_utterance_count": metrics["background"]["utterance_count"],
         "speakers": _speaker_rows(analytics),
         "timeline": _timeline_rows(analytics, names),
         "conversation": {

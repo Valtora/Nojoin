@@ -146,6 +146,7 @@ def build_transient_utterance_payloads_from_segments(
                 # carrying no source is the accurate answer rather than a gap.
                 "text_edit_source": segment.get("text_edit_source"),
                 "speaker_edit_source": segment.get("speaker_edit_source"),
+                "background": segment.get("background") is True,
                 "speaker_state": segment.get("speaker_state"),
                 "speaker_confidence": _to_optional_float(
                     segment.get("speaker_confidence")

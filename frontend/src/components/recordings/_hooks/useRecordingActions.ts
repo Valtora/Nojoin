@@ -85,6 +85,7 @@ export const RECORDING_ACTION_IDS = [
   "editTranscriptLine",
   "assignTranscriptLine",
   "splitTranscriptLine",
+  "backgroundTranscriptLine",
   "generateNotes",
   "cancelNotes",
 ] as const;

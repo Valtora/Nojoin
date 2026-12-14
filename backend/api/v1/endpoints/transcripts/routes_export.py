@@ -186,7 +186,10 @@ async def _meeting_parts(
         created_at=recording.created_at,
         timezone_name=get_user_timezone_name(user.settings),
         duration_seconds=recording.duration_seconds,
-        speaker_names=tuple(_speaker_name(speaker) for speaker in speakers),
+        # A speaker moved to the background is noise, not a participant (#1204).
+        speaker_names=tuple(
+            _speaker_name(speaker) for speaker in speakers if not speaker.is_background
+        ),
         notes=transcript.notes,
         segments=segments,
         speaker_names_by_label=speaker_names_by_label,

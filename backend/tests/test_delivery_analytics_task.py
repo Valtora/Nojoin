@@ -22,6 +22,7 @@ from sqlmodel import Session
 import backend.worker.tasks.analytics as analytics_task
 from backend.processing.delivery_descriptors import DELIVERY_METHOD_VERSION
 from backend.tests.sqlite_schemas import (
+    RECORDING_SPEAKERS_SCHEMA,
     RECORDINGS_SCHEMA,
     TRANSCRIPT_UTTERANCE_EVENTS_SCHEMA,
     TRANSCRIPT_UTTERANCES_SCHEMA,
@@ -75,6 +76,7 @@ def _make_engine(tmp_path: Path, name: str) -> Any:
             USERS_SCHEMA,
             RECORDINGS_SCHEMA,
             TRANSCRIPTS_SCHEMA,
+            RECORDING_SPEAKERS_SCHEMA,
             TRANSCRIPT_UTTERANCES_SCHEMA,
             TRANSCRIPT_UTTERANCE_EVENTS_SCHEMA,
             RECORDING_AUDIO_CHUNKS_SCHEMA,

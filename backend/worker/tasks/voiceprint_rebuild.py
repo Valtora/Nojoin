@@ -45,7 +45,8 @@ def _ranges_from_utterances(session, recording_id: int) -> tuple[dict, set[int]]
     half's audio to the original speaker.
 
     Also returns every speaker a line names in any state, since the table
-    speaks for those speakers even when none of their lines is shown.
+    speaks for those speakers even when none of their lines is shown. A line
+    the user moved to the background on its own gives no range (#1204).
     """
     from backend.models.pipeline import TranscriptUtterance
     from backend.utils.canonical_pipeline.constants import ACTIVE_UTTERANCE_STATES
@@ -59,11 +60,13 @@ def _ranges_from_utterances(session, recording_id: int) -> tuple[dict, set[int]]
             TranscriptUtterance.start_ms,
             TranscriptUtterance.end_ms,
             TranscriptUtterance.state.in_(ACTIVE_UTTERANCE_STATES),
+            TranscriptUtterance.background_override,
         )
         .where(TranscriptUtterance.recording_id == recording_id)
         .where(TranscriptUtterance.recording_speaker_id.isnot(None))
     ).all()
-    for speaker_id, start_ms, end_ms, shown in rows:
+    for speaker_id, start_ms, end_ms, shown, background in rows:
+        shown = shown and background is not True
         if speaker_id is None:
             continue
         named.add(int(speaker_id))
@@ -93,7 +96,7 @@ def _ranges_from_transcript_segments(session, recording_id: int) -> dict:
 
     for segment in transcript.segments:
         speaker_id = by_label.get(segment.get("speaker"))
-        if speaker_id is None:
+        if speaker_id is None or segment.get("background_override") is True:
             continue
         start = segment.get("start")
         end = segment.get("end")

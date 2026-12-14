@@ -92,7 +92,8 @@ describe("literal production fill recipes", () => {
       "components/settings/SettingsCallout.tsx": 1, // fillMarkerContracts.test: all five tones
       "components/transcript/SearchSettingsMenu.tsx": 1, // transcriptControls.test: closed/open/closed
       "components/transcript/TranscriptGroup.tsx": 1, // playbackFollow.test: inactive/active/inactive
-      "components/transcript/TranscriptToolbar.tsx": 2, // transcriptControls.test: search and replace toggles
+      // transcriptControls.test: search and replace toggles; backgroundLines.test: Show background off/on/off
+      "components/transcript/TranscriptToolbar.tsx": 3,
       "components/ui/Button.tsx": 1, // fillMarkerContracts.test: all four variants
       "components/ui/IconButton.tsx": 1, // fillMarkerContracts.test: all four variants
       "components/ui/Switch.tsx": 1, // fillMarkerContracts.test: checked false/true

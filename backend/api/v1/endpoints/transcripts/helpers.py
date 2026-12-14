@@ -197,6 +197,12 @@ class TranscriptUtteranceRead(LiveSettlingPublicRead):
     # guessing at a person.
     text_edit_source: Optional[str] = None
     speaker_edit_source: Optional[str] = None
+    # The line is in the background (#1204): its own choice when
+    # background_override is set, else its speaker's. The view leaves it out
+    # until the user shows background lines.
+    background: bool = False
+    background_override: Optional[bool] = None
+    background_edit_source: Optional[str] = None
     speaker_confidence: Optional[float] = None
     # "microphone" | "system" when the live lane could attribute the audio to a
     # capture channel, else None. Provenance of the audio, not who was speaking.
