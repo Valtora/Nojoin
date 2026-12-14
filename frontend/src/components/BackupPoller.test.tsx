@@ -158,7 +158,7 @@ describe("BackupPoller", () => {
   });
 });
 
-describe("BackupPoller warnings about audio left out of the archive", () => {
+describe("BackupPoller warnings about files left out of the archive", () => {
   beforeEach(() => {
     getBackupStatus.mockReset();
     downloadBackupFile.mockReset();
@@ -194,5 +194,19 @@ describe("BackupPoller warnings about audio left out of the archive", () => {
       "3 recordings had no audio file on disk and were backed up as metadata only.",
       "The audio of 2 recordings could not be archived, so they were backed up as metadata only. Check the worker logs.",
     ]);
+  });
+
+  it("reports attached documents archived without their files", async () => {
+    const expected = [
+      "1 attached document had no file on disk and was backed up as metadata only.",
+      "The file of 2 attached documents could not be archived, so they were backed up as metadata only. Check the worker logs.",
+    ];
+
+    await finishWith({ documents_without_files: 1, documents_failed: 2 });
+
+    expect(messages("error")).toEqual(expected);
+    for (const message of expected) {
+      expect(await screen.findByText(message)).toBeInTheDocument();
+    }
   });
 });
