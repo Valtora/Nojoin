@@ -308,6 +308,28 @@ def test_a_capped_rerun_keeps_its_own_turns(lane: types.SimpleNamespace) -> None
     assert turns["community_capped"]["labels"] == ["SPEAKER_00"]
 
 
+def test_a_union_merged_down_to_the_cap_keeps_its_steps() -> None:
+    steps = [{"merged": "N:L2", "into": "N:L1", "seconds": 0.5, "by": "centroid"}]
+    with record.collecting(5):
+        record.note_final_turns("final", _turns((0, 1, "N:L1")))
+        record_pipeline_metric(
+            stage="final_diarization_invocation",
+            recording_id=5,
+            payload={
+                "speaker_pass": {
+                    "route": "union_merged",
+                    "reason": "union_over_cap",
+                    "merge_steps": steps,
+                }
+            },
+        )
+        row = record.final_run_row()
+    assert row is not None
+    assert row.diarization_backend == "community-1+nemotron"
+    route = row.metrics["events"]["final_diarization_invocation"][0]["payload"]
+    assert route["speaker_pass"]["merge_steps"] == steps
+
+
 # --- Word-to-speaker pass counts --------------------------------------------
 
 
