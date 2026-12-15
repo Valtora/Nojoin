@@ -26,7 +26,6 @@ from .helpers import (
     SpeakerUpdate,
     VoiceprintAction,
     VoiceprintResult,
-    _canonical_transcript_writes_enabled,
     _copy_transcript_segments,
     _get_owned_recording,
     _load_segments_for_speaker_work,

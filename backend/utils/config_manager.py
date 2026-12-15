@@ -122,6 +122,9 @@ LEGACY_AUTOMATIC_AI_SETTING_KEYS = frozenset(
 # asr_word_length_cap_s with a new meaning, so a stored value is not carried
 # over. vad_mute_transcription (#961) is fixed at its old default, on: the worker
 # no longer reads it, so a user who had turned it off gets the default.
+# enable_canonical_transcript_writes (#1213) was install-wide only, never on a
+# user's row: config.json drops it on load like any key outside those tables, so
+# an install that had set it false gets the canonical store, the old default.
 RETIRED_USER_SETTING_KEYS = frozenset(
     {"asr_word_end_padding_s", "vad_mute_transcription"}
 )
@@ -492,7 +495,6 @@ class ConfigManager:
             "enable_meeting_edge",
             "auto_remeasure_delivery",
             "auto_analyse_meetings",
-            "enable_canonical_transcript_writes",
             TRANSCRIPTION_ENDPOINT_ENABLED_KEY,
             TRANSCRIPTION_ENDPOINT_LIVE_ENABLED_KEY,
             "telemetry_enabled",

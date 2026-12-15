@@ -492,21 +492,9 @@ async def _link_to_alice(harness, user, recording):
     return linked
 
 
-@pytest.fixture(params=["canonical", "legacy"])
-def rename_path(request, monkeypatch) -> str:
-    """Both write paths of a rename: canonical lines, and the legacy segments."""
-    if request.param == "legacy":
-        from backend.api.v1.endpoints.speakers import routes_recording
-
-        monkeypatch.setattr(
-            routes_recording, "_canonical_transcript_writes_enabled", lambda: False
-        )
-    return request.param
-
-
 @pytest.mark.anyio
 async def test_an_editors_link_gives_the_owners_person_no_voiceprint(
-    harness, meeting, rename_path
+    harness, meeting
 ) -> None:
     owner, editor, _, recording, ids = meeting
     await _give_voices(harness, recording, ids, alice=None)
@@ -525,7 +513,7 @@ async def test_an_editors_link_gives_the_owners_person_no_voiceprint(
 
 @pytest.mark.anyio
 async def test_an_editors_link_leaves_the_owners_voiceprint_unblended(
-    harness, meeting, rename_path
+    harness, meeting
 ) -> None:
     owner, editor, _, recording, ids = meeting
     await _give_voices(harness, recording, ids, alice=ALICE_VOICE)
@@ -540,7 +528,7 @@ async def test_an_editors_link_leaves_the_owners_voiceprint_unblended(
 
 @pytest.mark.anyio
 async def test_an_editors_link_is_still_judged_against_the_voiceprint(
-    harness, meeting, rename_path
+    harness, meeting
 ) -> None:
     from backend.models.speaker import RecordingSpeakerDriftRefusal
 
@@ -630,30 +618,28 @@ async def test_the_connectors_speakers_leave_out_the_owners_contact_details(
 
 @pytest.mark.anyio
 async def test_a_line_an_editor_moves_does_not_teach_the_owners_person(
-    harness, meeting, monkeypatch, stub_celery_dispatch
+    harness, meeting, stub_celery_dispatch
 ) -> None:
-    from backend.api.v1.endpoints.transcripts import routes_segments
     from backend.models.transcript import Transcript
 
     owner, editor, _, recording, _ = meeting
-    monkeypatch.setattr(
-        routes_segments, "_canonical_transcript_writes_enabled", lambda: False
-    )
-    segment = {"start": 0.0, "end": 4.0, "speaker": "SPEAKER_00", "text": "Hello"}
+    async with harness.session_maker() as session:
+        transcript = (
+            await session.execute(
+                select(Transcript).where(Transcript.recording_id == recording.id)
+            )
+        ).scalar_one()
+        transcript.segments = [
+            {"start": 0.0, "end": 4.0, "speaker": "SPEAKER_00", "text": "Hello"},
+            {"start": 6.0, "end": 10.0, "speaker": "SPEAKER_00", "text": "Again"},
+        ]
+        await session.commit()
 
-    async def move_line_to_dave(user) -> list:
-        async with harness.session_maker() as session:
-            transcript = (
-                await session.execute(
-                    select(Transcript).where(Transcript.recording_id == recording.id)
-                )
-            ).scalar_one()
-            transcript.segments = [dict(segment)]
-            await session.commit()
+    async def move_line_to_dave(user, index: int) -> list:
         stub_celery_dispatch.clear()
         async with harness.client(user) as client:
             response = await client.put(
-                f"/api/v1/transcripts/{recording.public_id}/segments/0",
+                f"/api/v1/transcripts/{recording.public_id}/segments/{index}",
                 json={"new_speaker_name": "Dave", "diarization_label": "SPEAKER_01"},
             )
         assert response.status_code == 200, response.text
@@ -663,8 +649,8 @@ async def test_a_line_an_editor_moves_does_not_teach_the_owners_person(
             if name == "backend.worker.tasks.update_speaker_embedding_task"
         ]
 
-    (editor_dispatch,) = await move_line_to_dave(editor)
+    (editor_dispatch,) = await move_line_to_dave(editor, 0)
     assert editor_dispatch[1] == {"teach_person": False}
-    (owner_dispatch,) = await move_line_to_dave(owner)
+    (owner_dispatch,) = await move_line_to_dave(owner, 1)
     # The owner's call is unchanged, so an older worker still takes it.
     assert owner_dispatch[1] is None

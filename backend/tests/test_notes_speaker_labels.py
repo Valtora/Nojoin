@@ -21,7 +21,6 @@ from backend.tests.test_library_voiceprint_api import client as client
 from backend.tests.test_library_voiceprint_api import (
     session_maker as session_maker,
 )
-from backend.tests.test_library_voiceprint_api import write_path as write_path
 from backend.utils.notes_speaker_labels import (
     is_machine_speaker_label,
     name_speaker_labels,
@@ -56,7 +55,7 @@ async def _notes(session_maker: Any) -> str:
 @pytest.mark.anyio
 @pytest.mark.parametrize("person", [False, True], ids=["local-name", "person"])
 async def test_a_rename_replaces_the_label_the_notes_still_hold(
-    client: AsyncClient, session_maker: Any, write_path: str, person: bool
+    client: AsyncClient, session_maker: Any, person: bool
 ) -> None:
     """The speaker was unnamed when the notes were written, so they say N:L1.
 
@@ -88,7 +87,7 @@ async def test_a_rename_replaces_the_label_the_notes_still_hold(
 
 @pytest.mark.anyio
 async def test_a_rename_still_replaces_the_old_name(
-    client: AsyncClient, session_maker: Any, write_path: str
+    client: AsyncClient, session_maker: Any
 ) -> None:
     """Notes written after the fix say "Speaker 1", which a rename replaces."""
     await _seed(session_maker, speakers=[{"label": "SPEAKER_00"}])
@@ -121,7 +120,7 @@ async def _merge(client: AsyncClient, source: str, target: str) -> None:
 
 @pytest.mark.anyio
 async def test_a_merge_gives_the_source_the_targets_name_in_the_notes(
-    client: AsyncClient, session_maker: Any, write_path: str
+    client: AsyncClient, session_maker: Any
 ) -> None:
     await _seed(
         session_maker,
@@ -145,7 +144,7 @@ async def test_a_merge_gives_the_source_the_targets_name_in_the_notes(
 
 @pytest.mark.anyio
 async def test_a_merge_into_an_unnamed_speaker_keeps_a_real_name(
-    client: AsyncClient, session_maker: Any, write_path: str
+    client: AsyncClient, session_maker: Any
 ) -> None:
     """The labels read as the target's "Speaker 1", as the transcript does.
 

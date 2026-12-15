@@ -66,7 +66,6 @@ from .helpers import (
     SpeakerColorUpdate,
     SpeakerSplitRequest,
     SpeakerUpdate,
-    _canonical_transcript_writes_enabled,
     _flag_notes_if_lines_cross_background,
     _get_owned_recording,
     _load_segments_for_speaker_work,
@@ -167,8 +166,7 @@ async def apply_recording_speaker_update(  # noqa: PLR0913 - one keyword per cal
     )
 
     if settling_required(action_transcript) or (
-        _canonical_transcript_writes_enabled()
-        and speakers_module.recording_ready_for_canonical_backfill(recording.status)
+        speakers_module.recording_ready_for_canonical_backfill(recording.status)
     ):
         try:
             library_updates = await db.run_sync(
@@ -347,10 +345,7 @@ async def apply_recording_speaker_update(  # noqa: PLR0913 - one keyword per cal
         )
     )
 
-    if (
-        _canonical_transcript_writes_enabled()
-        and speakers_module.recording_ready_for_canonical_backfill(recording.status)
-    ):
+    if speakers_module.recording_ready_for_canonical_backfill(recording.status):
         event_type = (
             SpeakerCorrectionEventType.LINK_GLOBAL_SPEAKER
             if global_speaker is not None
@@ -521,8 +516,7 @@ async def promote_speaker_to_global(
         target_global_speaker_id = global_speaker.id
 
     if settling_required(action_transcript) or (
-        _canonical_transcript_writes_enabled()
-        and speakers_module.recording_ready_for_canonical_backfill(recording.status)
+        speakers_module.recording_ready_for_canonical_backfill(recording.status)
     ):
         try:
             library_updates = await db.run_sync(
@@ -701,10 +695,7 @@ async def get_merged_recording_speakers(
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    if not (
-        _canonical_transcript_writes_enabled()
-        and speakers_module.recording_ready_for_canonical_backfill(recording.status)
-    ):
+    if not speakers_module.recording_ready_for_canonical_backfill(recording.status):
         return []
 
     rows = await db.run_sync(
@@ -733,10 +724,7 @@ async def unmerge_merged_recording_speaker(
     )
     recording = grant.recording
     await _require_recording_speaker_mutations_supported(db, recording)
-    if not (
-        _canonical_transcript_writes_enabled()
-        and speakers_module.recording_ready_for_canonical_backfill(recording.status)
-    ):
+    if not speakers_module.recording_ready_for_canonical_backfill(recording.status):
         raise HTTPException(
             status_code=409,
             detail="Canonical utterances are not available for this recording",

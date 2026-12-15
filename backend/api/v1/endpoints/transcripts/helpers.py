@@ -25,7 +25,6 @@ from backend.services.recording_identity_service import get_recording_by_public_
 from backend.utils.canonical_pipeline.live_compatibility import (
     prepare_live_compatibility_mutation,
 )
-from backend.utils.config_manager import config_manager
 from backend.utils.live_speaker_labels import speaker_prompt_name
 from backend.utils.reprocess_publication import (
     REPROCESS_RUNNING_MESSAGE,
@@ -86,10 +85,6 @@ async def _get_recording_transcript(
     return result.scalar_one_or_none()
 
 
-def _canonical_transcript_writes_enabled() -> bool:
-    return bool(config_manager.get("enable_canonical_transcript_writes", True))
-
-
 def _refuse_while_reprocess_runs(transcript: Transcript | None) -> None:
     """Refuse an edit the running reprocess would delete when it publishes.
 
@@ -105,11 +100,6 @@ async def _prepare_live_transcript_mutation(
 ) -> bool:
     transcript = await _get_recording_transcript(db, recording_id)
     _refuse_while_reprocess_runs(transcript)
-    if not _canonical_transcript_writes_enabled():
-        from backend.utils.canonical_pipeline.guards import settling_required
-
-        if not settling_required(transcript):
-            return False
     return await db.run_sync(prepare_live_compatibility_mutation, recording_id)
 
 
@@ -119,19 +109,6 @@ def _require_recording_transcript_mutations_supported(recording: Recording) -> N
     raise HTTPException(
         status_code=409, detail=LEGACY_RECORDING_REPROCESS_REQUIRED_DETAIL
     )
-
-
-def _find_segment_index_by_public_id(
-    transcript: Transcript, utterance_id: str
-) -> int | None:
-    for index, segment in enumerate(transcript.segments or []):
-        if str(segment.get("id")) == utterance_id:
-            return index
-    return None
-
-
-def _get_segment_revision(segment: dict) -> int:
-    return int(segment.get("revision") or 1)
 
 
 class TranscriptSegmentTextUpdate(BaseModel):

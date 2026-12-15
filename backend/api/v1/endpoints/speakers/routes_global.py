@@ -67,7 +67,6 @@ from .helpers import (
     SpeakerSegment,
     SpeakerSplitRead,
     SpeakerSplitRequest,
-    _canonical_transcript_writes_enabled,
     _carry_drift_refusals,
     _lift_drift_refusals,
     _load_segments_for_speaker_work,
@@ -286,7 +285,6 @@ async def merge_speakers(
             recording = await db.get(Recording, rs.recording_id)
             if rs.recording_id in marked_recordings or (
                 recording is not None
-                and _canonical_transcript_writes_enabled()
                 and recording_ready_for_canonical_backfill(recording.status)
             ):
                 await db.run_sync(

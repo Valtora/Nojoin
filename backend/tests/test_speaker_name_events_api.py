@@ -108,20 +108,6 @@ async def client(session_maker, stub_meeting_edge_dispatch):
         yield async_client
 
 
-@pytest.fixture
-def legacy_writes(monkeypatch) -> None:
-    from backend.api.v1.endpoints import speakers as speakers_module
-
-    original_get = speakers_module.config_manager.get
-
-    def _get(key, default=None):
-        if key == "enable_canonical_transcript_writes":
-            return False
-        return original_get(key, default)
-
-    monkeypatch.setattr(speakers_module.config_manager, "get", _get)
-
-
 async def _seed(session_maker, *, people: list[dict[str, Any]] = ()) -> None:
     async with session_maker() as session:
         await session.execute(
@@ -320,10 +306,11 @@ async def test_an_assistants_rename_is_recorded_as_from_mcp(session_maker) -> No
     ]
 
 
-async def test_a_rename_on_the_legacy_path_is_still_the_users(
-    client, session_maker, legacy_writes
+async def test_a_rename_while_in_flight_is_still_the_users(
+    client, session_maker
 ) -> None:
     await _seed(session_maker)
+    await _set(session_maker, "UPDATE recordings SET status = 'PROCESSING'")
 
     await _rename(client, "SPEAKER_00", "Alex")
 
@@ -593,10 +580,13 @@ async def test_the_voiceprint_dialogs_link_is_the_users(
 
 
 async def test_a_line_moved_to_a_person_adopts_their_speaker_as_the_users(
-    client, session_maker, legacy_writes, stub_celery_dispatch
+    client, session_maker, stub_celery_dispatch
 ) -> None:
     await _seed(session_maker, people=[{"id": 7, "name": "Alex"}])
     await _offer(session_maker, 1, "Alex")
+    # Still in flight, the meeting has no canonical lines to move, so the move
+    # edits the transcript's segments.
+    await _set(session_maker, "UPDATE recordings SET status = 'PROCESSING'")
 
     # SPEAKER_01's line, moved to the person Alex: SPEAKER_00 already reads
     # "Alex", so it becomes theirs.
@@ -615,9 +605,7 @@ async def test_a_line_moved_to_a_person_adopts_their_speaker_as_the_users(
     ) == (7, None, "user", True)
 
 
-async def test_add_to_people_on_the_legacy_path_is_the_users(
-    client, session_maker, legacy_writes
-) -> None:
+async def test_add_to_people_is_the_users(client, session_maker) -> None:
     await _seed(session_maker)
     await _offer(session_maker, 2, "Sam", source="heuristic")
 

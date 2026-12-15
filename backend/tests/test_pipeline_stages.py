@@ -164,6 +164,38 @@ class _FakeSession:
     scalars = exec
 
 
+def _stub_canonical_store_for_fake_sessions(monkeypatch) -> None:
+    """Give a stand-in session the canonical publication it cannot run.
+
+    A database session publishes through the real canonical writer. The
+    stand-in has no utterance table, so its final segments come back as the
+    rebuilt projection, which is what canonical rows read back as.
+    """
+    from backend.utils import canonical_pipeline
+
+    published: dict[int, list[dict]] = {}
+
+    def finalize(session, *, recording_id, segments, **kwargs):
+        if hasattr(session, "execute"):
+            return canonical_pipeline.finalize_utterances_from_segments(
+                session, recording_id=recording_id, segments=segments, **kwargs
+            )
+        published[recording_id] = [dict(segment) for segment in segments]
+        return None
+
+    def refresh(session, recording_id, *args, **kwargs):
+        if hasattr(session, "execute"):
+            return canonical_pipeline.refresh_transcript_projection_from_canonical(
+                session, recording_id, *args, **kwargs
+            )
+        return published.get(recording_id, [])
+
+    monkeypatch.setattr(tasks_module, "finalize_utterances_from_segments", finalize)
+    monkeypatch.setattr(
+        tasks_module, "refresh_transcript_projection_from_canonical", refresh
+    )
+
+
 def _install_happy_path_modules(monkeypatch, *, diarization_result=None, segments=None):
     """Install the heavy-import stubs shared by the success-path tests."""
     # First-use native speakers can request preparation on GPU hosts. Keep
@@ -249,15 +281,10 @@ def _install_happy_path_modules(monkeypatch, *, diarization_result=None, segment
 
     monkeypatch.setattr("os.path.exists", lambda path: True)
 
-    def _config_get(key, default=None):
-        # Drive the legacy (non-canonical) path so these seam tests exercise
-        # combine/consolidate + speaker assignment rather than the
-        # canonical-write branch.
-        if key == "enable_canonical_transcript_writes":
-            return False
-        return default
-
-    monkeypatch.setattr(tasks_module.config_manager, "get", _config_get)
+    monkeypatch.setattr(
+        tasks_module.config_manager, "get", lambda key, default=None: default
+    )
+    _stub_canonical_store_for_fake_sessions(monkeypatch)
     monkeypatch.setattr(tasks_module.pipeline, "_release_pipeline_vram", lambda: None)
     monkeypatch.setattr(tasks_module, "auto_link_recording", lambda *a, **k: None)
     monkeypatch.setattr(tasks_module, "update_recording_status", lambda *a, **k: None)

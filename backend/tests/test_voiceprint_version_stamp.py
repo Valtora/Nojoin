@@ -114,23 +114,6 @@ async def client(session_maker, stub_meeting_edge_dispatch):
         yield async_client
 
 
-@pytest.fixture(params=["canonical", "legacy"])
-def write_path(request, monkeypatch) -> str:
-    """Run a case through the canonical write path and the legacy JSON one."""
-    from backend.api.v1.endpoints import speakers as speakers_module
-
-    if request.param == "legacy":
-        original_get = speakers_module.config_manager.get
-
-        def _get(key, default=None):
-            if key == "enable_canonical_transcript_writes":
-                return False
-            return original_get(key, default)
-
-        monkeypatch.setattr(speakers_module.config_manager, "get", _get)
-    return request.param
-
-
 @pytest.fixture
 def extraction(monkeypatch) -> deque:
     """Queue the voiceprints the worker hands back, one per extraction call."""
@@ -291,7 +274,7 @@ async def _identified(session_maker, name: str, voice: list[float]) -> bool:
 
 @pytest.mark.anyio
 async def test_a_person_founded_by_a_rename_is_identified(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     await _seed(
         session_maker,
@@ -310,7 +293,7 @@ async def test_a_person_founded_by_a_rename_is_identified(
 
 @pytest.mark.anyio
 async def test_a_person_founded_by_promoting_a_speaker_is_identified(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     await _seed(
         session_maker,
@@ -518,7 +501,7 @@ async def test_merging_a_person_into_one_without_a_voiceprint_keeps_it_identifie
 
 @pytest.mark.anyio
 async def test_a_person_promoted_from_merged_speakers_is_identified(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     await _seed(
         session_maker,
@@ -551,7 +534,7 @@ async def test_a_person_promoted_from_merged_speakers_is_identified(
 
 @pytest.mark.anyio
 async def test_linking_a_current_voiceprint_replaces_a_stale_one_rather_than_blending(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     await _seed(
         session_maker,
@@ -571,7 +554,7 @@ async def test_linking_a_current_voiceprint_replaces_a_stale_one_rather_than_ble
 
 @pytest.mark.anyio
 async def test_linking_a_stale_voiceprint_leaves_a_current_person_alone(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     # Close enough to the person to pass the drift guard, so only the version
     # keeps it out.
@@ -594,7 +577,7 @@ async def test_linking_a_stale_voiceprint_leaves_a_current_person_alone(
 
 @pytest.mark.anyio
 async def test_a_legacy_voiceprint_founding_a_person_stays_legacy(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     await _seed(
         session_maker,
@@ -619,7 +602,7 @@ async def test_a_legacy_voiceprint_founding_a_person_stays_legacy(
 # until the voiceprint rebuild replaces it.
 @pytest.mark.parametrize("version", [CURRENT, None], ids=["current", "stale"])
 async def test_a_rename_leaves_a_locked_voiceprint_alone(
-    client, session_maker, write_path, version
+    client, session_maker, version
 ) -> None:
     near = [0.8, 0.6]
     await _seed(
