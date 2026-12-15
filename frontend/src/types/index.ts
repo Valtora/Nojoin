@@ -1054,9 +1054,6 @@ export interface Settings {
   glossary_terms?: string;
   install_glossary_terms?: string;
   enable_vad?: boolean;
-  // "Faster speaker separation": with VAD on, whether speaker separation hears
-  // the muted audio. Default false. Transcription always does (#961).
-  vad_mute_diarization?: boolean;
   enable_diarization?: boolean;
   // Processing tuning (lib/processingTuning.ts). null means inherit the
   // install's value, else the shipped default.

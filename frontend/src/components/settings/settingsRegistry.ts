@@ -436,18 +436,6 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     keywords: ["vad", "voice activity detection", "silence", "filter", "processing", "quiet speech", "distant", "far-field", "mute non-speech", "unmuted"],
   },
   {
-    id: "recording-vad-mute-diarization",
-    label: "Faster speaker separation",
-    description:
-      "Speaker separation skips silence: long recordings finish sooner, but speakers are told apart less well.",
-    category: "recording",
-    access: "all",
-    advanced: "safe-default",
-    settingsKeys: ["vad_mute_diarization"],
-    defaultValue: false,
-    keywords: ["faster", "speed", "long recordings", "vad", "mute", "mute non-speech", "silence", "diarization", "speaker separation", "short replies"],
-  },
-  {
     id: "recording-remeasure-delivery",
     label: "Re-measure delivery after edits",
     description:

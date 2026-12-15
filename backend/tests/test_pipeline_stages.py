@@ -1446,52 +1446,30 @@ def _capture_stage_audio(monkeypatch) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("stored_transcription", "mute_diarization"),
-    [(None, True), (None, False), (False, True), (False, False)],
+    "retired",
+    [
+        {},
+        {"vad_mute_diarization": True},
+        {"vad_mute_diarization": "yes"},
+        {"vad_mute_transcription": False},
+        {"vad_mute_transcription": False, "vad_mute_diarization": True},
+    ],
 )
-def test_each_stage_reads_the_audio_its_own_switch_picks(
-    monkeypatch, stored_transcription, mute_diarization
+def test_speaker_separation_reads_the_unmuted_file_and_asr_the_union(
+    monkeypatch, retired
 ):
-    """Diarisation, the phantom filter and voiceprints follow the "Faster
-    speaker separation" switch. Transcription is always muted: it reads the
-    union of VAD speech and the turns found on the unmuted file, or the
-    VAD-muted file when diarisation heard that file itself (#670). A retired
-    vad_mute_transcription still on a user's row changes nothing (#961)."""
+    """Diarisation, the phantom filter and voiceprints hear the whole
+    recording, and transcription hears VAD speech plus the turns diarisation
+    found there (#670). A retired switch still on a user's row changes
+    nothing: vad_mute_transcription (#961), or vad_mute_diarization, Faster
+    speaker separation (#1211), whatever it holds."""
     recording = _FakeRecording(724)
     session = _FakeSession(recording, _FakeTranscript(724))
     _install_happy_path_modules(monkeypatch)
     seen = _capture_stage_audio(monkeypatch)
-    retired = {} if stored_transcription is None else {"vad_mute_transcription": False}
-    llm_config = _tuned_llm_config(
-        enable_auto_voiceprints=True,
-        vad_mute_diarization=mute_diarization,
-        **retired,
-    )
+    llm_config = _tuned_llm_config(enable_auto_voiceprints=True, **retired)
 
     _run_task(monkeypatch, session, recording_id=724, llm_config=llm_config)
-
-    speaker_side = _MUTED if mute_diarization else _UNMUTED
-    transcribed = _MUTED if mute_diarization else _UNION
-    assert seen["asr"] == transcribed
-    assert ("union" in seen) is (transcribed == _UNION)
-    assert seen["vad_muted_input"] is True
-    assert seen["diarize"] == speaker_side
-    assert seen["phantom"] == speaker_side
-    assert seen["voiceprints"] == speaker_side
-
-
-def test_a_user_with_neither_switch_stored_diarises_the_unmuted_file(monkeypatch):
-    """The upgrade path: the worker's merge applies no user defaults, so the
-    switches arrive unset. The speaker side hears the whole recording, and
-    transcription hears VAD speech plus the turns diarisation found there."""
-    recording = _FakeRecording(728)
-    session = _FakeSession(recording, _FakeTranscript(728))
-    _install_happy_path_modules(monkeypatch)
-    seen = _capture_stage_audio(monkeypatch)
-    llm_config = _tuned_llm_config(enable_auto_voiceprints=True)
-    assert "vad_mute_diarization" not in llm_config.merged_config
-
-    _run_task(monkeypatch, session, recording_id=728, llm_config=llm_config)
 
     assert seen["asr"] == _UNION
     assert seen["union"] == (_UNMUTED, _MUTED, [(5.0, 6.0)])
@@ -1499,7 +1477,7 @@ def test_a_user_with_neither_switch_stored_diarises_the_unmuted_file(monkeypatch
     assert seen["diarize"] == seen["phantom"] == seen["voiceprints"] == _UNMUTED
 
 
-def test_vad_off_unmutes_both_stages_whatever_the_switch_holds(monkeypatch):
+def test_vad_off_unmutes_both_stages(monkeypatch):
     recording = _FakeRecording(725)
     session = _FakeSession(recording, _FakeTranscript(725))
     _install_happy_path_modules(monkeypatch)
@@ -1509,11 +1487,7 @@ def test_vad_off_unmutes_both_stages_whatever_the_switch_holds(monkeypatch):
         raise AssertionError("VAD must not run when it is off")
 
     _install(monkeypatch, "backend.processing.vad", mute_non_speech_segments=_no_mute)
-    llm_config = _tuned_llm_config(
-        enable_vad=False,
-        enable_auto_voiceprints=True,
-        vad_mute_diarization=True,
-    )
+    llm_config = _tuned_llm_config(enable_vad=False, enable_auto_voiceprints=True)
 
     _run_task(monkeypatch, session, recording_id=725, llm_config=llm_config)
 
@@ -1523,8 +1497,8 @@ def test_vad_off_unmutes_both_stages_whatever_the_switch_holds(monkeypatch):
 
 
 def test_no_speech_still_completes_empty_with_the_speaker_side_unmuted(monkeypatch):
-    """VAD runs whichever audio speaker separation hears, so its short-circuit
-    holds."""
+    """VAD runs though speaker separation reads the unmuted file, so its
+    short-circuit holds."""
     recording = _FakeRecording(726)
     transcript = _FakeTranscript(726)
     session = _FakeSession(recording, transcript)
@@ -1544,9 +1518,8 @@ def test_no_speech_still_completes_empty_with_the_speaker_side_unmuted(monkeypat
         "backend.processing.vad",
         mute_non_speech_segments=lambda *a, **k: (True, 0.0),
     )
-    llm_config = _tuned_llm_config(vad_mute_diarization=False)
 
-    result = _run_task(monkeypatch, session, recording_id=726, llm_config=llm_config)
+    result = _run_task(monkeypatch, session, recording_id=726)
 
     assert result is None
     assert recording.processing_step == "Completed (No speech detected)"
@@ -1695,21 +1668,20 @@ def _install_real_vad_files(
     [
         ({}, "union", "Morning. Over here."),
         ({"enable_diarization": False}, "muted", "Morning."),
-        # Retired by #961: a stored value is not read.
+        # Retired by #961 and #1211: a stored value is not read.
         ({"vad_mute_transcription": False}, "union", "Morning. Over here."),
+        ({"vad_mute_diarization": True}, "union", "Morning. Over here."),
         ({"enable_vad": False}, "unmuted", "Morning. Over here."),
-        ({"vad_mute_diarization": True}, "muted", "Morning."),
     ],
 )
 def test_muted_transcription_hears_the_turns_diarisation_found(
     monkeypatch, tmp_path, settings, reads, text
 ):
-    """With transcription muted and diarisation on, ASR and the zero-run drop
-    read the muted file opened inside every turn, so a word VAD muted but a turn
-    covers is kept, and the engine is still told its audio is VAD-muted. With
-    diarisation off, or diarisation that heard the muted file, it is the
-    VAD-muted file; with VAD off, the unmuted one, as before. The union file is
-    cleaned up."""
+    """With VAD and diarisation on, ASR and the zero-run drop read the muted
+    file opened inside every turn, so a word VAD muted but a turn covers is
+    kept, and the engine is still told its audio is VAD-muted. With diarisation
+    off it is the VAD-muted file; with VAD off, the unmuted one, as before. The
+    union file is cleaned up."""
     recording = _FakeRecording(730)
     transcript = _FakeTranscript(730)
     session = _FakeSession(recording, transcript)

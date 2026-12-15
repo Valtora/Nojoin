@@ -420,7 +420,6 @@ describe("registry search", () => {
     ["phantom speaker filter", "recording-phantom-filter"],
     ["single-word flip smoothing", "recording-word-flip"],
     ["word length cap", "recording-word-length-cap"],
-    ["mute non-speech", "recording-vad-mute-diarization"],
     ["live word settling", "transcription-live-settling"],
     ["unchanged comparisons", "transcription-live-settling-k"],
     ["settling window", "transcription-live-settling-window"],
@@ -455,13 +454,14 @@ describe("registry search", () => {
     ).toEqual(new Set(["recording"]));
   });
 
-  it("has no entry for the retired transcription muting switch", () => {
-    expect(
-      SETTINGS_REGISTRY.some((entry) =>
-        entry.settingsKeys?.includes("vad_mute_transcription"),
-      ),
-    ).toBe(false);
-  });
+  it.each(["vad_mute_transcription", "vad_mute_diarization"])(
+    "has no entry for the retired muting switch %s (#961, #1211)",
+    (key) => {
+      expect(
+        SETTINGS_REGISTRY.some((entry) => entry.settingsKeys?.includes(key)),
+      ).toBe(false);
+    },
+  );
 
   it("hides admin-only settings from a non-admin", () => {
     const adminIds = searchSettingsRegistry("hugging face", ADMIN).map(
