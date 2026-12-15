@@ -368,9 +368,9 @@ def set_utterance_background(
 def clear_background_choices(session, recording_id: int) -> None:
     """Bring every speaker and line of a recording back into the foreground.
 
-    For a reprocess that keeps the recording's speakers and lines: its new
-    speakers are matched afresh, so a choice made against the old ones would
-    land on whoever the new pass puts there.
+    The finaliser clears the choices a reprocess held before it gives them to
+    the new run's rows (``background_carry``), so a choice that lands nowhere
+    is dropped rather than left on whoever the new pass put on its row.
     """
     session.execute(
         update(RecordingSpeaker)
