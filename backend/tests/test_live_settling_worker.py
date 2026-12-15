@@ -304,23 +304,27 @@ def test_an_endpoint_capture_turns_settling_off_on_a_gpu_too(
     assert not rolling_lane.observations
 
 
-# The transcription endpoint stands for an engine whose answers lack word times.
-@pytest.mark.parametrize("backend", ["whisper", "parakeet", "openai_compatible"])
-@pytest.mark.parametrize("alignment_failure", [False, True])
-def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
+# Whisper with word timestamps off stands for an engine whose answers lack word
+# times: its segments keep their text as one untimed word.
+@pytest.mark.parametrize(
+    ("backend", "timed"),
+    [("whisper", True), ("parakeet", True), ("whisper", False)],
+    ids=["whisper", "parakeet", "whisper-untimed"],
+)
+def test_engine_dispatch_preserves_absolute_word_times_or_untimed_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     backend: str,
-    alignment_failure: bool,
+    timed: bool,
 ) -> None:
-    from backend.processing import forced_alignment
+    from backend.processing import forced_aligner_model
 
     step = replace(_step(tmp_path, sequence=0), audio_end_ms=8000)
     source = {
         "text": "Hello, world!",
         "segments": [{"start": 0.0, "end": 2.0, "text": "Hello, world!"}],
     }
-    timed = [
+    words = [
         {"word": "Hello,", "start": 0.2, "end": 0.8},
         {"word": "world!", "start": 1.1, "end": 1.8},
     ]
@@ -328,30 +332,16 @@ def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
 
     def infer(path: str, _config: Any) -> Any:
         calls.append(sf.info(path).duration)
-        if backend == "openai_compatible":
+        if not timed:
             return source
-        return {**source, "segments": [{**source["segments"][0], "words": timed}]}
+        return {**source, "segments": [{**source["segments"][0], "words": words}]}
 
-    def align(result: Any, path: str, _config: Any) -> Any:
-        assert sf.info(path).duration == 2
-        segment = result["segments"][0]
-        return {
-            **result,
-            "segments": [
-                {
-                    **segment,
-                    **(
-                        {"alignment_error": "unavailable"}
-                        if alignment_failure
-                        else {"words": timed}
-                    ),
-                }
-            ],
-        }
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("A local engine's live decode requested forced alignment")
 
     engine = SimpleNamespace(transcribe=infer, loaded_device=lambda _: "cuda")
     monkeypatch.setattr(transcribe, "_ENGINE_REGISTRY", {backend: engine})
-    monkeypatch.setattr(forced_alignment, "align_transcription", align)
+    monkeypatch.setattr(forced_aligner_model, "align_audio", forbidden)
     monkeypatch.setattr(
         "backend.utils.audio.save_wav_pcm16",
         lambda path, audio, sampling_rate: sf.write(
@@ -361,18 +351,18 @@ def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
     payload, device = worker._decode_words(
         step, {"transcription_backend": backend}, torch.ones(32000) * 0.1, 6000
     )
-    words = payload["asr_segments"][0]["words"]
+    decoded = payload["asr_segments"][0]["words"]
     assert calls == [2]
     assert device == "cuda"
     assert payload["source_channel_activity"]["channel_count"] == 2
     assert "source_channel_evidence" in payload
-    if backend == "openai_compatible" and alignment_failure:
-        assert payload["alignment_error"] == "unavailable"
-        assert words[0]["word"] == "Hello, world!"
-        assert words[0]["start_ms"] is None and words[0]["end_ms"] is None
+    assert "alignment_error" not in payload
+    if timed:
+        assert [word["start_ms"] for word in decoded] == [6200, 7100]
+        assert [word["end_ms"] for word in decoded] == [6800, 7800]
     else:
-        assert [word["start_ms"] for word in words] == [6200, 7100]
-        assert [word["end_ms"] for word in words] == [6800, 7800]
+        assert [word["word"] for word in decoded] == ["Hello, world!"]
+        assert decoded[0]["start_ms"] is None and decoded[0]["end_ms"] is None
     assert not list(step.live_dir.glob("settling-*.wav"))
 
 

@@ -305,7 +305,12 @@ def _untimed_hypothesis(
     decoded: Sequence[Word],
     policy: DecodePolicy,
 ) -> list[Word]:
-    """Keep failed alignment visible as one exact atom without invented times."""
+    """Keep a decode without word times visible as one exact untimed atom.
+
+    Whisper with word timestamps turned off (``WHISPER_ENABLE_WORD_TIMESTAMPS``)
+    returns segments without words, which the settling step turns into untimed
+    words, so its decodes reach here.
+    """
     decode_id, audio_end_ms = policy["decode_id"], policy["audio_end_ms"]
     input_start_ms = policy.get("input_start_ms")
     # A missing input start conservatively retains the rolling-context assumption.

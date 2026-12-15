@@ -1,4 +1,4 @@
-"""Word boundaries survive mixed decode provenance and alignment outages."""
+"""Word boundaries survive mixed decode provenance and untimed decodes."""
 
 from typing import Any
 
@@ -130,7 +130,7 @@ def test_overlapping_untimed_hypothesis_cannot_duplicate_expired_atom() -> None:
     assert state[0]["lock_reason"] == "expiry"
 
 
-def test_timed_context_cannot_expire_a_newer_standalone_unaligned_atom() -> None:
+def test_timed_context_cannot_expire_a_newer_standalone_untimed_atom() -> None:
     state = reconcile_word_state(
         [],
         [{"word": "Unplaced", "start_ms": None, "end_ms": None}],

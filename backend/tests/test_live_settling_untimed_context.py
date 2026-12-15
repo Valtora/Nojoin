@@ -1,4 +1,4 @@
-"""Publication regression for alignment failure over locked lead-up."""
+"""Publication regression for an untimed decode over locked lead-up."""
 
 from dataclasses import replace
 
@@ -19,7 +19,7 @@ from backend.utils.canonical_pipeline.live_settling import publish_live_settling
 from backend.utils.canonical_pipeline.live_settling_projection import row_words
 
 
-def test_alignment_failure_does_not_repeat_locked_decode_context(
+def test_an_untimed_decode_does_not_repeat_locked_decode_context(
     settling_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -45,7 +45,6 @@ def test_alignment_failure_does_not_repeat_locked_decode_context(
             request=replace(
                 _request(session, recording_id, 4, end_ms=10000),
                 input_start_ms=0,
-                metadata={"alignment_error": "unavailable"},
             ),
             words=[{"word": "Hello world again", "start_ms": None, "end_ms": None}],
         )

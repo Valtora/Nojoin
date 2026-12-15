@@ -101,8 +101,6 @@ def _extract_region_segment_payloads(
                 "end": max(0.0, end - prefix_s),
                 "text": seg_text,
             }
-            if seg.get("alignment_error"):
-                kept_segment["alignment_error"] = seg["alignment_error"]
             words = seg.get("words") or []
             kept_words = []
             for word in words:
@@ -146,17 +144,12 @@ def _extract_region_segment_payloads(
                         "words": kept_words,
                     }
                 )
-        elif seg.get("alignment_error") or (start + end) / 2 >= prefix_s:
+        elif (start + end) / 2 >= prefix_s:
             kept.append(
                 {
                     "start": 0.0,
                     "end": max(0.0, end - prefix_s),
                     "text": seg_text,
-                    **(
-                        {"alignment_error": seg["alignment_error"]}
-                        if seg.get("alignment_error")
-                        else {}
-                    ),
                 }
             )
 
@@ -184,6 +177,8 @@ def _build_live_confidence_payload(
             ),
             "text": str(segment.get("text", "") or ""),
         }
+        # Only the final pass's segments carry one: it builds its word
+        # evidence here too, and the endpoint's answers can fail alignment.
         if segment.get("alignment_error"):
             absolute_segment["alignment_error"] = segment["alignment_error"]
         words = []
@@ -227,15 +222,6 @@ def _build_live_confidence_payload(
         "asr_segments": absolute_segments,
         "asr_word_timestamps_available": has_word_timestamps,
     }
-    errors = list(
-        dict.fromkeys(
-            segment["alignment_error"]
-            for segment in absolute_segments
-            if segment.get("alignment_error")
-        )
-    )
-    if errors:
-        payload["alignment_error"] = "; ".join(errors)
     if source_activity:
         payload["source_channel_activity"] = source_activity
     evidence = _coerce_live_source_channel_evidence(source_channel_evidence)
@@ -298,9 +284,9 @@ def _prepare_live_region(
     if not exact_spans:
         native = _extract_region_segment_payloads(result, prefix_s)
         forced = any(
-            segment.get("alignment_error")
-            or any(word.get("source_id") for word in segment.get("words") or [])
+            word.get("source_id")
             for segment in native
+            for word in segment.get("words") or []
         )
         if not forced:
             return _strip_repetition(_extract_region_text(result, prefix_s)), native
@@ -323,10 +309,7 @@ def _prepare_live_region(
 
 def _filter_region_repetitions(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse only repetitions that can be removed from text and word evidence."""
-    if any(
-        segment.get("alignment_error") or has_untimed_words(segment)
-        for segment in segments
-    ):
+    if any(has_untimed_words(segment) for segment in segments):
         # Unplaced words cannot identify which repetition belongs to new audio.
         return segments
     tokens = [

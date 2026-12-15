@@ -1,4 +1,4 @@
-"""Trim verified locked lead-up from unaligned text without rewriting its tail."""
+"""Trim verified locked lead-up from untimed text without rewriting its tail."""
 
 import re
 from collections.abc import Sequence
