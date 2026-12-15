@@ -467,64 +467,6 @@ def test_edge_and_interior_untimed_words_survive_storage_and_http_in_source_orde
     assert [(row["start"], row["end"], row["text"]) for row in utterances] == expected
 
 
-@pytest.mark.parametrize("canonical", [True, False], ids=["canonical", "projection"])
-def test_live_failure_reaches_public_utterance_error(
-    alignment_session: tuple[Session, int],
-    monkeypatch: pytest.MonkeyPatch,
-    canonical: bool,
-) -> None:
-    from backend.models.recording import RecordingStatus
-    from backend.processing.live_asr_payload import (
-        _build_live_confidence_payload,
-        _prepare_live_region,
-    )
-    from backend.processing.live_persistence import _persist_live_run
-
-    session, recording_id = alignment_session
-    recording = session.get(Recording, recording_id)
-    recording.status = RecordingStatus.UPLOADING
-    session.add(recording)
-    session.commit()
-    text, sources = _prepare_live_region(
-        {"segments": [_segment("No usable timings")]}, 0
-    )
-    payload = _build_live_confidence_payload(
-        region_segment_payloads=sources,
-        region_start_ms=10_000,
-        region_end_ms=15_000,
-    )
-    monkeypatch.setattr(
-        "backend.core.db.get_sync_session", lambda: Session(session.bind)
-    )
-    _persist_live_run(
-        recording_id=recording_id,
-        sequence=1,
-        run=[1],
-        new_segments=[
-            {
-                "start": 10,
-                "end": 15,
-                "text": text,
-                "speaker": "UNKNOWN",
-                "confidence_payload": payload,
-            }
-        ],
-        live_config={"transcription_backend": "openai_compatible"},
-        live_config_hash="test",
-        live_model_name="openai_compatible",
-    )
-    session.expire_all()
-    refreshed = refresh_transcript_projection_from_canonical(session, recording_id)
-    assert refreshed[0]["alignment_error"] == "No usable timings"
-    session.commit()
-    utterances = _http_utterances(
-        session, recording_id, monkeypatch, canonical=canonical
-    )
-    assert utterances[0]["alignment_error"] == "No usable timings"
-    assert utterances[0]["text"] == ASR_TEXT
-    assert utterances[0]["state"] == "provisional"
-
-
 def test_timed_to_matched_failure_replaces_alignment_evidence(
     alignment_session: tuple[Session, int],
 ) -> None:

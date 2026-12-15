@@ -38,6 +38,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - With **Refine live words** on, the live transcript now keeps what was said while live transcription was behind, for example while the server processed another recording. Before, it kept only the last 10 seconds of that stretch (**Audio checked again**), so notes taken during it had no lines beside them until the meeting was processed (#1200).
 - Live transcription now catches up between the steps of another recording's processing, so it falls behind for one step at most instead of stopping until that processing ends. Each catch-up adds a few seconds to the other recording's processing (#1201).
 - Speech the speaker model missed now takes the speaker of the speech it runs on from, or of the speaker on both sides of it. Before, processing left it with no speaker, so on a long meeting with many people minutes of real speech were hidden from the transcript and left out of analytics. Reprocess a meeting to apply it (#1205).
+- Words spoken while people talk over each other now go to the right speaker more often. Reprocess a meeting to apply it (#1235).
 - A recording with **Max Speakers** set now keeps the better speaker separation on a server with a GPU when it hears more speakers than the limit, and merges the speakers heard least into the closest voices. Before, it switched to the weaker separation, which put more words on the wrong speaker (#1234).
 - Recordings are no longer loudness-normalised before processing, which told speakers apart slightly better in testing. Reprocess a meeting to apply it (#1233).
 - Meetings of about six or more people on a server with a GPU now keep the better speaker separation unless every one of the diariser's eight speaker slots holds real speech, so a sound lasting a second or two no longer switches a whole meeting to the weaker one. Reprocess a meeting to apply it (#1239).
@@ -52,6 +53,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### People, tasks and calendar
 
+- **Create Voiceprint** and **Scan Library for Matches** no longer compare a voiceprint with one saved before the current voiceprint method, so they no longer suggest or link the wrong person from an outdated voiceprint. That person is matched again once the automatic rebuild updates their voiceprint (#1232).
+
 ### Settings and administration
 
 - Restoring a backup a second time no longer adds a second copy of each task, notes structure, calendar invitation record and assistant change-log entry, and a restored task keeps its link to a meeting **Skip** kept (#1199).
@@ -59,6 +62,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - **Clear all existing data** keeps each kept user's single sign-on link and this machine's own settings, such as the processing device and the web app address, and also empties a separate uploads folder (#1199).
 - A backup now carries the names you gave speakers and the suggested names you removed on every recording, not only those that used word settling, and a restored meeting's analytics no longer read as out of date or hide a later edit (#1199).
 - Taking a backup now also warns when attached documents were archived without their files, because a file was missing on disk, could not be read, or would have taken another document's name in the archive (#1199).
+- A meeting restored from a backup now takes transcript and speaker edits as it did before the backup, keeping your corrections and locks. Before, every restored meeting refused edits until it was reprocessed, and the reprocess deleted those corrections. A meeting already restored by an earlier release still needs reprocessing before it takes edits (#1217).
 - Processing now keeps a record of what each recording's last two runs decided about speakers, in the database, about 0.1 to 0.2 MB a run for a 90-minute meeting. Nothing in the app shows it yet, and backups leave it out (#1216).
 
 ### API and MCP

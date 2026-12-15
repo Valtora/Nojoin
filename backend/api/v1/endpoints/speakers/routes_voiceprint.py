@@ -18,6 +18,7 @@ from backend.processing.embedding import (
     UI_STRONG_MATCH_THRESHOLD,
     RecordingVoiceprint,
     cosine_similarity,
+    embeddings_are_comparable,
     judge_drift,
     lock_blocks_user_link,
     offer_linked_voiceprint,
@@ -191,8 +192,9 @@ async def extract_voiceprint(
     best_score = 0.0
     second_best_score = 0.0
 
+    # A voiceprint from another extraction version scores on another scale.
     for gs in all_global_speakers:
-        if gs.embedding:
+        if gs.embedding and embeddings_are_comparable(rec_speaker, gs):
             score = cosine_similarity(embedding, gs.embedding)
             if score > best_score:
                 second_best_score = best_score
@@ -505,7 +507,7 @@ async def extract_all_voiceprints(
         best_score = 0.0
 
         for gs in all_global_speakers:
-            if gs.embedding:
+            if gs.embedding and embeddings_are_comparable(rec_speaker, gs):
                 score = cosine_similarity(embedding, gs.embedding)
                 if score > best_score:
                     best_score = score

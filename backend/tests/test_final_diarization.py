@@ -86,6 +86,27 @@ def test_union_keeps_fresh_names_and_releases_in_order(lane: SimpleNamespace) ->
     assert lane.community.labels() == ["SPEAKER_00"]
 
 
+def test_the_union_hands_the_merge_nemotrons_probabilities(
+    lane: SimpleNamespace,
+) -> None:
+    lane.probabilities[:5, 2] = 0.9
+    native: dict = {}
+    result, _ = _run(lane, native=native)
+    votes = native["votes"]
+    assert isinstance(votes.probabilities, np.ndarray)
+    assert votes.probabilities is lane.probabilities
+    assert votes.channels == {label: (2,) for label in result.labels()}
+
+
+def test_a_failed_native_pass_hands_over_no_probabilities(
+    lane: SimpleNamespace,
+) -> None:
+    lane.failure = RuntimeError("boom")
+    native: dict = {}
+    _run(lane, native=native)
+    assert native == {}
+
+
 def fill_slots(
     lane: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, seconds: list[float]
 ) -> None:
@@ -117,8 +138,11 @@ def test_route_uses_float16_threshold_on_final_frame(
     full = final.FULL_SLOT_SECONDS
     fill_slots(lane, monkeypatch, [full] * 7 + [full - 0.01])
     lane.probabilities[-1, 7] = probability
-    result, status = _run(lane)
+    native: dict = {}
+    result, status = _run(lane, native=native)
     assert status["reason"] == expected
+    # A full Nemotron keeps community-1, which gets no votes.
+    assert ("votes" in native) == (expected != "channel_7_active")
     assert (result is lane.community) == (expected == "channel_7_active")
     assert status["route"] == (
         "community_channel_7" if expected == "channel_7_active" else "union"
@@ -132,12 +156,14 @@ def test_a_blip_in_one_slot_keeps_the_union_when_channel_7_fires(
     # Six voices, a 0.6 s blip that took slot 5, and the last voice in slot 7.
     held = [60.0, 40.0, 30.0, 20.0, 15.0, 0.6, 12.0, 25.0]
     fill_slots(lane, monkeypatch, held)
-    result, status = _run(lane)
+    native: dict = {}
+    result, status = _run(lane, native=native)
     assert status == {
         "route": "union",
         "reason": "channel_7_slots_free",
         "slot_seconds": held,
     }
+    assert native["votes"].channels["N:L7"] == (7,)
     assert result is not lane.community
     assert "N:L7" in result.labels()
 
