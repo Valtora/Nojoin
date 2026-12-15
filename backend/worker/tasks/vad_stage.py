@@ -1,8 +1,8 @@
 """VAD stage of the finalize pipeline: preprocess, mute, pick each stage's audio.
 
 Extracted from ``pipeline.py`` to keep that module within its size budget. With
-VAD on, the stage keeps two files of the same length and rate, the normalised
-16 kHz mono file and a copy with non-speech set to exact zeros. Speaker
+VAD on, the stage keeps two files of the same length and rate, the 16 kHz
+mono file and a copy with non-speech set to exact zeros. Speaker
 separation reads the unmuted one and transcription the muted one
 (``backend/processing/vad_muting.py``, #486, #1211). Once diarisation has run,
 transcription may read a third file instead: the muted one opened inside every

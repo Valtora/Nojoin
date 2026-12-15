@@ -261,6 +261,8 @@ def cleanup_stale_pipeline_temp_files(
 def preprocess_audio_for_vad(input_path: str) -> str | None:
     """
     Converts the input audio file (typically MP3) to mono, 16kHz WAV for VAD processing.
+    The level is left as recorded: loudness normalisation measured slightly worse
+    speaker separation on AMI and was removed (#1233).
     Writes to a temporary file and returns its path. Caller is responsible for cleanup.
     Returns None on failure.
     """
@@ -273,8 +275,6 @@ def preprocess_audio_for_vad(input_path: str) -> str | None:
         os.close(temp_fd)
 
         convert_to_mono_16k(input_path, temp_path)
-
-        normalize_audio_levels(temp_path, temp_path)
 
         logger.info(f"[Audio Preprocessing] VAD preprocessing completed: {temp_path}")
 
@@ -333,64 +333,3 @@ def analyze_audio_file(file_path: str) -> Optional[Dict]:
     except Exception as e:  # noqa: BLE001 -- boundary: analysis is advisory; any failure answers None
         logger.error(f"Failed to analyze audio file {file_path}: {e}")
         return None
-
-
-def normalize_audio_levels(
-    input_path: str, output_path: str, target_dBFS: float = -20.0
-) -> bool:
-    """
-    Normalize audio levels to improve VAD accuracy.
-    Uses ffmpeg's loudnorm filter for EBU R128 normalization.
-    """
-    from backend.utils.audio import ensure_ffmpeg_in_path
-
-    ensure_ffmpeg_in_path()
-
-    try:
-        logger.info(f"Normalizing audio: {input_path} -> {output_path}")
-
-        # If input and output are the same, we need a temp file
-        temp_path = None
-        target_out = output_path
-
-        if os.path.abspath(input_path) == os.path.abspath(output_path):
-            fd, temp_path = tempfile.mkstemp(suffix="_norm.wav")
-            os.close(fd)
-            target_out = temp_path
-
-        # loudnorm targets for speech:
-        # I: integrated loudness target
-        # TP: true peak target
-        # LRA: loudness range target
-        cmd = [
-            *FFMPEG,
-            "-y",
-            "-i",
-            input_path,
-            "-af",
-            f"loudnorm=I={target_dBFS}:TP=-1.5:LRA=11",
-            "-ar",
-            "16000",
-            target_out,
-        ]
-
-        subprocess.run(cmd, check=True, capture_output=True)
-
-        if temp_path:
-            import shutil
-
-            shutil.move(temp_path, output_path)
-
-        return True
-    except subprocess.CalledProcessError as e:
-        logger.error(
-            f"Failed to normalize audio: {e.stderr.decode() if e.stderr else str(e)}"
-        )
-        if temp_path and os.path.exists(temp_path):
-            os.remove(temp_path)
-        return False
-    except Exception as e:  # noqa: BLE001 -- boundary: any other ffmpeg failure is cleaned up and reported as failed
-        logger.error(f"Unexpected error normalizing audio: {e}")
-        if temp_path and os.path.exists(temp_path):
-            os.remove(temp_path)
-        return False
