@@ -224,6 +224,17 @@ describe("Microphone and an audio device", () => {
     expect(mixer.replaceSharedAudio).toHaveBeenCalledOnce();
     expect(vi.mocked(mixer.replaceSharedAudio).mock.calls[0][0].getAudioTracks()).toEqual([reconnected]);
     expect(capture.getState().status).toBe("recording");
+    expect(api.reportRecordingCaptureSources).toHaveBeenLastCalledWith(
+      "rec-1",
+      expect.objectContaining({
+        attempt_kind: "resume",
+        outcome: "success",
+        source_changes: {
+          new_audio_context: false,
+          reopened: [{ source: "audio_device", device_changed: false }],
+        },
+      }),
+    );
 
     unplug(reconnected);
     await waitFor(() => expect(capture.getState().status).toBe("paused"));
