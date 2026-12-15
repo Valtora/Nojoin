@@ -26,8 +26,8 @@ def clear_utterance_manual_locks(  # noqa: PLR0913 - keyword-only edit context, 
     expected_revision: int | None = None,
     source: str = "api",
 ) -> TranscriptUtterance:
-    """Release an utterance's manual-edit locks so reprocessing may
-    overwrite it again.
+    """Release an utterance's manual-edit locks so a final pass may replace it
+    again. An ordinary reprocess deletes the line whether or not it is locked.
 
     Text and speaker are untouched; only the locks change, and the change
     is itself an audited event, so the fact that the utterance was once

@@ -134,7 +134,7 @@ LLM provider API keys, the Hugging Face token and the transcription endpoint's k
 
 ### Transcription
 
-The transcription engine and model, under **Advanced** in **Settings > Transcription**, apply to every user and are stored in `data/config.json`. Choosing a model that is not on the server asks whether to download it now or on first use. Waiting is safe, but live transcription and Meeting Edge wait for the download when it is first needed. Parakeet transcribes in windows of at most 30 seconds ([DEPLOYMENT.md](DEPLOYMENT.md#gpu-acceleration)). The [transcription endpoint](#transcription-endpoint) can take over final transcripts, live captions or both from this engine. While it has live captions, this engine writes them only when the endpoint fails and its model is already downloaded.
+The transcription engine and model, under **Advanced** in **Settings > Transcription**, apply to every user and are stored in `data/config.json`. A new install uses Whisper with the `turbo` model; Parakeet is the alternative. Choosing a model that is not on the server asks whether to download it now or on first use. Waiting is safe, but live transcription and Meeting Edge wait for the download when it is first needed. Parakeet transcribes in windows of at most 30 seconds ([DEPLOYMENT.md](DEPLOYMENT.md#gpu-acceleration)). The [transcription endpoint](#transcription-endpoint) can take over final transcripts, live captions or both from this engine. While it has live captions, this engine writes them only when the endpoint fails and its model is already downloaded.
 
 #### Transcription Endpoint
 

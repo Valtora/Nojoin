@@ -49,7 +49,7 @@ Nojoin keeps none of the shared video. While you record, it reads one still from
 
 Microphone-only recording has no shared picture: the camera button is hidden and the shortcut does nothing. In desktop Chromium, a hint explains that screen captures need a shared tab, window or screen. You can still attach files to notes.
 
-A segment the server cannot decode is set aside and leaves a two-second gap instead of stopping the meeting. The API logs it as a `segment_corrupt_skipped` pipeline metric.
+A segment the server cannot decode is set aside and left out instead of stopping the meeting, so the audio after it moves two seconds earlier. The API logs it as a `segment_corrupt_skipped` pipeline metric.
 
 ## Starting A Recording
 
@@ -192,13 +192,13 @@ Nojoin offers the audio only while the browser is signed in as the account that 
 **Settings > Recording** holds the capture settings for this browser:
 
 - **Recording source**: **Microphone and system audio** (the default in desktop Chromium), **Microphone and an audio device**, **Microphone only** (the default in Firefox and Safari) or **Ask each time** ([Supported Environments](#supported-environments)). A phone shows **Microphone only** with no choice.
-- **Microphone**, the input mixed with shared audio (**System default** unless you pick one).
+- **Microphone**, the input recorded on its own channel beside the shared audio (**System default** unless you pick one).
 - **Audio device**, in desktop browsers: the input **Microphone and an audio device** records as the meeting's audio, **None** until you choose one ([Recording An Audio Device](#recording-an-audio-device)). It never falls back to another input; a chosen device that is not connected stays chosen and is listed as such.
 - **Refresh devices** lists the inputs again. Where the browser has not named them yet, it opens the chosen microphone, or the default one, lists the inputs while it is open and closes it. Until then a saved microphone or audio device stays selected under the name it had when you chose it, which does not mean it is connected now. A choice saved before Nojoin kept these names shows as **Chosen microphone** or **Chosen device** until the inputs are listed once. Once the browser names its inputs, a chosen one it does not list shows its name followed by **(not connected)**.
 - **Release the microphone while paused**, off by default. Frees the microphone after a pause so another application can use it; shared audio and any audio device stay open. Resume opens the microphone again. A change applies at the next pause, including during a recording.
-- **Microphone gain** and **Shared-audio gain**, which also sets the audio device's level. Nojoin also balances the two levels automatically while recording.
+- **Microphone gain** and **Shared-audio gain**, which also sets the audio device's level. Nojoin also balances the two levels automatically, but only while the Nojoin tab is visible: a hidden tab keeps the levels where they were.
 - **Live microphone input test**, which shows raw and gain-adjusted levels.
-- Under **Advanced**, the browser's echo cancellation, noise suppression and auto gain, and the **Quiet audio warnings** reset.
+- Under **Advanced**, the microphone's echo cancellation, noise suppression and auto gain, and the **Quiet audio warnings** reset. These three switches apply to the microphone only. Chrome reports the same three as on for shared tab, window and screen audio, and no setting controls that. An audio device is opened with all three off.
 
 Noise suppression is off by default: in a room it makes speaker labels less accurate and doesn't improve the transcript. Turn it on for a noisy space. Echo cancellation and auto gain stay on. A browser that saved these settings before noise suppression defaulted off has it turned off once, because those saves stored the old default rather than a choice, and if you turn it back on it stays on.
 
