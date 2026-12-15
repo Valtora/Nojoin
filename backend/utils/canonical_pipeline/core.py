@@ -316,6 +316,8 @@ def update_utterance_speaker(
         diarization_label=diarization_label,
         source_speaker=source_speaker,
         scope=scope,
+        actor_user_id=actor_user_id,
+        source=source,
     )
 
     target_key = target_speaker.id if target_speaker is not None else None
