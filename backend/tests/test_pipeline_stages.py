@@ -35,10 +35,13 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 import soundfile
+
+# Before any test patches os.path.exists, which torch and matplotlib read on
+# import. The task imports torch lazily, so without this the first test to run
+# it imports torch under the patch.
+import torch  # noqa: F401
 from billiard.exceptions import Terminated
 from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
-
-# Before any test patches os.path.exists, which matplotlib reads on import.
 from pyannote.core import Annotation, Segment
 
 from backend.models.recording import ClientStatus, RecordingStatus
@@ -1234,7 +1237,7 @@ def test_combine_stage_receives_the_owners_merged_settings(monkeypatch):
 
     seen: dict = {}
 
-    def _capture_combine(transcription, diarization, config=None):
+    def _capture_combine(transcription, diarization, config=None, native_votes=None):
         seen["config"] = config
         return []
 

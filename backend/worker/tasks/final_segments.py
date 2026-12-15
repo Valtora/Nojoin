@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from backend.processing.final_run_record import counting_word_passes
+from backend.processing.overlap_words import NativeVotes
 from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.processing.processing_tuning import LINE_BREAK_PAUSE_KEY, resolve_tuning
 from backend.utils.capture_resume import RESUME_BOUNDARIES, with_resume_boundaries
@@ -19,10 +20,21 @@ from backend.utils.transcript_resume_segments import resume_segment_groups
 logger = logging.getLogger(__name__)
 
 # The passes counted in final_word_speaker_passes: words given another
-# speaker by the gap-word, flip-smoothing and sentence-start passes, short
-# segments found and the segments their fold removed.
-_WORD_LEVEL_PASSES = frozenset({"gap_words", "flip_smoothing", "sentence_start"})
+# speaker by the contested-word steps (overlap_neighbours, overlap_nemotron),
+# the gap-word, flip-smoothing and sentence-start passes, short segments found
+# and the segments their fold removed.
+_WORD_LEVEL_PASSES = frozenset(
+    {
+        "overlap_neighbours",
+        "overlap_nemotron",
+        "gap_words",
+        "flip_smoothing",
+        "sentence_start",
+    }
+)
 _COUNTED_PASSES = (
+    "overlap_neighbours",
+    "overlap_nemotron",
     "gap_words",
     "flip_smoothing",
     "sentence_start",
@@ -149,13 +161,14 @@ def _place_unattributed_lines(
     return placement.as_payload()
 
 
-def combine_and_consolidate_segments(
+def combine_and_consolidate_segments(  # noqa: PLR0913 - keyword-only merge inputs
     transcription_result: dict,
     diarization_result,
     *,
     enable_diarization: bool,
     recording_id: int,
     config: Mapping[str, Any] | None = None,
+    native_votes: NativeVotes | None = None,
 ) -> list[dict]:
     """Merge ASR + diarization into consolidated final segments.
 
@@ -168,7 +181,9 @@ def combine_and_consolidate_segments(
     default consolidation policy. Its ``resume_boundaries_ms`` (the capture
     resume cuts) are breaks that no line or short-segment fold crosses. A line
     the merge leaves ``UNKNOWN`` next to attributed speech then takes a speaker
-    from it (``backend/processing/unattributed_lines.py``).
+    from it (``backend/processing/unattributed_lines.py``). ``native_votes``
+    (Nemotron's probabilities, on the union routes) settles the contested
+    words their neighbours leave open (``backend/processing/overlap_words.py``).
     """
     from backend.utils.transcript_utils import (
         combine_transcription_diarization,
@@ -186,7 +201,10 @@ def combine_and_consolidate_segments(
         }
         with counting_word_passes(pass_counts):
             combined_segments = combine_transcription_diarization(
-                transcription_result, diarization_result, combination_config
+                transcription_result,
+                diarization_result,
+                combination_config,
+                native_votes,
             )
     else:
         logger.info("Diarization result missing or disabled. Skipping combination.")
