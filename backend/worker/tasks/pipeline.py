@@ -59,8 +59,8 @@ class _PipelineRunContext:
     device_suffix: str
     temp_files: list[str]
     merged_config: dict
-    # Set once the VAD stage picks the diarisation side's (16k mono) audio;
-    # consumed by the speaker-assignment stage for voiceprints.
+    # Set once the VAD stage has written the unmuted (16k mono) audio the
+    # speaker side reads; consumed by the speaker-assignment stage for voiceprints.
     diarization_audio_path: str | None = None
     final_transcript_published: bool = False
     speaker_voiceprints: dict | None = None
