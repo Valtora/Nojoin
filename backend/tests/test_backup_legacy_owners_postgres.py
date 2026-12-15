@@ -95,6 +95,7 @@ COLUMNS_ADDED_AFTER_BEFORE = {
     ("transcript_utterances", "background_override"): "BOOLEAN",
     ("transcript_utterances", "background_edit_source"): "VARCHAR(32)",
     ("transcripts", "notes_stale_background"): "BOOLEAN NOT NULL DEFAULT false",
+    ("recordings", "capture_provenance"): "JSONB",
 }
 # Backed-up tables a later revision creates. An archive made at BEFORE has no
 # member for them, so the old archive is made without them.

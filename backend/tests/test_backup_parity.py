@@ -947,3 +947,75 @@ def test_the_fingerprint_sees_naming_acts_and_a_settled_captures_lines(
 
     assert fingerprints[0] != fingerprints[1] != fingerprints[2]
     assert fingerprints[3] == fingerprints[2]
+
+
+CAPTURE_RECORD = {
+    "version": 1,
+    "events": [
+        {
+            "kind": "start",
+            "sequence": 0,
+            "offset_ms": 0,
+            "mode": "shared_audio",
+            "audio_context_sample_rate": 48000,
+            "channels": [
+                {"source": "shared_audio", "surface": "browser", "gain": 1.0},
+                {"source": "microphone", "gain": 1.0, "noise_suppression": False},
+            ],
+        }
+    ],
+}
+
+
+def _record_the_capture(context: TestContext) -> None:
+    with Session(context.sync_engine) as session:
+        recording = session.get(TestRecording, 40)
+        recording.capture_provenance = CAPTURE_RECORD
+        session.add(recording)
+        session.commit()
+
+
+def _restored_capture_records(context: TestContext) -> list[Any]:
+    with Session(context.sync_engine) as session:
+        return list(session.exec(select(TestRecording.capture_provenance)))
+
+
+def test_a_capture_record_travels_with_its_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _install(tmp_path, monkeypatch, "source")
+    _seed_library(source)
+    _record_the_capture(source)
+    zip_path = _back_up()
+    target = _install(tmp_path, monkeypatch, "target")
+
+    result = _restore(zip_path)
+
+    assert result["status"] == "completed", result
+    assert _restored_capture_records(target) == [CAPTURE_RECORD]
+
+
+def test_an_archive_from_before_capture_records_restores_with_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _install(tmp_path, monkeypatch, "source")
+    _seed_library(source)
+    _record_the_capture(source)
+    zip_path = Path(_back_up())
+    # An older release's archive has no such column on its recordings.
+    older = tmp_path / "older.zip"
+    with zipfile.ZipFile(zip_path) as archive, zipfile.ZipFile(older, "w") as out:
+        for member in archive.namelist():
+            content = archive.read(member)
+            if member == "recordings.json":
+                rows = json.loads(content)
+                for row in rows:
+                    row.pop("capture_provenance")
+                content = json.dumps(rows).encode()
+            out.writestr(member, content)
+    target = _install(tmp_path, monkeypatch, "target")
+
+    result = _restore(str(older))
+
+    assert result["status"] == "completed", result
+    assert _restored_capture_records(target) == [None]
