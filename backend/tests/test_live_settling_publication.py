@@ -382,7 +382,7 @@ def test_private_comparisons_do_not_emit_deltas_but_lock_transition_does(
         assert changed[0]["locked"]
 
 
-def test_failed_alignment_retains_exact_untimed_atom_and_real_line_bounds(
+def test_an_untimed_decode_retains_exact_atom_and_real_line_bounds(
     settling_engine: Engine,
 ) -> None:
     from dataclasses import replace
@@ -392,7 +392,6 @@ def test_failed_alignment_retains_exact_untimed_atom_and_real_line_bounds(
         request = replace(
             _request(session, recording_id, 0, end_ms=6000),
             input_start_ms=2000,
-            metadata={"alignment_error": "aligner unavailable"},
         )
         words = [
             {"word": "Exact punctuation, stays!", "start_ms": None, "end_ms": None}
@@ -405,7 +404,6 @@ def test_failed_alignment_retains_exact_untimed_atom_and_real_line_bounds(
             6000,
             "Exact punctuation, stays!",
         )
-        assert row.confidence_payload["alignment_error"] == "aligner unavailable"
         assert row_words(row)[0]["start_ms"] is None
         assert close_live_settling(session, recording_id=recording_id)
         session.commit()
@@ -417,6 +415,9 @@ def test_failed_alignment_retains_exact_untimed_atom_and_real_line_bounds(
 def test_successful_timed_decode_clears_alignment_error_and_publishes_the_change(
     settling_engine: Engine,
 ) -> None:
+    """A line from a release whose live engine was aligned (Canary, until
+    #1210) may still carry an alignment error when the upgrade lands mid-capture;
+    the next timed decode clears it."""
     from dataclasses import replace
 
     recording_id = _seed(settling_engine)

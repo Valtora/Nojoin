@@ -15,9 +15,13 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import Engine, func, text
 from sqlmodel import Session, select
 
+from backend.api.v1.endpoints.transcripts.helpers import (
+    _require_recording_transcript_mutations_supported,
+)
 from backend.core.backup import BackupManager, runtime
 from backend.core.backup import export as backup_export
 from backend.core.backup.format import ARCHIVE_QUALITY_COMPRESSED
@@ -43,8 +47,14 @@ from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.models.user_identity import UserIdentity
 from backend.tests.test_backup_settling_state_postgres import engine as engine
-from backend.utils.canonical_pipeline import ensure_canonical_backfill
+from backend.utils.canonical_pipeline import (
+    ensure_canonical_backfill,
+    list_active_utterances,
+    update_utterance_speaker,
+    update_utterance_text,
+)
 from backend.utils.canonical_pipeline.queries import get_canonical_transcript_revision
+from backend.utils.canonical_pipeline.startup import process_startup_cutover_recording
 from backend.utils.config_manager import config_manager
 from backend.utils.speaker_names.sources import AUTHORITY, SOURCE_LLM, SOURCE_USER
 from backend.worker.tasks import finalize_restored_recording_task
@@ -314,6 +324,90 @@ def test_a_restored_meetings_analytics_read_as_measured_on_its_rebuilt_lines(
         assert payload["event_watermark"] == revision
         assert payload["ai"] == {"event_watermark": revision, "summary": "Brief"}
         assert payload["delivery"] == {"speakers": []}
+    finally:
+        Path(archive_path).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("generation", ["unified", "legacy_backfilled"])
+@pytest.mark.usefixtures("stub_celery_dispatch")
+def test_a_restored_meeting_takes_edits_as_its_source_did(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, generation: str
+) -> None:
+    monkeypatch.setattr(config_manager, "get", lambda key, default=None: default)
+    with Session(engine) as session:
+        owner, recording = _owner_and_meeting(session)
+        recording.pipeline_generation = generation
+        _add(
+            session,
+            Transcript(
+                recording_id=recording.id,
+                text="Morning all. Morning.",
+                segments=SEGMENTS,
+                transcript_status="completed",
+            ),
+        )
+        session.commit()
+        ensure_canonical_backfill(session, recording.id)
+        first = list_active_utterances(session, recording.id)[0]
+        update_utterance_text(
+            session,
+            recording_id=recording.id,
+            utterance_public_id=first.public_id,
+            text="Morning, everyone.",
+            actor_user_id=owner.id,
+        )
+        session.commit()
+    archive_path = _back_up()
+    try:
+        assert _restore(archive_path, "clear")["status"] == "completed"
+        with Session(engine) as session:
+            recording_id = session.exec(select(Recording.id)).one()
+            monkeypatch.setattr(finalize_restored_recording_task, "_session", session)
+            finalize_restored_recording_task.run(recording_id, needs_proxy=False)
+            session.commit()
+            # The next start's cutover classifies only what the archive left open.
+            process_startup_cutover_recording(session, recording_id=recording_id)
+            session.commit()
+            session.expire_all()
+            recording = session.get(Recording, recording_id)
+            assert recording is not None
+            assert recording.pipeline_generation == generation
+            corrected, other = list_active_utterances(session, recording_id)
+            assert (corrected.text, corrected.manual_text_locked) == (
+                "Morning, everyone.",
+                True,
+            )
+
+            if generation != "unified":
+                # A meeting its source had to reprocess before editing still does.
+                with pytest.raises(HTTPException) as refused:
+                    _require_recording_transcript_mutations_supported(recording)
+                assert refused.value.status_code == 409
+                return
+
+            _require_recording_transcript_mutations_supported(recording)
+            update_utterance_text(
+                session,
+                recording_id=recording_id,
+                utterance_public_id=other.public_id,
+                text="Morning to you.",
+                actor_user_id=recording.user_id,
+            )
+            update_utterance_speaker(
+                session,
+                recording_id=recording_id,
+                utterance_public_id=other.public_id,
+                new_speaker_name="Bob Example",
+                actor_user_id=recording.user_id,
+            )
+            session.commit()
+            session.expire_all()
+            edited = list_active_utterances(session, recording_id)
+        assert [(u.text, u.manual_text_locked) for u in edited] == [
+            ("Morning, everyone.", True),
+            ("Morning to you.", True),
+        ]
+        assert edited[1].manual_speaker_locked is True
     finally:
         Path(archive_path).unlink(missing_ok=True)
 

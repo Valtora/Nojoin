@@ -1,6 +1,9 @@
-"""Forced alignment reaches the actual live and final word consumers.
+"""Forced alignment reaches the final word consumers.
 
-The transcription endpoint is the engine whose answers can lack word times.
+The transcription endpoint is the engine whose answers can lack word times. Its
+final transcripts are aligned; live captions never are (#1223), but the live
+payload helpers still carry aligned words' source spans, which settling maps
+from native words too.
 """
 
 from pathlib import Path
@@ -107,58 +110,6 @@ def test_live_context_trim_and_payload_add_offset_once(aligned: Any) -> None:
     assert (word["source_start"], word["source_end"]) == (6, 14)
 
 
-@pytest.mark.parametrize("failure", [False, True])
-def test_real_live_lane_aligns_and_publishes_evidence(
-    aligned: Any,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    failure: bool,
-) -> None:
-    """Both local engines time their own words, but the lane still publishes
-    a result that needed alignment, or failed it."""
-    import torch
-
-    from backend.processing import live_transcribe
-
-    def save(path: str, tensor: Any, *, sampling_rate: int) -> None:
-        sf.write(path, tensor.squeeze(0).numpy(), sampling_rate, subtype="FLOAT")
-
-    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", save)
-    if failure:
-        monkeypatch.setattr(
-            forced_aligner_model, "align_audio", lambda *_args, **_kwargs: []
-        )
-    audio = torch.full((6 * 16000,), 0.1)
-    lines = live_transcribe._transcribe_live_regions(
-        recording_id=1,
-        sequence=2,
-        complete=[{"start": 0.0, "end": 6.0}],
-        combined=audio,
-        combined_channels=audio.unsqueeze(0),
-        combined_abs_start=12.0,
-        prev_context=torch.zeros(0),
-        context_window_samples=0,
-        live_dir=tmp_path,
-        live_config=aligned.config,
-    )
-    assert aligned.config["_settling_device"] == "cpu"
-    assert len(lines) == 1
-    assert lines[0]["text"] == "Hello, world!"
-    evidence = lines[0]["confidence_payload"]
-    segment = evidence["asr_segments"][0]
-    assert evidence["asr_word_timestamps_available"] is not failure
-    if failure:
-        assert segment["alignment_error"]
-        assert "words" not in segment
-    else:
-        assert [(word["start_ms"], word["end_ms"]) for word in segment["words"]] == [
-            (13_200, 13_600),
-            (15_000, 15_600),
-        ]
-        assert reconstruct_text_from_words(segment["words"]) == "Hello,  world!"
-    assert not (tmp_path / "clip.wav").exists()
-
-
 def test_forced_words_use_native_phantom_filter(aligned: Any) -> None:
     result = transcribe.transcribe_audio(aligned.path, aligned.config)
     filtered, dropped = remove_unheard_words(result, [(2.0, 4.5)])
@@ -254,7 +205,7 @@ def test_native_live_lane_retains_head_repetition_and_confidence_payload(
     ]
 
 
-def test_failure_survives_live_repetition_and_final_fallback(
+def test_failure_survives_final_fallback(
     aligned: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(*_args: Any, **_kwargs: Any) -> Any:
@@ -265,17 +216,10 @@ def test_failure_survives_live_repetition_and_final_fallback(
     assert result["text"] == "Hello,  world!"
     assert "words" not in result["segments"][0]
     assert result["segments"][0]["alignment_error"]
-    region = _extract_region_segment_payloads(result, prefix_s=4.5)
-    assert region and region[0]["alignment_error"]
     final = combine_and_consolidate_segments(
         result, None, enable_diarization=False, recording_id=1
     )
     assert final[0]["alignment_error"]
-    failed = [
-        {"start": 0, "end": 1, "text": "yes"},
-        {"start": 1, "end": 2, "text": "yes yes", "alignment_error": "unplaced words"},
-    ]
-    assert _filter_region_repetitions(failed) == failed
 
 
 def test_live_repetition_filter_removes_matching_word_evidence() -> None:

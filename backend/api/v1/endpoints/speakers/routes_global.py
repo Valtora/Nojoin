@@ -37,6 +37,7 @@ from backend.processing.embedding import (
     RecordingVoiceprint,
     blend_voiceprint,
     cosine_similarity,
+    embeddings_are_comparable,
     is_drift_refused,
     lock_blocks_user_link,
     meets_library_evidence_floor,
@@ -953,7 +954,8 @@ async def scan_for_matches(
         if recording is None or not recording_supports_unified_mutations(recording):
             continue
 
-        if not cand.embedding:
+        # A voiceprint from another extraction version scores on another scale.
+        if not cand.embedding or not embeddings_are_comparable(speaker, cand):
             continue
 
         score = cosine_similarity(speaker.embedding, cand.embedding)
@@ -962,7 +964,7 @@ async def scan_for_matches(
 
         runner_up_score = 0.0
         for other_gs in other_global_speakers:
-            if not other_gs.embedding:
+            if not other_gs.embedding or not embeddings_are_comparable(other_gs, cand):
                 continue
             other_score = cosine_similarity(other_gs.embedding, cand.embedding)
             if other_score > runner_up_score:
