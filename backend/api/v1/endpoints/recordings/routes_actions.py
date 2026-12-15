@@ -169,7 +169,6 @@ class ReprocessRequest(BaseModel):
     transcription_backend: str
     whisper_model_size: str | None = None
     parakeet_model: str | None = None
-    canary_model: str | None = None
     # Three states, distinguished via model_fields_set: absent leaves the
     # recording's existing cap alone, null clears it back to auto-detect, and an
     # integer sets it. Omitting the field must not silently wipe a cap the user
@@ -285,7 +284,7 @@ async def reprocess_recording(
         )
 
     engine_override: dict = {"transcription_backend": body.transcription_backend}
-    for key in ("whisper_model_size", "parakeet_model", "canary_model"):
+    for key in ("whisper_model_size", "parakeet_model"):
         value = getattr(body, key)
         if value is None:
             continue

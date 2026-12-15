@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from backend.tests.hf_cache_layout import (
     write_onnx_asr_repo,
 )
 from backend.utils.model_cache_paths import hf_repo_dirname
-from backend.utils.onnx_asr_cache import ONNX_ASR_MODELS
+from backend.utils.onnx_asr_cache import ONNX_ASR_MODELS, find_cached_onnx_asr_model
 
 PARAKEET = ONNX_ASR_MODELS["parakeet"].repo_id
 ENCODER = "encoder-model.int8.onnx"
@@ -321,15 +322,17 @@ def test_a_shared_fp32_copy_is_not_reported_ready(hub):
 
 
 def test_a_shared_int8_copy_is_still_ready(hub):
-    """The int8 graphs carry their weights inside, so the store does not split them."""
-    repo = write_onnx_asr_repo(hub, "canary", "int8")
-    for name in onnx_asr_files("canary", "int8"):
+    """The int8 graphs carry their weights inside, so the store does not split them.
+
+    No model in the table loads int8 since Canary went (#1210); a model outside
+    it does on a CPU, so the check still has to accept one.
+    """
+    model = replace(ONNX_ASR_MODELS["parakeet"], cpu_quantization="int8")
+    repo = write_onnx_asr_repo(hub, "parakeet", "int8")
+    for name in onnx_asr_files("parakeet", "int8"):
         share_blob(hub, repo, name)
 
-    status = preload_models.check_model_status(whisper_model_size="turbo")
-
-    assert status["canary"]["downloaded"] is True
-    assert status["canary"]["path"] == str(repo)
+    assert find_cached_onnx_asr_model(model) == str(repo)
 
 
 def _record_loads(monkeypatch, repo: Path) -> list[bool]:

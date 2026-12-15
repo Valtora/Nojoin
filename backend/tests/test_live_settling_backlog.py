@@ -35,6 +35,7 @@ from backend.utils.transcript_settling import (
     resolve_capture_settling_policy,
     update_capture_settling_state,
 )
+from backend.utils.transcription_endpoint import OPENAI_COMPATIBLE
 from backend.utils.word_text import reconstruct_text_from_words
 
 
@@ -368,10 +369,11 @@ def test_paused_disabled_episode_drains_queued_legacy_speech(
 
 
 @pytest.mark.parametrize("labels", [False, True])
-def test_canary_settling_off_repeated_words_agree_after_live_task(
+def test_untimed_settling_off_repeated_words_agree_after_live_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, labels: bool
 ) -> None:
-    """Keep the real Canary dispatcher and forced text-to-word mapping."""
+    """Keep the real dispatcher and forced text-to-word mapping for an engine
+    without word times, which the transcription endpoint stands for."""
     dispatcher = transcribe.transcribe_audio
     store = _patch_live_deps(monkeypatch, speech_map=lambda _: [{"start": 0, "end": 1}])
     _make_segment_wav(tmp_path, 0, 2, store)
@@ -383,7 +385,7 @@ def test_canary_settling_off_repeated_words_agree_after_live_task(
     )
     live_config = {
         **live_transcribe._build_live_config(),
-        "transcription_backend": "canary",
+        "transcription_backend": OPENAI_COMPATIBLE,
         "processing_device": "cpu",
         "context_window_s": 0,
     }
@@ -403,7 +405,7 @@ def test_canary_settling_off_repeated_words_agree_after_live_task(
         transcribe,
         "_ENGINE_REGISTRY",
         {
-            "canary": SimpleNamespace(
+            OPENAI_COMPATIBLE: SimpleNamespace(
                 transcribe=lambda *_a: source, loaded_device=lambda _: "cpu"
             )
         },

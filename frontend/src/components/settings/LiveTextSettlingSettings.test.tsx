@@ -18,7 +18,7 @@ afterEach(() => {
 describe("Refine live words", () => {
   it("names each mode by what it does, storing the same keys as before", () => {
     const onPersist = vi.fn();
-    render(<LiveTextSettlingSettings settings={{ transcription_backend: "canary" }} isAdmin onPersist={onPersist} />);
+    render(<LiveTextSettlingSettings settings={{ transcription_backend: "parakeet" }} isAdmin onPersist={onPersist} />);
     const mode = screen.getByRole("combobox", { name: MODE }) as HTMLSelectElement;
 
     expect([...mode.options].map((option) => [option.value, option.text])).toEqual([
@@ -27,9 +27,9 @@ describe("Refine live words", () => {
       ["always", "On, also without a GPU (heavy)"],
     ]);
     fireEvent.change(mode, { target: { value: "off" } });
-    expect(onPersist).toHaveBeenLastCalledWith({ transcription_backend: "canary", live_text_settling: "off" });
+    expect(onPersist).toHaveBeenLastCalledWith({ transcription_backend: "parakeet", live_text_settling: "off" });
     fireEvent.change(mode, { target: { value: "always" } });
-    expect(onPersist).toHaveBeenLastCalledWith({ transcription_backend: "canary", live_text_settling: "always" });
+    expect(onPersist).toHaveBeenLastCalledWith({ transcription_backend: "parakeet", live_text_settling: "always" });
   });
 
   it("defaults to On with a GPU and says what each choice shows", () => {

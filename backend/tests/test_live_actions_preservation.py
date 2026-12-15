@@ -792,7 +792,7 @@ def test_one_untimed_word_keeps_the_speech_beside_a_correction_in_the_transcript
             text="Corrected words",
         )
         session.commit()
-        # Partial Canary alignment: one word of the 30 s segment over the
+        # Partial alignment: one word of the 30 s segment over the
         # corrected 14-16 s line has no timing.
         words = [
             {

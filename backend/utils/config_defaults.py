@@ -44,9 +44,8 @@ DEFAULT_SYSTEM_CONFIG = {
     "default_input_device_index": None,  # None means system default
     "default_output_device_index": None,  # None means system default
     "whisper_model_size": "turbo",  # Default model size (e.g., tiny, base, small, medium, large)
-    "transcription_backend": "whisper",  # "whisper" | "parakeet" | "canary"
+    "transcription_backend": "whisper",  # "whisper" | "parakeet"
     "parakeet_model": "parakeet-tdt-0.6b-v3",
-    "canary_model": "nemo-canary-1b-v2",
     # The transcription endpoint (#1086, #1150): off, on the OpenAI-compatible
     # provider with no address or model. The named providers' models default to
     # their Whisper large-v3 turbo. Each provider's key comes from .env only.

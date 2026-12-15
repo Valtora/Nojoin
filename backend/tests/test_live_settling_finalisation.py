@@ -67,7 +67,7 @@ def _final_segment(engine: str, first: str = "Goodbye") -> dict[str, Any]:
         words = [{**word, "probability": 0.95} for word in words]
     elif engine == "parakeet":
         words[0]["word"] = " " + first
-    elif engine == "canary":
+    elif engine == "endpoint":
         words = [
             {
                 **word,
@@ -135,7 +135,7 @@ def labels_off(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.parametrize("engine", ["whisper", "parakeet", "canary"])
+@pytest.mark.parametrize("engine", ["whisper", "parakeet", "endpoint"])
 def test_final_words_replace_closed_live_words_before_publication(
     publication_engine: Engine, engine: str
 ) -> None:
@@ -149,7 +149,7 @@ def test_final_words_replace_closed_live_words_before_publication(
         _assert_final_reads(session, recording_id, "Goodbye world")
 
 
-@pytest.mark.parametrize("engine", ["whisper", "parakeet", "canary"])
+@pytest.mark.parametrize("engine", ["whisper", "parakeet", "endpoint"])
 @pytest.mark.parametrize("diarised", [False, True])
 def test_worker_final_segments_and_reprocess_keep_latest_words(
     publication_engine: Engine, engine: str, diarised: bool
@@ -184,7 +184,7 @@ def test_partial_final_words_replace_live_without_inventing_timing(
 ) -> None:
     with Session(publication_engine) as session:
         recording_id, _ = _closed_line(session)
-        final = _final_segment("canary")
+        final = _final_segment("endpoint")
         final["words"][1].update(start=None, end=None)
         final["alignment_error"] = "Second word could not be placed"
         finalize_utterances_from_segments(
@@ -203,7 +203,7 @@ def test_wordless_final_discards_live_evidence_and_lock_metadata(
 ) -> None:
     with Session(publication_engine) as session:
         recording_id, _ = _closed_line(session)
-        final = _final_segment("canary")
+        final = _final_segment("endpoint")
         final.pop("words")
         if incoming_live_payload:
             final["confidence_payload"] = serialize_canonical_utterances(
@@ -229,7 +229,7 @@ def test_wordless_final_discards_live_evidence_and_lock_metadata(
         assert line.get("alignment_error") == error
 
 
-@pytest.mark.parametrize("engine", ["whisper", "parakeet", "canary"])
+@pytest.mark.parametrize("engine", ["whisper", "parakeet", "endpoint"])
 def test_wordless_reprocess_discards_previous_final_words(
     publication_engine: Engine, engine: str
 ) -> None:

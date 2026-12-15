@@ -21,6 +21,7 @@ from backend.utils.config_manager import (
     TRANSCRIPTION_SETTING_KEYS,
     WHISPER_MODEL_SIZES,
     config_manager,
+    current_transcription_backend,
 )
 from backend.utils.primary_owner import get_primary_owner_async
 
@@ -55,10 +56,13 @@ def _choose(key: str, owner_value: Any, file_value: Any) -> bool:
     edit of the file, since it is the owner's effective choice.
 
     An empty owner value is skipped quietly; an unknown engine or Whisper size
-    is skipped with a warning.
+    is skipped with a warning. A removed engine, on the row or in the file,
+    counts as the engine that replaced it.
     """
     default = DEFAULT_SYSTEM_CONFIG[key]
     current = default if file_value in (None, "") else file_value
+    if key == "transcription_backend":
+        current = current_transcription_backend(current)
     if owner_value in (None, ""):
         return False
     if not _usable(key, owner_value):
@@ -119,8 +123,15 @@ async def carry_owner_transcription_choice(session: AsyncSession) -> dict[str, s
         )
         return {}
 
+    owner_values = {key: row[key] for key in held}
+    if "transcription_backend" in owner_values:
+        owner_values["transcription_backend"] = current_transcription_backend(
+            owner_values["transcription_backend"]
+        )
     carried = {
-        key: row[key] for key in held if _choose(key, row[key], on_disk.get(key))
+        key: value
+        for key, value in owner_values.items()
+        if _choose(key, value, on_disk.get(key))
     }
     if carried:
         config_manager.save_values(carried)

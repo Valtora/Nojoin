@@ -45,7 +45,7 @@ export const endpointModel = (settings: Settings): string => {
 
 /** A local engine's name, or Whisper for anything else. */
 export const localLanguageEngine = (backend: string | undefined): LanguageEngine =>
-  backend === "canary" || backend === "parakeet" ? backend : "whisper";
+  backend === "parakeet" ? backend : "whisper";
 
 /**
  * The engine whose languages a final transcript follows. With the

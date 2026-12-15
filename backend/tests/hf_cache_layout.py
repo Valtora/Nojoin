@@ -95,7 +95,7 @@ def write_onnx_asr_repo(
     """A complete onnx-asr download of one model at one precision.
 
     By default the precision the engine loads on a CPU, a copy status reports
-    as ready: fp32 for Parakeet, int8 for Canary.
+    as ready: fp32 for Parakeet.
     """
     if quantization == CPU_PRECISION:
         quantization = ONNX_ASR_MODELS[status_key].cpu_quantization

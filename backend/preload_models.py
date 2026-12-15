@@ -9,14 +9,13 @@ from typing import Callable
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backend.services.model_preparation import (
-    request_pinned_preparation,
-    request_stale_nemotron_preparation,
+from backend.services.model_preparation import request_stale_nemotron_preparation
+from backend.utils.config_manager import (
+    config_manager,
+    current_transcription_backend,
 )
-from backend.utils.config_manager import config_manager
 from backend.utils.download_progress import (
     clear_download_progress,
-    get_download_progress,
     set_download_progress,
 )
 from backend.utils.forced_aligner_model_utils import (
@@ -49,7 +48,6 @@ from backend.utils.pyannote_model_utils import (
     is_repo_bundled_pyannote_path,
     resolve_local_pyannote_model,
 )
-from backend.utils.transcription_models import engine_has_native_word_timestamps
 
 setup_logging()
 logger = logging.getLogger("backend.preload_models")
@@ -392,11 +390,6 @@ def _resolve_onnx_asr_id(backend: str, model_id: str | None) -> str | None:
 
         engine = ParakeetEngine()
         return engine._to_onnx_asr_id(model_id or engine.default_model_id)
-    if backend == "canary":
-        from backend.processing.engines.canary_engine import CanaryEngine
-
-        engine = CanaryEngine()
-        return engine._to_onnx_asr_id(model_id or engine.default_model_id)
     return None
 
 
@@ -409,7 +402,6 @@ _PREPARATION_STAGE_SUBJECTS = {
     "pyannote": "the speaker models",
     "segmentation": "the speaker models",
     "parakeet": "the Parakeet transcription model",
-    "canary": "the Canary transcription model",
 }
 
 
@@ -425,35 +417,12 @@ def preparation_failure_message(stage: str | None) -> str:
     )
 
 
-def _hand_off_aligner() -> bool:
-    """Queue the aligner on the CPU lane; whether it is now queued or running.
-
-    The aligner only downloads and hashes, so it goes to the CPU lane rather
-    than holding live ASR's GPU queue behind 1.8 GB. One already pending, from
-    first use say, is shown as queued instead of this run's completion, unless
-    its own task is already reporting.
-    """
-    if request_pinned_preparation("forced_aligner", recording_id=None):
-        return True
-    if aligner_control.pending_task() is None:
-        return False
-    if get_download_progress("forced_aligner") is None:
-        set_download_progress(
-            0,
-            "Model preparation queued...",
-            status="downloading",
-            stage="forced_aligner",
-        )
-    return True
-
-
 def download_models(
     progress_callback=None,
     hf_token=None,
     whisper_model_size=None,
     transcription_backend=None,
     parakeet_model=None,
-    canary_model=None,
     include_core=True,
     *,
     nemotron_only: bool = False,
@@ -494,18 +463,17 @@ def download_models(
         whisper_model_size = whisper_model_size or str(
             config_manager.get("whisper_model_size", "turbo")
         )
-        transcription_backend = transcription_backend or str(
-            config_manager.get("transcription_backend", "whisper")
+        # A task an earlier release queued may still name a removed engine.
+        transcription_backend = current_transcription_backend(
+            transcription_backend
+            or str(config_manager.get("transcription_backend", "whisper"))
         )
         parakeet_model = parakeet_model or str(
             config_manager.get("parakeet_model", "parakeet-tdt-0.6b-v3")
         )
-        canary_model = canary_model or str(
-            config_manager.get("canary_model", "nemo-canary-1b-v2")
-        )
 
         # Whisper is only ever loaded by the Whisper engine, live and final
-        # alike, so a run for Parakeet or Canary leaves it out.
+        # alike, so a run for Parakeet leaves it out.
         if include_core and transcription_backend == "whisper":
             report(
                 f"Preparing Whisper {whisper_model_size} for transcription...",
@@ -541,8 +509,6 @@ def download_models(
         onnx_model_id = None
         if transcription_backend == "parakeet":
             onnx_model_id = _resolve_onnx_asr_id("parakeet", parakeet_model)
-        elif transcription_backend == "canary":
-            onnx_model_id = _resolve_onnx_asr_id("canary", canary_model)
 
         if onnx_model_id:
             report(
@@ -554,11 +520,11 @@ def download_models(
             _prepare_onnx_asr_model(onnx_model_id)
 
         # A Nemotron copy prepared under an earlier manifest reads as invalid
-        # after an upgrade. Re-queue it on the CPU lane, as the aligner below
-        # is, so live labels do not wait for a final pass or Retry to repair it.
+        # after an upgrade. Re-queue it on the CPU lane, so live labels do not
+        # wait for a final pass or Retry to repair it. The forced aligner is
+        # not prepared here: both local engines time their own words, and only
+        # the transcription endpoint's answers need it, prepared on first use.
         request_stale_nemotron_preparation()
-        if not engine_has_native_word_timestamps(transcription_backend):
-            _hand_off_aligner()
         report("Model preparation complete.", 100, stage="complete", status="complete")
     except Exception as exc:
         logger.error("Model preparation failed: %s", exc, exc_info=True)
@@ -631,7 +597,6 @@ def check_model_status(whisper_model_size=None):
     status = {
         "whisper": {"downloaded": False, "path": None, "checked_paths": []},
         "parakeet": {"downloaded": False, "path": None, "checked_paths": []},
-        "canary": {"downloaded": False, "path": None, "checked_paths": []},
         "pyannote": {"downloaded": False, "path": None, "checked_paths": []},
         "embedding": {"downloaded": False, "path": None, "checked_paths": []},
         "segmentation": {"downloaded": False, "path": None, "checked_paths": []},

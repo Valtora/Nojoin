@@ -126,7 +126,8 @@ def test_active_target_prepares_the_install_selection(prepare_app, monkeypatch):
     monkeypatch.setattr(model_preparation, "config_manager", config)
     # A value left on the admin's row from when the keys were per user.
     _as_user(
-        app, settings={"transcription_backend": "canary", "whisper_model_size": "tiny"}
+        app,
+        settings={"transcription_backend": "parakeet", "whisper_model_size": "tiny"},
     )
 
     response = asyncio.run(_post_prepare(app, {"target": "active"}))
@@ -138,7 +139,6 @@ def test_active_target_prepares_the_install_selection(prepare_app, monkeypatch):
             "whisper_model_size": "medium",
             "transcription_backend": "whisper",
             "parakeet_model": "parakeet-tdt-0.6b-v3",
-            "canary_model": "nemo-canary-1b-v2",
             "include_core": True,
         }
     ]
@@ -164,16 +164,27 @@ def test_a_missing_row_can_be_repaired_on_its_own(prepare_app):
     app, calls = prepare_app
     _as_user(app, settings={"transcription_backend": "whisper"})
 
-    response = asyncio.run(_post_prepare(app, {"target": "canary"}))
+    response = asyncio.run(_post_prepare(app, {"target": "parakeet"}))
 
     assert response.status_code == 200
-    assert calls[0]["transcription_backend"] == "canary"
+    assert calls[0]["transcription_backend"] == "parakeet"
     assert calls[0]["target"] == "active"
+
+
+def test_canary_is_not_a_target(prepare_app):
+    """Canary was removed (#1210)."""
+    app, calls = prepare_app
+    _as_user(app)
+
+    response = asyncio.run(_post_prepare(app, {"target": "canary"}))
+
+    assert response.status_code == 422
+    assert calls == []
 
 
 def test_the_core_target_prepares_whisper_and_the_pyannote_models(prepare_app):
     app, calls = prepare_app
-    _as_user(app, settings={"transcription_backend": "canary"})
+    _as_user(app, settings={"transcription_backend": "parakeet"})
 
     response = asyncio.run(_post_prepare(app, {"target": "core"}))
 

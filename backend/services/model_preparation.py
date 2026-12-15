@@ -40,7 +40,6 @@ async def enqueue_model_preparation(
     whisper_model_size: str | None = None,
     transcription_backend: str | None = None,
     parakeet_model: str | None = None,
-    canary_model: str | None = None,
     target: Literal["core", "active", "nemotron", "forced_aligner"] = "core",
 ) -> str:
     """Queue worker-side model preparation without importing inference code.
@@ -59,8 +58,6 @@ async def enqueue_model_preparation(
         or str(config_manager.get("transcription_backend", "whisper")),
         "parakeet_model": parakeet_model
         or str(config_manager.get("parakeet_model", "parakeet-tdt-0.6b-v3")),
-        "canary_model": canary_model
-        or str(config_manager.get("canary_model", "nemo-canary-1b-v2")),
         "include_core": target == "core",
     }
     options: dict[str, Any] = {}

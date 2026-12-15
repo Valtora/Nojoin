@@ -115,7 +115,7 @@ def test_null_and_unrelated_updates_preserve_explicit_off_after_reload(
             "admin",
             {},
             "POST",
-            {**dict.fromkeys(SETTINGS), "canary_model": "canary-new"},
+            {**dict.fromkeys(SETTINGS), "whisper_model_size": "tiny"},
         )
     )
     assert status == 200

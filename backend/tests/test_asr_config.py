@@ -16,9 +16,3 @@ def test_get_transcription_model_name_uses_backend_specific_config():
         )
         == "parakeet-v3"
     )
-    assert (
-        get_transcription_model_name(
-            {"transcription_backend": "canary", "canary_model": "canary-v2"}
-        )
-        == "canary-v2"
-    )

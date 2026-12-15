@@ -17,7 +17,7 @@ import pytest
 from backend import preload_models
 from backend.processing import onnx_providers, onnx_threads, text_embedding
 from backend.processing.engines import onnx_asr_engine
-from backend.processing.engines.canary_engine import CanaryEngine
+from backend.processing.engines.parakeet_engine import ParakeetEngine
 
 
 @pytest.fixture
@@ -164,7 +164,7 @@ def test_preparation_and_the_engine_both_load_with_the_sized_options(
     monkeypatch.setattr(onnx_asr_engine, "gpu_is_present", lambda: on_gpu)
     monkeypatch.setattr(onnx_asr_engine, "verify_gpu_providers", lambda *a, **k: False)
 
-    engine = CanaryEngine()
+    engine = ParakeetEngine()
     preload_models._prepare_onnx_asr_model(
         engine._to_onnx_asr_id(engine.default_model_id)
     )

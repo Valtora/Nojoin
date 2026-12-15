@@ -30,6 +30,7 @@ from backend.utils.transcript_settling import (
     load_capture_publication,
     update_capture_settling_state,
 )
+from backend.utils.transcription_endpoint import OPENAI_COMPATIBLE
 
 # Captured at import, before ``worker_db`` replaces the dispatcher.
 REAL_TRANSCRIBE_AUDIO = transcribe.transcribe_audio
@@ -144,20 +145,21 @@ def test_actual_cpu_fallback_closes_last_successful_words_before_legacy_lane(
 
 
 @pytest.mark.usefixtures("download_progress_in_memory")
-def test_unprepared_aligner_still_locks_canary_lines_and_queues_it_once(
+def test_unprepared_aligner_still_locks_untimed_lines_and_queues_it_once(
     worker_db: Any,
     settling_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
     stub_celery_dispatch: list,
 ) -> None:
-    """Canary keeps its text untimed while the aligner downloads elsewhere."""
+    """An engine without word times keeps its text untimed while the aligner
+    downloads elsewhere. The transcription endpoint stands for one."""
     from backend.processing import forced_aligner_model
 
     def forbidden(*_args: Any, **_kwargs: Any) -> None:
         pytest.fail("Live alignment must not fetch or hash aligner assets")
 
     monkeypatch.setattr(transcribe, "transcribe_audio", REAL_TRANSCRIBE_AUDIO)
-    canary = SimpleNamespace(
+    untimed = SimpleNamespace(
         transcribe=lambda *_args: {
             "text": "hello",
             "language": "en",
@@ -165,13 +167,13 @@ def test_unprepared_aligner_still_locks_canary_lines_and_queues_it_once(
         },
         loaded_device=lambda _: "cuda",
     )
-    monkeypatch.setattr(transcribe, "_ENGINE_REGISTRY", {"canary": canary})
+    monkeypatch.setattr(transcribe, "_ENGINE_REGISTRY", {OPENAI_COMPATIBLE: untimed})
     assets = forced_aligner_model.assets
     monkeypatch.setattr(assets, "prepare_forced_aligner_model", forbidden)
     monkeypatch.setattr(assets, "verify_forced_aligner_model", forbidden)
     for sequence in range(6):
         result = worker.run_settling_step(
-            worker_db.step(sequence), {"transcription_backend": "canary"}
+            worker_db.step(sequence), {"transcription_backend": OPENAI_COMPATIBLE}
         )
         assert result.handled and result.accepted
     with Session(settling_engine) as session:

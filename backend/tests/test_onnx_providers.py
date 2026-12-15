@@ -70,7 +70,7 @@ def test_returns_true_when_every_session_is_on_cuda(caplog):
     model = ModelStub(_encoder=cuda_session(), _decoder=cuda_session())
 
     with caplog.at_level(logging.INFO):
-        assert verify_gpu_providers(model, component="Canary", requested=REQUESTED)
+        assert verify_gpu_providers(model, component="Parakeet", requested=REQUESTED)
 
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
@@ -82,7 +82,9 @@ def test_warns_when_a_session_fell_back_to_cpu_on_a_gpu_host(caplog, monkeypatch
     model = ModelStub(_encoder=cpu_session(), _decoder=cpu_session())
 
     with caplog.at_level(logging.INFO):
-        assert not verify_gpu_providers(model, component="Canary", requested=REQUESTED)
+        assert not verify_gpu_providers(
+            model, component="Parakeet", requested=REQUESTED
+        )
 
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
@@ -95,7 +97,9 @@ def test_warns_when_only_some_sessions_fell_back(caplog, monkeypatch):
     model = ModelStub(_encoder=cuda_session(), _decoder=cpu_session())
 
     with caplog.at_level(logging.WARNING):
-        assert not verify_gpu_providers(model, component="Canary", requested=REQUESTED)
+        assert not verify_gpu_providers(
+            model, component="Parakeet", requested=REQUESTED
+        )
 
     assert "1 of 2 ONNX Runtime session(s) are on CPU" in caplog.records[0].message
 
@@ -107,7 +111,9 @@ def test_cpu_only_host_is_reported_as_expected_not_as_a_fault(caplog, monkeypatc
     model = ModelStub(_encoder=cpu_session(), _decoder=cpu_session())
 
     with caplog.at_level(logging.INFO):
-        assert not verify_gpu_providers(model, component="Canary", requested=REQUESTED)
+        assert not verify_gpu_providers(
+            model, component="Parakeet", requested=REQUESTED
+        )
 
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert "as expected with no GPU attached" in caplog.records[0].message
@@ -143,7 +149,7 @@ def test_stays_quiet_when_cuda_was_never_requested(caplog):
 
     with caplog.at_level(logging.WARNING):
         assert not verify_gpu_providers(
-            model, component="Canary", requested=[CPU_PROVIDER]
+            model, component="Parakeet", requested=[CPU_PROVIDER]
         )
 
     assert not caplog.records
@@ -152,7 +158,7 @@ def test_stays_quiet_when_cuda_was_never_requested(caplog):
 def test_no_sessions_found_is_not_reported_as_success(caplog):
     with caplog.at_level(logging.WARNING):
         assert not verify_gpu_providers(
-            ModelStub(), component="Canary", requested=REQUESTED
+            ModelStub(), component="Parakeet", requested=REQUESTED
         )
 
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
@@ -176,7 +182,7 @@ def test_get_available_providers_is_not_a_substitute_for_this_check():
 
 @pytest.mark.parametrize(
     ("engine_name", "cpu_precision"),
-    [("canary", "int8"), ("parakeet", None), ("unlisted", "int8")],
+    [("parakeet", None), ("unlisted", "int8")],
 )
 def test_asr_engine_picks_fp32_on_gpu_and_the_models_precision_on_cpu(
     monkeypatch, engine_name, cpu_precision
@@ -190,7 +196,6 @@ def test_asr_engine_picks_fp32_on_gpu_and_the_models_precision_on_cpu(
     import types
 
     from backend.processing.engines import onnx_asr_engine
-    from backend.processing.engines.canary_engine import CanaryEngine
     from backend.processing.engines.parakeet_engine import ParakeetEngine
 
     captured: dict = {}
@@ -204,7 +209,6 @@ def test_asr_engine_picks_fp32_on_gpu_and_the_models_precision_on_cpu(
         default_model_id = "some-other-onnx-asr-model"
 
     engine_class = {
-        "canary": CanaryEngine,
         "parakeet": ParakeetEngine,
         "unlisted": Unlisted,
     }[engine_name]
@@ -234,9 +238,9 @@ def test_asr_engine_requests_cuda_only_when_a_gpu_is_present(monkeypatch):
     monkeypatch.setitem(sys.modules, "onnx_asr", stub)
 
     class Engine(onnx_asr_engine.OnnxAsrEngine):
-        name = "canary"
-        config_key = "canary_model"
-        default_model_id = "nemo-canary-1b-v2"
+        name = "unlisted"
+        config_key = "unlisted_model"
+        default_model_id = "some-other-onnx-asr-model"
         onnx_id_map: dict = {}
 
     monkeypatch.setattr(onnx_asr_engine, "gpu_is_present", lambda: False)
