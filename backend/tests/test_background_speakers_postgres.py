@@ -51,10 +51,11 @@ from backend.utils.canonical_pipeline import (
     ensure_canonical_backfill,
     list_active_utterances,
 )
-from backend.utils.canonical_pipeline.background import (
-    SETTLED_RECORDING_REQUIRED,
-    clear_background_choices,
+from backend.utils.canonical_pipeline.background import SETTLED_RECORDING_REQUIRED
+from backend.utils.canonical_pipeline.finalization import (
+    finalize_utterances_from_segments,
 )
+from backend.utils.reprocess_publication import clear_previous_reprocess_state
 
 pytestmark = pytest.mark.anyio
 
@@ -560,19 +561,127 @@ async def test_the_choices_survive_a_rebuild_from_the_stored_transcript(
     assert _shown(db, recording) == [BUDGET, WEATHER, NEWS]
 
 
-async def test_a_reprocess_that_keeps_the_lines_drops_every_choice(
-    db: Database, client: AsyncClient
+def _reprocess(
+    db: Database,
+    recording: Recording,
+    lines: list[tuple[float, float, str, str]],
+    *,
+    settled: bool,
 ) -> None:
+    """Publish a new run's lines as Retry Processing does (#1207).
+
+    An ordinary reprocess deletes the old speakers and lines before the new
+    speakers are assigned; a settled one keeps them for the finaliser.
+    """
+    with Session(db.engine, expire_on_commit=False) as session:
+        transcript = session.exec(
+            select(Transcript).where(Transcript.recording_id == recording.id)
+        ).one()
+        if settled:
+            transcript.settling_state = {"settled": True}
+            session.add(transcript)
+            session.flush()
+        else:
+            clear_previous_reprocess_state(session, recording.id)
+        finalize_utterances_from_segments(
+            session,
+            recording_id=recording.id,
+            segments=[
+                {"start": start, "end": end, "speaker": label, "text": words}
+                for start, end, label, words in lines
+            ],
+            trigger_source="worker",
+        )
+        session.commit()
+
+
+def _background_labels(db: Database, recording: Recording) -> list[str]:
+    with Session(db.engine) as session:
+        return sorted(
+            speaker.diarization_label
+            for speaker in session.exec(
+                select(RecordingSpeaker)
+                .where(RecordingSpeaker.recording_id == recording.id)
+                .where(RecordingSpeaker.is_background)
+            ).all()
+        )
+
+
+@pytest.mark.parametrize("settled", [False, True], ids=["ordinary", "settled"])
+async def test_retry_processing_keeps_a_background_speaker_on_its_voice(
+    db: Database, client: AsyncClient, settled: bool
+) -> None:
+    recording = _seed(db)
+    assert (await _speakers_to(client, recording, ["SPEAKER_01"], True)).is_success
+
+    # The new run numbers the voices the other way round and moves the
+    # boundaries a little: the television is SPEAKER_00 now.
+    _reprocess(
+        db,
+        recording,
+        [
+            (0.0, 4.3, "SPEAKER_01", BUDGET),
+            (4.3, 6.0, "SPEAKER_00", WEATHER),
+            (6.0, 9.8, "SPEAKER_01", FIGURES),
+            (9.8, 12.0, "SPEAKER_00", NEWS),
+        ],
+        settled=settled,
+    )
+
+    assert _background_labels(db, recording) == ["SPEAKER_00"]
+    assert _shown(db, recording) == [BUDGET, FIGURES]
+    # The new notes are written from the lines left in the transcript.
+    assert _notes_flag(db, recording) is False
+    full = await _utterances(client, recording)
+    assert {u["text"]: u["background"] for u in full["utterances"]} == {
+        BUDGET: False,
+        WEATHER: True,
+        FIGURES: False,
+        NEWS: True,
+    }
+
+
+@pytest.mark.parametrize("settled", [False, True], ids=["ordinary", "settled"])
+async def test_retry_processing_keeps_a_line_moved_on_its_own(
+    db: Database, client: AsyncClient, settled: bool
+) -> None:
+    recording = _seed(db)
+    ids = _ids(db, recording)
+    assert (await _line_to(client, recording, ids[FIGURES], True)).is_success
+
+    _reprocess(
+        db,
+        recording,
+        [
+            (0.0, 4.0, "SPEAKER_00", BUDGET),
+            (4.0, 6.2, "SPEAKER_01", WEATHER),
+            (6.2, 10.0, "SPEAKER_00", FIGURES),
+            (10.0, 12.0, "SPEAKER_01", NEWS),
+        ],
+        settled=settled,
+    )
+
+    assert _background_labels(db, recording) == []
+    assert _shown(db, recording) == [BUDGET, WEATHER, NEWS]
+    full = await _utterances(client, recording)
+    moved = [u for u in full["utterances"] if u["text"] == FIGURES]
+    assert [(u["background"], u["background_override"]) for u in moved] == [
+        (True, True)
+    ]
+
+
+@pytest.mark.parametrize("settled", [False, True], ids=["ordinary", "settled"])
+async def test_retry_processing_drops_a_choice_no_new_row_holds(
+    db: Database, client: AsyncClient, settled: bool
+) -> None:
+    """A run that joins the television with Alice Example keeps her in view."""
     recording = _seed(db)
     ids = _ids(db, recording)
     assert (await _speakers_to(client, recording, ["SPEAKER_01"], True)).is_success
     assert (await _line_to(client, recording, ids[FIGURES], True)).is_success
 
-    with Session(db.engine) as session:
-        clear_background_choices(session, recording.id)
-        session.commit()
+    joined = f"{BUDGET} {WEATHER} {FIGURES} {NEWS}"
+    _reprocess(db, recording, [(0.0, 12.0, "SPEAKER_00", joined)], settled=settled)
 
-    assert _shown(db, recording) == [BUDGET, WEATHER, FIGURES, NEWS]
-    assert _notes_flag(db, recording) is False
-    full = await _utterances(client, recording)
-    assert not any(s["is_background"] for s in full["speakers"])
+    assert _background_labels(db, recording) == []
+    assert _shown(db, recording) == [joined]

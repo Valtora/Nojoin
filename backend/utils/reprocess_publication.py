@@ -13,6 +13,7 @@ from backend.models.pipeline import (
 from backend.models.speaker import RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
+from backend.utils.canonical_pipeline.background_carry import hold_background_choices
 from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.capture_resume import durable_resume_state
 from backend.utils.final_run_records import keep_latest_final_run
@@ -108,10 +109,14 @@ def clear_previous_reprocess_state(session: Session, recording_id: int) -> None:
     A rollback therefore restores the whole previous publication. Notes, title
     and Meeting Edge retain their individual regeneration boundaries. Speaker
     name suggestions point at the speakers and labels being replaced, so they
-    go with them, and the new pass's suggestions start from none. The latest
-    final run is kept with its record, so the replacement's makes two (#1216).
+    go with them, and the new pass's suggestions start from none. Background
+    choices are held for the finaliser, which gives them to the new rows
+    holding their speech (#1207). The latest final run is kept with its
+    record, so the replacement's makes two (#1216).
     """
     transcript = _load_transcript(session, recording_id, lock=True)
+    # The finaliser gives the new run's rows the choices these rows held.
+    hold_background_choices(session, recording_id)
     session.execute(delete(ChatMessage).where(ChatMessage.recording_id == recording_id))
     session.execute(
         delete(ContextChunk)

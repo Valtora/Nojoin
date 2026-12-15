@@ -3,6 +3,12 @@
 from typing import TYPE_CHECKING
 
 from .assignment import _resolve_recording_speaker_for_value
+from .background import clear_background_choices
+from .background_carry import (
+    carry_background_choices,
+    refresh_background_fields,
+    take_background_choices,
+)
 from .constants import *
 from .manual_speaker_parts import (
     final_speaker_value,
@@ -202,6 +208,14 @@ def finalize_utterances_from_segments(
         idempotency_key=run_idempotency_key,
         **(run_record.columns() if run_record is not None else {}),
     )
+
+    # Background choices go to the rows of this run that hold their speech,
+    # once it has written them (#1207); the rest are dropped.
+    background_choices = take_background_choices(
+        session, recording_id, active_utterances
+    )
+    if background_choices:
+        clear_background_choices(session, recording_id)
 
     final_pass_segments = segments
     segments = _settled_segments(transcript, active_utterances, segments)
@@ -749,6 +763,14 @@ def finalize_utterances_from_segments(
             old_values={"state": old_state},
             new_values={"state": TranscriptUtteranceState.SUPERSEDED.value},
             resulting_revision=utterance.revision,
+        )
+
+    if background_choices:
+        carry_background_choices(
+            session, recording_id, background_choices, final_pass_segments, utterances
+        )
+        refresh_background_fields(
+            session, recording_id, projection_segments, utterances
         )
 
     transcript.segments = projection_segments
