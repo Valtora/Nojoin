@@ -114,8 +114,9 @@ class FinalRunRecord:
     ``stored`` is False for a run that kept none: one from before #1216, or
     one whose record could not be built (``error``). ``turns`` has an entry
     for each of ``community``, ``community_capped`` (community-1 run again
-    with a speaker cap), ``nemotron``, ``union`` and ``final`` (what the merge
-    was given); ``events`` holds the kept metric events by stage name. ``asr``
+    with a speaker cap when no union was made), ``nemotron``, ``union`` and
+    ``final`` (what the merge was given); ``events`` holds the kept metric
+    events by stage name. ``asr``
     has ``engine``, ``model``, ``precision``, ``device``, ``provider``,
     ``window_s`` and ``backstop`` (onnx_asr_backstop.Tally's counts and
     ``sample_rate``, or None).
@@ -149,7 +150,11 @@ class FinalRunRecord:
 
     @property
     def speaker_route(self) -> dict[str, Any] | None:
-        """The speaker pass's route and its reason, with any cap decision."""
+        """The speaker pass's route and its reason, with any cap decision.
+
+        A union merged down to a speaker cap has route ``union_merged`` and its
+        ``merge_steps``, each ``merged``, ``into``, ``seconds`` and ``by``.
+        """
         invocations = self.decisions("final_diarization_invocation")
         if not invocations:
             return None

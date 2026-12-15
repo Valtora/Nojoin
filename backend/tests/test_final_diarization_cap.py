@@ -1,10 +1,12 @@
-"""A speaker cap keeps the union when it fits and community-1 when it does not (#871).
+"""A speaker cap keeps the union, merged down to the cap when over it (#871, #1234).
 
 A cap used to skip Nemotron altogether. Now a capped recording prepares and
 runs it as an uncapped one does, and ``choose_capped_speakers`` keeps the
-union only if its speaker count is within the cap, counted after the phantom
-filter when its raw labels are over it. Community-1 runs a second time, with
-the cap, only when the uncapped run does not already fit.
+union as it is when its speaker count is within the cap, counted after the
+phantom filter when its raw labels are over it. A union still over the cap is
+merged down to it, the least-speech speaker into its nearest by voiceprint.
+Community-1 with the cap is kept only when there is no union, and runs a
+second time only when the uncapped run does not already fit.
 """
 
 from __future__ import annotations
@@ -21,8 +23,9 @@ import torch
 from celery.exceptions import SoftTimeLimitExceeded
 from pyannote.core import Annotation, Segment
 
+from backend.processing import embedding_core, nemotron_model, phantom_filter
 from backend.processing import final_diarization as final
-from backend.processing import nemotron_model, phantom_filter
+from backend.processing.embedding import RecordingVoiceprint
 from backend.processing.speaker_cap import normalize_speaker_cap
 from backend.tests.nemotron_asset_helpers import local_files
 from backend.tests.nemotron_asset_helpers import native_assets as native_assets
@@ -92,6 +95,25 @@ def capped(lane: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleName
     monkeypatch.setattr(
         phantom_filter, "filter_phantom_speakers", filter_phantom_speakers
     )
+    # Voiceprints for the merge-down, by label; a label left out has none.
+    lane.voiceprints = {}
+
+    def extract_embeddings(
+        audio_path: str,
+        diarization: Annotation,
+        device_str: str = "auto",
+        config: dict | None = None,
+    ) -> dict[str, RecordingVoiceprint]:
+        lane.calls.append(f"embed:{device_str}")
+        return {
+            label: RecordingVoiceprint(
+                embedding=lane.voiceprints[label], speech_seconds=1.0
+            )
+            for label in diarization.labels()
+            if label in lane.voiceprints
+        }
+
+    monkeypatch.setattr(embedding_core, "extract_embeddings", extract_embeddings)
     return lane
 
 
@@ -132,37 +154,32 @@ def test_union_within_the_cap_is_kept_from_one_community_run(
     assert capped.calls == ["community:None", "release", "cuda:1", "infer", "clear"]
 
 
-def test_union_over_the_cap_reuses_community_that_fits(
-    capped: SimpleNamespace,
-) -> None:
-    # Nemotron hears a third voice that community-1 put with the second.
+def test_union_over_the_cap_is_merged_down_to_it(capped: SimpleNamespace) -> None:
+    # Nemotron hears a brief third voice, closest in voice to the second, that
+    # community-1 put with the second.
     _native(capped, 3)
+    capped.probabilities[250:300, 2] = 0.0
+    capped.voiceprints = {"N:L0": [1.0, 0.0], "N:L1": [0.0, 1.0], "N:L2": [0.1, 0.9]}
     result, status = _run(capped, cap=2)
-    assert result is capped.community
-    assert status["route"] == "community_capped"
+    assert result is not None and result.labels() == ["N:L0", "N:L1"]
+    assert result.label_duration("N:L1") == pytest.approx(1.5, abs=0.02)
+    assert status["route"] == "union_merged"
     assert status["reason"] == "union_over_cap"
     assert status["union_speakers"] == 3
+    assert status["union_speakers_filtered"] == 3
     assert status["community_speakers"] == 2
-    assert status["community_reused"] is True
+    assert status["merge_steps"] == [
+        {
+            "merged": "N:L2",
+            "into": "N:L1",
+            "seconds": pytest.approx(0.5, abs=0.02),
+            "by": "centroid",
+        }
+    ]
     assert status["speakers"] == 2
-    assert capped.calls.count("community:None") == 1
-    assert "community:2" not in capped.calls
-
-
-def test_union_and_community_over_the_cap_run_community_with_it(
-    capped: SimpleNamespace,
-) -> None:
-    capped.community = _speakers(3)
-    _native(capped, 3)
-    result, status = _run(capped, cap=2)
-    assert result is capped.capped
-    assert status["route"] == "community_capped"
-    assert status["reason"] == "union_over_cap"
-    assert status["union_speakers"] == 3
-    assert status["community_speakers"] == 3
-    assert status["community_reused"] is False
-    assert status["speakers"] == 2
-    # The capped run waits until Nemotron has been released.
+    assert "community_reused" not in status
+    # Voiceprints wait until Nemotron has been released, on the same device,
+    # and community-1 runs once, without the cap.
     assert capped.calls == [
         "community:None",
         "release",
@@ -170,7 +187,7 @@ def test_union_and_community_over_the_cap_run_community_with_it(
         "infer",
         "clear",
         "phantom_filter",
-        "community:2",
+        "embed:cuda:1",
     ]
 
 
@@ -199,19 +216,21 @@ def test_union_over_the_cap_is_kept_when_the_phantom_filter_brings_it_within(
     ]
 
 
-def test_union_still_over_the_cap_after_the_filter_falls_back(
+def test_union_still_over_the_cap_after_the_filter_is_merged_unfiltered(
     capped: SimpleNamespace,
 ) -> None:
     capped.community = _speakers(3)
     _native(capped, 4)
     capped.phantoms = {"N:L3": "N:L2"}
     result, status = _run(capped, cap=2)
-    assert result is capped.capped
-    assert status["route"] == "community_capped"
-    assert status["reason"] == "union_over_cap"
+    # The unfiltered union goes down to the cap; the pipeline's filter follows.
+    assert result is not None and len(result.labels()) == 2
+    assert status["route"] == "union_merged"
     assert status["union_speakers"] == 4
     assert status["union_speakers_filtered"] == 3
-    assert capped.calls[-2:] == ["phantom_filter", "community:2"]
+    assert len(status["merge_steps"]) == 2
+    assert capped.calls[-2:] == ["phantom_filter", "embed:cuda:1"]
+    assert "community:2" not in capped.calls
 
 
 def test_a_union_within_the_cap_is_not_filtered_to_count_it(
@@ -232,8 +251,8 @@ def test_a_failed_filter_leaves_the_raw_count(
     capped.filter_failure = RuntimeError("embedding model unavailable")
     with caplog.at_level(logging.WARNING, logger=final.__name__):
         result, status = _run(capped, cap=2)
-    assert result is capped.community
-    assert status["route"] == "community_capped"
+    assert result is not None and len(result.labels()) == 2
+    assert status["route"] == "union_merged"
     assert status["union_speakers_filtered"] is None
     assert "using its raw count: RuntimeError" in caplog.text
 
@@ -262,10 +281,10 @@ def test_with_the_filter_off_in_settings_the_raw_count_decides(
         max_speakers=2,
         status=status,
     )
-    assert result is capped.capped
+    assert result is not None and len(result.labels()) == 2
     assert status["union_speakers"] == 3
     assert status["union_speakers_filtered"] == 3
-    assert status["route"] == "community_capped"
+    assert status["route"] == "union_merged"
 
 
 def test_a_cap_above_the_union_count_is_the_uncapped_result(
@@ -390,9 +409,9 @@ def test_choice_is_logged_with_counts_only(
         _run(capped, cap=2)
     lines = [r.getMessage() for r in caplog.records if "Capped final" in r.getMessage()]
     assert lines == [
-        "Capped final speakers for recording 42: route=community_capped "
+        "Capped final speakers for recording 42: route=union_merged "
         "reason=union_over_cap cap=2 union_speakers=3 union_speakers_filtered=3 "
-        "community_speakers=3 community_reused=False speakers=2 "
+        "community_speakers=3 merged=1 speakers=2 "
         "native_route=union native_reason=channel_7_inactive"
     ]
 
@@ -454,3 +473,53 @@ def test_native_loads_with_the_same_device_as_uncapped(
     _run(capped, cap=None)
     _run(capped, cap=4)
     assert devices == ["cuda:1", "cuda:1"]
+
+
+# --- The merge-down rule ------------------------------------------------------
+
+
+def _turns(*rows: tuple[float, float, str]) -> Annotation:
+    annotation = Annotation(uri="meeting")
+    for start, end, label in rows:
+        annotation[Segment(start, end)] = label
+    return annotation
+
+
+def test_merge_down_goes_by_voiceprint_and_keeps_the_joined_speakers() -> None:
+    union = _turns((0, 10, "A"), (10, 16, "B"), (16, 20, "C"), (20, 21, "D"))
+    voiceprints = {
+        "A": [1.0, 0.0, 0.0],
+        "B": [0.0, 1.0, 0.0],
+        "C": [0.0, 0.2, 1.0],
+        "D": [0.0, 0.1, 0.9],
+    }
+    merged, steps = final.merge_down_to_cap(union, 2, voiceprints)
+    # D joins C, its nearest voice; C (with D's second) is then the smallest,
+    # and goes by C's own voiceprint to B.
+    assert steps == [
+        {"merged": "D", "into": "C", "seconds": 1.0, "by": "centroid"},
+        {"merged": "C", "into": "B", "seconds": 5.0, "by": "centroid"},
+    ]
+    assert merged.labels() == ["A", "B"]
+    assert list(merged.label_timeline("B")) == [Segment(10, 21)]
+    assert union.labels() == ["A", "B", "C", "D"], "the union itself is unchanged"
+
+
+def test_merge_down_without_a_voiceprint_goes_to_the_most_nearby_speech() -> None:
+    # C's voice is unknown. A speaks within 5 s of it for 2 s, B for 4 s.
+    union = _turns(
+        (0, 10, "A"), (24, 26, "A"), (12, 20, "B"), (30, 35, "B"), (28, 29, "C")
+    )
+    voiceprints = {"A": [1.0, 0.0], "B": [0.0, 1.0]}
+    merged, steps = final.merge_down_to_cap(union, 2, voiceprints)
+    assert steps == [
+        {"merged": "C", "into": "B", "seconds": 1.0, "by": "nearby_speech"}
+    ]
+    assert merged.labels() == ["A", "B"]
+
+
+def test_merge_down_with_no_voiceprints_at_all_uses_nearby_speech() -> None:
+    union = _turns((0, 10, "A"), (10, 13, "B"), (13, 14, "C"))
+    merged, steps = final.merge_down_to_cap(union, 1, {})
+    assert [step["by"] for step in steps] == ["nearby_speech", "nearby_speech"]
+    assert merged.labels() == [steps[-1]["into"]]
