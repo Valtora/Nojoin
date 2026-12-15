@@ -27,9 +27,6 @@ from backend.utils.config_defaults import (
     EXPORT_BRANDING_KEY as _EXPORT_BRANDING_KEY,
 )
 from backend.utils.config_defaults import (
-    LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_KEY as _KEEP_NEMOTRON_KEY,
-)
-from backend.utils.config_defaults import (
     MEETING_EDGE_CONTEXT_LEVEL_DEFAULT as _MEETING_EDGE_CONTEXT_LEVEL_DEFAULT,
 )
 from backend.utils.languages import (
@@ -126,6 +123,10 @@ LEGACY_AUTOMATIC_AI_SETTING_KEYS = frozenset(
 # user's row: config.json drops it on load like any key outside those tables, so
 # an install that had set it false gets the canonical store, the old default.
 # canary_model went with the Canary engine (#1210).
+# live_speaker_labels_keep_nemotron (#1212) was install-wide only too, dropped
+# on load like enable_canonical_transcript_writes, so an install that had set it
+# true hands live labels to clustering at the channel cap. A settings save that
+# still sends it ignores it, as any unknown field.
 RETIRED_USER_SETTING_KEYS = frozenset(
     {"asr_word_end_padding_s", "vad_mute_transcription", "canary_model"}
 )
@@ -184,7 +185,6 @@ INSTALL_WIDE_AI_SETTING_KEYS = (
     # Not an AI setting: listed for the same admin-only, install-wide handling.
     _EXPORT_BRANDING_KEY,
     "live_speaker_labels",
-    _KEEP_NEMOTRON_KEY,
     SENTENCE_START_CORRECTION_KEY,
     *LIVE_SETTLING_KEYS,
     "speaker_engine",
@@ -535,7 +535,6 @@ class ConfigManager:
             "telemetry_enabled",
             "telemetry_notice_acknowledged",
             _EXPORT_BRANDING_KEY,
-            _KEEP_NEMOTRON_KEY,
             SENTENCE_START_CORRECTION_KEY,
         }:
             return isinstance(value, bool)
