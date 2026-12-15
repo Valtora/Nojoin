@@ -41,6 +41,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - A recording with **Max Speakers** set now keeps the better speaker separation on a server with a GPU when it hears more speakers than the limit, and merges the speakers heard least into the closest voices. Before, it switched to the weaker separation, which put more words on the wrong speaker (#1234).
 - Recordings are no longer loudness-normalised before processing, which told speakers apart slightly better in testing. Reprocess a meeting to apply it (#1233).
 - Meetings of about six or more people on a server with a GPU now keep the better speaker separation unless every one of the diariser's eight speaker slots holds real speech, so a sound lasting a second or two no longer switches a whole meeting to the weaker one. Reprocess a meeting to apply it (#1239).
+- On a processed meeting, a line you give a person from **People** now goes to the speaker already suggested as that person, such as **Alex** marked **Suggested**, and confirms it. Before, the line got a new speaker and the meeting showed Alex twice (#1222).
 
 ### Meetings, tags and search
 
