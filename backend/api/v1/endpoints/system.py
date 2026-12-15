@@ -600,7 +600,7 @@ class ModelPreparationRequest(BaseModel):
     @field_validator("target")
     @classmethod
     def validate_target(cls, value: str) -> str:
-        allowed = {"active", "core", "parakeet", "canary", "nemotron", "forced_aligner"}
+        allowed = {"active", "core", "parakeet", "nemotron", "forced_aligner"}
         if value not in allowed:
             raise ValueError(f"target must be one of {sorted(allowed)}")
         return value
@@ -683,7 +683,6 @@ async def delete_model_endpoint(
         "embedding",
         "segmentation",
         "parakeet",
-        "canary",
         "nemotron",
         "forced_aligner",
     ]:

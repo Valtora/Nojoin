@@ -26,7 +26,6 @@ CORE_STAGES = (
     "whisper",
     "whisper_loading",
     "parakeet",
-    "canary",
     "pyannote",
     "embedding",
     "segmentation",

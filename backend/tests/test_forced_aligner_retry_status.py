@@ -1,4 +1,4 @@
-"""Settings keeps the aligner's retry backoff visible across Canary preparation."""
+"""Settings keeps the aligner's retry backoff visible across engine preparation."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def retry_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return clock
 
 
-def test_settings_reports_retry_wait_after_canary_finishes_during_backoff(
+def test_settings_reports_retry_wait_after_parakeet_finishes_during_backoff(
     model_cache_env: Path,
     download_progress_in_memory: dict[str, str],
     stub_celery_dispatch: list[Any],
@@ -62,7 +62,7 @@ def test_settings_reports_retry_wait_after_canary_finishes_during_backoff(
     assert task_id is not None
     _fail_queued_aligner(task_id)
     failed_at = retry_clock[0]
-    preload_models.download_models(transcription_backend="canary", include_core=False)
+    preload_models.download_models(transcription_backend="parakeet", include_core=False)
     assert len(stub_celery_dispatch) == 1
     assert control.pending_task() is None
 

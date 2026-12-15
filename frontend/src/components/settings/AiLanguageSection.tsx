@@ -23,14 +23,6 @@ export default function AiLanguageSection({
 }: AiLanguageSectionProps) {
   const backend = finalLanguageEngine(settings);
   const capability = languageRegistry?.engine_capabilities[backend];
-  // An engine that can't detect (Canary) transcribes "auto" as English, so show
-  // that. The stored "auto" is kept: switching back to Whisper detects again.
-  const canAutoDetect = capability?.auto_detect !== false;
-  const stored = settings.transcription_language || "auto";
-  const shown = !canAutoDetect && stored === "auto" ? "en" : stored;
-  const languages = languageRegistry?.transcription_languages.filter(
-    (language) => canAutoDetect || language.code !== "auto",
-  );
 
   return (
     <SettingsCard
@@ -49,7 +41,7 @@ export default function AiLanguageSection({
           data-ui-border="full"
           id="transcription-language-select"
           aria-describedby="transcription-language-select-help"
-          value={shown}
+          value={settings.transcription_language || "auto"}
           onChange={(event) =>
             onPersist({ ...settings, transcription_language: event.target.value })
           }
@@ -57,7 +49,7 @@ export default function AiLanguageSection({
           className={SETTINGS_SELECT_CLASS}
         >
           {!languageRegistry && <option value="auto">Loading languages...</option>}
-          {languages?.map((language) => (
+          {languageRegistry?.transcription_languages.map((language) => (
             <option key={language.code} value={language.code}>
               {language.label}
             </option>

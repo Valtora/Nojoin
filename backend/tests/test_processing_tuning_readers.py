@@ -151,7 +151,6 @@ def _resolve_live(
     live_config = {
         "transcription_backend": "parakeet",
         "parakeet_model": "p",
-        "canary_model": "c",
         "whisper_model_size": "turbo",
         "transcription_language": "auto",
         "processing_device": "auto",

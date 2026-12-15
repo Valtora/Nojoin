@@ -32,7 +32,7 @@ from backend.utils.speaker_names.sources import AUTHORITY, SOURCE_USER
 from backend.utils.transcript_settling import durable_settling_state
 
 
-@pytest.mark.parametrize("engine", ["whisper", "parakeet", "canary"])
+@pytest.mark.parametrize("engine", ["whisper", "parakeet", "endpoint"])
 def test_speaker_corrected_final_line_takes_shifted_reprocess_wording(
     publication_engine: Engine, engine: str
 ) -> None:

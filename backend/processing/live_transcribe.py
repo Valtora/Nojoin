@@ -220,7 +220,6 @@ def _build_live_config() -> dict:
     return {
         "transcription_backend": backend,
         "parakeet_model": config_manager.get("parakeet_model", "parakeet-tdt-0.6b-v3"),
-        "canary_model": config_manager.get("canary_model", "nemo-canary-1b-v2"),
         "whisper_model_size": config_manager.get("whisper_model_size", "turbo"),
         "transcription_language": config_manager.get("transcription_language", "auto"),
         "processing_device": config_manager.get("processing_device", "auto"),
@@ -310,10 +309,6 @@ def _resolve_live_engine_config(
                     "parakeet_model": merged_config.get(
                         "parakeet_model",
                         live_config["parakeet_model"],
-                    ),
-                    "canary_model": merged_config.get(
-                        "canary_model",
-                        live_config["canary_model"],
                     ),
                     "whisper_model_size": merged_config.get(
                         "whisper_model_size",

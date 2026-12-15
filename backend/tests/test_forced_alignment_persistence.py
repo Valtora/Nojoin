@@ -510,9 +510,9 @@ def test_live_failure_reaches_public_utterance_error(
             }
         ],
         state={},
-        live_config={"transcription_backend": "canary"},
+        live_config={"transcription_backend": "openai_compatible"},
         live_config_hash="test",
-        live_model_name="canary",
+        live_model_name="openai_compatible",
     )
     session.expire_all()
     refreshed = refresh_transcript_projection_from_canonical(session, recording_id)

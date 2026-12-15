@@ -12,7 +12,7 @@ function renderAligner(
   const ready: ModelStatusInfo = { downloaded: true, path: "/cache/model", checked_paths: [] };
   const modelStatus: SystemModelStatus = {
     whisper: ready, pyannote: ready, embedding: ready,
-    parakeet: ready, canary: ready, segmentation: ready, nemotron: ready,
+    parakeet: ready, segmentation: ready, nemotron: ready,
     forced_aligner: {
       downloaded: false, path: null, checked_paths: [], state: "absent",
       size_bytes: 1_839_000_000, ...status,

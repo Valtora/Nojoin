@@ -102,9 +102,7 @@ def _run_preparation_task(kwargs: dict[str, Any], task_id: str) -> None:
         download_models_task.pop_request()
 
 
-@pytest.mark.parametrize("entry", ["active", "core", "preload"])
-def test_active_and_preload_failures_retain_aligner_stage_for_retry(
-    entry: str,
+def test_a_failed_aligner_preparation_retains_its_stage_for_retry(
     model_cache_env: Path,
     progress: dict[str, Any],
     routed: list[tuple[dict[str, Any] | None, str]],
@@ -114,21 +112,11 @@ def test_active_and_preload_failures_retain_aligner_stage_for_retry(
 
     # Task progress goes to the Redis result backend.
     monkeypatch.setattr(download_models_task, "update_state", lambda **_: None)
-    _stub_engine_downloads(monkeypatch)
-    monkeypatch.setattr(
-        preload_models.config_manager,
-        "get",
-        lambda key, default=None: (
-            "canary" if key == "transcription_backend" else default
-        ),
+    assert model_preparation.request_pinned_preparation(
+        "forced_aligner", recording_id=None
     )
-    if entry == "preload":
-        preload_models.preload_models()
-    else:
-        preload_models.download_models(
-            transcription_backend="canary", include_core=entry == "core"
-        )
-    ((kwargs, _queue),) = routed
+    ((kwargs, queue),) = routed
+    assert queue == "cpu"
 
     def fail(**_kwargs: Any) -> None:
         raise RuntimeError("Transfer failed")
@@ -145,98 +133,42 @@ def test_active_and_preload_failures_retain_aligner_stage_for_retry(
     assert status["forced_aligner"]["state"] == "retry_wait"
 
 
+# "canary" stands for a preparation an earlier release queued for the removed
+# engine (#1210): it prepares Parakeet instead.
 @pytest.mark.parametrize("backend", ["whisper", "parakeet", "canary"])
 @pytest.mark.parametrize("include_core", [False, True], ids=["active", "core"])
-def test_only_canary_preparation_requests_word_timing_assets(
+def test_engine_preparation_never_requests_word_timing_assets(
     backend: str,
     include_core: bool,
     progress: dict[str, Any],
     routed: list[tuple[dict[str, Any] | None, str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Both local engines time their own words, so preparing one leaves the
+    aligner to the transcription endpoint's first use."""
     _stub_engine_downloads(monkeypatch)
+    onnx_ids: list[str] = []
+    monkeypatch.setattr(
+        preload_models,
+        "_prepare_onnx_asr_model",
+        lambda model_id: onnx_ids.append(model_id),
+    )
     preload_models.download_models(
         transcription_backend=backend, include_core=include_core
     )
-    expected = [(model_preparation._PINNED_TASK_KWARGS["forced_aligner"], "cpu")]
-    assert routed == (expected if backend == "canary" else [])
-    # Once Canary is ready, its queued aligner is what Settings shows.
-    assert (progress["stage"], progress["status"]) == (
-        ("forced_aligner", "downloading")
-        if backend == "canary"
-        else ("complete", "complete")
-    )
+    assert routed == []
+    assert assets.control.pending_task() is None
+    assert (progress["stage"], progress["status"]) == ("complete", "complete")
+    assert onnx_ids == ([] if backend == "whisper" else ["nemo-parakeet-tdt-0.6b-v3"])
 
 
-def test_settings_progress_shows_the_queued_aligner_after_canary_is_ready(
-    routed: list[tuple[dict[str, Any] | None, str]],
-    download_progress_in_memory: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from backend.api.deps import get_current_user
-
-    _stub_engine_downloads(monkeypatch)
-    preload_models.download_models(transcription_backend="canary", include_core=False)
-    assert routed and assets.control.pending_task() is not None
-    app = FastAPI()
-    app.include_router(system.router, prefix="/system")
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1)
-    with TestClient(app) as client:
-        response = client.get("/system/download-progress")
-    assert response.status_code == 200, response.text
-    shown = response.json()
-    # Until the CPU lane starts the transfer, the bar shows it queued, not 100%.
-    assert (shown["stage"], shown["status"], shown["progress"]) == (
-        "forced_aligner",
-        "downloading",
-        0,
-    )
-    assert shown["in_progress"] is True
-
-
-def test_engine_preparation_keeps_an_already_queued_aligner_shown_as_queued(
-    routed: list[tuple[dict[str, Any] | None, str]],
-    download_progress_in_memory: dict[str, str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from backend.api.deps import get_current_user
-    from backend.processing import forced_aligner_model
-    from backend.utils.forced_aligner_manifest import ForcedAlignerError
-
-    # First use queues the aligner while startup's Canary preparation runs.
-    with pytest.raises(ForcedAlignerError, match="not prepared"):
-        forced_aligner_model._prepared_path()
-    assert len(routed) == 1
-    _stub_engine_downloads(monkeypatch)
-    preload_models.download_models(transcription_backend="canary", include_core=True)
-    assert len(routed) == 1
-    assert assets.control.pending_task() is not None
-    app = FastAPI()
-    app.include_router(system.router, prefix="/system")
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1)
-    with TestClient(app) as client:
-        response = client.get("/system/download-progress")
-    assert response.status_code == 200, response.text
-    shown = response.json()
-    assert (shown["stage"], shown["status"], shown["in_progress"]) == (
-        "forced_aligner",
-        "downloading",
-        True,
-    )
-
-
-def test_startup_on_a_canary_install_prepares_the_aligner_on_the_cpu_lane(
+def test_startup_preparation_queued_for_canary_prepares_parakeet_and_no_aligner(
     model_cache_env: Path,
     progress: dict[str, Any],
     routed: list[tuple[dict[str, Any] | None, str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A startup preparation that still names Canary (#1210) runs as Parakeet."""
     from backend import main as backend_main
     from backend.tests.test_first_run_pointer import _fake_session_maker
     from backend.worker.tasks.system import download_models_task
@@ -253,17 +185,20 @@ def test_startup_on_a_canary_install_prepares_the_aligner_on_the_cpu_lane(
         ),
     )
     _stub_engine_downloads(monkeypatch)
+    onnx_ids: list[str] = []
+    monkeypatch.setattr(
+        preload_models,
+        "_prepare_onnx_asr_model",
+        lambda model_id: onnx_ids.append(model_id),
+    )
     asyncio.run(backend_main.queue_startup_model_preparation())
     ((core_kwargs, core_queue),) = routed
     assert core_kwargs is not None and core_kwargs["include_core"] is True
     assert core_queue == "gpu"
-    # The core run prepares Canary and the speaker models on the GPU lane,
-    # then hands the aligner to the CPU lane instead of downloading it.
     _run_preparation_task(core_kwargs, "startup-core")
-    assert routed[1:] == [
-        (model_preparation._PINNED_TASK_KWARGS["forced_aligner"], "cpu")
-    ]
-    assert assets.control.pending_task() is not None
+    assert onnx_ids == ["nemo-parakeet-tdt-0.6b-v3"]
+    assert routed[1:] == []
+    assert assets.control.pending_task() is None
 
 
 def test_pinned_only_preparation_keeps_priority_models_and_reports_its_own_stage(
@@ -293,11 +228,10 @@ def test_pinned_only_preparation_keeps_priority_models_and_reports_its_own_stage
 @pytest.mark.parametrize(
     "selection",
     [
-        ("canary", "active", "canary", False),
         ("parakeet", "active", "parakeet", False),
         ("whisper", "active", "whisper", True),
-        ("canary", "core", "whisper", True),
-        ("whisper", "canary", "canary", False),
+        ("parakeet", "core", "whisper", True),
+        ("whisper", "parakeet", "parakeet", False),
     ],
 )
 def test_api_prepares_the_selected_or_explicit_engine(
@@ -326,6 +260,14 @@ def test_api_prepares_the_selected_or_explicit_engine(
     kwargs = stub_celery_dispatch[0][2]
     assert kwargs["transcription_backend"] == expected_backend
     assert kwargs["include_core"] is expected_core
+
+
+def test_api_refuses_to_prepare_canary() -> None:
+    """Canary was removed (#1210); it is not a preparation target."""
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="target must be one of"):
+        system.ModelPreparationRequest(target="canary")
 
 
 def test_explicit_api_target_dispatches_no_asr_or_core_work(
@@ -419,19 +361,17 @@ def test_a_failure_is_not_held_against_a_model_another_run_has_since_verified(
     assert not assets.control.failed_recently()
 
 
-@pytest.mark.parametrize("backend", ["whisper", "parakeet", "canary"])
+@pytest.mark.parametrize("endpoint_on", [False, True], ids=["local", "endpoint"])
 def test_status_uses_shared_pending_state_after_progress_goes_stale(
-    backend: str,
+    endpoint_on: bool,
     model_cache_env: Path,
     progress: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         model_status.config_manager,
-        "get",
-        lambda key, default=None: (
-            backend if key == "transcription_backend" else default
-        ),
+        "get_all",
+        lambda: {"transcription_endpoint_enabled": endpoint_on},
     )
     progress.update(
         stage="forced_aligner", status="downloading", updated_at=time.time() - 120
@@ -443,7 +383,8 @@ def test_status_uses_shared_pending_state_after_progress_goes_stale(
     aligner = status["forced_aligner"]
     assert aligner["state"] == "downloading"
     assert aligner["size_bytes"] > 1_800_000_000
-    assert bool(aligner["unused_reason"]) is (backend != "canary")
+    # Only the endpoint's final transcripts can lack word times (#1210).
+    assert bool(aligner["unused_reason"]) is not endpoint_on
     assert status["nemotron"]["state"] == "absent"
     with assets.control.model_lock():
         assets.control.clear_pending("silent-transfer")

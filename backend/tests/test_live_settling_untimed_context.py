@@ -1,4 +1,4 @@
-"""Publication regression for Canary alignment failure over locked lead-up."""
+"""Publication regression for alignment failure over locked lead-up."""
 
 from dataclasses import replace
 

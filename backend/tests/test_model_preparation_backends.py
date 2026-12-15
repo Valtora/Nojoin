@@ -1,7 +1,7 @@
 """Which models a preparation run puts on disk.
 
 API startup queues preparation with the core batch on. Only the Whisper engine
-loads Whisper, so an install that transcribes with Parakeet or Canary must not
+loads Whisper, so an install that transcribes with Parakeet must not
 download it at every start; the diarisation and voice-embedding models are
 needed whatever the engine.
 """
@@ -19,8 +19,7 @@ def prepared(
 ) -> list[str]:
     """Record each preparation step in place of the real downloads.
 
-    Canary's aligner is queued on the CPU lane rather than prepared here, so
-    that request is recorded by the dispatch stub against an isolated cache.
+    The aligner is never prepared here; it would be recorded if it were.
     """
     steps: list[str] = []
     monkeypatch.setattr(preload_models, "clear_download_progress", lambda *_args: None)
@@ -56,24 +55,33 @@ def prepared(
     return steps
 
 
-@pytest.mark.parametrize(
-    ("backend", "model_kwarg", "model_id"),
-    [
-        ("parakeet", "parakeet_model", "parakeet-tdt-0.6b-v3"),
-        ("canary", "canary_model", "nemo-canary-1b-v2"),
-    ],
-)
-def test_core_batch_on_an_onnx_engine_skips_whisper(
-    prepared, backend, model_kwarg, model_id
-):
+def test_core_batch_on_parakeet_skips_whisper(prepared):
     preload_models.download_models(
-        transcription_backend=backend,
+        transcription_backend="parakeet",
         whisper_model_size="turbo",
         include_core=True,
-        **{model_kwarg: model_id},
+        parakeet_model="parakeet-tdt-0.6b-v3",
     )
 
-    assert prepared == ["pyannote", f"onnx:{backend}/{model_id}"]
+    assert prepared == ["pyannote", "onnx:parakeet/parakeet-tdt-0.6b-v3"]
+
+
+def test_a_run_queued_for_canary_prepares_parakeet(prepared, monkeypatch):
+    """A preparation an earlier release queued for Canary, gone in #1210,
+    prepares Parakeet, and its Canary model id is ignored."""
+    from backend.worker.tasks.system import download_models_task
+
+    # Task progress goes to the Redis result backend.
+    monkeypatch.setattr(download_models_task, "update_state", lambda **_: None)
+    download_models_task.run(
+        transcription_backend="canary",
+        whisper_model_size="turbo",
+        parakeet_model="parakeet-tdt-0.6b-v3",
+        canary_model="nemo-canary-1b-v2",
+        include_core=True,
+    )
+
+    assert prepared == ["pyannote", "onnx:parakeet/parakeet-tdt-0.6b-v3"]
 
 
 def test_core_batch_on_whisper_prepares_the_configured_whisper_size(prepared):

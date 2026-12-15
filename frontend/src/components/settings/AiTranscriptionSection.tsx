@@ -73,7 +73,7 @@ export default function AiTranscriptionSection({
    */
   const applyModelChange = async (
     next: Settings,
-    statusKey: "whisper" | "parakeet" | "canary",
+    statusKey: "whisper" | "parakeet",
     whisperSize: string,
     label: string,
   ) => {
@@ -116,7 +116,7 @@ export default function AiTranscriptionSection({
         id="transcription-engine"
         label="Engine"
         controlId="transcription-engine-select"
-        description="Whisper handles the most languages. Parakeet is faster and slightly less accurate. Canary 1B covers a set of European languages."
+        description="Whisper handles the most languages. Parakeet is faster and slightly less accurate."
       >
         <SelectBase
           data-ui-fill="control"
@@ -126,13 +126,9 @@ export default function AiTranscriptionSection({
           aria-describedby="transcription-engine-select-help"
           value={engine}
           onChange={(e) => {
-            const next = e.target.value as "whisper" | "parakeet" | "canary";
+            const next = e.target.value as "whisper" | "parakeet";
             const label =
-              next === "whisper"
-                ? whisperLabelFor(whisperSize)
-                : next === "parakeet"
-                  ? "Parakeet"
-                  : "Canary 1B";
+              next === "whisper" ? whisperLabelFor(whisperSize) : "Parakeet";
             void applyModelChange(
               { ...settings, transcription_backend: next },
               next,
@@ -145,7 +141,6 @@ export default function AiTranscriptionSection({
         >
           <option value="whisper">Whisper</option>
           <option value="parakeet">Parakeet (NVIDIA)</option>
-          <option value="canary">Canary 1B (NVIDIA)</option>
         </SelectBase>
       </SettingsRow>
 
@@ -178,9 +173,7 @@ export default function AiTranscriptionSection({
           description="The version this installation downloads for the engine."
         >
           <p className={`${SETTINGS_VALUE_CLASS} font-mono`}>
-            {engine === "parakeet"
-              ? settings.parakeet_model || "parakeet-tdt-0.6b-v3"
-              : settings.canary_model || "nemo-canary-1b-v2"}
+            {settings.parakeet_model || "parakeet-tdt-0.6b-v3"}
           </p>
         </SettingsRow>
       )}

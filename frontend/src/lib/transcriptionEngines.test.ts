@@ -11,7 +11,6 @@ import {
 
 describe("transcription engine languages", () => {
   it.each([
-    ["canary", "canary"],
     ["parakeet", "parakeet"],
     ["whisper", "whisper"],
     [undefined, "whisper"],

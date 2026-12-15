@@ -515,13 +515,13 @@ describe("useRecordingActions", () => {
       // The engine is the notice's, passed through as it is.
       await result.current.reprocessInLanguage(
         "rec-1",
-        { reprocess_language: "auto", engine: "canary", model: null },
+        { reprocess_language: "auto", engine: "parakeet", model: null },
         { onSuccess },
       );
     });
 
     expect(api.reprocessRecording).toHaveBeenCalledWith("rec-1", {
-      transcription_backend: "canary",
+      transcription_backend: "parakeet",
       transcription_language: "auto",
     });
     expect(onSuccess).toHaveBeenCalledTimes(1);

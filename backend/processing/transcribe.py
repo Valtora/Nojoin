@@ -41,10 +41,6 @@ def _get_engine(name: str):
         from .engines.parakeet_engine import ParakeetEngine
 
         engine = ParakeetEngine()
-    elif name == "canary":
-        from .engines.canary_engine import CanaryEngine
-
-        engine = CanaryEngine()
     elif name in ENDPOINT_ENGINES:
         from .engines.endpoint_engine import endpoint_engine
 

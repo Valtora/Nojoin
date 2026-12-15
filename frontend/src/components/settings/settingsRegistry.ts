@@ -583,7 +583,7 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     access: "admin",
     scope: "everyone",
     settingsKeys: ["transcription_backend"],
-    keywords: ["engine", "transcription", "speech to text", "asr", "whisper", "parakeet", "canary", "backend"],
+    keywords: ["engine", "transcription", "speech to text", "asr", "whisper", "parakeet", "backend"],
   },
   {
     id: "transcription-model",
@@ -593,8 +593,8 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     access: "admin",
     scope: "everyone",
     advanced: "can-degrade",
-    settingsKeys: ["whisper_model_size", "parakeet_model", "canary_model"],
-    keywords: ["whisper model", "model size", "tiny", "base", "small", "medium", "large", "turbo", "parakeet", "canary", "accuracy"],
+    settingsKeys: ["whisper_model_size", "parakeet_model"],
+    keywords: ["whisper model", "model size", "tiny", "base", "small", "medium", "large", "turbo", "parakeet", "accuracy"],
   },
   {
     id: "transcription-endpoint",

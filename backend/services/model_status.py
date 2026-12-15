@@ -18,7 +18,7 @@ from backend.utils.forced_aligner_model_utils import control as aligner_control
 from backend.utils.nemotron_lock import control as nemotron_control
 from backend.utils.nemotron_lock import pending_task
 from backend.utils.nemotron_manifest import load_asset_manifest
-from backend.utils.transcription_models import engine_has_native_word_timestamps
+from backend.utils.transcription_endpoint import endpoint_enabled
 
 
 def add_nemotron_preparation_status(status: dict[str, Any]) -> None:
@@ -48,11 +48,12 @@ def add_nemotron_preparation_status(status: dict[str, Any]) -> None:
         aligner["size_bytes"] = sum(
             entry["size"] for entry in aligner_manifest()["files"]
         )
-        backend = str(config_manager.get("transcription_backend", "whisper"))
+        # Both local engines time their own words; only the endpoint's final
+        # transcripts can come back without them. Live captions are not aligned.
         aligner["unused_reason"] = (
-            "Unused while the selected speech engine provides its own word timings."
-            if engine_has_native_word_timestamps(backend)
-            else None
+            None
+            if endpoint_enabled(config_manager.get_all())
+            else "Unused unless the transcription endpoint writes final transcripts."
         )
 
 

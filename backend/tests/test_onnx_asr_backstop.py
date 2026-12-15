@@ -17,7 +17,6 @@ import soundfile
 from celery.exceptions import SoftTimeLimitExceeded
 
 from backend.processing.engines.base import VAD_MUTED_INPUT
-from backend.processing.engines.canary_engine import CanaryEngine
 from backend.processing.engines.errors import TranscriptionError
 from backend.processing.engines.onnx_asr_backstop import Tally, WordTiming, survey
 from backend.processing.engines.parakeet_engine import ParakeetEngine
@@ -178,13 +177,17 @@ def test_vad_off_input_is_decoded_as_before(tmp_path):
         ]
 
 
-def test_canary_is_never_decoded_again(tmp_path):
-    # Canary returns no token timings, so a window it hears nothing in looks
-    # the same as one whose words cannot be placed.
+class _WithoutBackstop(ParakeetEngine):
+    recovers_skipped_speech = False
+
+
+def test_an_engine_without_the_backstop_is_never_decoded_again(tmp_path):
+    # Without token timings, a window an engine hears nothing in looks the same
+    # as one whose words cannot be placed, so such an engine opts out.
     decoder = _FakeDecoder(long_call_s=12, timed=False)
 
     _transcribe(
-        CanaryEngine, _three_windows().write(tmp_path / "m.wav"), MUTED, decoder
+        _WithoutBackstop, _three_windows().write(tmp_path / "m.wav"), MUTED, decoder
     )
 
     assert decoder.calls == [15.0, 15.0, 20.0]
