@@ -77,7 +77,8 @@ _STREAM_COPY_SUFFIXES = {
 # Any other codec is re-encoded. PCM and the other lossless codecs become FLAC:
 # still lossless, about 40% of a WAV's size, and free of WAV's 4 GiB limit.
 # SMPTE 302M is the PCM of broadcast MPEG-TS. Anything else (MP2, AC-3, AMR,
-# DTS, ...) becomes what browser capture stores: Opus at 160 kb/s in WebM.
+# DTS, ...) becomes Opus at 160 kb/s in WebM, the container browser capture used
+# before FLAC capture.
 _PCM_CODEC_PREFIX = "pcm_"
 _LOSSLESS_CODECS = frozenset(
     {

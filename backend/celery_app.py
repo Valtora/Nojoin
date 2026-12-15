@@ -29,12 +29,13 @@ _live_capture_check_cache: tuple[float, bool] | None = None
 
 
 def _has_active_live_capture() -> bool:
-    """Return True while any live capture is uploading segments.
+    """Return True while any live capture is recording.
 
-    Reloading the live ASR model on every segment costs ~9s (observed in worker
-    logs), so while a capture is in flight the per-task cache release is skipped
-    to keep Whisper resident. The result is cached briefly so this does not issue
-    a DB query after every task on busy workers.
+    Reloading the live models on every segment costs ~9s (observed in worker
+    logs), so while a capture is recording, not paused, the per-task cache
+    release is skipped and every cached model stays resident. The result is
+    cached briefly so this does not issue a DB query after every task on busy
+    workers.
     """
     global _live_capture_check_cache
 
@@ -73,7 +74,7 @@ def _has_active_live_capture() -> bool:
 def _should_release_model_caches() -> bool:
     """Whether the per-task model-cache release should run.
 
-    Skipped while a live capture is in flight, to keep the live ASR model warm
+    Skipped while a live capture is recording, to keep every cached model warm
     across segments.
     """
     return not _has_active_live_capture()

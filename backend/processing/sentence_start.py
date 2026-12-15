@@ -11,7 +11,8 @@ of a candidate no rule vetoes to T, all or nothing.
 Each rule is one small function with the ``Rule`` signature, and its settings
 are the constants below, so a rule can be dropped from ``RULES`` or retuned
 without touching the others. Rules read only the pass's input (the diariser's
-labels and, live, what each word shows and which words are locked or edited),
+labels, after the final pass's gap words and flip smoothing, and, live, what each
+word shows and which words are locked or edited),
 never another rule's verdict or a move already made, and candidates never
 overlap.
 
@@ -250,7 +251,8 @@ def native_activity(
 class Words:
     """One merge's words (or one live pass's) and everything the rules read.
 
-    ``labels`` are the diariser's own decisions, never ones corrected earlier.
+    ``labels`` are the speakers the pass was given: the diariser's decisions, after the
+    final pass's gap words and flip smoothing, never ones this correction made.
     ``stored`` (live) is what each word shows now; a ``locked`` word can no longer
     change and counts as its stored speaker. ``manual`` words are in lines a
     person edited, and ``chosen`` ones (final pass) in lines whose speaker a

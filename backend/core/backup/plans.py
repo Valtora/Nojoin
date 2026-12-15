@@ -193,8 +193,9 @@ def _build_audio_plan(
             continue
 
         # Every recording's own file is archived, whatever its container: browser
-        # captures are WebM, and imports keep the format they arrived in. ffmpeg
-        # reads all of them, so the compressed mode re-encodes any of them to Opus.
+        # captures are FLAC (WebM before #418), and imports keep the format they
+        # arrived in. ffmpeg reads all of them, so the compressed mode re-encodes
+        # any of them to Opus.
         extension = os.path.splitext(source_path)[1].lower()
 
         # Already-Opus audio is copied verbatim under either quality: re-encoding it

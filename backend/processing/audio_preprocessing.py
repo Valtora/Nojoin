@@ -139,7 +139,8 @@ _STRANDED_ANALYSIS_WAV_AGE_HOURS = 6
 def soundfile_readable_audio(audio_path: str, *, mono: bool = False) -> Iterator[str]:
     """Yield a path to ``audio_path``'s audio that soundfile can open.
 
-    A browser-captured recording is stored in the container MediaRecorder
+    A browser capture is a FLAC master, which libsndfile opens. One made
+    before FLAC capture (#418) is stored in the container MediaRecorder
     produced (WebM/Opus, or MP4/AAC on older Safari), and an import keeps its
     own container; libsndfile opens neither WebM nor MP4/AAC. A file soundfile
     reads is yielded as it is; anything else is decoded with ffmpeg to a

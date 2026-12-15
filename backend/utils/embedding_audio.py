@@ -22,10 +22,10 @@ def select_recording_audio_for_embedding(recording) -> str | None:
     """
     Choose the safest audio artifact for speaker-embedding extraction.
 
-    Browser-capture master files may remain in raw container formats such as
-    WebM/Ogg/M4A. When a proxy exists for those recordings, prefer the proxy
-    because pyannote segment cropping is more reliable against the transcoded
-    playback artifact.
+    Browser-capture master files made before FLAC capture may remain in raw
+    container formats such as WebM/Ogg/M4A. When a proxy exists for those
+    recordings, prefer the proxy because pyannote segment cropping is more
+    reliable against the transcoded playback artifact.
     """
 
     audio_path = confined_recording_path(getattr(recording, "audio_path", None))

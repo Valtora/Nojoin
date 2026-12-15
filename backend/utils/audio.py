@@ -19,9 +19,12 @@ def load_audio(path: str, *, channels_first: bool = True):
 
     Explicit soundfile loader used instead of torchaudio.load: torchaudio 2.11
     ignores the legacy backend argument and routes I/O through torchcodec, and
-    its load/info helpers are being retired. Audio reaching the processing
-    pipeline is always ffmpeg-transcoded WAV (see processing/segment_transcode),
-    which soundfile decodes natively and deterministically. soundfile and torch
+    its load/info helpers are being retired. Audio reaching this loader is
+    always WAV that ffmpeg or the FLAC decoder wrote (the final pass's 16 kHz
+    mono preprocessing file, and the live lane's chunks, decoded from the
+    browser's FLAC by utils/browser_capture_audio or, from older builds,
+    transcoded by processing/segment_transcode), which soundfile decodes
+    natively and deterministically. soundfile and torch
     are imported lazily so the torch-free API container can import this module.
 
     Returns a ``(channels, frames)`` tensor when ``channels_first`` is True.

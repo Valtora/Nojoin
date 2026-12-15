@@ -22,7 +22,8 @@ def _live_assignment_target(
 
     Gated as live names are: only while the capture runs or is paused, checked
     under the Transcript fence the correction already holds. A live speaker
-    takes single lines only, since nothing merges live speakers yet.
+    takes single lines only; a whole live speaker joins another by a live merge
+    (#866).
     """
     if live_speaker_display_name(label) is None:
         return False

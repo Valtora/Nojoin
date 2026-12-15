@@ -7,7 +7,7 @@ call. [ARCHITECTURE.md](ARCHITECTURE.md) describes how the tiers are built.
 Each claim carries one of three labels:
 
 - **Measured**: validated by this project against ground truth (the AMI
-  Meeting Corpus's hand-aligned annotations, the PTDB-TUG laryngograph pitch
+  Meeting Corpus's annotations, the PTDB-TUG laryngograph pitch
   database, and the maintainer's own meeting library).
 - **Published**: resting on cited literature, not re-verified here.
 - **Judgement**: a chosen value with no measurement behind it.
@@ -36,8 +36,8 @@ of that chain bound every downstream figure:
 
 The constants live in
 [constants.py](../backend/services/meeting_analytics/constants.py).
-Calibration data: 171 AMI meetings converted from the corpus's hand-aligned
-transcriber segments and word timings (ground truth, with real overlap), and
+Calibration data: 171 AMI meetings converted from the corpus's
+transcriber segments and forced-aligned word timings (ground truth, with real overlap), and
 17 meetings from the maintainer's library measured through the pipeline.
 
 **`TURN_GAP_MS = 2000`**: published and measured. There is no canonical turn
