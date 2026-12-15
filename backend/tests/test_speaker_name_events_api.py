@@ -579,30 +579,141 @@ async def test_the_voiceprint_dialogs_link_is_the_users(
     assert (await _speaker(session_maker, 1))["global_speaker_id"] == person
 
 
+async def _speakers(session_maker) -> list[tuple[Any, ...]]:
+    async with session_maker() as session:
+        rows = await session.execute(
+            text(
+                "SELECT id, global_speaker_id, local_name, name_source, "
+                "identity_locked FROM recording_speakers ORDER BY id"
+            )
+        )
+        return [(*row[:4], bool(row[4])) for row in rows.all()]
+
+
+async def _move_line_to_person(client, person: int, index: int = 2):
+    return await client.put(
+        f"/api/v1/transcripts/{REC}/segments/{index}",
+        json={"new_speaker_name": "Alex", "global_speaker_id": person},
+    )
+
+
+# Still in flight, a meeting has no canonical lines to move, so a move edits
+# the transcript's segments; a finished one moves its canonical line (#1222).
+MOVE_PATHS = pytest.mark.parametrize("status", ["PROCESSING", "PROCESSED"])
+
+
+@MOVE_PATHS
 async def test_a_line_moved_to_a_person_adopts_their_speaker_as_the_users(
+    client, session_maker, stub_celery_dispatch, status
+) -> None:
+    await _seed(session_maker, people=[{"id": 7, "name": "Alex"}])
+    await _offer(session_maker, 1, "Alex")
+    await _set(session_maker, "UPDATE recordings SET status = :status", status=status)
+
+    # SPEAKER_01's line, moved to the person Alex: SPEAKER_00 already reads
+    # "Alex", so it becomes theirs, and no second Alex joins the meeting.
+    response = await _move_line_to_person(client, 7)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["speaker"] == "SPEAKER_00"
+    speakers = await _speakers(session_maker)
+    assert speakers[0] == (1, 7, None, "user", True)
+    # The in-flight path drops SPEAKER_01 once its only line has gone.
+    assert [s[0] for s in speakers] in ([1], [1, 2])
+    if status == "PROCESSED":
+        events = await _events(session_maker)
+        assert _named(events) == [("name", "Alex", 7, "user")]
+        assert (events[0]["recording_speaker_id"], events[0]["anchor_end_ms"]) == (
+            1,
+            8000,
+        )
+
+
+@MOVE_PATHS
+@pytest.mark.parametrize(
+    "case",
+    [
+        # Two speakers read "Alex?": the move can't tell which is the person.
+        "two_pending",
+        # A user's own "Alex", kept apart from the person in People.
+        "user_named",
+        # Linked to another person who is also called Alex.
+        "other_person",
+        # Moved to the background: the line would leave the transcript.
+        "background",
+    ],
+)
+async def test_a_line_moved_to_a_person_adopts_no_speaker_it_cannot_claim(
+    client, session_maker, stub_celery_dispatch, status, case
+) -> None:
+    await _seed(
+        session_maker, people=[{"id": 7, "name": "Alex"}, {"id": 9, "name": "Alex"}]
+    )
+    if case == "two_pending":
+        await _offer(session_maker, 1, "Alex")
+        await _offer(session_maker, 2, "Alex")
+    elif case == "user_named":
+        await _offer(session_maker, 1, "Alex", source="user")
+        await _set(
+            session_maker,
+            "UPDATE recording_speakers SET identity_locked = 1 WHERE id = 1",
+        )
+    elif case == "other_person":
+        await _offer(session_maker, 1, "Alex", source="voiceprint", person=9)
+    else:
+        await _offer(session_maker, 2, "Alex")
+        await _set(
+            session_maker,
+            "UPDATE recording_speakers SET is_background = 1 WHERE id = 2",
+        )
+    before = await _speakers(session_maker)
+    await _set(session_maker, "UPDATE recordings SET status = :status", status=status)
+
+    # SPEAKER_00's last line, so both speakers keep lines on either path.
+    response = await _move_line_to_person(client, 7, index=3)
+
+    assert response.status_code == 200, response.text
+    speakers = await _speakers(session_maker)
+    # The meeting's speakers stay as they were; the line goes to a speaker of
+    # its own for the person.
+    assert speakers[:2] == before
+    assert [s[1] for s in speakers[2:]] == [7]
+    assert response.json()["speaker"].startswith("MANUAL_")
+    assert [e for e in await _events(session_maker) if e["global_speaker_id"]] == []
+
+
+async def test_undoing_a_move_that_adopted_a_speaker_returns_the_line_only(
     client, session_maker, stub_celery_dispatch
 ) -> None:
     await _seed(session_maker, people=[{"id": 7, "name": "Alex"}])
     await _offer(session_maker, 1, "Alex")
-    # Still in flight, the meeting has no canonical lines to move, so the move
-    # edits the transcript's segments.
-    await _set(session_maker, "UPDATE recordings SET status = 'PROCESSING'")
+    # The offer's bare suggestion is no shape a transcript read returns.
+    await _set(session_maker, "UPDATE transcripts SET speaker_name_suggestions = '[]'")
+    assert (await _move_line_to_person(client, 7)).status_code == 200
+    async with session_maker() as session:
+        segments = json.loads(
+            (
+                await session.execute(
+                    text("SELECT segments FROM transcripts WHERE recording_id = 1")
+                )
+            ).scalar_one()
+        )
 
-    # SPEAKER_01's line, moved to the person Alex: SPEAKER_00 already reads
-    # "Alex", so it becomes theirs.
-    response = await client.put(
-        f"/api/v1/transcripts/{REC}/segments/2",
-        json={"new_speaker_name": "Alex", "global_speaker_id": 7},
+    # Undo sends the line back by its old label, as the editor's history does.
+    response = await client.patch(
+        f"/api/v1/transcripts/{REC}/utterances/{segments[2]['id']}/speaker",
+        json={
+            "new_speaker_name": "SPEAKER_01",
+            "diarization_label": "SPEAKER_01",
+            "scope": "utterance_only",
+        },
     )
 
     assert response.status_code == 200, response.text
-    speaker = await _speaker(session_maker, 1)
-    assert (
-        speaker["global_speaker_id"],
-        speaker["local_name"],
-        speaker["name_source"],
-        speaker["identity_locked"],
-    ) == (7, None, "user", True)
+    assert response.json()["segments"][2]["speaker"] == "SPEAKER_01"
+    # The link stands, as it does after a rename is undone line by line: it
+    # was the user's own act on that speaker.
+    assert (await _speakers(session_maker))[0] == (1, 7, None, "user", True)
 
 
 async def test_add_to_people_is_the_users(client, session_maker) -> None:

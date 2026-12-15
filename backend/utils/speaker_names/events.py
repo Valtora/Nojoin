@@ -6,7 +6,7 @@ names, so the speaker's history reads as a chain.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +16,7 @@ from sqlmodel import col, select
 from backend.models.pipeline import TranscriptUtterance
 from backend.models.speaker import RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
+from backend.utils.speaker_assignment import matches_speaker_name
 
 from .anchors import Line, longest_turn
 from .resolve import NameEvent
@@ -151,3 +152,36 @@ def record_user_link(
     speaker.identity_locked = True
     session.add(speaker)
     record_user_name_events(session, speaker.recording_id, [speaker], act)
+
+
+def speaker_to_adopt(
+    speakers: Iterable[RecordingSpeaker], person_name: str
+) -> RecordingSpeaker | None:
+    """The meeting's speaker that a line moved to a person makes theirs (#683).
+
+    It is the one standing speaker in the meeting, not in the background,
+    whose name is the person's, linked to no one and named by no user. A
+    user's own name for a speaker stays apart from the person, and with two
+    such speakers the move can't tell which is them, so the line then gets a
+    speaker of its own for the person.
+    """
+    candidates = [
+        speaker
+        for speaker in speakers
+        if speaker.merged_into_id is None
+        and not speaker.is_background
+        and speaker.global_speaker_id is None
+        and not speaker.identity_locked
+        and speaker.name_source != SOURCE_USER
+        and matches_speaker_name(speaker.local_name or speaker.name, person_name)
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def adopt_speaker(
+    session: Any, speaker: RecordingSpeaker, person: Any, act: UserNameAct
+) -> None:
+    """Link ``speaker`` to ``person`` as the user's, for a line moved to them."""
+    speaker.global_speaker_id = person.id
+    speaker.name = None
+    record_user_link(session, speaker, act)

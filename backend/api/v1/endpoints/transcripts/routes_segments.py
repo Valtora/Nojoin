@@ -47,7 +47,11 @@ from backend.utils.speaker_assignment import (
     reconcile_segment_assignment,
     segment_references_label,
 )
-from backend.utils.speaker_names.events import UserNameAct, record_user_link
+from backend.utils.speaker_names.events import (
+    UserNameAct,
+    adopt_speaker,
+    speaker_to_adopt,
+)
 from backend.utils.transcript_change import change_sequence_bump
 
 from .helpers import (
@@ -320,34 +324,19 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
             target_label = target_recording_speaker.diarization_label
             target_speaker_id = target_recording_speaker.id
         else:
-            target_recording_speaker = next(
-                (
-                    recording_speaker
-                    for recording_speaker in recording_speakers
-                    if recording_speaker.global_speaker_id is None
-                    and (
-                        matches_speaker_name(
-                            recording_speaker.local_name, new_speaker_name
-                        )
-                        or matches_speaker_name(
-                            recording_speaker.name, new_speaker_name
-                        )
-                    )
-                ),
-                None,
+            target_recording_speaker = speaker_to_adopt(
+                recording_speakers, global_speaker.name
             )
 
             if target_recording_speaker:
                 adopted = target_recording_speaker
-                adopted.global_speaker_id = global_speaker.id
-                adopted.name = None
                 # Moving a line to the person adopts the speaker of that name:
                 # the user's link, as a rename's is.
                 act = UserNameAct(
                     global_speaker.name, global_speaker.id, current_user.id, "api"
                 )
                 await db.run_sync(
-                    lambda session: record_user_link(session, adopted, act)
+                    lambda session: adopt_speaker(session, adopted, global_speaker, act)
                 )
                 await db.flush()
                 target_label = target_recording_speaker.diarization_label
