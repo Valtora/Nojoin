@@ -2,10 +2,6 @@
 
 from backend.processing.live_limits import DEFAULT_MAX_SEGMENT_S
 from backend.processing.processing_tuning import PHANTOM_FILTER_OFF_KEY, TUNING_KEYS
-from backend.processing.vad_muting import (
-    VAD_MUTE_DEFAULTS,
-    VAD_MUTE_DIARIZATION_KEY,
-)
 from backend.utils.languages import AUTO_TRANSCRIPTION_LANGUAGE, DEFAULT_NOTES_LANGUAGE
 from backend.utils.live_settling_settings import LIVE_SETTLING_DEFAULTS
 from backend.utils.sentence_start_settings import (
@@ -169,10 +165,6 @@ DEFAULT_USER_SETTINGS = {
     "glossary_terms": "",
     "install_glossary_terms": "",
     "enable_vad": True,  # Enable Voice Activity Detection (silence filtering)
-    # With VAD on, whether speaker separation hears the muted audio, the
-    # "Faster speaker separation" setting (backend/processing/vad_muting.py).
-    # Transcription always does.
-    VAD_MUTE_DIARIZATION_KEY: VAD_MUTE_DEFAULTS[VAD_MUTE_DIARIZATION_KEY],
     "enable_diarization": True,  # Enable Speaker Diarization (who said what)
     # Processing tuning (backend/processing/processing_tuning.py). None means
     # inherit: the install's config.json value if set, else the shipped default.

@@ -379,15 +379,12 @@ Every field starts empty, meaning inherit: your installation's value if an admin
 
 To keep more brief speakers, lower the limits under **Speakers heard only briefly**, raise its merge limit, or untick **Check speakers heard only briefly**. These were called **Word length cap**, **Phantom speaker filter** and **Single-word flip smoothing** before 3.1.0, and the settings search still finds them by those names.
 
-The same **Advanced** block has three switches in **Processing**:
+The same **Advanced** block has two switches for this in **Processing**:
 
 - **Voice activity detection** (on by default) skips silence and background noise before transcription. Transcription hears what it kept and, with speaker separation on, also whatever speaker separation heard as someone speaking, so the edges of words and short replies are heard again. Turn it off if quiet or distant speech still goes missing: transcription then hears the whole recording, which can add words from background noise.
-- **Faster speaker separation** (off by default): off, speaker separation hears the whole recording, which tells people apart better, above all with room or distant microphones, and puts more short replies on the right speaker. On, it skips what voice activity detection heard as silence: on long recordings without a GPU that can save up to about a third of its time, but speakers are told apart less well. This is how versions before 3.0.0 worked. It needs voice activity detection on.
-- **Speaker separation**, which you can turn off for single-speaker recordings to speed up processing.
+- **Speaker separation**, which you can turn off for single-speaker recordings to speed up processing. It always hears the whole recording, whatever voice activity detection skipped, which tells people apart better, above all with room or distant microphones, and puts more short replies on the right speaker.
 
-Before 3.1.0 a **Mute non-speech for transcription** switch could stop transcription muting what voice activity detection skipped. It is gone: transcription always works as described above, and turning off **Voice activity detection** is the way to have it hear everything.
-
-Turning voice activity detection off unmutes transcription and speaker separation.
+Before 3.1.0 a **Mute non-speech for transcription** switch could stop transcription muting what voice activity detection skipped. It is gone: transcription always works as described above, and turning off **Voice activity detection** is the way to have it hear everything. A **Faster speaker separation** switch, which had speaker separation skip what voice activity detection heard as silence, is gone too: it saved up to about a third of speaker separation's time on long recordings without a GPU, but told speakers apart less well.
 
 ### When Voiceprints Need Rebuilding
 

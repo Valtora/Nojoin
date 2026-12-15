@@ -122,11 +122,14 @@ LEGACY_AUTOMATIC_AI_SETTING_KEYS = frozenset(
 # asr_word_length_cap_s with a new meaning, so a stored value is not carried
 # over. vad_mute_transcription (#961) is fixed at its old default, on: the worker
 # no longer reads it, so a user who had turned it off gets the default.
+# vad_mute_diarization, Faster speaker separation (#1211), is fixed at its old
+# default, off: speaker separation always hears the unmuted audio. No key here is
+# on the settings API's model, so a client that still sends one is ignored.
 # enable_canonical_transcript_writes (#1213) was install-wide only, never on a
 # user's row: config.json drops it on load like any key outside those tables, so
 # an install that had set it false gets the canonical store, the old default.
 RETIRED_USER_SETTING_KEYS = frozenset(
-    {"asr_word_end_padding_s", "vad_mute_transcription"}
+    {"asr_word_end_padding_s", "vad_mute_diarization", "vad_mute_transcription"}
 )
 
 # The transcription engine and its model. An administrator picks them under
