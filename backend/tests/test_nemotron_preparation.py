@@ -195,7 +195,6 @@ def test_preparation_selector_preserves_default_and_asr_only_batches(
         "transcription_backend": backend,
         "whisper_model_size": "turbo",
         "parakeet_model": "parakeet-tdt-0.6b-v3",
-        "canary_model": "nemo-canary-1b-v2",
         "include_core": include_core,
     }
 
@@ -327,7 +326,7 @@ def _nemotron_requests(
 
 
 @pytest.mark.usefixtures("download_progress_in_memory")
-@pytest.mark.parametrize("backend", ["parakeet", "canary"])
+@pytest.mark.parametrize("backend", ["whisper", "parakeet"])
 def test_startup_re_prepares_nemotron_from_an_earlier_manifest_once(
     backend: str, native_assets: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:

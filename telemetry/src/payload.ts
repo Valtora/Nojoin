@@ -28,6 +28,8 @@ const VERSION_RE = /^[0-9A-Za-z.\-+]+$/;
 
 const LLM_PROVIDERS = ["gemini", "openai", "anthropic", "ollama", "cli_oauth"];
 // The last three are the transcription endpoint's providers (#1086, #1150).
+// "canary" is still accepted from installs on a release from before the engine
+// was removed (#1210); a current release never sends it.
 const ASR_ENGINES = ["whisper", "parakeet", "canary", "openai_compatible", "ovh", "cloudflare"];
 const WHISPER_MODEL_SIZES = ["turbo", "tiny", "base", "small", "medium", "large"];
 

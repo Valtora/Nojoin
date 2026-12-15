@@ -172,14 +172,13 @@ describe("ImportAudioModal", () => {
     const registry: LanguageRegistry = {
       transcription_languages: [
         { code: "auto", label: "Auto-detect", forced_engines: [] },
-        { code: "fr", label: "French", forced_engines: ["whisper", "canary"] },
+        { code: "fr", label: "French", forced_engines: ["whisper"] },
       ],
       notes_languages: [],
       custom_instruction_max_length: 300,
       engine_capabilities: {
-        whisper: { forced_language: true, auto_detect: true, guidance: "" },
-        canary: { forced_language: true, auto_detect: false, guidance: "" },
-        parakeet: { forced_language: false, auto_detect: true, guidance: "" },
+        whisper: { forced_language: true, guidance: "" },
+        parakeet: { forced_language: false, guidance: "" },
       },
     };
     vi.mocked(getLanguageOptions).mockResolvedValue(registry);

@@ -18,8 +18,6 @@ def get_transcription_model_name(config: dict[str, Any] | None) -> str | None:
     backend = str(normalized.get("transcription_backend") or "whisper")
     if backend == "parakeet":
         return str(normalized.get("parakeet_model") or "parakeet-tdt-0.6b-v3")
-    if backend == "canary":
-        return str(normalized.get("canary_model") or "nemo-canary-1b-v2")
     return str(normalized.get("whisper_model_size") or "turbo")
 
 

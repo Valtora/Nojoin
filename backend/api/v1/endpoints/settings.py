@@ -99,7 +99,6 @@ class SettingsUpdate(BaseModel):
     whisper_model_size: Optional[str] = None
     transcription_backend: Optional[str] = None
     parakeet_model: Optional[str] = None
-    canary_model: Optional[str] = None
     # Install-wide, admin-only: the transcription endpoint (#1086, #1150).
     transcription_endpoint_enabled: Optional[bool] = None
     transcription_endpoint_provider: Optional[str] = None

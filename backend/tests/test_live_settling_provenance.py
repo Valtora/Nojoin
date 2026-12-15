@@ -52,7 +52,7 @@ def _evidence(
         {"word": first, "start_ms": 100, "end_ms": 400},
         {"word": "world", "start_ms": 550, "end_ms": 850},
     ]
-    if engine == "canary":
+    if engine == "endpoint":
         words[1]["word"] = " world"
         for word, start, end in zip(
             words, [0, len(first)], [len(first), len(first) + 6], strict=True
@@ -103,7 +103,7 @@ def live_labels(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     return labels
 
 
-@pytest.mark.parametrize("engine", ["whisper", "parakeet", "canary"])
+@pytest.mark.parametrize("engine", ["whisper", "parakeet", "endpoint"])
 @pytest.mark.parametrize("changed_boundary", [False, True])
 @pytest.mark.parametrize("marker", [None, "missing", False, 1])
 def test_never_settled_final_evidence_keeps_head_behavior(
@@ -138,7 +138,7 @@ def test_never_settled_final_evidence_keeps_head_behavior(
                 final.update(start=0.0, end=1.0)
             if run == 2:
                 final.pop("words")
-            elif engine == "canary":
+            elif engine == "endpoint":
                 expected = _evidence(engine, first, changed_boundary=changed_boundary)
             elif changed_boundary:
                 expected = None
@@ -246,7 +246,7 @@ def test_protected_words_without_a_new_partition_do_not_set_provenance(
         assert not _transcript(session, recording_id).settling_state.get("settled")
 
 
-@pytest.mark.parametrize("engine", ["whisper", "parakeet", "canary"])
+@pytest.mark.parametrize("engine", ["whisper", "parakeet", "endpoint"])
 @pytest.mark.parametrize("changed_boundary", [False, True])
 def test_settled_final_reprocess_replaces_words_and_same_text_wordless_clears_them(
     publication_engine: Engine, live_labels: str, engine: str, changed_boundary: bool

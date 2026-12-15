@@ -359,7 +359,7 @@ RUN /usr/bin/python3 -m pip install --no-cache-dir --break-system-packages \
 # not: libonnxruntime_providers_cuda.so is linked against cuDNN 9's split
 # sub-libraries (libcudnn_adv, _ops, _cnn, _graph, _heuristic, _engines_*), which
 # torch never preloads, plus libcublasLt and libcurand. Without this the loader cannot resolve
-# them, the CUDA execution provider is silently dropped, and Canary/Parakeet ASR and
+# them, the CUDA execution provider is silently dropped, and Parakeet ASR and
 # text embeddings run on CPU while torch still reports CUDA as available.
 #
 # Register every wheel lib directory rather than just cuDNN's, so the CUDA provider

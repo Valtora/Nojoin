@@ -4,7 +4,10 @@ import pytest
 
 from backend.processing.llm_services import LLMBackend
 from backend.utils.asr_config import build_asr_config_hash
-from backend.utils.config_manager import get_default_user_settings
+from backend.utils.config_manager import (
+    TRANSCRIPTION_BACKENDS,
+    get_default_user_settings,
+)
 from backend.utils.languages import (
     apply_recording_language,
     get_language_registry_payload,
@@ -30,23 +33,22 @@ def test_registry_exposes_engine_language_capabilities() -> None:
         "label": "Auto-detect",
         "forced_engines": [],
     }
+    # Canary was removed (#1210): Whisper is the one engine that takes a set
+    # language, and both engines detect one.
+    assert set(registry["engine_capabilities"]) == set(TRANSCRIPTION_BACKENDS)
     assert registry["engine_capabilities"]["whisper"]["forced_language"] is True
-    assert registry["engine_capabilities"]["canary"]["forced_language"] is True
     assert registry["engine_capabilities"]["parakeet"]["forced_language"] is False
+    assert {
+        tuple(language["forced_engines"])
+        for language in registry["transcription_languages"][1:]
+    } == {("whisper",)}
 
 
 def test_resolve_transcription_language_respects_engine_capability() -> None:
     settings = {"transcription_language": "fr"}
 
     assert resolve_transcription_language_code(settings, "whisper") == "fr"
-    assert resolve_transcription_language_code(settings, "canary") == "fr"
     assert resolve_transcription_language_code(settings, "parakeet") is None
-
-
-@pytest.mark.parametrize("settings", [{"transcription_language": "auto"}, {}])
-def test_canary_on_auto_resolves_to_english(settings: dict[str, str]) -> None:
-    # onnx-asr prompts Canary with English when no language is passed.
-    assert resolve_transcription_language_code(settings, "canary") == "en"
 
 
 @pytest.mark.parametrize("settings", [{"transcription_language": "auto"}, {}])
@@ -55,30 +57,14 @@ def test_whisper_and_parakeet_on_auto_still_detect(settings: dict[str, str]) -> 
     assert resolve_transcription_language_code(settings, "parakeet") is None
 
 
-def test_registry_says_only_canary_cannot_auto_detect() -> None:
-    capabilities = get_language_registry_payload()["engine_capabilities"]
-
-    assert capabilities["canary"]["auto_detect"] is False
-    assert capabilities["whisper"]["auto_detect"] is True
-    assert capabilities["parakeet"]["auto_detect"] is True
-
-
-def test_canary_on_auto_notes_follow_english() -> None:
-    resolved = resolve_language_preferences(
-        {"transcription_language": "auto", "notes_language": "same_as_transcription"},
-        transcription_backend="canary",
-    )
-
-    assert resolved.notes_language_label == "Same as transcription (English)"
-
-
-def test_canary_hash_records_auto_as_english() -> None:
-    base = {"transcription_backend": "canary", "canary_model": "nemo-canary-1b-v2"}
+def test_whisper_hash_keeps_auto_apart_from_english() -> None:
+    """Auto is detection, not English, for every engine there is (#1210)."""
+    base = {"transcription_backend": "whisper", "whisper_model_size": "turbo"}
 
     automatic = build_asr_config_hash({**base, "transcription_language": "auto"})
     english = build_asr_config_hash({**base, "transcription_language": "en"})
 
-    assert automatic == english
+    assert automatic != english
 
 
 class _Recording:

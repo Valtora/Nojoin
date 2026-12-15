@@ -71,10 +71,6 @@ PAUSED = "paused"
 _BOOT = uuid.uuid4().hex
 # What the lane keeps about a failure; an answer clears them.
 _FAILURE_FIELDS = ("failures", "kind", "until", "stopped", "boot", "settings")
-_ONNX_MODELS = {
-    "parakeet": ("parakeet_model", "parakeet-tdt-0.6b-v3"),
-    "canary": ("canary_model", "nemo-canary-1b-v2"),
-}
 
 
 def settings_fingerprint(install: dict[str, Any]) -> str:
@@ -93,15 +89,13 @@ def local_model_on_disk(config: dict[str, Any]) -> bool:
         return is_whisper_model_downloaded(
             str(config.get("whisper_model_size") or "turbo")
         )
-    if backend not in _ONNX_MODELS:
+    if backend != "parakeet":
         return False
     from backend.utils.onnx_asr_cache import find_cached_onnx_asr_model, onnx_asr_model
-    from backend.utils.transcription_models import CANARY_MODEL_IDS, PARAKEET_MODEL_IDS
+    from backend.utils.transcription_models import PARAKEET_MODEL_IDS
 
-    key, default = _ONNX_MODELS[backend]
-    ids = PARAKEET_MODEL_IDS if backend == "parakeet" else CANARY_MODEL_IDS
-    nojoin_id = str(config.get(key) or default)
-    model = onnx_asr_model(ids.get(nojoin_id, nojoin_id))
+    nojoin_id = str(config.get("parakeet_model") or "parakeet-tdt-0.6b-v3")
+    model = onnx_asr_model(PARAKEET_MODEL_IDS.get(nojoin_id, nojoin_id))
     try:
         return model is not None and find_cached_onnx_asr_model(model) is not None
     except OSError:

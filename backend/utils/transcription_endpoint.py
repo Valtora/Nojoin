@@ -34,10 +34,10 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 
 # The providers. Each value is also the engine name the final pipeline runs,
-# beside "whisper", "parakeet" and "canary", and what telemetry reports. None
-# is ever a value of transcription_backend in config.json: that key keeps
-# naming the local engine, which live captions use unless their own switch
-# sends them to the endpoint (#1143).
+# beside "whisper" and "parakeet", and what telemetry reports. None is ever a
+# value of transcription_backend in config.json: that key keeps naming the
+# local engine, which live captions use unless their own switch sends them to
+# the endpoint (#1143).
 OPENAI_COMPATIBLE = "openai_compatible"
 OVH = "ovh"
 CLOUDFLARE = "cloudflare"

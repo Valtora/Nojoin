@@ -15,7 +15,6 @@ MAX_CUSTOM_NOTES_LANGUAGE_INSTRUCTION_LENGTH = 300
 class LanguageOption:
     code: str
     label: str
-    canary_language: str | None = None
 
     @property
     def notes_instruction(self) -> str:
@@ -25,40 +24,37 @@ class LanguageOption:
         )
 
 
-# Canary 1B v2's 25 supported European languages are also supported by Whisper.
-# Keeping one shared set makes every selectable forced language honest for both
-# engines that expose forced-language operation.
+# The 25 European languages a user can set. Whisper, the one local engine that
+# takes a set language, supports each of them, and Parakeet v3 detects them all.
 LANGUAGE_OPTIONS: tuple[LanguageOption, ...] = (
-    LanguageOption("en", "English", "en"),
-    LanguageOption("bg", "Bulgarian", "bg"),
-    LanguageOption("hr", "Croatian", "hr"),
-    LanguageOption("cs", "Czech", "cs"),
-    LanguageOption("da", "Danish", "da"),
-    LanguageOption("nl", "Dutch", "nl"),
-    LanguageOption("et", "Estonian", "et"),
-    LanguageOption("fi", "Finnish", "fi"),
-    LanguageOption("fr", "French", "fr"),
-    LanguageOption("de", "German", "de"),
-    LanguageOption("el", "Greek", "el"),
-    LanguageOption("hu", "Hungarian", "hu"),
-    LanguageOption("it", "Italian", "it"),
-    LanguageOption("lv", "Latvian", "lv"),
-    LanguageOption("lt", "Lithuanian", "lt"),
-    LanguageOption("mt", "Maltese", "mt"),
-    LanguageOption("pl", "Polish", "pl"),
-    LanguageOption("pt", "Portuguese", "pt"),
-    LanguageOption("ro", "Romanian", "ro"),
-    LanguageOption("ru", "Russian", "ru"),
-    LanguageOption("sk", "Slovak", "sk"),
-    LanguageOption("sl", "Slovenian", "sl"),
-    LanguageOption("es", "Spanish", "es"),
-    LanguageOption("sv", "Swedish", "sv"),
-    LanguageOption("uk", "Ukrainian", "uk"),
+    LanguageOption("en", "English"),
+    LanguageOption("bg", "Bulgarian"),
+    LanguageOption("hr", "Croatian"),
+    LanguageOption("cs", "Czech"),
+    LanguageOption("da", "Danish"),
+    LanguageOption("nl", "Dutch"),
+    LanguageOption("et", "Estonian"),
+    LanguageOption("fi", "Finnish"),
+    LanguageOption("fr", "French"),
+    LanguageOption("de", "German"),
+    LanguageOption("el", "Greek"),
+    LanguageOption("hu", "Hungarian"),
+    LanguageOption("it", "Italian"),
+    LanguageOption("lv", "Latvian"),
+    LanguageOption("lt", "Lithuanian"),
+    LanguageOption("mt", "Maltese"),
+    LanguageOption("pl", "Polish"),
+    LanguageOption("pt", "Portuguese"),
+    LanguageOption("ro", "Romanian"),
+    LanguageOption("ru", "Russian"),
+    LanguageOption("sk", "Slovak"),
+    LanguageOption("sl", "Slovenian"),
+    LanguageOption("es", "Spanish"),
+    LanguageOption("sv", "Swedish"),
+    LanguageOption("uk", "Ukrainian"),
 )
 
 LANGUAGE_OPTIONS_BY_CODE = {option.code: option for option in LANGUAGE_OPTIONS}
-# The language Canary transcribes in when none is set (onnx-asr's default prompt).
-CANARY_DEFAULT_LANGUAGE = "en"
 NOTES_LANGUAGE_VALUES = frozenset(
     {
         DEFAULT_NOTES_LANGUAGE,
@@ -167,12 +163,6 @@ def resolve_transcription_language_code(
     ).lower()
     if backend == "parakeet":
         return None
-    if backend == "canary":
-        # Canary can't detect a language: without one, onnx-asr prompts it with
-        # English. Name that, so the result and the ASR hash say English.
-        if selected == AUTO_TRANSCRIPTION_LANGUAGE:
-            selected = CANARY_DEFAULT_LANGUAGE
-        return LANGUAGE_OPTIONS_BY_CODE[selected].canary_language
     if selected == AUTO_TRANSCRIPTION_LANGUAGE:
         return None
     return selected
@@ -275,7 +265,7 @@ def get_language_registry_payload() -> dict[str, Any]:
         {
             "code": option.code,
             "label": option.label,
-            "forced_engines": ["whisper", "canary"],
+            "forced_engines": ["whisper"],
         }
         for option in LANGUAGE_OPTIONS
     )
@@ -300,20 +290,10 @@ def get_language_registry_payload() -> dict[str, Any]:
         "engine_capabilities": {
             "whisper": {
                 "forced_language": True,
-                "auto_detect": True,
                 "guidance": "Whisper supports auto-detection or a forced language.",
-            },
-            "canary": {
-                "forced_language": True,
-                "auto_detect": False,
-                "guidance": (
-                    "Canary can't detect a language, so it needs one set. Until you "
-                    "choose one, it transcribes as English."
-                ),
             },
             "parakeet": {
                 "forced_language": False,
-                "auto_detect": True,
                 "guidance": (
                     "Parakeet uses multilingual auto-detection; forced language selection "
                     "is not available for this engine."

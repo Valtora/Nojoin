@@ -9,15 +9,14 @@ import type { LanguageRegistry, Settings } from "@/types";
 const registry: LanguageRegistry = {
   transcription_languages: [
     { code: "auto", label: "Auto-detect", forced_engines: [] },
-    { code: "fr", label: "French", forced_engines: ["whisper", "canary"] },
-    { code: "en", label: "English", forced_engines: ["whisper", "canary"] },
+    { code: "fr", label: "French", forced_engines: ["whisper"] },
+    { code: "en", label: "English", forced_engines: ["whisper"] },
   ],
   notes_languages: [],
   custom_instruction_max_length: 300,
   engine_capabilities: {
-    whisper: { forced_language: true, auto_detect: true, guidance: "Whisper detects." },
-    canary: { forced_language: true, auto_detect: false, guidance: "Canary needs one." },
-    parakeet: { forced_language: false, auto_detect: true, guidance: "Parakeet detects." },
+    whisper: { forced_language: true, guidance: "Whisper detects." },
+    parakeet: { forced_language: false, guidance: "Parakeet detects." },
   },
 };
 
@@ -36,23 +35,15 @@ const renderSection = (settings: Partial<Settings>) => {
 };
 
 describe("AiLanguageSection", () => {
-  it.each([{ transcription_language: "auto" }, {}])(
-    "shows English, not Auto-detect, for Canary on auto (%o)",
-    (stored) => {
-      const { select, labels } = renderSection({
-        transcription_backend: "canary",
-        ...stored,
-      });
+  it("shows Auto-detect when no language is stored", () => {
+    const { select } = renderSection({ transcription_backend: "whisper" });
 
-      expect(select.value).toBe("en");
-      expect(labels).not.toContain("Auto-detect");
-      expect(screen.getByText("Canary needs one.")).toBeTruthy();
-    },
-  );
+    expect(select.value).toBe("auto");
+  });
 
-  it("keeps a language chosen for Canary", () => {
+  it("keeps a language chosen for Whisper", () => {
     const { select, onPersist } = renderSection({
-      transcription_backend: "canary",
+      transcription_backend: "whisper",
       transcription_language: "fr",
     });
 

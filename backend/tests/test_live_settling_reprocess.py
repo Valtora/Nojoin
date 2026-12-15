@@ -23,7 +23,7 @@ from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.canonical_pipeline.queries import list_active_utterances
 
 
-@pytest.mark.parametrize("engine", ["whisper", "parakeet", "canary"])
+@pytest.mark.parametrize("engine", ["whisper", "parakeet", "endpoint"])
 @pytest.mark.parametrize("marker", [True, False, 1, None])
 def test_actual_reprocess_reset_retains_settled_view_and_only_durable_provenance(
     publication_database: Database,
@@ -93,7 +93,7 @@ def test_actual_reprocess_reset_retains_settled_view_and_only_durable_provenance
                         {"start_ms": 100, "end_ms": 850, "text": "Farewell world"}
                     ]
                     assert payload["asr_word_timestamps_available"] is False
-            elif engine == "canary":
+            elif engine == "endpoint":
                 assert payload == _evidence(engine, "Farewell" if run == 2 else first)
             else:
                 assert payload == {}

@@ -55,8 +55,21 @@ def test_a_users_row_cannot_redirect_the_audio():
 def test_an_override_naming_a_local_engine_wins():
     config = {"transcription_backend": "whisper"}
 
-    assert choose_final_engine(config, {"transcription_backend": "canary"}, ON) is False
-    assert config["transcription_backend"] == "canary"
+    assert (
+        choose_final_engine(config, {"transcription_backend": "parakeet"}, ON) is False
+    )
+    assert config["transcription_backend"] == "parakeet"
+
+
+def test_a_reprocess_queued_for_canary_runs_parakeet():
+    """Canary was removed (#1210). A reprocess queued for it before the
+    upgrade runs Parakeet rather than failing, and its model id is dropped."""
+    config = {"transcription_backend": "whisper"}
+    override = {"transcription_backend": "canary", "canary_model": "nemo-canary-1b-v2"}
+
+    assert choose_final_engine(config, override, OFF) is False
+    assert config["transcription_backend"] == "parakeet"
+    assert "canary_model" not in config
 
 
 def test_an_override_naming_the_endpoint_runs_it_while_it_is_on():

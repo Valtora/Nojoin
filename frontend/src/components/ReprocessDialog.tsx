@@ -37,7 +37,6 @@ const WHISPER_MODEL_SIZES = [
 ];
 
 const PARAKEET_MODEL = "parakeet-tdt-0.6b-v3";
-const CANARY_MODEL = "nemo-canary-1b-v2";
 /** Shown until the install's own size has loaded, or when it can't be read. */
 const DEFAULT_WHISPER_MODEL_SIZE = "turbo";
 
@@ -190,11 +189,6 @@ export default function ReprocessDialog({
         transcription_backend: "whisper",
         whisper_model_size: shownModelSize,
       };
-    } else if (backend === "canary") {
-      body = {
-        transcription_backend: "canary",
-        canary_model: CANARY_MODEL,
-      };
     } else {
       body = {
         transcription_backend: "parakeet",
@@ -277,7 +271,6 @@ export default function ReprocessDialog({
           )}
           <option value="whisper">Whisper</option>
           <option value="parakeet">Parakeet (NVIDIA)</option>
-          <option value="canary">Canary 1B (NVIDIA)</option>
         </Select>
 
         {/* Model selection */}
@@ -314,12 +307,12 @@ export default function ReprocessDialog({
         ) : (
           <div>
             <label className="mb-2 block text-sm font-medium text-contrast-muted">
-              {backend === "canary" ? "Canary Model" : "Parakeet Model"}
+              Parakeet Model
             </label>
             <div className="flex items-center gap-4 rounded-lg border border-surface-border bg-surface-inset p-4">
               <div className="flex-1">
                 <div className="font-semibold text-foreground">
-                  {backend === "canary" ? CANARY_MODEL : PARAKEET_MODEL}
+                  {PARAKEET_MODEL}
                 </div>
                 <p className="mt-1 text-xs text-contrast-helper">
                   Model used for transcription.
