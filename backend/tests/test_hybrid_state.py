@@ -10,12 +10,19 @@ import pytest
 
 from backend.processing.live_diarization import native_state, state
 from backend.processing.live_diarization.engine import LiveLabelConfig
+from backend.processing.live_diarization.evidence import available_speaker_evidence
 from backend.processing.live_diarization.files import BANK_FILENAME, STATE_TMP_FILENAME
 from backend.processing.live_diarization.hybrid import HybridLiveState
+from backend.processing.live_diarization.hybrid_lines import prepare_label_line
 from backend.processing.live_diarization.hybrid_state import load_hybrid, save_hybrid
 from backend.processing.live_diarization.nemotron import NemotronStream
 from backend.tests.live_label_fakes import SpeakerTrackModel, speaker_audio
-from backend.tests.nemotron_fakes import ObservedRuntime, cache_with_token
+from backend.tests.nemotron_fakes import (
+    EIGHT,
+    ObservedRuntime,
+    TrackRuntime,
+    cache_with_token,
+)
 
 CONFIG = LiveLabelConfig()
 
@@ -248,3 +255,97 @@ def test_changed_persisted_source_tail_is_rejected_before_labels_restart(
     state.write_snapshot(tmp_path, meta, arrays)
     with pytest.raises(state.LiveLabelStateError, match="source tail digest"):
         load_hybrid(tmp_path, CONFIG, recording_id=7)
+
+
+# --- A capture recording through the upgrade that removed the past-cap route ---
+MEETING = [*EIGHT, (48, 60, 9), (60, 66, 1), (66, 74, 3)]
+SPANS = [(start, start + 0.8) for start in np.arange(0.0, 76.0, 0.5).tolist()]
+
+
+def _as_saved_by_4_0(live_dir: Path, stream: NemotronStream | None) -> None:
+    """Rewrite a saved state as 4.0 wrote it with the route on (#1212): version 3,
+    each channel's last activity and, given the stream it kept running past the
+    cap, the stretches route with that stream and its tracker."""
+    snapshot = state.read_snapshot(live_dir, CONFIG)
+    assert snapshot is not None
+    meta, arrays = snapshot
+    hybrid = meta["hybrid"]
+    hybrid.update(version=3, keep_native=True, stretches=None)
+    arrays["hybrid_channel_last_active"] = np.full(8, -1, np.int64)
+    if stream is not None:
+        hybrid["route"] = "stretches"
+        hybrid["native"], native_arrays = native_state.encode_stream(stream)
+        arrays.update(native_arrays)
+        frame = stream.next_frame
+        hybrid["stretches"] = {
+            "first_frame": frame,
+            "complete_frame": frame,
+            "first_id": 0,
+            "freed": 0,
+        }
+        for name in ("owner", "slot", "start", "end"):
+            arrays[f"stretch_{name}"] = np.empty(0, np.int64)
+        for name in ("active", "closed"):
+            arrays[f"stretch_{name}"] = np.empty(0, np.bool_)
+        arrays["stretch_channel_slot"] = np.arange(8, dtype=np.int64)
+        arrays["stretch_slot_frames"] = arrays["hybrid_channel_frames"].copy()
+        arrays["stretch_slot_last"] = np.full(8, -1, np.int64)
+    state.write_snapshot(live_dir, meta, arrays)
+
+
+@pytest.mark.parametrize("past_cap", [True, False], ids=["stretches", "below-cap"])
+def test_a_capture_on_the_removed_route_carries_on_by_the_hand_back(
+    tmp_path: Path, numpy_decode: None, past_cap: bool
+) -> None:
+    audio = speaker_audio(MEETING, 76)
+    (tmp_path / "whole").mkdir()
+    whole = make_engine(tmp_path / "whole", TrackRuntime())
+    whole.feed(audio, 0, SpeakerTrackModel())
+    assert whole.route == "clustering" and whole.reason == "channel_cap"
+
+    runtime = TrackRuntime()
+    engine = make_engine(tmp_path, runtime)
+    kept = engine.stream
+    assert kept is not None
+    cut = (56 if past_cap else 40) * 16000
+    model = SpeakerTrackModel()
+    for start in range(0, cut, 32000):
+        handed_back = engine.stream is None
+        engine.feed(audio[start : start + 32000], start, model)
+        if handed_back:  # 4.0 kept the stream running past the cap
+            kept.feed(audio[start : start + 32000], start)
+    published = [prepare_label_line(engine)(*span) for span in SPANS]
+    save_hybrid(tmp_path, engine)
+    _as_saved_by_4_0(tmp_path, kept if past_cap else None)
+
+    evidence = available_speaker_evidence(tmp_path, recording_id=7)
+    restored = load_hybrid(tmp_path, CONFIG, recording_id=7)
+    assert evidence is not None and restored is not None
+    if past_cap:
+        assert (restored.route, restored.reason) == ("clustering", "channel_cap")
+        assert restored.stream is None
+        assert restored.translation == whole.translation
+    else:
+        assert restored.route == "nemotron" and restored.stream is not None
+        restored.stream.bind_runtime(runtime)
+    # The labels already published, and saved evidence, read as before.
+    decide = prepare_label_line(restored)
+    for span, label in zip(SPANS, published):
+        assert decide(*span) == label
+        word = evidence.decide(round(span[0] * 1000), round(span[1] * 1000))
+        assert (word.speaker, word.locked) == (label.speaker, label.locked)
+
+    restored.feed(audio[cut:], cut, model)
+    assert restored.switch_emitted_at_n == whole.switch_emitted_at_n
+    assert restored.reason == "channel_cap"
+    decide, reference = prepare_label_line(restored), prepare_label_line(whole)
+    assert [decide(*span) for span in SPANS] == [reference(*span) for span in SPANS]
+    save_hybrid(tmp_path, restored)
+    snapshot = state.read_snapshot(tmp_path, CONFIG)
+    assert snapshot is not None
+    meta, arrays = snapshot
+    assert meta["hybrid"]["version"] == 2
+    assert not {"keep_native", "stretches"} & meta["hybrid"].keys()
+    assert not any(name.startswith(("stretch_", "native_")) for name in arrays)
+    assert "hybrid_channel_last_active" not in arrays
+    assert load_hybrid(tmp_path, CONFIG, recording_id=7) is not None

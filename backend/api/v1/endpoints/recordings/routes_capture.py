@@ -52,6 +52,10 @@ from backend.utils.time import utc_now
 from backend.utils.transcript_settling import update_capture_settling_state
 from backend.utils.upload_limit import UPLOAD_LIMIT_SEGMENT, stream_and_validate_upload
 
+from .capture_provenance_store import (
+    place_capture_provenance,
+    store_capture_source_report,
+)
 from .capture_queries import (
     ReclaimEpoch,
     ResumeEpoch,
@@ -592,6 +596,7 @@ async def log_capture_source_report(
         _serialize_capture_track(payload.browser_loopback_track),
         payload.notes,
     )
+    await store_capture_source_report(db, recording, payload)
 
     return {"status": "logged"}
 
@@ -753,6 +758,7 @@ async def finalize_upload(
 
     file_stats = os.stat(final_audio_path)
     await db.refresh(recording)
+    place_capture_provenance(recording, transcript, chunk_rows)
     recording.audio_path = final_audio_path
     recording.proxy_path = recordings_module.get_initial_proxy_path(final_audio_path)
     recording.file_size_bytes = file_stats.st_size

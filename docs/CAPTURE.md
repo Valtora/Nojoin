@@ -208,6 +208,14 @@ If the microphone you chose is unavailable when a recording starts or resumes, N
 
 Each start and resume writes a `Capture source report` line to the API log with the requested and granted microphone, the requested and granted audio device, and whether shared audio was granted. Browsers do not reveal which speaker or headset sits behind shared system audio.
 
+Nojoin also keeps a record of how each browser recording was captured, for measuring how capture conditions affect transcripts and speaker labels (issue #1215). Nothing reads it yet, and no page, API response, export or assistant tool shows it. For each successful start and resume it holds:
+
+- the capture mode, and the audio context's sample rate
+- for each channel, its source (shared audio and what was shared, an audio device, the microphone, or none), its gain, and the echo cancellation, noise suppression, auto gain, channel count and sample rate the browser granted
+- on a resume, which sources were opened again, whether the browser reports a different device for each, and where the resumed audio starts in the recording
+
+It holds no device ids and no device names. Imports, recordings made before this record existed, and recordings whose browser sent no report have none. The record goes into backups with its recording. The code is in [backend/utils/capture_provenance.py](../backend/utils/capture_provenance.py).
+
 ## Troubleshooting
 
 ### No audio track in the shared stream

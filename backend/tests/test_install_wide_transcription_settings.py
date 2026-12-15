@@ -197,14 +197,16 @@ def test_a_null_engine_is_not_written_over_the_install_engine(install_config):
 # Retired settings: the ASR window result ledger switch (issue #428), the GPU
 # transcription window, now a fixed 30 s on every device (issue #445), the
 # onnx-asr word end padding, replaced by asr_word_length_cap_s, muting for
-# transcription, now always on with VAD (issue #961), and the Canary model,
-# gone with its engine (issue #1210).
+# transcription, now always on with VAD (issue #961), the Canary model, gone
+# with its engine (issue #1210), and keeping Nemotron's live labels past eight
+# voices (issue #1212).
 RETIRED_KEYS = {
     "enable_asr_window_result_ledger": False,
     "gpu_asr_window_s": 60,
     "asr_word_end_padding_s": 0.2,
     "vad_mute_transcription": False,
     "canary_model": "nemo-canary-1b-v2",
+    "live_speaker_labels_keep_nemotron": True,
 }
 
 
@@ -235,16 +237,18 @@ def test_a_retired_setting_is_dropped_on_load_and_on_the_next_save(
     assert retired_key not in body
 
 
-def test_a_gpu_window_sent_by_an_older_page_is_ignored(install_config):
+@pytest.mark.parametrize(
+    ("key", "sent"),
+    [("gpu_asr_window_s", 120), ("live_speaker_labels_keep_nemotron", True)],
+)
+def test_a_retired_field_sent_by_an_older_page_is_ignored(install_config, key, sent):
     """A tab opened before the upgrade still sends the field it shows."""
-    status, body, row = asyncio.run(
-        _call_settings("admin", {}, "POST", {"gpu_asr_window_s": 120})
-    )
+    status, body, row = asyncio.run(_call_settings("admin", {}, "POST", {key: sent}))
 
     assert status == 200
-    assert "gpu_asr_window_s" not in _config_file(install_config)
-    assert "gpu_asr_window_s" not in body
-    assert "gpu_asr_window_s" not in row
+    assert key not in _config_file(install_config)
+    assert key not in body
+    assert key not in row
 
 
 def test_a_word_end_padding_on_a_users_row_is_dropped_not_converted(install_config):
