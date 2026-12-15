@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from pydantic import field_validator
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     Column,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     false,
     or_,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, Relationship, SQLModel, col
 
 from backend.utils.languages import validate_transcription_language
@@ -182,6 +184,20 @@ class Recording(BaseDBModel, table=True):
     capture_epoch: int = Field(
         default=0,
         sa_column=Column(Integer, nullable=False, server_default="0", default=0),
+    )
+    # How a browser capture was captured: its mode, each channel's source and
+    # the processing the browser granted, and every later change of source
+    # placed on the audio timeline (backend/utils/capture_provenance.py, #1215).
+    # NULL for imports, older recordings and a client that never reported.
+    # Kept for measurement only; no response, export or tool includes it.
+    capture_provenance: Optional[Dict[str, Any]] = Field(
+        default=None,
+        sa_column=Column(
+            JSON(none_as_null=True).with_variant(
+                JSONB(none_as_null=True), "postgresql"
+            ),
+            nullable=True,
+        ),
     )
 
     user_id: Optional[int] = Field(
@@ -484,6 +500,25 @@ class CaptureDeviceReport(SQLModel):
     label: str
 
 
+class CaptureSourceReopenReport(SQLModel):
+    # "microphone" or "audio_device": a name, never the device.
+    source: str
+    # Whether the browser reports a different device than before the pause;
+    # None when it did not say.
+    device_changed: Optional[bool] = None
+
+
+class CaptureSourceChangesReport(SQLModel):
+    """What a successful resume did to the capture's sources (#1215)."""
+
+    # Every source was picked afresh, in a new audio context: a resume after a
+    # reload, in another tab or after a failed Stop.
+    new_audio_context: bool = False
+    # Otherwise the sources the page that paused opened again; the rest kept
+    # their tracks.
+    reopened: List[CaptureSourceReopenReport] = Field(default_factory=list)
+
+
 class CaptureSourceReportCreate(SQLModel):
     attempt_kind: str
     outcome: str
@@ -508,6 +543,10 @@ class CaptureSourceReportCreate(SQLModel):
     failure_code: Optional[str] = None
     failure_message: Optional[str] = None
     notes: List[str] = Field(default_factory=list)
+    # The capture's audio context rate once it records; absent on a failure
+    # and from clients older than #1215, as is source_changes.
+    audio_context_sample_rate: Optional[float] = None
+    source_changes: Optional[CaptureSourceChangesReport] = None
 
 
 def recording_supports_unified_mutations(recording: Optional["Recording"]) -> bool:

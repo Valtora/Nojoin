@@ -73,10 +73,14 @@ import {
   type StoredSegment,
 } from "./segmentStore";
 import {
+  audioContextSampleRate,
   buildCaptureSourceReportPayload,
+  describeReopenedSources,
   logCaptureSourceReport,
+  SOURCES_PICKED_AFRESH,
   type CaptureSourceReportPayload,
   type CaptureSourceReportSnapshot,
+  type ReopenedCaptureSource,
 } from "./sourceReport";
 import {
   AudioNotStartedError,
@@ -810,6 +814,10 @@ export class CaptureController {
     this.setState({ error: null });
   };
 
+  /** The audio context rate of this tab's capture of `recordingId`, if it has one. */
+  private captureSampleRate = (recordingId: RecordingId) =>
+    this.runtime?.recordingId === recordingId ? audioContextSampleRate(this.runtime.mixer) : null;
+
   private reportCaptureSourceAttempt = async (
     recordingId: RecordingId,
     payload: CaptureSourceReportPayload,
@@ -943,6 +951,7 @@ export class CaptureController {
         buildCaptureSourceReportPayload(captureReport, {
           attempt_kind: "start",
           outcome: "success",
+          audio_context_sample_rate: this.captureSampleRate(initResponse.id),
         }),
       );
       clearPausedCaptureContext();
@@ -1197,6 +1206,8 @@ export class CaptureController {
         buildCaptureSourceReportPayload(captureReport, {
           attempt_kind: "resume",
           outcome: "success",
+          audio_context_sample_rate: this.captureSampleRate(targetRecordingId),
+          source_changes: SOURCES_PICKED_AFRESH,
         }),
       );
       await this.refreshPausedRecording().catch(() => {});
@@ -1259,6 +1270,9 @@ export class CaptureController {
     const released = Boolean(runtime.microphoneReleased);
     const isCurrent = () => this.runtime === runtime && !runtime.mediaReleased &&
       this.state.status === "paused" && ticket === this.captureActionTicket;
+    // What the capture recorded from before the pause, for the source report.
+    const reportBefore = runtime.captureReport;
+    const reopened: ReopenedCaptureSource[] = released ? ["microphone"] : [];
     let usedDefault = false;
     let response;
     try {
@@ -1275,6 +1289,7 @@ export class CaptureController {
           this.continueWithoutLoopbackDevice(runtime);
         } else {
           await reconnectLoopbackDevice(runtime, this.state.settings, isCurrent);
+          reopened.push("audio_device");
           this.watchLoopbackDevice(runtime);
         }
       }
@@ -1342,11 +1357,21 @@ export class CaptureController {
     this.warnMicrophoneFallback(usedDefault);
     await this.reportCaptureSourceAttempt(
       recordingId,
-      buildCaptureSourceReportPayload(runtime.captureReport, {
-        attempt_kind: "resume",
-        outcome: "success",
-        notes: released ? [] : ["reused_existing_browser_tracks"],
-      }),
+      buildCaptureSourceReportPayload(
+        {
+          ...runtime.captureReport,
+          // Gains change while recording; these are the ones it resumes with.
+          configured_microphone_gain: this.state.settings.microphoneGain,
+          configured_system_gain: this.state.settings.systemGain,
+        },
+        {
+          attempt_kind: "resume",
+          outcome: "success",
+          notes: released ? [] : ["reused_existing_browser_tracks"],
+          audio_context_sample_rate: audioContextSampleRate(runtime.mixer),
+          source_changes: describeReopenedSources(reportBefore, runtime.captureReport, reopened),
+        },
+      ),
     );
     await this.refreshPausedRecording().catch(() => {});
     return { recordingId, resumed: true };

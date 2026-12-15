@@ -204,6 +204,9 @@ class TestRecording(TestBase, table=True):
     pipeline_generation: Optional[str] = Field(
         default="unified", sa_column=Column(Text, nullable=True)
     )
+    capture_provenance: Optional[dict[str, Any]] = Field(
+        default=None, sa_column=Column(JSON, nullable=True)
+    )
     user_id: Optional[int] = Field(default=None, foreign_key="backup_test_users.id")
     calendar_event_id: Optional[int] = Field(
         default=None, foreign_key="backup_test_calendar_events.id"
