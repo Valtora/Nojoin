@@ -40,6 +40,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Speech the speaker model missed now takes the speaker of the speech it runs on from, or of the speaker on both sides of it. Before, processing left it with no speaker, so on a long meeting with many people minutes of real speech were hidden from the transcript and left out of analytics. Reprocess a meeting to apply it (#1205).
 - A recording with **Max Speakers** set now keeps the better speaker separation on a server with a GPU when it hears more speakers than the limit, and merges the speakers heard least into the closest voices. Before, it switched to the weaker separation, which put more words on the wrong speaker (#1234).
 - Recordings are no longer loudness-normalised before processing, which told speakers apart slightly better in testing. Reprocess a meeting to apply it (#1233).
+- Meetings of about six or more people on a server with a GPU now keep the better speaker separation unless every one of the diariser's eight speaker slots holds real speech, so a sound lasting a second or two no longer switches a whole meeting to the weaker one. Reprocess a meeting to apply it (#1239).
 
 ### Meetings, tags and search
 

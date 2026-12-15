@@ -117,6 +117,25 @@ def _read_audio(audio_path: str) -> np.ndarray:
     return audio
 
 
+# Seconds above 0.5 that every one of Nemotron's eight slots must hold before
+# an active eighth slot drops the union (#1239). Nemotron gives out slots in
+# the order voices first appear, so a blip can take one for good and push a
+# six-person meeting's last voice into slot 7. Measured on the cached offline
+# runs: the blips that did so held 0.55 to 1.7 s, every slot under 10 s in any
+# run (AMI, Lords, live) held at most 8.5 s, and the smallest slot in a
+# meeting with more than eight voices (18 and 53 speakers) held 38.1 s.
+FULL_SLOT_SECONDS = 10.0
+
+
+def slot_seconds(probabilities: np.ndarray) -> list[float]:
+    """Seconds above 0.5 on each of Nemotron's eight slots, at 10 ms a frame.
+
+    Counted as the channel-7 check counts a frame: float16, strictly above 0.5.
+    """
+    active = probabilities.astype(np.float16) > 0.5
+    return [round(float(frames) / 100, 2) for frames in active.sum(axis=0)]
+
+
 def _native_pass(
     audio_path: str,
     community: Annotation,
@@ -146,19 +165,24 @@ def _native_pass(
         if not isinstance(probabilities, np.ndarray) or probabilities.ndim != 2:
             raise NemotronStateError("Final native probabilities must be a matrix")
         validate_probabilities(probabilities, len(audio) // 160 + 1)
+        reason = "channel_7_inactive"
         if np.any(probabilities[:, 7].astype(np.float16) > 0.5):
-            # Nemotron's turns are kept for the record though the route drops them.
-            note_final_turns(
-                "nemotron",
-                build=lambda: native_annotation(probabilities, uri=community.uri),
-            )
-            status.update(route="community_channel_7", reason="channel_7_active")
-            return community
+            seconds = slot_seconds(probabilities)
+            status["slot_seconds"] = seconds
+            if min(seconds) >= FULL_SLOT_SECONDS:
+                # Nemotron's turns are kept for the record though the route drops them.
+                note_final_turns(
+                    "nemotron",
+                    build=lambda: native_annotation(probabilities, uri=community.uri),
+                )
+                status.update(route="community_channel_7", reason="channel_7_active")
+                return community
+            reason = "channel_7_slots_free"
         native = native_annotation(probabilities, uri=community.uri)
         note_final_turns("nemotron", native)
         result = union_diarization(community, native)
         note_final_turns("union", result)
-        status.update(route="union", reason="channel_7_inactive")
+        status.update(route="union", reason=reason)
         return result
     except Exception as exc:
         if is_task_interruption(exc) or isinstance(exc, CancelledError):
@@ -290,7 +314,7 @@ def choose_capped_speakers(  # noqa: PLR0913 - the pass's inputs and its status
     way it is kept unfiltered, so the pipeline's own run of the filter is the
     only one applied to it.
 
-    With no union (channel 7, a failed native pass) the recording keeps
+    With no union (a full Nemotron, a failed native pass) the recording keeps
     community-1 with the cap: the uncapped run when that already fits, since
     pyannote applies ``max_speakers`` only when it finds more speakers than
     that, or a second run with the cap, after Nemotron has been released.

@@ -29,6 +29,7 @@ from backend.processing.embedding import RecordingVoiceprint
 from backend.processing.speaker_cap import normalize_speaker_cap
 from backend.tests.nemotron_asset_helpers import local_files
 from backend.tests.nemotron_asset_helpers import native_assets as native_assets
+from backend.tests.test_final_diarization import fill_slots
 from backend.tests.test_final_diarization import lane as lane
 from backend.utils import nemotron_lock as control
 from backend.utils import nemotron_model_utils as assets
@@ -306,10 +307,13 @@ def test_a_cap_above_the_union_count_is_the_uncapped_result(
     ("community", "rerun"), [(2, False), (3, True)], ids=["fits", "over"]
 )
 def test_channel_seven_falls_back_to_community_with_the_cap(
-    capped: SimpleNamespace, community: int, rerun: bool
+    capped: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    community: int,
+    rerun: bool,
 ) -> None:
     capped.community = _speakers(community)
-    capped.probabilities[-1, 7] = 0.9
+    fill_slots(capped, monkeypatch, [final.FULL_SLOT_SECONDS] * 8)
     result, status = _run(capped, cap=2)
     assert result is (capped.capped if rerun else capped.community)
     assert status["route"] == "community_capped"
