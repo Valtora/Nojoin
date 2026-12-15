@@ -35,6 +35,14 @@ def _clear_pending_label(payload: dict[str, Any]) -> None:
         }
 
 
+def _offer_final_review(payload: dict[str, Any], incoming: Any) -> None:
+    """Carry the final wording ``preserve_human_segments`` offers beside a kept edit."""
+    payload.pop("final_review", None)
+    review = incoming.get("final_review") if isinstance(incoming, dict) else None
+    if isinstance(review, dict):
+        payload["final_review"] = review
+
+
 def _final_confidence_payload(
     segment: dict[str, Any],
     existing: dict[str, Any] | None = None,
@@ -45,6 +53,12 @@ def _final_confidence_payload(
     payload = dict(existing or {})
     _clear_pending_label(payload)
     incoming = segment.get("confidence_payload")
+    if matched and isinstance(incoming, dict) and incoming.get("human_protection"):
+        # An edited line kept at its own span (preserve_human_segments) keeps
+        # the evidence it had and offers the final wording over it. Its live
+        # words are not settling words, so it takes no new protection marker.
+        _offer_final_review(payload, incoming)
+        return payload or None
     forced = segment.get("alignment_error") or any(
         word.get("source_id") for word in segment.get("words") or []
     )
@@ -59,7 +73,10 @@ def _final_confidence_payload(
             )
         )
     if matched and not forced and not payload.get("alignment_error"):
-        return payload if existing is not None else None
+        # An edit the final segment matches exactly still offers a final
+        # wording that differs from it.
+        _offer_final_review(payload, incoming)
+        return payload if existing is not None or payload else None
     if isinstance(incoming, dict) and (not matched or forced):
         payload.update(incoming)
     _clear_pending_label(payload)
@@ -131,17 +148,6 @@ def _settled_final_confidence_payload(
     return payload or None
 
 
-def _settled_segments(
-    transcript: Transcript,
-    lines: Sequence[TranscriptUtterance],
-    segments: Sequence[dict[str, Any]],
-) -> Sequence[dict[str, Any]]:
-    """A recording with settled provenance keeps its human edits through the final run."""
-    if (transcript.settling_state or {}).get("settled") is True:
-        return preserve_human_segments(lines, segments)
-    return segments
-
-
 def finalize_utterances_from_segments(
     session,
     *,
@@ -204,7 +210,10 @@ def finalize_utterances_from_segments(
     )
 
     final_pass_segments = segments
-    segments = _settled_segments(transcript, active_utterances, segments)
+    # Edited wording outlives the final run with or without word settling: a
+    # line the final segments do not match to the millisecond stays at its own
+    # span, and the final words over it are offered for review (#1218).
+    segments = preserve_human_segments(active_utterances, segments)
 
     recording_speakers = ensure_recording_speaker_aliases(
         session,

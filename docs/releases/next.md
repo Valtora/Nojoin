@@ -42,6 +42,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Recordings are no longer loudness-normalised before processing, which told speakers apart slightly better in testing. Reprocess a meeting to apply it (#1233).
 - Meetings of about six or more people on a server with a GPU now keep the better speaker separation unless every one of the diariser's eight speaker slots holds real speech, so a sound lasting a second or two no longer switches a whole meeting to the weaker one. Reprocess a meeting to apply it (#1239).
 - On a processed meeting, a line you give a person from **People** now goes to the speaker already suggested as that person, such as **Alex** marked **Suggested**, and confirms it. Before, the line got a new speaker and the meeting showed Alex twice (#1222).
+- A line corrected through the API or MCP during a meeting without **Refine live words** now keeps the correction when processing finishes, with **Review final wording** showing the final wording beside it. Before, processing replaced it unless its final line started and ended at the same millisecond, so the correction was lost (#1218).
 
 ### Meetings, tags and search
 
