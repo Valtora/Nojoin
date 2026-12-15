@@ -65,6 +65,9 @@ class _PipelineRunContext:
     diarization_audio_path: str | None = None
     final_transcript_published: bool = False
     speaker_voiceprints: dict | None = None
+    # Nemotron's probabilities for the merge (overlap_words.NativeVotes) on the
+    # union routes; dropped once the merge has read them.
+    native_votes: Any = None
 
 
 @dataclass
@@ -248,6 +251,7 @@ def _run_final_diarization_stage(
     """
     from backend.processing.diarization_stats import summarize_diarization_speakers
     from backend.processing.final_diarization import diarize_final_audio
+    from backend.processing.overlap_words import relabels_between
     from backend.processing.speaker_cap import normalize_speaker_cap
 
     session = ctx.session
@@ -278,7 +282,7 @@ def _run_final_diarization_stage(
             },
             log=logger,
         ) as metric:
-            speaker_pass = {}
+            speaker_pass, native = {}, {}
             metric["payload"]["speaker_pass"] = speaker_pass
             diarization_result = diarize_final_audio(
                 audio_path,
@@ -286,6 +290,7 @@ def _run_final_diarization_stage(
                 max_speakers=getattr(recording, "max_speakers", None),
                 status=speaker_pass,
                 recording_id=recording_id,
+                native=native,
             )
             metric["payload"]["result_available"] = diarization_result is not None
 
@@ -296,7 +301,12 @@ def _run_final_diarization_stage(
             session.add(recording)
             session.commit()
         else:
+            unfiltered = diarization_result
             diarization_result = run_phantom_filter(ctx, diarization_result, audio_path)
+            if native.get("votes") is not None:
+                ctx.native_votes = native["votes"].relabelled(
+                    relabels_between(unfiltered, diarization_result)
+                )
 
             # How much speech each cluster actually holds. This is what shows
             # whether an unexpected extra speaker is a negligible fragment or a
@@ -631,7 +641,9 @@ def process_recording_task(
             enable_diarization=enable_diarization,
             recording_id=recording_id,
             config=final_merge_config(merged_config, transcript, session, recording_id),
+            native_votes=ctx.native_votes,
         )
+        ctx.native_votes = None
 
         if not staged:
             transcript = _persist_final_transcript(

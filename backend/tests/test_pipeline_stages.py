@@ -1234,7 +1234,7 @@ def test_combine_stage_receives_the_owners_merged_settings(monkeypatch):
 
     seen: dict = {}
 
-    def _capture_combine(transcription, diarization, config=None):
+    def _capture_combine(transcription, diarization, config=None, native_votes=None):
         seen["config"] = config
         return []
 
