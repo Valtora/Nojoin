@@ -11,6 +11,10 @@ handing notes to the IO lane.
 from typing import Any
 
 import pytest
+
+# Before the pipeline test patches os.path.exists, which torch reads on import.
+# The task imports torch lazily, so without this it would import under the patch.
+import torch  # noqa: F401
 from httpx import AsyncClient
 from sqlalchemy import Engine, text
 from sqlmodel import Session
