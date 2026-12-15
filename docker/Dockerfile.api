@@ -174,7 +174,7 @@ RUN set -euf; \
         parser=aac,aac_latm,ac3,amr,dca,dolby_e,dvaudio,flac,g723_1,g729,gsm,mlp \
         parser=mpegaudio,opus,tak,vorbis \
         bsf=aac_adtstoasc,null \
-        filter=aformat,anull,aresample,asetpts,astats,concat,format,loudnorm \
+        filter=aformat,anull,aresample,asetpts,astats,concat,format \
         filter=null,scale"; \
     enable=""; \
     for list in $components; do \
