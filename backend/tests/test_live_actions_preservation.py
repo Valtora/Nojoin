@@ -116,13 +116,16 @@ def _lines(session: Session, recording_id: int) -> list[dict[str, Any]]:
     )
 
 
+# A recording without settled provenance keeps its edits the same way (#1218).
+@pytest.mark.parametrize("marker", [True, False, 1, None])
 @pytest.mark.parametrize("split", [False, True])
 def test_drift_keeps_human_components_and_offers_final_wording_once(
     publication_engine: Engine,
     split: bool,
+    marker: Any,
 ) -> None:
     with Session(publication_engine) as session:
-        recording_id = _seed(session, split=split)
+        recording_id = _seed(session, marker, split=split)
         before = serialize_canonical_utterances(
             session, recording_id, include_confidence_payload=True
         )
@@ -271,24 +274,6 @@ def test_exact_final_replaces_an_old_review_without_replacing_human_atoms(
         }
         assert lines[0]["words"][0]["word"] == "Human wording"
         assert lines[0]["words"][0]["start_ms"] is None
-
-
-@pytest.mark.parametrize("marker", [False, 1, None])
-def test_unmarked_drift_keeps_existing_machine_replacement_contract(
-    publication_engine: Engine, marker: Any
-) -> None:
-    with Session(publication_engine) as session:
-        recording_id = _seed(session, marker)
-        finalize_utterances_from_segments(
-            session,
-            recording_id=recording_id,
-            segments=[
-                {"start": 0.1, "end": 3.9, "text": "Authoritative final"},
-            ],
-        )
-        lines = _lines(session, recording_id)
-        assert [line["text"] for line in lines] == ["Authoritative final"]
-        assert "final_review" not in lines[0]
 
 
 def test_marked_reset_retains_accepted_view_and_name_anchors(

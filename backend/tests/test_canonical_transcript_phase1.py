@@ -2611,13 +2611,63 @@ async def test_finalize_utterances_from_segments_reuses_live_public_id_when_boun
         assert bool(processing_run_row[1]) is True
 
 
+def _final_word(word: str, start: float, end: float) -> dict[str, Any]:
+    return {"word": word, "start": start, "end": end}
+
+
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("final_segments", "review", "rest"),
+    [
+        pytest.param(
+            [
+                {
+                    "start": 0.0,
+                    "end": 1.0,
+                    "speaker": "LIVE_01",
+                    "text": "model text",
+                    "segment_source": "finalize",
+                }
+            ],
+            "model text",
+            [],
+            id="boundaries-match",
+        ),
+        # The final pass rarely ends a line where the live lane did (#1218):
+        # the final words over the edited line are offered for review, and the
+        # rest stay a line of their own.
+        pytest.param(
+            [
+                {
+                    "start": 0.2,
+                    "end": 1.5,
+                    "speaker": "SPEAKER_00",
+                    "text": "model text after",
+                    "segment_source": "finalize",
+                    "words": [
+                        _final_word("model", 0.2, 0.5),
+                        _final_word(" text", 0.5, 0.9),
+                        _final_word(" after", 1.1, 1.5),
+                    ],
+                }
+            ],
+            "model text",
+            [(1100, 1500, "after")],
+            id="boundaries-differ",
+        ),
+    ],
+)
 async def test_finalize_utterances_from_segments_preserves_manual_text_lock(
     test_session_maker: sessionmaker,
+    final_segments: list[dict[str, Any]],
+    review: str,
+    rest: list[tuple[int, int, str]],
 ) -> None:
+    """A line edited during a capture without word settling keeps its edit."""
     from backend.utils.canonical_pipeline import (
         append_utterances_from_segments,
         finalize_utterances_from_segments,
+        refresh_transcript_projection_from_canonical,
         update_utterance_text,
     )
 
@@ -2637,6 +2687,30 @@ async def test_finalize_utterances_from_segments_preserves_manual_text_lock(
                         "text": "hello live",
                         "provisional": True,
                         "segment_source": "live",
+                        # Live words as the transcription endpoint gives them,
+                        # which public reads cannot show as settling words.
+                        "confidence_payload": {
+                            "asr_segments": [
+                                {
+                                    "start_ms": 0,
+                                    "end_ms": 1000,
+                                    "text": "hello live",
+                                    "words": [
+                                        {
+                                            "word": word,
+                                            "start_ms": start,
+                                            "end_ms": start + 300,
+                                            "source_id": "clip-1",
+                                            "source_start": offset,
+                                        }
+                                        for word, start, offset in (
+                                            ("hello", 100, 0),
+                                            (" live", 500, 5),
+                                        )
+                                    ],
+                                }
+                            ]
+                        },
                     }
                 ],
                 run_kind=ProcessingRunKind.LIVE,
@@ -2657,34 +2731,33 @@ async def test_finalize_utterances_from_segments_preserves_manual_text_lock(
         )
         await session.commit()
 
-    async with test_session_maker() as session:
-        await session.run_sync(
-            lambda sync_session: finalize_utterances_from_segments(
-                sync_session,
-                recording_id=1,
-                segments=[
-                    {
-                        "start": 0.0,
-                        "end": 1.0,
-                        "speaker": "LIVE_01",
-                        "text": "model text",
-                        "segment_source": "finalize",
-                    }
-                ],
-                reused_live_asr=True,
-                trigger_source="test",
-            )
+    def finalize(sync_session) -> None:
+        finalize_utterances_from_segments(
+            sync_session,
+            recording_id=1,
+            segments=final_segments,
+            reused_live_asr=True,
+            trigger_source="test",
         )
+        # The worker reads the lines back through the public projection.
+        refresh_transcript_projection_from_canonical(sync_session, 1)
+
+    async with test_session_maker() as session:
+        await session.run_sync(finalize)
         await session.commit()
 
     async with test_session_maker() as session:
-        utterance_row = (
+        rows = (
             await session.execute(
                 text(
-                    "SELECT public_id, text, manual_text_locked, state FROM transcript_utterances WHERE recording_id = 1 AND UPPER(state) != 'SUPERSEDED'"
+                    "SELECT public_id, text, manual_text_locked, state, confidence_payload, "
+                    "start_ms, end_ms FROM transcript_utterances "
+                    "WHERE recording_id = 1 AND UPPER(state) != 'SUPERSEDED' "
+                    "ORDER BY start_ms"
                 )
             )
-        ).one()
+        ).all()
+        utterance_row = rows[0]
         transcript_segments = (
             await session.execute(
                 text("SELECT segments FROM transcripts WHERE recording_id = 1")
@@ -2700,8 +2773,14 @@ async def test_finalize_utterances_from_segments_preserves_manual_text_lock(
         assert utterance_row[1] == "manual text"
         assert bool(utterance_row[2]) is True
         assert utterance_row[3].lower() == "finalized"
+        assert (utterance_row[5], utterance_row[6]) == (0, 1000)
         assert transcript_segments[0]["text"] == "manual text"
         assert transcript_segments[0]["text_manually_edited"] is True
+        assert [(row[5], row[6], row[1]) for row in rows[1:]] == rest
+        # The final wording over the edit is offered beside it, not lost.
+        payload = utterance_row[4]
+        payload = json.loads(payload) if isinstance(payload, str) else payload
+        assert payload["final_review"]["text"] == review
 
 
 @pytest.mark.anyio
