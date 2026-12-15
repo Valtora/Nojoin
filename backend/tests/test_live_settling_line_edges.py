@@ -1,4 +1,4 @@
-"""Publication regressions for tentative boundaries and failed word alignment."""
+"""Publication regressions for tentative boundaries and untimed decodes."""
 
 import copy
 from dataclasses import replace
@@ -255,7 +255,6 @@ def test_confirmed_pause_closes_untimed_atom_and_later_atom_remains_separate(
             request=replace(
                 _request(session, recording_id, 0),
                 input_start_ms=0,
-                metadata={"alignment_error": "aligner unavailable"},
             ),
             words=[
                 {"word": "Exact punctuation, stays!", "start_ms": None, "end_ms": None}
@@ -277,7 +276,7 @@ def test_confirmed_pause_closes_untimed_atom_and_later_atom_remains_separate(
         assert not row_words(row)[0]["locked"]
         cursor, _ = _sync_delta(session, recording_id, cursor, client)
 
-        # Expiry freezes the exact atom after its confirmed pause, with no alignment.
+        # Expiry freezes the exact atom after its confirmed pause, still untimed.
         assert expire_live_settling(
             session, request=_request(session, recording_id, 2, end_ms=12000)
         ).accepted
@@ -292,7 +291,6 @@ def test_confirmed_pause_closes_untimed_atom_and_later_atom_remains_separate(
             request=replace(
                 _request(session, recording_id, 3, end_ms=14000),
                 input_start_ms=12000,
-                metadata={"alignment_error": "aligner unavailable"},
             ),
             words=[{"word": "Later atom.", "start_ms": None, "end_ms": None}],
         ).accepted
@@ -313,7 +311,7 @@ def test_confirmed_pause_closes_untimed_atom_and_later_atom_remains_separate(
         _sync_delta(session, recording_id, cursor, client)
 
 
-def test_sustained_alignment_failures_respect_maximum_without_splitting_atoms(
+def test_sustained_untimed_decodes_respect_maximum_without_splitting_atoms(
     settling_engine: Engine,
 ) -> None:
     recording_id = _seed(settling_engine)
@@ -328,13 +326,12 @@ def test_sustained_alignment_failures_respect_maximum_without_splitting_atoms(
             input_start = plan_settling_window(
                 previous, audio_end_ms=end_ms, window_ms=10000
             )
-            text = f"Unaligned observation {step}, exactly intact!"
+            text = f"Untimed observation {step}, exactly intact!"
             assert publish_live_settling(
                 session,
                 request=replace(
                     _request(session, recording_id, step, end_ms=end_ms),
                     input_start_ms=input_start,
-                    metadata={"alignment_error": "aligner unavailable"},
                 ),
                 words=[{"word": text, "start_ms": None, "end_ms": None}],
             ).accepted
@@ -348,7 +345,7 @@ def test_sustained_alignment_failures_respect_maximum_without_splitting_atoms(
             )
             for atom in atoms:
                 assert atom["start_ms"] is None and atom["end_ms"] is None
-                assert atom["word"].startswith("Unaligned observation ")
+                assert atom["word"].startswith("Untimed observation ")
                 assert atom["word"].endswith(", exactly intact!")
                 if atom["id"] in frozen:
                     assert atom == frozen[atom["id"]]
