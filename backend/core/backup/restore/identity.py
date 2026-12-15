@@ -23,7 +23,10 @@ from backend.core.backup.paths import (
 from backend.core.backup.records import _restore_redacted_sensitive_data
 from backend.core.backup.restore import stages
 from backend.core.backup.restore.context import RowOutcome, _RowContext
-from backend.models.recording import is_default_meeting_name
+from backend.models.recording import (
+    RecordingPipelineGeneration,
+    is_default_meeting_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -222,15 +225,29 @@ def _clear_source_recording_state(ctx: "_RowContext") -> None:
         if transient_field in ctx.item_data:
             ctx.item_data[transient_field] = blank
 
-    # Canonical utterances are rebuilt from the transcript projection rather than
-    # archived, so restored recordings enter un-classified and are backfilled exactly
-    # like legacy rows. The status is settled in the finalisation pass, once the
-    # transcript rows exist.
-    #
-    # Set unconditionally, not only when the archive carried the column: a legacy
-    # archive omits it entirely, and leaving it absent lets the model default reapply,
-    # marking the recording canonical when it has no canonical rows at all.
-    if hasattr(ctx.model_cls, "pipeline_generation"):
+    _keep_archived_pipeline_generation(ctx)
+
+
+_PIPELINE_GENERATIONS = frozenset(item.value for item in RecordingPipelineGeneration)
+
+
+def _keep_archived_pipeline_generation(ctx: "_RowContext") -> None:
+    """Restore the recording as the pipeline generation it was archived as (#1217).
+
+    Canonical utterances are not archived: finalisation rebuilds them from the
+    transcript projection. The generation says which pipeline wrote that
+    transcript, and the source installation knew it, so a unified recording
+    stays unified and keeps taking edits, and a legacy one stays legacy.
+
+    An archive from before the column, or one holding a value this installation
+    does not know, restores un-classified, so the startup cutover classifies it
+    as it would a legacy row. That is set explicitly rather than left absent,
+    since the model default would otherwise mark a legacy recording unified.
+    """
+    if not hasattr(ctx.model_cls, "pipeline_generation"):
+        return
+    archived = ctx.item_data.get("pipeline_generation")
+    if archived not in _PIPELINE_GENERATIONS:
         ctx.item_data["pipeline_generation"] = None
 
 

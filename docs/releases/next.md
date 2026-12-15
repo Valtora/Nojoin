@@ -58,6 +58,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - **Clear all existing data** keeps each kept user's single sign-on link and this machine's own settings, such as the processing device and the web app address, and also empties a separate uploads folder (#1199).
 - A backup now carries the names you gave speakers and the suggested names you removed on every recording, not only those that used word settling, and a restored meeting's analytics no longer read as out of date or hide a later edit (#1199).
 - Taking a backup now also warns when attached documents were archived without their files, because a file was missing on disk, could not be read, or would have taken another document's name in the archive (#1199).
+- A meeting restored from a backup now takes transcript and speaker edits as it did before the backup, keeping your corrections and locks. Before, every restored meeting refused edits until it was reprocessed, and the reprocess deleted those corrections. A meeting already restored by an earlier release still needs reprocessing before it takes edits (#1217).
 - Processing now keeps a record of what each recording's last two runs decided about speakers, in the database, about 0.1 to 0.2 MB a run for a 90-minute meeting. Nothing in the app shows it yet, and backups leave it out (#1216).
 
 ### API and MCP

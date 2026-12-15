@@ -23,6 +23,7 @@ import backend.core.backup.restore.runner as backup_runner
 import backend.core.backup.restore.stages as backup_stages
 import backend.core.backup.runtime as backup_runtime
 from backend.core.backup import BackupManager
+from backend.core.backup.restore.identity import _keep_archived_pipeline_generation
 from backend.core.encryption import decrypt_secret
 from backend.models.chat import ChatMessage  # noqa: F401
 from backend.models.context_chunk import ContextChunk  # noqa: F401
@@ -1769,9 +1770,9 @@ async def test_restore_settles_in_flight_recordings_and_drops_foreign_task_state
     assert restored.processing_step is None
     assert restored.processing_progress == 0
     assert restored.upload_progress == 0
-    # Un-classified, so the existing cutover machinery treats it exactly like a legacy
-    # row and rebuilds the canonical utterances from the transcript projection.
-    assert restored.pipeline_generation is None
+    # It keeps the generation it was archived as, so it takes edits as it did on the
+    # source; finalisation rebuilds its canonical utterances from the transcript (#1217).
+    assert restored.pipeline_generation == "unified"
 
     await source_context.async_engine.dispose()
     await target_context.async_engine.dispose()
@@ -2996,3 +2997,27 @@ async def test_a_recording_listed_twice_in_an_archive_keeps_each_note_once(
     ]
 
     await target_context.async_engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("archived", "restored"),
+    [
+        ("unified", "unified"),
+        ("legacy_backfilled", "legacy_backfilled"),
+        ("legacy_reprocess_required", "legacy_reprocess_required"),
+        ("from-a-later-release", None),
+        (None, None),
+    ],
+)
+def test_a_restored_recording_keeps_the_generation_it_was_archived_as(
+    archived: str | None, restored: str | None
+) -> None:
+    # The source knew which pipeline wrote the transcript, so a unified recording
+    # restores unified and keeps taking edits (#1217). A value this installation
+    # does not know restores un-classified, for the startup cutover to settle.
+    ctx = SimpleNamespace(
+        model_cls=TestRecording, item_data={"pipeline_generation": archived}
+    )
+    _keep_archived_pipeline_generation(ctx)
+
+    assert ctx.item_data["pipeline_generation"] == restored
