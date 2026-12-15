@@ -202,7 +202,7 @@ def test_unmarked_preparation_failure_keeps_head_exception_and_state(
 
 
 @pytest.mark.parametrize("failure_stage", [None, "speakers", "canonical"])
-def test_unmarked_canonical_enabled_pipeline_publishes_asr_before_speakers(
+def test_unmarked_pipeline_publishes_asr_before_speakers(
     publication_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
     failure_stage: str | None,
@@ -309,18 +309,13 @@ def test_no_speech_reconciles_settled_lines_and_preserves_unmarked_policy(
         )
 
 
-@pytest.mark.parametrize("marked", [False, True])
-def test_canonical_rollback_switch_keeps_settled_final_protection_and_unmarked_parity(
+def test_settled_final_keeps_an_accepted_correction_past_a_later_failure(
     publication_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
-    marked: bool,
 ) -> None:
     with Session(publication_engine) as session:
         recording_id, line = _closed_line(session)
         transcript = _transcript(session, recording_id)
-        if not marked:
-            transcript.settling_state = None
-            session.add(transcript)
         update_utterance_text(
             session,
             recording_id=recording_id,
@@ -328,13 +323,7 @@ def test_canonical_rollback_switch_keeps_settled_final_protection_and_unmarked_p
             text="Accepted correction",
         )
         session.commit()
-        monkeypatch.setattr(
-            config_manager,
-            "get",
-            lambda key, default=None: (
-                False if key == "enable_canonical_transcript_writes" else default
-            ),
-        )
+        monkeypatch.setattr(config_manager, "get", lambda key, default=None: default)
 
         def stop_after_commit(*args: Any, **kwargs: Any) -> None:
             raise RuntimeError("notes context failed")
@@ -345,13 +334,6 @@ def test_canonical_rollback_switch_keeps_settled_final_protection_and_unmarked_p
             stop_after_commit,
         )
         with pytest.raises(RuntimeError, match="notes context failed"):
-            if not marked:
-                pipeline._persist_final_transcript(
-                    _context(session, recording_id),
-                    session.get(Recording, recording_id),
-                    [_final_segment("whisper")],
-                    {"text": "Goodbye world"},
-                )
             pipeline._finalize_transcript_and_notes(
                 _context(session, recording_id),
                 session.get(Recording, recording_id),
@@ -361,9 +343,11 @@ def test_canonical_rollback_switch_keeps_settled_final_protection_and_unmarked_p
                 {"text": "Goodbye world"},
             )
         session.rollback()
-        expected = "Accepted correction" if marked else "Goodbye world"
-        assert _transcript(session, recording_id).text == expected
-        assert _transcript(session, recording_id).segments[0]["text"] == expected
+        assert _transcript(session, recording_id).text == "Accepted correction"
+        assert (
+            _transcript(session, recording_id).segments[0]["text"]
+            == "Accepted correction"
+        )
         assert (
             serialize_canonical_utterances(session, recording_id)[0]["text"]
             == "Accepted correction"

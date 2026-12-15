@@ -415,21 +415,7 @@ async def _load_recording_for_correction(db, recording_id: str, user: Any):
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
     _require_recording_transcript_mutations_supported(recording)
-    _require_canonical_writes(transcript)
     return recording, transcript
-
-
-def _require_canonical_writes(transcript: Any = None) -> None:
-    from backend.api.v1.endpoints.transcripts.helpers import (
-        _canonical_transcript_writes_enabled,
-    )
-    from backend.utils.canonical_pipeline.guards import settling_required
-
-    if not _canonical_transcript_writes_enabled() and not settling_required(transcript):
-        raise ToolError(
-            "Transcript corrections are not available: this deployment has "
-            "canonical transcript writes disabled."
-        )
 
 
 @mcp_tool(scope=MCP_WRITE_SCOPE)

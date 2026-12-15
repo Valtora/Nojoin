@@ -214,10 +214,6 @@ async def test_snapshot_fallback_preserves_marked_word_contract(
         transcript = await session.get(Transcript, 1)
         transcript.segments = [_utterance() | {"confidence_payload": _payload()}]
         await session.commit()
-    monkeypatch.setattr(
-        "backend.api.v1.endpoints.transcripts.routes_utterances._canonical_transcript_writes_enabled",
-        lambda: False,
-    )
     response = await read_client.get(f"/api/v1/transcripts/{REC}/utterances")
     assert response.status_code == 200, response.text
     _assert_settling(response.json()["utterances"][0])

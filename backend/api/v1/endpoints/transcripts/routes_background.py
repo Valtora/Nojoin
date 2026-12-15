@@ -39,11 +39,9 @@ from backend.utils.canonical_pipeline.background import (
     set_speakers_background,
     set_utterance_background,
 )
-from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.config_manager import is_meeting_edge_enabled
 
 from .helpers import (
-    _canonical_transcript_writes_enabled,
     _dispatch_meeting_edge_refresh,
     _get_owned_recording,
     _get_recording_transcript,
@@ -81,12 +79,6 @@ async def _apply_background_change(
     _refuse_while_reprocess_runs(transcript)
     if not recording_takes_background_choices(recording):
         raise HTTPException(status_code=409, detail=SETTLED_RECORDING_REQUIRED)
-    if not _canonical_transcript_writes_enabled() and not settling_required(transcript):
-        raise HTTPException(
-            status_code=409,
-            detail="Background speakers are not available: this deployment has "
-            "canonical transcript writes disabled.",
-        )
     await db.run_sync(lambda session: ensure_canonical_backfill(session, recording.id))
     if not await db.run_sync(
         lambda session: bool(list_active_utterances(session, recording.id))

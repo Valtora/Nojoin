@@ -16,7 +16,6 @@ from .final_asr import (
     transcribe_with_gpu_oom_retry,
 )
 from .final_publication import (
-    canonical_finalization_required,
     finish_reprocess_projection,
     prepare_reprocess_speakers,
     staged_publication_required,
@@ -328,8 +327,6 @@ def _finalize_transcript_and_notes(
 ) -> None:
     """Persist final segments, run canonical writes, and trigger the automatic
     meeting-intelligence (notes/title) stage.
-
-    Canonical writes are gated on ``enable_canonical_transcript_writes``.
     """
     session = ctx.session
     device_suffix = ctx.device_suffix
@@ -364,22 +361,20 @@ def _finalize_transcript_and_notes(
     else:
         transcript.segments = updated_segments
         session.add(transcript)
-    if canonical_finalization_required(transcript):
-        finalize_utterances_from_segments(
-            session,
-            recording_id=recording.id,
-            segments=[dict(segment) for segment in updated_segments],
-            trigger_source="worker",
-        )
-        updated_segments = refresh_transcript_projection_from_canonical(
-            session,
-            recording.id,
-        )
-    if staged or canonical_finalization_required(transcript):
-        finish_reprocess_projection(transcript, updated_segments, transcription_result)
-        # Notes failures cannot roll back a successful transcript publication.
-        session.commit()
-        ctx.final_transcript_published = True
+    finalize_utterances_from_segments(
+        session,
+        recording_id=recording.id,
+        segments=[dict(segment) for segment in updated_segments],
+        trigger_source="worker",
+    )
+    updated_segments = refresh_transcript_projection_from_canonical(
+        session,
+        recording.id,
+    )
+    finish_reprocess_projection(transcript)
+    # Notes failures cannot roll back a successful transcript publication.
+    session.commit()
+    ctx.final_transcript_published = True
     if llm_config.provider and not _meeting_intelligence_runs_on_io(llm_config):
         run_waiting_live_work(ctx, "notes")  # generated inline, as Ollama's are
 

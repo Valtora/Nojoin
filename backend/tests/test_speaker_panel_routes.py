@@ -16,16 +16,12 @@ from backend.tests.test_library_voiceprint_api import (
 from backend.tests.test_library_voiceprint_api import (
     session_maker as session_maker,
 )
-from backend.tests.test_library_voiceprint_api import (
-    write_path as write_path,
-)
 
 
 @pytest.mark.anyio
 async def test_whole_speaker_identity_links_existing_person_without_changing_other_speaker(
     client: AsyncClient,
     session_maker: Any,
-    write_path: str,
 ) -> None:
     await _seed(
         session_maker,
@@ -60,7 +56,6 @@ async def test_whole_speaker_identity_links_existing_person_without_changing_oth
 async def test_visible_promotion_still_rejects_placeholder_until_renamed(
     client: AsyncClient,
     session_maker: Any,
-    write_path: str,
 ) -> None:
     await _seed(session_maker, speakers=[{"label": "SPEAKER_00"}])
     route = f"/api/v1/speakers/recordings/{REC}/speakers/SPEAKER_00/promote"
@@ -86,7 +81,6 @@ async def test_visible_promotion_still_rejects_placeholder_until_renamed(
 async def test_promotion_rejects_an_unnamed_final_diarisation_label(
     client: AsyncClient,
     session_maker: Any,
-    write_path: str,
     label: str,
 ) -> None:
     await _seed(session_maker, speakers=[{"label": label, "name": label}])

@@ -1206,11 +1206,7 @@ def test_process_recording_task_rolls_back_before_persisting_error_state(monkeyp
             pass
 
     monkeypatch.setattr(
-        tasks_module.config_manager,
-        "get",
-        lambda key, default=None: (
-            True if key == "enable_canonical_transcript_writes" else default
-        ),
+        tasks_module.config_manager, "get", lambda key, default=None: default
     )
     monkeypatch.setattr(tasks_module.pipeline, "_release_pipeline_vram", lambda: None)
 

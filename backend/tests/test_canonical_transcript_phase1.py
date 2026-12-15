@@ -1218,62 +1218,6 @@ async def test_get_utterance_delta_returns_tombstones_after_supersession(
 
 
 @pytest.mark.anyio
-async def test_rollback_flag_disables_canonical_writes_and_uses_legacy_json(
-    client: AsyncClient,
-    test_session_maker: sessionmaker,
-    monkeypatch,
-) -> None:
-    from backend.api.v1.endpoints import transcripts as transcripts_module
-
-    await _seed_processed_recording(
-        test_session_maker,
-        segment_id="legacy-segment-1",
-    )
-
-    original_get = transcripts_module.config_manager.get
-
-    def _fake_get(key, default=None):
-        if key == "enable_canonical_transcript_writes":
-            return False
-        return original_get(key, default)
-
-    monkeypatch.setattr(transcripts_module.config_manager, "get", _fake_get)
-
-    utterances = await client.get("/api/v1/transcripts/canon-rec/utterances")
-
-    assert utterances.status_code == 200
-    payload = utterances.json()
-    assert payload["revision"] == 0
-    assert payload["utterances"][0]["id"] == "legacy-segment-1"
-
-    update = await client.patch(
-        "/api/v1/transcripts/canon-rec/utterances/legacy-segment-1/text",
-        json={"text": "legacy rollback text"},
-    )
-
-    assert update.status_code == 200
-    body = update.json()
-    assert body["segments"][0]["id"] == "legacy-segment-1"
-    assert body["segments"][0]["text"] == "legacy rollback text"
-
-    async with test_session_maker() as session:
-        transcript = (
-            await session.execute(
-                select(Transcript).where(Transcript.recording_id == 1)
-            )
-        ).scalar_one()
-        canonical_count = (
-            await session.execute(
-                text(
-                    "SELECT COUNT(*) FROM transcript_utterances WHERE recording_id = 1"
-                )
-            )
-        ).scalar_one()
-        assert transcript.segments[0]["text"] == "legacy rollback text"
-        assert canonical_count == 0
-
-
-@pytest.mark.anyio
 async def test_speaker_patch_scope_updates_all_matching_utterances_and_creates_manual_alias(
     client: AsyncClient,
     test_session_maker: sessionmaker,
@@ -3944,17 +3888,9 @@ async def test_worker_finalize_survives_a_later_stage_failure(
         expire_on_commit=False,
     )
 
-    original_get = pipeline_module.config_manager.get
-
-    def _fake_get(key, default=None):
-        if key == "enable_canonical_transcript_writes":
-            return True
-        return original_get(key, default)
-
     def _later_stage_fails(*_args, **_kwargs):
         raise RuntimeError("notes context failed")
 
-    monkeypatch.setattr(pipeline_module.config_manager, "get", _fake_get)
     monkeypatch.setattr(
         pipeline_module,
         "_build_automatic_meeting_intelligence_transcript",

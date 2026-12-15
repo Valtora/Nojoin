@@ -33,14 +33,12 @@ def _enable_real_learning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(speaker_assignment, "_extract_speaker_voiceprints", extracted)
 
 
-@pytest.mark.parametrize("canonical", [False, True])
 def test_success_retires_every_old_dependency_id(
     worker_database: tuple[Engine, int],
     monkeypatch: pytest.MonkeyPatch,
-    canonical: bool,
 ) -> None:
     engine, recording_id = worker_database
-    _configure(monkeypatch, canonical)
+    _configure(monkeypatch)
     seed_dependencies(engine, recording_id)
     before = publication_snapshot(engine)
     with Session(engine) as session:
@@ -49,22 +47,15 @@ def test_success_retires_every_old_dependency_id(
 
 
 @pytest.mark.parametrize(
-    ("failure", "canonical"),
-    [
-        ("canonical_finalisation", True),
-        ("projection_refresh", True),
-        ("final_commit", True),
-        ("final_commit", False),
-    ],
+    "failure", ["canonical_finalisation", "projection_refresh", "final_commit"]
 )
 def test_late_failure_rolls_back_complete_publication_and_real_learning(
     worker_database: tuple[Engine, int],
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
-    canonical: bool,
 ) -> None:
     engine, recording_id = worker_database
-    _configure(monkeypatch, canonical)
+    _configure(monkeypatch)
     person_id = seed_dependencies(engine, recording_id)
     _enable_real_learning(monkeypatch)
     before = publication_snapshot(engine)

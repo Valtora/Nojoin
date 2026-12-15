@@ -30,7 +30,6 @@ def _exercise_pipeline(
     marked: bool,
     scenario: str,
     notes_status: str = "pending",
-    canonical_enabled: bool = False,
 ) -> dict[str, Any]:
     recording = _FakeRecording(740)
     transcript = _FakeTranscript(740)
@@ -45,15 +44,7 @@ def _exercise_pipeline(
         followups, "dispatch_meeting_analysis_if_opted_in", lambda recording_id: False
     )
     monkeypatch.setattr(tasks, "update_recording_status", update_recording_status)
-    monkeypatch.setattr(
-        tasks.config_manager,
-        "get",
-        lambda key, default=None: (
-            canonical_enabled
-            if key == "enable_canonical_transcript_writes"
-            else default
-        ),
-    )
+    monkeypatch.setattr(tasks.config_manager, "get", lambda key, default=None: default)
     events: list[tuple[Any, ...]] = []
     previous_commit = session.commit
 
@@ -139,7 +130,6 @@ def _exercise_pipeline(
 
 
 @pytest.mark.parametrize("marked", [False, True])
-@pytest.mark.parametrize("canonical_enabled", [False, True])
 @pytest.mark.parametrize("notes_status", ["pending", "generating"])
 @pytest.mark.parametrize(
     "scenario",
@@ -159,7 +149,6 @@ def _exercise_pipeline(
 def test_publication_and_status_follow_the_recording_contract(
     monkeypatch: pytest.MonkeyPatch,
     marked: bool,
-    canonical_enabled: bool,
     notes_status: str,
     scenario: str,
 ) -> None:
@@ -168,7 +157,6 @@ def test_publication_and_status_follow_the_recording_contract(
         marked=marked,
         scenario=scenario,
         notes_status=notes_status,
-        canonical_enabled=canonical_enabled,
     )
     interrupted = scenario.endswith("timeout") or scenario == "speaker_cancel"
     failed = "failure" in scenario or interrupted

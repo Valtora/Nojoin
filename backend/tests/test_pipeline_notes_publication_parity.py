@@ -47,10 +47,7 @@ def _snapshot(engine: Engine, recording_id: int) -> dict[str, Any]:
         )
 
 
-def _configure_pipeline(
-    monkeypatch: pytest.MonkeyPatch,
-    canonical_enabled: bool,
-) -> None:
+def _configure_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_happy_path_modules(monkeypatch, segments=[_final_segment("whisper")])
     monkeypatch.setattr(
         pipeline,
@@ -61,15 +58,7 @@ def _configure_pipeline(
             "segments": [_final_segment("whisper")],
         },
     )
-    monkeypatch.setattr(
-        config_manager,
-        "get",
-        lambda key, default=None: (
-            canonical_enabled
-            if key == "enable_canonical_transcript_writes"
-            else default
-        ),
-    )
+    monkeypatch.setattr(config_manager, "get", lambda key, default=None: default)
     monkeypatch.setattr(
         followups, "dispatch_meeting_analysis_if_opted_in", lambda _: False
     )
@@ -174,18 +163,16 @@ def _exercise_failure(
         }
 
 
-@pytest.mark.parametrize("canonical_enabled", [False, True])
 @pytest.mark.parametrize(
     "scenario", ["context", "enqueue", "timeout", "cancel", "audio", "inline"]
 )
 def test_post_publication_notes_failure_matches_unmarked(
     monkeypatch: pytest.MonkeyPatch,
     publication_engine: Engine,
-    canonical_enabled: bool,
     scenario: str,
 ) -> None:
     with monkeypatch.context() as patch:
-        _configure_pipeline(patch, canonical_enabled)
+        _configure_pipeline(patch)
         expected = _exercise_failure(
             patch,
             publication_engine,
@@ -193,18 +180,15 @@ def test_post_publication_notes_failure_matches_unmarked(
             scenario=scenario,
         )
     with monkeypatch.context() as patch:
-        _configure_pipeline(patch, canonical_enabled)
+        _configure_pipeline(patch)
         actual = _exercise_failure(
             patch,
             publication_engine,
             marked=True,
             scenario=scenario,
         )
-    # Settled provenance always requires canonical publication, even with writes off.
     assert actual.pop("canonical_text") == ["Goodbye world"]
-    assert expected.pop("canonical_text") == [
-        "Goodbye world" if canonical_enabled else "Hello world"
-    ]
+    assert expected.pop("canonical_text") == ["Goodbye world"]
     assert actual == expected
     final = actual["final"]
     assert final["text"] == "Goodbye world"
@@ -235,17 +219,15 @@ def test_post_publication_notes_failure_matches_unmarked(
     )
 
 
-@pytest.mark.parametrize("canonical_enabled", [False, True])
 @pytest.mark.parametrize("scenario", ["speakers", "canonical"])
 @pytest.mark.parametrize("notes_status", ["pending", "generating"])
 def test_pre_publication_failure_keeps_previous_view(
     monkeypatch: pytest.MonkeyPatch,
     publication_engine: Engine,
-    canonical_enabled: bool,
     scenario: str,
     notes_status: str,
 ) -> None:
-    _configure_pipeline(monkeypatch, canonical_enabled)
+    _configure_pipeline(monkeypatch)
     observed = _exercise_failure(
         monkeypatch,
         publication_engine,

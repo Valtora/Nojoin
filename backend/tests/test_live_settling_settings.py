@@ -157,33 +157,6 @@ def test_comparisons_and_window_apply_from_the_next_step(
     assert "speaker_enabled" not in transcript.settling_state
 
 
-@pytest.mark.parametrize("resumed", [False, True])
-def test_canonical_write_rollback_disables_new_and_resumed_settling_episodes(
-    monkeypatch: pytest.MonkeyPatch, resumed: bool
-) -> None:
-    from backend.utils.config_manager import config_manager
-
-    settings = {**SETTINGS, "enable_canonical_transcript_writes": True}
-    monkeypatch.setattr(
-        config_manager, "get", lambda key, default=None: settings.get(key, default)
-    )
-    transcript = Transcript(
-        recording_id=1, settling_state=new_capture_settling_state(capture_epoch=0)
-    )
-    settings["enable_canonical_transcript_writes"] = False
-    if resumed:
-        update_capture_settling_state(
-            transcript, capture_epoch=0, sealed=False, phase="paused"
-        )
-        update_capture_settling_state(
-            transcript, capture_epoch=1, sealed=False, phase="live"
-        )
-        resolve_capture_settling_policy(transcript, device="cuda")
-        assert transcript.settling_state["policy"]["enabled"] is False
-    else:
-        assert new_capture_settling_state(capture_epoch=0) is None
-
-
 def test_actual_cpu_fallback_disables_repeated_passes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -230,9 +230,7 @@ def _view(engine: Engine, recording_id: int) -> dict[str, Any]:
         )
 
 
-def _configure(
-    monkeypatch: pytest.MonkeyPatch, canonical: bool, *, empty: bool = False
-) -> None:
+def _configure(monkeypatch: pytest.MonkeyPatch, *, empty: bool = False) -> None:
     segments = (
         []
         if empty
@@ -253,13 +251,7 @@ def _configure(
     )
     _install_happy_path_modules(monkeypatch, segments=segments)
     monkeypatch.setitem(sys.modules, "backend.processing.embedding", embedding)
-    monkeypatch.setattr(
-        config_manager,
-        "get",
-        lambda key, default=None: (
-            canonical if key == "enable_canonical_transcript_writes" else default
-        ),
-    )
+    monkeypatch.setattr(config_manager, "get", lambda key, default=None: default)
     monkeypatch.setattr(
         pipeline, "combine_and_consolidate_segments", lambda *a, **k: deepcopy(segments)
     )
@@ -274,16 +266,14 @@ def _configure(
     monkeypatch.setattr(followups, "dispatch_post_processing_followups", lambda _: None)
 
 
-@pytest.mark.parametrize("canonical", [False, True])
 @pytest.mark.parametrize("empty", [False, True])
 def test_replacement_is_fresh_and_committed_before_notes(
     worker_database: tuple[Engine, int],
     monkeypatch: pytest.MonkeyPatch,
-    canonical: bool,
     empty: bool,
 ) -> None:
     engine, recording_id = worker_database
-    _configure(monkeypatch, canonical, empty=empty)
+    _configure(monkeypatch, empty=empty)
     before = _view(engine, recording_id)
     observed: list[dict[str, Any]] = []
     original = speaker_assignment.assign_and_identify_speakers
@@ -313,7 +303,7 @@ def test_replacement_is_fresh_and_committed_before_notes(
     assert after["status"] == RecordingStatus.PROCESSED
     assert after["text"] == ("" if empty else "Replacement words Changed cluster")
     assert after["canonical"] == (
-        [] if empty or not canonical else ["Replacement words", "Changed cluster"]
+        [] if empty else ["Replacement words", "Changed cluster"]
     )
     assert after["speakers"] == (
         []
@@ -332,16 +322,14 @@ def test_replacement_is_fresh_and_committed_before_notes(
     assert after["change_sequence"] > before["change_sequence"]
 
 
-@pytest.mark.parametrize("canonical", [False, True])
 @pytest.mark.parametrize("failure", ["prepare", "speakers", "publication", "notes"])
 def test_failure_boundary_and_retry(
     worker_database: tuple[Engine, int],
     monkeypatch: pytest.MonkeyPatch,
-    canonical: bool,
     failure: str,
 ) -> None:
     engine, recording_id = worker_database
-    _configure(monkeypatch, canonical)
+    _configure(monkeypatch)
     before = _view(engine, recording_id)
     failures: list[str] = []
 
@@ -392,7 +380,7 @@ def test_an_interrupted_pass_hands_the_retained_publication_back(
 ) -> None:
     """A time limit or a stop leaves nothing running, so nothing waits on it."""
     engine, recording_id = worker_database
-    _configure(monkeypatch, True)
+    _configure(monkeypatch)
     before = _view(engine, recording_id)
     stop = failure_type("worker interrupted")
 
@@ -422,17 +410,15 @@ def test_an_interrupted_pass_hands_the_retained_publication_back(
     assert after == before
 
 
-@pytest.mark.parametrize("canonical", [False, True])
 @pytest.mark.parametrize("gpu_out_of_memory", [False, True])
 def test_failed_transcription_reports_its_error_over_the_retained_publication(
     worker_database: tuple[Engine, int],
     monkeypatch: pytest.MonkeyPatch,
-    canonical: bool,
     gpu_out_of_memory: bool,
 ) -> None:
     engine, recording_id = worker_database
     asr_stage = pipeline._run_final_asr_stage
-    _configure(monkeypatch, canonical)
+    _configure(monkeypatch)
     monkeypatch.setattr(pipeline, "_run_final_asr_stage", asr_stage)
     attempts: list[str] = []
 
@@ -467,14 +453,12 @@ def test_failed_transcription_reports_its_error_over_the_retained_publication(
     assert _view(engine, recording_id)["status"] == RecordingStatus.ERROR
 
 
-@pytest.mark.parametrize("canonical", [False, True])
 def test_vad_empty_replacement_retires_old_authority(
     worker_database: tuple[Engine, int],
     monkeypatch: pytest.MonkeyPatch,
-    canonical: bool,
 ) -> None:
     engine, recording_id = worker_database
-    _configure(monkeypatch, canonical)
+    _configure(monkeypatch)
     before = _view(engine, recording_id)
     with Session(engine) as session:
         transcript = session.exec(select(Transcript)).one()
@@ -512,7 +496,7 @@ def test_embedding_progress_commit_precedes_replacement_cleanup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine, recording_id = worker_database
-    _configure(monkeypatch, True)
+    _configure(monkeypatch)
     extraction_views: list[dict[str, Any]] = []
 
     def extract(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -551,7 +535,7 @@ def test_first_processing_keeps_immediate_raw_publication(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine, existing_id = worker_database
-    _configure(monkeypatch, False)
+    _configure(monkeypatch)
     with Session(engine) as session:
         existing = session.get(Recording, existing_id)
         fresh = Recording(
@@ -583,7 +567,7 @@ def test_failed_real_learning_and_drift_cleanup_roll_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine, recording_id = worker_database
-    _configure(monkeypatch, True)
+    _configure(monkeypatch)
     with Session(engine) as session:
         recording = session.get(Recording, recording_id)
         person = GlobalSpeaker(
