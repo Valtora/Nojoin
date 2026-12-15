@@ -219,7 +219,10 @@ UNARCHIVED_TABLES: Dict[str, str] = {
     # Canonical pipeline state, rebuilt from the transcript projection on restore.
     # transcript.segments carries the manual edit flags, so hand corrections survive the
     # round trip; what is lost is audit history. See docs/BACKUP_RESTORE.md.
-    "processing_runs": "Canonical pipeline state; rebuilt from the transcript projection.",
+    "processing_runs": (
+        "Canonical pipeline state, rebuilt from the transcript projection, and each "
+        "final run's record of its speaker decisions, which a reprocess writes again."
+    ),
     "recording_audio_chunks": "Live capture scratch data for in-flight recordings.",
     "recording_audio_chunk_cursors": "Live capture scratch data for in-flight recordings.",
     "recording_audio_window_manifests": "Live capture scratch data for in-flight recordings.",

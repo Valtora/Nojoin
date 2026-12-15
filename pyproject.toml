@@ -91,6 +91,8 @@ files = [
     # Processing contracts.
     "backend/processing/engines/errors.py",
     "backend/processing/engines/onnx_asr_backstop.py",
+    "backend/processing/final_run_record.py",
+    "backend/utils/final_run_records.py",
     "backend/processing/onnx_threads.py",
     "backend/processing/processing_tuning.py",
     "backend/processing/vad_muting.py",

@@ -7,7 +7,6 @@ from backend.models.chat import ChatMessage
 from backend.models.context_chunk import ContextChunk
 from backend.models.pipeline import (
     DiarizationWindowResult,
-    ProcessingRun,
     SpeakerCorrectionEvent,
     TranscriptUtterance,
 )
@@ -16,6 +15,7 @@ from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
 from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.capture_resume import durable_resume_state
+from backend.utils.final_run_records import keep_latest_final_run
 from backend.utils.transcript_change import change_sequence_bump
 
 
@@ -108,7 +108,8 @@ def clear_previous_reprocess_state(session: Session, recording_id: int) -> None:
     A rollback therefore restores the whole previous publication. Notes, title
     and Meeting Edge retain their individual regeneration boundaries. Speaker
     name suggestions point at the speakers and labels being replaced, so they
-    go with them, and the new pass's suggestions start from none.
+    go with them, and the new pass's suggestions start from none. The latest
+    final run is kept with its record, so the replacement's makes two (#1216).
     """
     transcript = _load_transcript(session, recording_id, lock=True)
     session.execute(delete(ChatMessage).where(ChatMessage.recording_id == recording_id))
@@ -122,10 +123,10 @@ def clear_previous_reprocess_state(session: Session, recording_id: int) -> None:
         SpeakerNameEvent,
         TranscriptUtterance,
         RecordingSpeaker,
-        ProcessingRun,
         DiarizationWindowResult,
     ):
         session.execute(delete(model).where(model.recording_id == recording_id))
+    keep_latest_final_run(session, recording_id)
     if transcript is not None:
         # Capture eligibility is runtime state. Leaving it authoritative after
         # canonical-off publication would hide the new compatibility projection.

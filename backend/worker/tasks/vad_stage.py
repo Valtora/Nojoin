@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from backend.processing.engines.base import LANGUAGE_DETECTION_AUDIO, VAD_MUTED_INPUT
+from backend.processing.final_run_record import final_run_row, note_final_turns
 from backend.processing.vad_muting import diarised_turns, write_union_muted_audio
 from backend.utils.reprocess_publication import (
     clear_previous_reprocess_state,
@@ -82,7 +83,11 @@ def _complete_without_speech(session, recording: Recording) -> None:
         # An empty successful pass is still a replacement. Reconcile protected
         # human work and retire unprotected canonical lines under this fence.
         finalize_utterances_from_segments(
-            session, recording_id=recording.id, segments=[], trigger_source="worker"
+            session,
+            recording_id=recording.id,
+            segments=[],
+            trigger_source="worker",
+            run_record=final_run_row(),
         )
         refresh_transcript_projection_from_canonical(session, recording.id)
         transcript.complete_transcription()
@@ -187,19 +192,22 @@ def run_phantom_filter(
     The filter relabels a brief cluster rather than dropping it, so its turns
     still open the union transcription reads: the words in them are kept,
     under the speaker the filter gave them to (#813). Best effort: if the
-    filter fails, the unfiltered diarisation is used.
+    filter fails, the unfiltered diarisation is used. Either way these are the
+    turns the merge is given, which the run's record keeps (#1216).
     """
     from backend.processing.phantom_filter import filter_phantom_speakers
 
     try:
-        return filter_phantom_speakers(
+        filtered = filter_phantom_speakers(
             diarization, audio_path, config=ctx.merged_config
         )
     except Exception as e:  # noqa: BLE001 -- boundary: phantom filter is best-effort
         logger.warning(
             f"Phantom speaker filter failed, continuing with unfiltered result: {e}"
         )
-        return diarization
+        filtered = diarization
+    note_final_turns("final", filtered)
+    return filtered
 
 
 def transcription_audio_after_diarization(

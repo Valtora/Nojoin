@@ -11,6 +11,7 @@ from typing import Literal, NamedTuple, Protocol
 
 from ...utils.onnx_asr_cache import onnx_asr_model
 from ...utils.word_times import exceeds
+from ..final_run_record import note_asr_backstop
 from ..onnx_providers import (
     CUDA_PROVIDER,
     gpu_is_present,
@@ -503,6 +504,8 @@ class OnnxAsrEngine(TranscriptionEngine):
         self._model_cache: dict = {}
         # Whether every session of a cached model runs on CUDA, by onnx-asr id.
         self._model_on_gpu: dict[str, bool] = {}
+        # The weight precision each cached model was loaded with, by onnx-asr id.
+        self._model_precision: dict[str, str] = {}
 
     def _to_onnx_asr_id(self, nojoin_id: str) -> str:
         """Resolve a Nojoin model id to its onnx-asr equivalent."""
@@ -548,6 +551,16 @@ class OnnxAsrEngine(TranscriptionEngine):
             return "cpu"
         return None
 
+    def describe(self, config: dict) -> dict:
+        """The model, its loaded precision and device, and the longest window."""
+        onnx_id = self._onnx_id_for(config or {})
+        return {
+            "model": onnx_id,
+            "precision": self._model_precision.get(onnx_id),
+            "device": self.loaded_device(config or {}),
+            "window_s": MAX_CHUNK_DURATION_S,
+        }
+
     def _get_model(self, config: dict):
         """Load (once, lazily) and return the onnx-asr model for the given config."""
         onnx_id = self._onnx_id_for(config)
@@ -584,6 +597,7 @@ class OnnxAsrEngine(TranscriptionEngine):
                 model, component=f"{self.name} model {onnx_id}", requested=providers
             )
             self._model_on_gpu[onnx_id] = sessions_use_cuda(model, requested=providers)
+            self._model_precision[onnx_id] = quantization or "fp32"
             self._model_cache[onnx_id] = model
             logger.info(f"{self.name} model {onnx_id} loaded successfully.")
         return self._model_cache[onnx_id]
@@ -766,6 +780,7 @@ class OnnxAsrEngine(TranscriptionEngine):
                 f"{self.name}: {tally.summary(sample_rate)}.",
                 extra={"backstop_tally": tally, "sample_rate": sample_rate},
             )
+            note_asr_backstop(tally, sample_rate)
         return {"text": " ".join(texts), "language": None, "segments": segments}
 
     def release(self) -> None:
@@ -776,3 +791,4 @@ class OnnxAsrEngine(TranscriptionEngine):
             )
             self._model_cache.clear()
         self._model_on_gpu.clear()
+        self._model_precision.clear()

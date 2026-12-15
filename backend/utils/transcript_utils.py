@@ -165,6 +165,11 @@ def _combine_word_level(segments, speaker_turns, config=None):
     """High-precision logic: Align individual words to speakers."""
     from pyannote.core import Segment
 
+    from backend.processing.final_run_record import (
+        count_speaker_changes,
+        speakers_before,
+    )
+
     groups = [
         group for seg in segments for group in timed_word_groups(seg.get("words", []))
     ]
@@ -231,12 +236,16 @@ def _combine_word_level(segments, speaker_turns, config=None):
             }
         )
 
+    # Each pass's changes are counted for the final run's record (#1216).
+    speakers = speakers_before(word_assignments)
     _attribute_gap_words(word_assignments, speaker_turns)
+    speakers = count_speaker_changes("gap_words", word_assignments, speakers)
     _smooth_isolated_word_speaker_flips(
         word_assignments,
         max_duration_s=resolve_tuning(config, WORD_FLIP_MAX_DURATION_KEY),
         max_gap_s=resolve_tuning(config, WORD_FLIP_MAX_GAP_KEY),
     )
+    speakers = count_speaker_changes("flip_smoothing", word_assignments, speakers)
     line_config = {LINE_BREAK_PAUSE_KEY: resolve_tuning(config, LINE_BREAK_PAUSE_KEY)}
     correct_word_assignments(
         word_assignments,
@@ -245,6 +254,7 @@ def _combine_word_level(segments, speaker_turns, config=None):
         config,
         line_config[LINE_BREAK_PAUSE_KEY],
     )
+    count_speaker_changes("sentence_start", word_assignments, speakers)
 
     for i, assignment in enumerate(word_assignments):
         word_data = assignment["word"]
@@ -808,6 +818,9 @@ def consolidate_diarized_transcript(
 
         i = j
 
+    from backend.processing.final_run_record import count_word_pass
+
+    built = len(consolidated)
     consolidated = fold_short_segments(
         list(zip(consolidated, sources)),
         short_indices,
@@ -815,6 +828,10 @@ def consolidate_diarized_transcript(
         _merge_consolidation_metadata,
         max_gap_s=line_break_pause_s,
     )
+    # The short segments found and the segments their fold removed, folded
+    # into a neighbour or dropped, for the final run's record (#1216).
+    count_word_pass("short_segments", len(short_indices))
+    count_word_pass("short_segment_fold", built - len(consolidated))
 
     speaker_counts = {}
     for seg in consolidated:

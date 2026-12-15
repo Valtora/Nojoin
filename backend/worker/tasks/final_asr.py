@@ -15,6 +15,7 @@ from sqlmodel import select
 
 from backend.models.transcript import Transcript
 from backend.processing.engines.errors import TranscriptionError
+from backend.processing.final_run_record import note_final_asr
 from backend.utils.transcription_endpoint import (
     ENDPOINT_ENGINES,
     SETTING_KEYS,
@@ -83,22 +84,29 @@ def transcribe_with_gpu_oom_retry(
 
     Raises:
         TranscriptionError: The engine failed, or ran out of GPU memory twice.
+
+    What the engine ran with goes on the run's record (#1216).
     """
     from backend.processing.transcribe import transcribe_audio
 
     try:
-        return transcribe_audio(audio_path, config=config)
+        result = transcribe_audio(audio_path, config=config)
     except TranscriptionError as exc:
         if not exc.gpu_out_of_memory:
             raise
         oom = exc
+    else:
+        note_final_asr(config)
+        return result
     logger.warning("%s Freeing GPU memory and retrying once.", oom)
     try:
         free_gpu()
     except (ImportError, OSError, RuntimeError) as free_exc:
         logger.error("Could not free GPU memory for the retry: %s", free_exc)
         raise oom from free_exc
-    return transcribe_audio(audio_path, config=config)
+    result = transcribe_audio(audio_path, config=config)
+    note_final_asr(config)
+    return result
 
 
 def mark_transcript_failed(session, recording_id: int, message: str) -> None:

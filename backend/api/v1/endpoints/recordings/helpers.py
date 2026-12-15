@@ -19,7 +19,6 @@ from backend.models.chat import ChatMessage
 from backend.models.context_chunk import ContextChunk
 from backend.models.pipeline import (
     DiarizationWindowResult,
-    ProcessingRun,
     RecordingAudioChunk,
     RecordingAudioWindowManifest,
     SpeakerCorrectionEvent,
@@ -40,6 +39,10 @@ from backend.models.transcript import Transcript
 from backend.services.recording_identity_service import get_recording_by_public_id
 from backend.utils.browser_capture_audio import BROWSER_MASTER_SUFFIX
 from backend.utils.canonical_pipeline.constants import _load_transcript
+from backend.utils.final_run_records import (
+    latest_final_run_query,
+    retire_earlier_runs,
+)
 from backend.utils.recording_audio_sync import (
     SEGMENT_CORRUPT_SUFFIX,
     STAGED_BROWSER_SEGMENT_SUFFIXES,
@@ -787,9 +790,10 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
                 RecordingSpeaker.recording_id == recording_id
             )
         )
-    await db.execute(
-        delete(ProcessingRun).where(ProcessingRun.recording_id == recording_id)
-    )
+    # The latest final run keeps its record through the requeue (#1216).
+    kept_run = await db.execute(latest_final_run_query(recording_id))
+    for statement in retire_earlier_runs(recording_id, kept_run.scalar_one_or_none()):
+        await db.execute(statement)
     if not preserve_live_work:
         await db.execute(
             delete(TranscriptUtterance).where(

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from backend.processing.engines.errors import is_task_interruption
+from backend.processing.final_run_record import note_final_turns
 from backend.processing.nemotron_types import NemotronStateError, validate_probabilities
 from backend.processing.speaker_cap import normalize_speaker_cap
 from backend.utils.config_manager import config_manager
@@ -146,11 +147,17 @@ def _native_pass(
             raise NemotronStateError("Final native probabilities must be a matrix")
         validate_probabilities(probabilities, len(audio) // 160 + 1)
         if np.any(probabilities[:, 7].astype(np.float16) > 0.5):
+            # Nemotron's turns are kept for the record though the route drops them.
+            note_final_turns(
+                "nemotron",
+                build=lambda: native_annotation(probabilities, uri=community.uri),
+            )
             status.update(route="community_channel_7", reason="channel_7_active")
             return community
-        result = union_diarization(
-            community, native_annotation(probabilities, uri=community.uri)
-        )
+        native = native_annotation(probabilities, uri=community.uri)
+        note_final_turns("nemotron", native)
+        result = union_diarization(community, native)
+        note_final_turns("union", result)
         status.update(route="union", reason="channel_7_inactive")
         return result
     except Exception as exc:
@@ -195,6 +202,7 @@ def diarize_final_audio(
         return _diarize_capped(audio_path, config, cap, outcome, recording_id)
     outcome.update(route="ineligible", reason="community_empty")
     community = diarize_audio(audio_path, config=config, max_speakers=max_speakers)
+    note_final_turns("community", community)
     if community is None or not community:
         return community
     if _engine_selection() == "classic":
@@ -231,6 +239,7 @@ def _diarize_capped(
     state = _asset_state() if device.startswith("cuda") else None
     if not device.startswith("cuda") or state not in (None, "verified"):
         community = diarize_audio(audio_path, config=config, max_speakers=cap)
+        note_final_turns("community", community)
         if community is None or not community:
             return community
         if state is None:
@@ -247,6 +256,7 @@ def _diarize_capped(
         return community
 
     community = diarize_audio(audio_path, config=config)
+    note_final_turns("community", community)
     if community is None or not community:
         return community
     try:
@@ -311,11 +321,11 @@ def choose_capped_speakers(  # noqa: PLR0913 - the pass's inputs and its status
             reason="union_unavailable" if union_speakers is None else "union_over_cap",
             community_reused=reused,
         )
-        result = (
-            community
-            if reused
-            else diarize_audio(audio_path, config=config, max_speakers=cap)
-        )
+        if reused:
+            result = community
+        else:
+            result = diarize_audio(audio_path, config=config, max_speakers=cap)
+            note_final_turns("community_capped", result)
     status["speakers"] = len(result.labels()) if result is not None else None
     _log_capped(status, recording_id)
     return result

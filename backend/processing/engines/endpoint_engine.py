@@ -44,6 +44,7 @@ from ...utils.transcription_endpoint import (
     EndpointConfigError,
     EndpointSettings,
     check_endpoint_url_policy,
+    endpoint_model,
     endpoint_provider,
     endpoint_settings,
 )
@@ -422,6 +423,14 @@ class WindowedEndpointEngine(TranscriptionEngine):
         return map_window(
             payload, offset_s=offset_s, duration_s=duration_s, log_name=self.name
         )
+
+    def describe(self, config: dict) -> dict:
+        """The provider, its model as set, and the longest window sent."""
+        return {
+            "model": endpoint_model(config or {}, self.name) or None,
+            "provider": self.name,
+            "window_s": self.window_s,
+        }
 
     def _settings(self, config: Mapping[str, Any]) -> EndpointSettings:
         settings = endpoint_settings(config, self.name)

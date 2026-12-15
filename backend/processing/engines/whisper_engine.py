@@ -247,6 +247,16 @@ class WhisperEngine(TranscriptionEngine):
             return "cpu"
         return None
 
+    def describe(self, config: dict) -> dict:
+        """The model size and the device it loaded on; fp16 on CUDA, as transcribe uses."""
+        get_config = config.get if config else config_manager.get
+        device = self.loaded_device(config or {})
+        return {
+            "model": get_config("whisper_model_size", "base"),
+            "device": device,
+            "precision": {"cuda": "fp16", "cpu": "fp32"}.get(device or ""),
+        }
+
     def transcribe(self, audio_path: str, config: dict) -> dict:
         """Transcribes the given audio file using OpenAI Whisper.
 
