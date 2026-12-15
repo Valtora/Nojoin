@@ -184,7 +184,6 @@ max-complexity = 10
 "backend/core/security.py" = ["PLR0913"]
 "backend/models/recording_public.py" = ["PLR0913"]
 "backend/preload_models.py" = ["C901", "PLR0912", "PLR0913", "PLR0915"]
-"backend/processing/diarize.py" = ["C901", "PLR0915"]
 "backend/processing/embedding_core.py" = ["C901"]
 "backend/processing/engines/onnx_asr_engine.py" = ["C901", "PLR0912"]
 "backend/processing/engines/whisper_engine.py" = ["C901"]

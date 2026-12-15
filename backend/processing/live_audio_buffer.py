@@ -81,8 +81,6 @@ class LiveSourceChannelEvidence:
     source_overlap: bool = False
     authority: str = LIVE_SOURCE_AUTHORITY_NONE
     reason: str = "no_source_activity"
-    preferred_label: str | None = None
-    excluded_labels: tuple[str, ...] = ()
     speaker_confidence: float | None = None
 
     def to_payload(self) -> dict[str, Any]:
@@ -92,8 +90,6 @@ class LiveSourceChannelEvidence:
             "dominant_source": self.dominant_source,
             "primary_source": self.primary_source,
             "source_overlap": self.source_overlap,
-            "preferred_label": self.preferred_label,
-            "excluded_labels": list(self.excluded_labels),
             "speaker_confidence": self.speaker_confidence,
         }
         if self.primary_share is not None:
@@ -249,12 +245,6 @@ def _coerce_live_source_channel_evidence(
             source_channel_evidence.get("authority") or LIVE_SOURCE_AUTHORITY_NONE
         ),
         reason=str(source_channel_evidence.get("reason") or "source_channel_payload"),
-        preferred_label=source_channel_evidence.get("preferred_label"),
-        excluded_labels=tuple(
-            str(label)
-            for label in source_channel_evidence.get("excluded_labels", [])
-            if label
-        ),
         speaker_confidence=_coerce_float(
             source_channel_evidence.get("speaker_confidence")
         ),
@@ -263,7 +253,6 @@ def _coerce_live_source_channel_evidence(
 
 def _build_live_source_channel_evidence(
     source_activity: dict[str, Any],
-    source_channel_labels: dict[str, str],
 ) -> LiveSourceChannelEvidence:
     dominant_source = source_activity.get("dominant_source")
     primary_source = source_activity.get("primary_source")
@@ -297,41 +286,11 @@ def _build_live_source_channel_evidence(
         )
 
     if dominant_source == BROWSER_LIVE_MICROPHONE_SOURCE:
-        preferred_label = source_channel_labels.get(BROWSER_LIVE_MICROPHONE_SOURCE)
-        return LiveSourceChannelEvidence(
-            dominant_source=dominant_source,
-            primary_source=primary_source,
-            primary_share=primary_share,
-            secondary_share=secondary_share,
-            source_overlap=False,
-            authority=LIVE_SOURCE_AUTHORITY_CLEAR,
-            reason=(
-                "microphone_dominant_preferred_label"
-                if preferred_label
-                else "microphone_dominant_assignable"
-            ),
-            preferred_label=preferred_label,
-            speaker_confidence=speaker_confidence,
-        )
-
-    if dominant_source == BROWSER_LIVE_SYSTEM_SOURCE:
-        microphone_label = source_channel_labels.get(BROWSER_LIVE_MICROPHONE_SOURCE)
-        return LiveSourceChannelEvidence(
-            dominant_source=dominant_source,
-            primary_source=primary_source,
-            primary_share=primary_share,
-            secondary_share=secondary_share,
-            source_overlap=False,
-            authority=LIVE_SOURCE_AUTHORITY_CLEAR,
-            reason=(
-                "system_dominant_excludes_microphone"
-                if microphone_label
-                else "system_dominant_no_known_microphone"
-            ),
-            excluded_labels=(str(microphone_label),) if microphone_label else (),
-            speaker_confidence=speaker_confidence,
-        )
-
+        reason = "microphone_dominant_assignable"
+    elif dominant_source == BROWSER_LIVE_SYSTEM_SOURCE:
+        reason = "system_dominant_no_known_microphone"
+    else:
+        reason = "source_dominant"
     return LiveSourceChannelEvidence(
         dominant_source=dominant_source,
         primary_source=primary_source,
@@ -339,7 +298,7 @@ def _build_live_source_channel_evidence(
         secondary_share=secondary_share,
         source_overlap=False,
         authority=LIVE_SOURCE_AUTHORITY_CLEAR,
-        reason="source_dominant",
+        reason=reason,
         speaker_confidence=speaker_confidence,
     )
 

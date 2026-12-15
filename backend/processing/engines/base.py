@@ -18,6 +18,18 @@ LANGUAGE_DETECTION_AUDIO = "language_detection_audio"
 # set language still wins. Unset in the finalize pipeline.
 CAPTURE_LANGUAGE = "capture_language"
 
+# Gap (seconds) between consecutive words that starts a new segment, where an
+# engine's words come without segments: the onnx-asr mapper, and an endpoint
+# answer with words alone. A gap equal to it, as two starts the 0.4 s word
+# length cap plus 0.8 s apart leave, does not.
+SEGMENT_PAUSE_S = 0.8
+
+# Peak level below which a window holds nothing to transcribe. VAD writes
+# non-speech as exact zeros, and decoding a window of them can only invent
+# text, so the onnx-asr engines skip such a window and the endpoint does not
+# send it.
+SILENT_WINDOW_PEAK = 1e-4
+
 
 class TranscriptionEngine(ABC):
     """Base of a pluggable transcription engine.

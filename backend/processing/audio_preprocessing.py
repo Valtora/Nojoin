@@ -112,25 +112,6 @@ def repair_audio_file(file_path: str) -> Optional[str]:
         return None
 
 
-def preprocess_audio_for_diarization(input_path: str) -> str | None:
-    """
-    Converts the input audio file (typically MP3) to mono, 16kHz WAV for diarization/transcription.
-    Writes to a temporary file and returns its path. Caller is responsible for cleanup.
-    Returns None on failure.
-    """
-    try:
-        temp_fd, temp_path = tempfile.mkstemp(suffix="_preprocessed.wav")
-        os.close(temp_fd)
-
-        convert_to_mono_16k(input_path, temp_path)
-
-        logger.info(f"Preprocessed audio saved to temp file: {temp_path}")
-        return temp_path
-    except Exception as e:
-        logger.error(f"Audio preprocessing failed for {input_path}: {e}", exc_info=True)
-        return None
-
-
 def cleanup_temp_file(temp_path: str):
     """Deletes the specified temp file, logging any errors."""
     try:
@@ -304,33 +285,6 @@ def preprocess_audio_for_vad(input_path: str) -> str | None:
         return None
 
 
-def convert_wav_to_mp3(input_wav_path: str, output_mp3_path: str) -> bool:
-    """
-    Converts a mono, 16kHz WAV file to MP3 format. Returns True on success, raises AudioFormatError on failure.
-    """
-    import subprocess
-
-    try:
-        logger.info(
-            f"[Audio Conversion] Converting WAV to MP3: {input_wav_path} -> {output_mp3_path}"
-        )
-
-        cmd = [*FFMPEG, "-y", "-i", input_wav_path, "-b:a", "128k", output_mp3_path]
-
-        subprocess.run(cmd, check=True, capture_output=True)
-
-        logger.info("[Audio Conversion] Conversion completed successfully")
-        return True
-    except subprocess.CalledProcessError as e:
-        logger.error(
-            f"Failed to convert {input_wav_path} to MP3: {e.stderr}", exc_info=True
-        )
-        raise AudioFormatError(f"FFmpeg conversion failed: {e.stderr}")
-    except Exception as e:
-        logger.error(f"Failed to convert {input_wav_path} to MP3: {e}", exc_info=True)
-        raise AudioFormatError(f"Audio conversion failed: {str(e)}")
-
-
 def analyze_audio_file(file_path: str) -> Optional[Dict]:
     """
     Analyze an audio file and return basic information.
@@ -439,24 +393,3 @@ def normalize_audio_levels(
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)
         return False
-
-
-def get_audio_quality_metrics(file_path: str) -> Dict:
-    """
-    Get audio quality metrics that might affect VAD performance.
-    Returns metrics dictionary or empty dict on failure.
-    """
-    try:
-        data = analyze_audio_file(file_path)
-        if not data:
-            return {}
-
-        return {
-            "sample_rate": data.get("sample_rate"),
-            "channels": data.get("channels"),
-            "bitrate": data.get("bitrate"),
-            "format": data.get("format"),
-        }
-    except Exception as e:  # noqa: BLE001 -- boundary: metrics are advisory; any failure answers an empty dict
-        logger.error(f"Failed to get audio metrics: {e}")
-        return {}

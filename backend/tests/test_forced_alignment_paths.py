@@ -140,8 +140,6 @@ def test_real_live_lane_aligns_and_publishes_evidence(
         context_window_samples=0,
         live_dir=tmp_path,
         live_config=aligned.config,
-        source_channel_labels={},
-        state={},
     )
     assert aligned.config["_settling_device"] == "cpu"
     assert len(lines) == 1
@@ -244,8 +242,6 @@ def test_native_live_lane_retains_head_repetition_and_confidence_payload(
         context_window_samples=0,
         live_dir=tmp_path,
         live_config={"transcription_backend": backend},
-        source_channel_labels={},
-        state={},
     )
     assert len(lines) == 1
     assert lines[0]["text"] == "yes please"

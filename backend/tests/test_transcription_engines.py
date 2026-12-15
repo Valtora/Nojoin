@@ -286,7 +286,9 @@ def test_release_model_cache_calls_engines():
 
 # --- Parakeet mapper tests (pure function, no onnx / no mocks needed) ---
 
-from backend.processing.engines.parakeet_engine import map_parakeet_result
+from backend.processing.engines.onnx_asr_engine import (
+    map_onnx_asr_result as map_parakeet_result,
+)
 
 
 def test_parakeet_mapping_basic():

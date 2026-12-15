@@ -69,7 +69,6 @@ class SettlingStep:
     combined_start_s: float
     vad_regions: list[dict[str, Any]]
     expected_token: CapturePublicationToken
-    source_channel_labels: dict[str, str] | None = None
     first_sequence: int | None = None
 
 
@@ -261,7 +260,7 @@ def _decode_words(
             region_end_ms=step.audio_end_ms,
             source_activity=source_activity,
             source_channel_evidence=_build_live_source_channel_evidence(
-                source_activity, step.source_channel_labels or {}
+                source_activity
             ),
         )
         for segment in payload["asr_segments"]:
@@ -275,16 +274,14 @@ def _decode_words(
                         "source_end": len(segment["text"]),
                     }
                 ]
-        _add_word_sources(
-            payload, channels, input_start_ms, step.source_channel_labels or {}
-        )
+        _add_word_sources(payload, channels, input_start_ms)
         return payload, device
     finally:
         path.unlink(missing_ok=True)
 
 
 def _add_word_sources(
-    payload: dict[str, Any], channels: Any, input_start_ms: int, labels: dict[str, str]
+    payload: dict[str, Any], channels: Any, input_start_ms: int
 ) -> None:
     """Keep source provenance local to each word as a rolling window crosses sources."""
     for segment in payload["asr_segments"]:
@@ -297,7 +294,7 @@ def _add_word_sources(
             activity = _analyze_live_source_channels(channels[:, first:stop])
             word["source_channel_activity"] = activity
             word["source_channel_evidence"] = _build_live_source_channel_evidence(
-                activity, labels
+                activity
             ).to_payload()
 
 

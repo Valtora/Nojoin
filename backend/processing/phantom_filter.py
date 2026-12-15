@@ -28,10 +28,6 @@ logger = logging.getLogger(__name__)
 
 # --- Phantom Speaker Detection Thresholds ---
 # Defaults; a user's settings may override each (processing_tuning.py).
-# Maximum total speaking duration (seconds) for a speaker to be considered a phantom candidate
-PHANTOM_MAX_DURATION_S = TUNING_SPECS[PHANTOM_MAX_DURATION_KEY].default
-# Maximum segment count for a speaker to be considered a phantom candidate
-PHANTOM_MAX_SEGMENTS = TUNING_SPECS[PHANTOM_MAX_SEGMENTS_KEY].default
 # Below this cosine similarity to ALL established speakers, confirmed as non-speech
 PHANTOM_EMBEDDING_FLOOR = TUNING_SPECS[PHANTOM_EMBEDDING_FLOOR_KEY].default
 # Above this similarity to a real speaker, merge into that speaker instead of reassigning

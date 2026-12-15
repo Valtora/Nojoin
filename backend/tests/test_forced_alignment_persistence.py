@@ -509,7 +509,6 @@ def test_live_failure_reaches_public_utterance_error(
                 "confidence_payload": payload,
             }
         ],
-        state={},
         live_config={"transcription_backend": "openai_compatible"},
         live_config_hash="test",
         live_model_name="openai_compatible",

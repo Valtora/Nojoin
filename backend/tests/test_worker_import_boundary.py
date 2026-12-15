@@ -70,13 +70,11 @@ IN_WORKER_IMAGES_ANYWAY = frozenset({"markdown-it-py"})  # through rich
 IMAGE_ONLY_PACKAGES = ("pyannote.audio",)
 
 # What a worker container runs besides the Celery app's include list: the entry
-# module named on the command line, the GPU preflight the entrypoint runs, the
-# script diarisation starts in a child process, and the storage hygiene command
-# an administrator runs in worker-io.
+# module named on the command line, the GPU preflight the entrypoint runs, and
+# the storage hygiene command an administrator runs in worker-io.
 WORKER_ENTRY_MODULES = (
     "backend.celery_app",
     "backend.processing.gpu_preflight",
-    "backend.processing.diarize_subprocess_entry",
     "backend.storage_hygiene",
 )
 

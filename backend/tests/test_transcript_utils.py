@@ -49,49 +49,6 @@ def test_consolidate_merges_consecutive_speakers():
     assert result[0]["end"] == 4.0
 
 
-def test_consolidate_preserves_live_reuse_alignment_metadata():
-    segments = [
-        {
-            "id": "live-1",
-            "start": 0.0,
-            "end": 1.0,
-            "speaker": "LIVE_01",
-            "text": "Hello",
-            "live_reuse_alignment": {
-                "status": "matched",
-                "reason": "time_overlap",
-                "matched_live_utterance_ids": ["live-1"],
-            },
-        },
-        {
-            "id": "live-2",
-            "start": 1.0,
-            "end": 2.0,
-            "speaker": "LIVE_01",
-            "text": "World",
-            "text_manually_edited": True,
-            "live_reuse_alignment": {
-                "status": "matched",
-                "reason": "time_overlap",
-                "matched_live_utterance_ids": ["live-2"],
-                "manual_override_reasons": ["manual_text_locked"],
-            },
-        },
-    ]
-
-    result = consolidate_diarized_transcript(segments)
-
-    assert len(result) == 1
-    assert result[0]["text"] == "Hello World"
-    assert result[0]["text_manually_edited"] is True
-    assert result[0]["source_public_ids"] == ["live-1", "live-2"]
-    assert result[0]["live_reuse_alignment"]["status"] == "merged"
-    assert result[0]["live_reuse_alignment"]["matched_live_utterance_ids"] == [
-        "live-1",
-        "live-2",
-    ]
-
-
 def test_consolidate_splits_long_segments():
     """Test that segments are split if they exceed max_duration_s."""
     # Assume max_duration_s=10.0 (default)

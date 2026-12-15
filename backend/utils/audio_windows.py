@@ -17,18 +17,12 @@ WINDOW_STATUS_FAILED = "failed"
 WINDOW_ASR_STATUS_PENDING = WINDOW_STATUS_PENDING
 WINDOW_ASR_STATUS_LIVE_PROCESSED = WINDOW_STATUS_LIVE_PROCESSED
 WINDOW_ASR_STATUS_CATCH_UP_PROCESSED = WINDOW_STATUS_CATCH_UP_PROCESSED
-WINDOW_ASR_STATUS_FAILED = WINDOW_STATUS_FAILED
 
+# Older manifests may also hold "processed", which the removed rolling
+# diarisation wrote and nothing reads.
 WINDOW_DIARIZATION_STATUS_PENDING = "pending"
 WINDOW_DIARIZATION_STATUS_PROCESSING = "processing"
-# Older manifests carry this; the removed rolling diarisation wrote it.
-WINDOW_DIARIZATION_STATUS_PROCESSED = "processed"
 WINDOW_DIARIZATION_STATUS_FAILED = "failed"
-
-PROCESSED_WINDOW_STATUSES = {
-    WINDOW_STATUS_LIVE_PROCESSED,
-    WINDOW_STATUS_CATCH_UP_PROCESSED,
-}
 
 PROCESSED_ASR_WINDOW_STATUSES = {
     WINDOW_ASR_STATUS_LIVE_PROCESSED,
@@ -347,10 +341,6 @@ def _project_legacy_status_after_asr_update(
     row.status = asr_status
     row.processing_run_id = processing_run_id
     row.last_error = None
-
-
-def window_diarization_status(row: Any) -> str:
-    return _get_diarization_status(row)
 
 
 def _group_contiguous_chunks(chunk_rows: Sequence[Any]) -> list[list[Any]]:

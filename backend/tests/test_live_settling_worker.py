@@ -461,7 +461,6 @@ def test_manifest_checkpoint_dispatches_intelligence_for_public_rolling_changes(
         sequence=0,
         run=[0],
         new_segments=[],
-        state={},
         live_config={"_settling_public_changed": public_changed},
         live_config_hash="config",
         live_model_name="model",

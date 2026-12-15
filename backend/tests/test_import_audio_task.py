@@ -710,9 +710,7 @@ async def test_each_media_container_is_stored_as_audio_processing_reads(
     """The kept audio decodes to the 16 kHz mono the pipeline works on."""
     import soundfile as sf
 
-    from backend.processing.audio_preprocessing import (
-        preprocess_audio_for_diarization,
-    )
+    from backend.processing.audio_preprocessing import preprocess_audio_for_vad
 
     inputs = ["-f", "lavfi", "-i", "sine=frequency=440:duration=2:sample_rate=48000"]
     if "-c:v" in output_args:
@@ -729,7 +727,7 @@ async def test_each_media_container_is_stored_as_audio_processing_reads(
     assert Path(row["audio_path"]).suffix in _STORED_AUDIO_SUFFIXES
     assert row["duration_seconds"] == pytest.approx(2.0, abs=0.2)
     _assert_only_audio_kept(env, row["audio_path"])
-    processed = preprocess_audio_for_diarization(row["audio_path"])
+    processed = preprocess_audio_for_vad(row["audio_path"])
     assert processed is not None
     try:
         info = sf.info(processed)
