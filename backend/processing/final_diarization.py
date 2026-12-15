@@ -228,9 +228,9 @@ def _diarize_capped(
     """Final speakers for a recording with a speaker cap (#871).
 
     Nemotron is prepared and run as for an uncapped recording, over an uncapped
-    community-1 result, and ``choose_capped_speakers`` keeps the union only if
-    it fits the cap. Where no union can be made (classic, CPU, assets not yet
-    verified), community-1 runs once, with the cap.
+    community-1 result, and ``choose_capped_speakers`` holds the union to the
+    cap. Where no union can be made (classic, CPU, assets not yet verified),
+    community-1 runs once, with the cap.
     """
     from backend.processing.diarize import diarize_audio
 
@@ -277,7 +277,7 @@ def choose_capped_speakers(  # noqa: PLR0913 - the pass's inputs and its status
     status: dict,
     recording_id: int | None = None,
 ) -> Annotation | None:
-    """Keep the union when it fits the cap, otherwise community-1 with the cap.
+    """Keep the union, merged down to the cap when it is over it (#1234).
 
     ``candidate`` is what the native pass returned for the uncapped
     ``community``, and ``status`` holds its route. The union's raw speaker
@@ -285,14 +285,15 @@ def choose_capped_speakers(  # noqa: PLR0913 - the pass's inputs and its status
     frame above 0.5, plus each community-1 speaker that shares no time with
     Nemotron's speech. When that is over the cap, the union is counted again
     after the phantom filter, as the pipeline applies it to the kept result
-    next (``_union_speakers_after_filter``), and that count decides. The union
-    is kept unfiltered, so the pipeline's own run of the filter is the only
-    one applied to it.
+    next (``_union_speakers_after_filter``), and that count decides. A union
+    still over the cap is merged down to it (``merge_down_to_cap``). Either
+    way it is kept unfiltered, so the pipeline's own run of the filter is the
+    only one applied to it.
 
-    Community-1 with the cap is the uncapped run when that already fits:
+    With no union (channel 7, a failed native pass) the recording keeps
+    community-1 with the cap: the uncapped run when that already fits, since
     pyannote applies ``max_speakers`` only when it finds more speakers than
-    that, so a second run would return the same speakers. Otherwise community-1
-    runs again with the cap, after Nemotron has been released.
+    that, or a second run with the cap, after Nemotron has been released.
     """
     from backend.processing.diarize import diarize_audio
 
@@ -314,11 +315,15 @@ def choose_capped_speakers(  # noqa: PLR0913 - the pass's inputs and its status
     if counted is not None and counted <= cap:
         status.update(route="union", reason="union_within_cap")
         result: Annotation | None = candidate
+    elif counted is not None:
+        voiceprints = _union_voiceprints(candidate, audio_path, config)
+        result, steps = merge_down_to_cap(candidate, cap, voiceprints)
+        status.update(route="union_merged", reason="union_over_cap", merge_steps=steps)
     else:
         reused = community_speakers <= cap
         status.update(
             route="community_capped",
-            reason="union_unavailable" if union_speakers is None else "union_over_cap",
+            reason="union_unavailable",
             community_reused=reused,
         )
         if reused:
@@ -356,6 +361,91 @@ def _union_speakers_after_filter(
         return None
 
 
+def _union_voiceprints(
+    union: Annotation, audio_path: str, config: dict | None
+) -> dict[str, list[float]]:
+    """Each union speaker's voiceprint, built as the voiceprint stage builds it.
+
+    Nemotron has been released by now. The embedding model is the one the
+    phantom filter and the voiceprint stage share, on the same device, so it
+    loads once for the run. A speaker with too little clean speech has no
+    voiceprint, and a failed extraction gives none at all.
+    """
+    from backend.processing.embedding_core import extract_embeddings
+
+    found = extract_embeddings(
+        audio_path, union, device_str=_effective_device(config), config=config
+    )
+    return {
+        str(label): list(voiceprint.embedding)
+        for label, voiceprint in found.items()
+        if voiceprint.embedding
+    }
+
+
+# The window around a speaker's turns whose speech decides where it goes when
+# voiceprints cannot.
+NEARBY_SPEECH_S = 5.0
+
+
+def merge_down_to_cap(
+    union: Annotation, cap: int, voiceprints: dict[str, list[float]]
+) -> tuple[Annotation, list[dict]]:
+    """Merge the least-speech speaker into its nearest until ``cap`` remain.
+
+    Nearest is by voiceprint cosine, the measure identification uses. A
+    speaker with no voiceprint, or with no other speaker that has one, goes
+    to the speaker with most speech within ``NEARBY_SPEECH_S`` of its turns.
+    A merged speaker keeps the voiceprint of the one it joined. Each step is
+    returned as ``merged``, ``into``, ``seconds`` (the merged speaker's
+    speech) and ``by`` (``centroid`` or ``nearby_speech``). This is the rule
+    #1234 measured against falling back to community-1.
+    """
+    from backend.processing.embedding import cosine_similarity
+
+    merged = union
+    steps: list[dict] = []
+    while len(merged.labels()) > cap:
+        speech = {label: merged.label_duration(label) for label in merged.labels()}
+        smallest = min(speech, key=speech.__getitem__)
+        others = [label for label in speech if label != smallest]
+        own = voiceprints.get(str(smallest))
+        voiced = [label for label in others if str(label) in voiceprints]
+        if own and voiced:
+            scores = {
+                label: cosine_similarity(own, voiceprints[str(label)])
+                for label in voiced
+            }
+            target, how = max(scores, key=scores.__getitem__), "centroid"
+        else:
+            target, how = _most_nearby_speech(merged, smallest, others), "nearby_speech"
+        steps.append(
+            {
+                "merged": str(smallest),
+                "into": str(target),
+                "seconds": round(speech[smallest], 2),
+                "by": how,
+            }
+        )
+        merged = merged.rename_labels({smallest: target}).support()
+    return merged, steps
+
+
+def _most_nearby_speech(annotation: Annotation, label: str, others: list) -> str:
+    """The speaker in ``others`` with most speech near ``label``'s turns."""
+    from pyannote.core import Segment
+
+    timelines = {other: annotation.label_timeline(other) for other in others}
+    nearby = dict.fromkeys(others, 0.0)
+    for turn in annotation.label_timeline(label):
+        window = Segment(
+            max(0.0, turn.start - NEARBY_SPEECH_S), turn.end + NEARBY_SPEECH_S
+        )
+        for other, timeline in timelines.items():
+            nearby[other] += timeline.crop(window).duration()
+    return max(nearby, key=nearby.__getitem__)
+
+
 def _log_capped(status: dict, recording_id: int | None) -> None:
     """One line per capped recording, counts only, for comparing runs."""
     fields = (
@@ -366,12 +456,16 @@ def _log_capped(status: dict, recording_id: int | None) -> None:
         "union_speakers_filtered",
         "community_speakers",
         "community_reused",
+        "merged",
         "speakers",
         "native_route",
         "native_reason",
     )
+    counts = dict(status)
+    if "merge_steps" in status:
+        counts["merged"] = len(status["merge_steps"])
     logger.info(
         "Capped final speakers for recording %s: %s",
         recording_id,
-        " ".join(f"{key}={status[key]}" for key in fields if key in status),
+        " ".join(f"{key}={counts[key]}" for key in fields if key in counts),
     )

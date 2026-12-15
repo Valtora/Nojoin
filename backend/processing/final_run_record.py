@@ -41,9 +41,11 @@ logger = logging.getLogger(__name__)
 RECORD_VERSION = 1
 
 # The turn lists kept, in pipeline order. community_capped is community-1's
-# second run with a recording's speaker cap (final_diarization.choose_capped_speakers);
-# final is what the word-to-speaker merge was given, after the cap and the
-# phantom filter.
+# second run with a recording's speaker cap, made only when there is no union
+# (final_diarization.choose_capped_speakers); final is what the word-to-speaker
+# merge was given, after the cap and the phantom filter. A union merged down to
+# the cap keeps its steps in the speaker route, so union and those steps give
+# its turns before the filter.
 TURN_STAGES = ("community", "community_capped", "nemotron", "union", "final")
 
 # The metric stages kept as the run's decisions (docs/ARCHITECTURE.md lists
@@ -68,6 +70,10 @@ DECISION_STAGES = frozenset(
 DROPPED_KEYS = frozenset(
     {"name", "matched_name", "identified_name", "input_path", "error"}
 )
+
+# The speaker routes whose result is the union: whole, or merged down to a
+# speaker cap (#1234).
+UNION_ROUTES = frozenset({"union", "union_merged"})
 
 # Bounds. A 90 minute meeting has 1,500 to 3,000 turns a diariser and one
 # identification decision a speaker, so each cap is several times what a long
@@ -446,4 +452,4 @@ def _diarization_backend(record: Mapping[str, Any]) -> str | None:
     if invocations:
         route = (invocations[-1].get("payload") or {}).get("speaker_pass", {})
         route = route.get("route") if isinstance(route, Mapping) else None
-    return "community-1+nemotron" if route == "union" else "community-1"
+    return "community-1+nemotron" if route in UNION_ROUTES else "community-1"
