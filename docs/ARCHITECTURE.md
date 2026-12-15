@@ -702,12 +702,12 @@ A speaker or a line the user moves to the background (#1204) stays in the canoni
 
 ### Startup Canonical Cutover
 
-`backend/entrypoint.sh` runs Alembic (`backend.startup_migrations`) and then `backend.startup_canonical_cutover` before the API starts. The cutover takes a database advisory lock and classifies every recording whose `pipeline_generation` is unset. That is each recording an upgrade finds from before the field, and each restored recording: a restore leaves the field unset and rebuilds the canonical rows from the transcript projection (`finalize_restored_recording_task`), so the next start classifies it here.
+`backend/entrypoint.sh` runs Alembic (`backend.startup_migrations`) and then `backend.startup_canonical_cutover` before the API starts. The cutover takes a database advisory lock and classifies every recording whose `pipeline_generation` is unset. That is each recording an upgrade finds from before the field, and each recording restored from an archive made before it. A restore keeps the generation a recording was archived as and rebuilds its canonical rows from the transcript projection (`finalize_restored_recording_task`); only a missing or unknown generation is left unset for the next start to classify here (`_keep_archived_pipeline_generation` in [backend/core/backup/restore/identity.py](../backend/core/backup/restore/identity.py)).
 
-- `legacy_backfilled`: canonicalised, and viewable through the compatibility projection. A restored recording that has canonical rows is left here.
+- `legacy_backfilled`: canonicalised, and viewable through the compatibility projection. A recording restored from an archive without the field, once it has canonical rows, is left here.
 - `legacy_reprocess_required`: in flight during the upgrade, or not safely convertible. It must be reprocessed before transcript or speaker edits.
 
-Recordings created or rebuilt by the current pipeline are `unified`, the only state with full edit support: the transcript and speaker edit routes answer 409 for every other state, and a recording becomes `unified` only when it is queued for processing again. By the code, a restored recording therefore refuses edits until it is reprocessed (#1217, not yet reproduced), and an ordinary reprocess deletes the corrections the restore kept. Operator switches for the cutover are in [DEPLOYMENT.md](DEPLOYMENT.md).
+Recordings created or rebuilt by the current pipeline are `unified`, the only state with full edit support: the transcript and speaker edit routes answer 409 for every other state, and a recording becomes `unified` only when it is queued for processing again. A restored `unified` recording takes edits straight away, with the corrections and locks the archive carried (#1217). Operator switches for the cutover are in [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Stall Detection
 
