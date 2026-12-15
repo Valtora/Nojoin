@@ -717,7 +717,6 @@ async def test_reprocess_optional_model_keys_only_when_provided(
         ("whisper_model_size", "models/whisper/custom.pt"),
         ("parakeet_model", "parakeet-other"),
         ("parakeet_model", "/models/parakeet"),
-        ("canary_model", "canary-other"),
     ],
 )
 async def test_reprocess_rejects_a_model_it_does_not_know(
@@ -747,7 +746,6 @@ async def test_reprocess_rejects_a_model_it_does_not_know(
     [
         ("whisper", "whisper_model_size", "turbo"),
         ("parakeet", "parakeet_model", "parakeet-tdt-0.6b-v3"),
-        ("canary", "canary_model", "nemo-canary-1b-v2"),
     ],
 )
 async def test_reprocess_accepts_each_engines_model(
@@ -768,6 +766,36 @@ async def test_reprocess_accepts_each_engines_model(
 
     assert response.status_code == 200
     assert calls[0][0][2] == {"transcription_backend": backend, key: value}
+
+
+@pytest.mark.anyio
+async def test_reprocess_refuses_canary_like_any_unknown_engine(
+    client: AsyncClient,
+    test_session_maker: sessionmaker,
+    monkeypatch,
+) -> None:
+    """Canary was removed (#1210). A request still naming it, from an older
+    page or an MCP client, is refused, and a Canary model sent beside another
+    engine is ignored."""
+    await _insert_recording(test_session_maker, recording_id=209, public_id="rec-209")
+    calls = _patch_delay(monkeypatch)
+
+    response = await client.post(
+        "/api/v1/recordings/rec-209/reprocess",
+        json={"transcription_backend": "canary", "canary_model": "nemo-canary-1b-v2"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Unknown transcription backend: canary"
+    assert calls == []
+
+    response = await client.post(
+        "/api/v1/recordings/rec-209/reprocess",
+        json={"transcription_backend": "parakeet", "canary_model": "nemo-canary-1b-v2"},
+    )
+
+    assert response.status_code == 200
+    assert calls[0][0][2] == {"transcription_backend": "parakeet"}
 
 
 @pytest.mark.anyio
@@ -1207,11 +1235,7 @@ def test_process_recording_task_rolls_back_before_persisting_error_state(monkeyp
             pass
 
     monkeypatch.setattr(
-        tasks_module.config_manager,
-        "get",
-        lambda key, default=None: (
-            True if key == "enable_canonical_transcript_writes" else default
-        ),
+        tasks_module.config_manager, "get", lambda key, default=None: default
     )
     monkeypatch.setattr(tasks_module.pipeline, "_release_pipeline_vram", lambda: None)
 

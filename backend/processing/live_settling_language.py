@@ -11,7 +11,7 @@ whose decode kept a recognised word counts: music or join chatter that VAD lets
 through but Whisper hears no words in still gets a guessed language.
 
 Only Whisper on automatic detects. A set language, the recording's own or else
-the owner's, never does, and Parakeet and Canary have no detection to skip.
+the owner's, never does, and Parakeet has no detection to skip.
 """
 
 from __future__ import annotations

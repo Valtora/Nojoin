@@ -353,9 +353,11 @@ def _http_utterances(
     monkeypatch.setattr(
         routes, "_get_recording_transcript", AsyncMock(return_value=transcript)
     )
-    monkeypatch.setattr(
-        routes, "_canonical_transcript_writes_enabled", lambda: canonical
-    )
+    if not canonical:
+        # With no canonical lines to read, the route answers from the projection.
+        monkeypatch.setattr(
+            routes, "serialize_canonical_delta", lambda *args, **kwargs: (0, [], [])
+        )
     db = SimpleNamespace(
         run_sync=AsyncMock(side_effect=lambda function: function(session)),
         execute=AsyncMock(
@@ -494,10 +496,6 @@ def test_live_failure_reaches_public_utterance_error(
     monkeypatch.setattr(
         "backend.core.db.get_sync_session", lambda: Session(session.bind)
     )
-    monkeypatch.setattr(
-        "backend.processing.live_persistence.config_manager.get",
-        lambda key, default=None: True,
-    )
     _persist_live_run(
         recording_id=recording_id,
         sequence=1,
@@ -512,9 +510,9 @@ def test_live_failure_reaches_public_utterance_error(
             }
         ],
         state={},
-        live_config={"transcription_backend": "canary"},
+        live_config={"transcription_backend": "openai_compatible"},
         live_config_hash="test",
-        live_model_name="canary",
+        live_model_name="openai_compatible",
     )
     session.expire_all()
     refreshed = refresh_transcript_projection_from_canonical(session, recording_id)

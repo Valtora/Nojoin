@@ -13,14 +13,13 @@ import pytest
 from backend import preload_models
 from backend.processing import onnx_providers
 from backend.processing.engines import onnx_asr_engine
-from backend.processing.engines.canary_engine import CanaryEngine
 from backend.processing.engines.parakeet_engine import ParakeetEngine
 
 
 @pytest.mark.parametrize(
     ("engine_class", "cpu_precision"),
-    [(CanaryEngine, "int8"), (ParakeetEngine, None)],
-    ids=["canary", "parakeet"],
+    [(ParakeetEngine, None)],
+    ids=["parakeet"],
 )
 @pytest.mark.parametrize("on_gpu", [True, False], ids=["gpu", "cpu"])
 def test_preparation_loads_the_precision_the_engine_loads(

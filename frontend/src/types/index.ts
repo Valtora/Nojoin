@@ -728,7 +728,7 @@ export interface LanguageNotice {
   detected_label: string;
   used: string;
   used_label: string;
-  engine: "whisper" | "parakeet" | "canary";
+  engine: "whisper" | "parakeet";
   /** The Whisper model the transcript used, which "Reprocess in <detected>" keeps. */
   model?: string | null;
   /** What "Reprocess in <detected>" sets: the detected code, or "auto" when it isn't listed. */
@@ -941,7 +941,6 @@ export interface Settings {
   /** The local engine: live captions always, and the final pass unless the endpoint is on. */
   transcription_backend?: string;
   parakeet_model?: string;
-  canary_model?: string;
   /** Install-wide, admin-only: final transcripts go to the transcription endpoint (#1086). */
   transcription_endpoint_enabled?: boolean;
   transcription_endpoint_live_enabled?: boolean; // Live captions go there too (#1143).
@@ -1155,8 +1154,6 @@ export interface LanguageChoice {
 
 export interface TranscriptionEngineLanguageCapability {
   forced_language: boolean;
-  /** False when the engine can't detect a language (Canary transcribes "auto" as English). */
-  auto_detect: boolean;
   guidance: string;
 }
 
@@ -1165,7 +1162,7 @@ export interface LanguageRegistry {
   notes_languages: LanguageChoice[];
   custom_instruction_max_length: number;
   engine_capabilities: Record<
-    "whisper" | "canary" | "parakeet",
+    "whisper" | "parakeet",
     TranscriptionEngineLanguageCapability
   >;
 }
@@ -1574,7 +1571,7 @@ export interface SystemModelStatus {
 
 /** Which local model assets a preparation request should fetch. `active` covers
  * whatever the saved transcription settings need. */
-export type ModelPreparationTarget = "active" | "core" | "parakeet" | "canary" | "nemotron" | "forced_aligner";
+export type ModelPreparationTarget = "active" | "core" | "parakeet" | "nemotron" | "forced_aligner";
 
 export interface ModelPreparationResponse {
   task_id: string;
@@ -1756,18 +1753,16 @@ export interface SegmentSelection {
   end: number;
 }
 
-/** The final pass's engines: the local three, and the transcription endpoint's providers. */
+/** The final pass's engines: the local two, and the transcription endpoint's providers. */
 export type FinalTranscriptionEngine =
   | "whisper"
   | "parakeet"
-  | "canary"
   | TranscriptionEndpointProvider;
 
 export interface ReprocessRequest {
   transcription_backend: FinalTranscriptionEngine;
   whisper_model_size?: string;
   parakeet_model?: string;
-  canary_model?: string;
   /**
    * Omit to keep the recording's existing cap; null clears it back to
    * auto-detect; a number sets it.

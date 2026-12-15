@@ -1,6 +1,6 @@
 """Where long audio is cut into windows, at its quietest moments.
 
-Parakeet and Canary transcribe in windows of at most 30 s
+Parakeet transcribes in windows of at most 30 s
 (``onnx_asr_engine._chunk_boundaries``), and the transcription endpoint sends
 windows of at most five minutes to an OpenAI-compatible service
 (``openai_compatible_engine``) and 30 s to Cloudflare Workers AI

@@ -3,7 +3,7 @@
 Model status runs in the API, whose image ships without onnx-asr, so the repo
 each model downloads from and the files the loader opens are restated here.
 backend/tests/test_onnx_asr_cache.py checks both against the pinned onnx-asr
-and against the ids the engines pass to it.
+and against the ids the engine passes to it.
 """
 
 from __future__ import annotations
@@ -62,12 +62,11 @@ class OnnxAsrModel:
 
 
 # Keyed by the model status key. The repo ids are onnx-asr 0.12.0's
-# resolver.model_repos entries for the ids the engines load. In both repos only
-# the fp32 encoder has external data, and it is most of the download:
-# encoder-model.onnx.data is 2.4 GB for Parakeet and 3.3 GB for Canary.
-# Parakeet loads fp32 on CPU too: its int8 encoder blanks out whole stretches of
-# clear speech, and where depends on where the window starts (#445). Canary's
-# int8 weights held up at the same window length.
+# resolver.model_repos entries for the ids the engine loads. Only the fp32
+# encoder has external data, and it is most of the download:
+# encoder-model.onnx.data is 2.4 GB for Parakeet. Parakeet loads fp32 on CPU
+# too: its int8 encoder blanks out whole stretches of clear speech, and where
+# depends on where the window starts (#445).
 ONNX_ASR_MODELS = {
     "parakeet": OnnxAsrModel(
         onnx_asr_id="nemo-parakeet-tdt-0.6b-v3",
@@ -79,13 +78,6 @@ ONNX_ASR_MODELS = {
         ),
         fp32_external_data=("encoder-model.onnx.data",),
         cpu_quantization=None,
-    ),
-    "canary": OnnxAsrModel(
-        onnx_asr_id="nemo-canary-1b-v2",
-        repo_id="istupakov/canary-1b-v2-onnx",
-        model_files=("encoder-model{q}.onnx", "decoder-model{q}.onnx", "vocab.txt"),
-        fp32_external_data=("encoder-model.onnx.data",),
-        cpu_quantization="int8",
     ),
 }
 

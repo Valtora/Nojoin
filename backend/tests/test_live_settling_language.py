@@ -235,7 +235,7 @@ def test_whisper_transcribes_in_the_capture_language_unless_one_is_set(
 
 @pytest.mark.parametrize(
     ("backend", "language"),
-    [("parakeet", "auto"), ("canary", "auto"), ("whisper", "fr")],
+    [("parakeet", "auto"), ("whisper", "fr")],
 )
 def test_only_whisper_on_automatic_detects(backend: str, language: str) -> None:
     config = {"transcription_backend": backend, "transcription_language": language}

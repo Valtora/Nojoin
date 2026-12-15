@@ -57,7 +57,12 @@ def download_models_task(
     nemotron_only: bool = False,
     pinned_model: str | None = None,
 ):
-    """Prepare required assets on disk without retaining models in memory."""
+    """Prepare required assets on disk without retaining models in memory.
+
+    ``canary_model`` is ignored: the engine is gone (#1210), and only a task an
+    earlier release queued still passes it.
+    """
+    del canary_model
     from backend.preload_models import download_models
 
     def progress_callback(message, progress, speed=None, eta=None, stage=None):
@@ -103,7 +108,6 @@ def download_models_task(
             whisper_model_size=whisper_model_size,
             transcription_backend=transcription_backend,
             parakeet_model=parakeet_model,
-            canary_model=canary_model,
             include_core=include_core,
             **kwargs,
         )

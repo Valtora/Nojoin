@@ -190,7 +190,7 @@ def _engine_that_discards(discard) -> SimpleNamespace:
 
 def _register_engine(monkeypatch, engine) -> None:
     """Every backend name dispatches to ``engine`` through the real dispatcher."""
-    for name in ("whisper", "parakeet", "canary"):
+    for name in ("whisper", "parakeet"):
         monkeypatch.setitem(transcribe_module._ENGINE_REGISTRY, name, engine)
     monkeypatch.setattr(
         transcribe_module, "engine_has_native_word_timestamps", lambda _b: True

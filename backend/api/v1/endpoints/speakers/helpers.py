@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import select
 
-import backend.api.v1.endpoints.speakers as speakers_module
 from backend.api.params import RowId
 from backend.models.recording import (
     LEGACY_RECORDING_REPROCESS_REQUIRED_DETAIL,
@@ -134,13 +133,6 @@ async def _get_owned_recording(
     return recording
 
 
-def _canonical_transcript_writes_enabled() -> bool:
-    # Read through speakers_module so tests can monkeypatch config_manager.
-    return bool(
-        speakers_module.config_manager.get("enable_canonical_transcript_writes", True)
-    )
-
-
 async def _require_recording_speaker_mutations_supported(
     db: AsyncSession, recording: Recording
 ) -> None:
@@ -213,17 +205,12 @@ async def _load_segments_for_speaker_work(
 ) -> list[dict]:
     if transcript is None:
         return []
-    if (
-        _canonical_transcript_writes_enabled() or settling_required(transcript)
-    ) and has_deferred_live_projection(transcript):
+    if has_deferred_live_projection(transcript):
         await db.run_sync(prepare_live_compatibility_mutation, recording.id)
     if (
         settling_required(transcript)
-        or _canonical_transcript_writes_enabled()
-        and (
-            has_deferred_live_projection(transcript)
-            or recording_ready_for_canonical_backfill(recording.status)
-        )
+        or has_deferred_live_projection(transcript)
+        or recording_ready_for_canonical_backfill(recording.status)
     ):
         # Speaker work writes every line back, those in the background too.
         return await db.run_sync(
@@ -245,11 +232,8 @@ async def _persist_segments_for_speaker_work(
         return
     if (
         settling_required(transcript)
-        or _canonical_transcript_writes_enabled()
-        and (
-            has_deferred_live_projection(transcript)
-            or recording_ready_for_canonical_backfill(recording.status)
-        )
+        or has_deferred_live_projection(transcript)
+        or recording_ready_for_canonical_backfill(recording.status)
     ):
         try:
             await db.run_sync(
@@ -380,10 +364,7 @@ async def _merge_local_speakers(
     transcript = await _recording_transcript(db, recording_id)
     if recording is not None and (
         settling_required(transcript)
-        or (
-            _canonical_transcript_writes_enabled()
-            and recording_ready_for_canonical_backfill(recording.status)
-        )
+        or recording_ready_for_canonical_backfill(recording.status)
     ):
         try:
             await db.run_sync(

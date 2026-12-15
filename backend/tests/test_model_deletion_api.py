@@ -56,7 +56,7 @@ def delete_app(monkeypatch):
     return app, sent, box
 
 
-async def _delete(app, model="canary", query=""):
+async def _delete(app, model="parakeet", query=""):
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://t"
     ) as client:
@@ -121,10 +121,12 @@ def test_an_unreachable_worker_does_not_hang_the_request(delete_app):
     assert "still be running" in response.json()["detail"]
 
 
-def test_an_unknown_model_name_is_rejected_before_dispatch(delete_app):
+@pytest.mark.parametrize("model", ["../../etc", "canary"])
+def test_an_unknown_model_name_is_rejected_before_dispatch(delete_app, model):
+    """Canary, removed in #1210, is no longer a model Nojoin manages."""
     app, sent, _ = delete_app
 
-    response = asyncio.run(_delete(app, "../../etc"))
+    response = asyncio.run(_delete(app, model))
 
     assert response.status_code in (400, 404)
     assert sent == []
@@ -168,6 +170,6 @@ def test_the_task_reports_success(monkeypatch):
         lambda model_name, whisper_model_size=None: True,
     )
 
-    result = worker_system.delete_model_task.run(model_name="canary", variant=None)
+    result = worker_system.delete_model_task.run(model_name="parakeet", variant=None)
 
     assert result["status"] == "deleted"

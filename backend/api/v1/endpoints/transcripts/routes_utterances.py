@@ -52,23 +52,17 @@ from backend.utils.speaker_names.live_suggestions import (
 )
 
 from .helpers import (
-    TranscriptSegmentSpeakerUpdate,
-    TranscriptSegmentTextUpdate,
     TranscriptUtteranceListRead,
     TranscriptUtteranceRead,
     TranscriptUtteranceSpeakerPatch,
     TranscriptUtteranceTextPatch,
-    _canonical_transcript_writes_enabled,
     _dispatch_meeting_edge_refresh,
-    _find_segment_index_by_public_id,
     _get_owned_recording,
     _get_recording_transcript,
-    _get_segment_revision,
     _prepare_live_transcript_mutation,
     _require_recording_transcript_mutations_supported,
 )
 from .router import router
-from .routes_segments import update_segment_speaker, update_transcript_segment_text
 
 logger = logging.getLogger(__name__)
 
@@ -103,41 +97,6 @@ async def get_transcript_utterances(
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
     live_behind = await _live_transcript_behind(db, recording)
-
-    if not _canonical_transcript_writes_enabled() and not settling_required(transcript):
-        utterances = build_transient_utterance_payloads_from_segments(transcript)
-        if after_revision is not None and after_revision >= 0:
-            utterances = []
-
-        speakers_result = await db.execute(
-            select(RecordingSpeaker)
-            .where(RecordingSpeaker.recording_id == recording.id)
-            .options(selectinload(RecordingSpeaker.global_speaker))
-        )
-        speakers = speakers_result.scalars().all()
-        speakers = await db.run_sync(
-            lambda sync_session: filter_recording_speakers_for_public_read(
-                sync_session,
-                recording.id,
-                speakers,
-            )
-        )
-
-        return TranscriptUtteranceListRead(
-            recording_id=recording.public_id,
-            revision=0,
-            settling_required=settling_required(transcript),
-            utterances=[TranscriptUtteranceRead(**payload) for payload in utterances],
-            tombstones=[],
-            speakers=[
-                serialize_recording_speaker(
-                    speaker,
-                    recording_public_id=recording.public_id,
-                )
-                for speaker in speakers
-            ],
-            live_behind=live_behind,
-        )
 
     def _read_delta(sync_session):
         ensure_canonical_backfill(sync_session, recording.id)
@@ -234,24 +193,6 @@ async def update_transcript_utterance_text(  # noqa: PLR0913 - FastAPI dependenc
         raise HTTPException(status_code=404, detail="Transcript not found")
 
     _require_recording_transcript_mutations_supported(recording)
-
-    if not _canonical_transcript_writes_enabled() and not settling_required(transcript):
-        segment_index = _find_segment_index_by_public_id(transcript, utterance_id)
-        if segment_index is None:
-            raise HTTPException(status_code=404, detail="Utterance not found")
-        segment = dict(transcript.segments[segment_index])
-        if (
-            update.expected_revision is not None
-            and _get_segment_revision(segment) != update.expected_revision
-        ):
-            raise HTTPException(status_code=409, detail="Utterance revision conflict")
-        return await update_transcript_segment_text(
-            recording_id,
-            segment_index,
-            TranscriptSegmentTextUpdate(text=update.text),
-            db,
-            current_user,
-        )
 
     return await apply_canonical_utterance_text_update(
         db,
@@ -355,34 +296,6 @@ async def update_transcript_utterance_speaker(  # noqa: PLR0913 - FastAPI depend
         raise HTTPException(status_code=400, detail="Speaker name cannot be empty")
 
     _require_recording_transcript_mutations_supported(recording)
-
-    if not _canonical_transcript_writes_enabled() and not settling_required(transcript):
-        segment_index = _find_segment_index_by_public_id(transcript, utterance_id)
-        if segment_index is None:
-            raise HTTPException(status_code=404, detail="Utterance not found")
-        segment = dict(transcript.segments[segment_index])
-        if (
-            update.expected_revision is not None
-            and _get_segment_revision(segment) != update.expected_revision
-        ):
-            raise HTTPException(status_code=409, detail="Utterance revision conflict")
-        await update_segment_speaker(
-            recording_id,
-            segment_index,
-            TranscriptSegmentSpeakerUpdate(
-                new_speaker_name=update.new_speaker_name,
-                global_speaker_id=update.global_speaker_id,
-                diarization_label=update.diarization_label,
-            ),
-            db,
-            current_user,
-        )
-        refreshed_transcript = await _get_recording_transcript(db, recording.id)
-        if refreshed_transcript is None:
-            raise HTTPException(status_code=404, detail="Transcript not found")
-        return serialize_transcript(
-            refreshed_transcript, recording_public_id=recording.public_id
-        )
 
     return await apply_canonical_utterance_speaker_update(
         db,
@@ -507,12 +420,6 @@ async def clear_utterance_locks(  # noqa: PLR0913 - FastAPI dependencies are par
         raise HTTPException(status_code=404, detail="Transcript not found")
 
     _require_recording_transcript_mutations_supported(recording)
-
-    if not _canonical_transcript_writes_enabled() and not settling_required(transcript):
-        raise HTTPException(
-            status_code=409,
-            detail="Manual-edit locks require canonical transcript writes",
-        )
 
     return await apply_canonical_utterance_lock_clear(
         db,

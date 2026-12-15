@@ -15,7 +15,6 @@ import type { Settings } from "@/types";
 const modelStatus = (downloaded: boolean) => ({
   whisper: { downloaded: true, path: null, checked_paths: [] },
   parakeet: { downloaded, path: null, checked_paths: [] },
-  canary: { downloaded: false, path: null, checked_paths: [] },
   pyannote: { downloaded: true, path: null, checked_paths: [] },
   embedding: { downloaded: true, path: null, checked_paths: [] },
   segmentation: { downloaded: true, path: null, checked_paths: [] },

@@ -22,6 +22,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 <!-- What stops working or behaves differently after the upgrade, and what to do about it. Each also goes under Before you upgrade in the release body. -->
 
+- The Canary transcription engine is removed. An installation set to Canary transcribes with Parakeet from the upgrade, with nothing to do, and so does a reprocess queued for Canary before it; Parakeet detects the language itself, and an API or MCP request that names Canary is refused like any unknown engine (#1210).
+
 ## Changes
 
 <!-- One line per change, under the area it touches. -->
@@ -61,11 +63,15 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 <!-- Steps beyond the usual upgrade commands, which the release body and DEPLOYMENT.md give. -->
 
+- Canary's downloaded model, up to about 4 GB, stays in the `model_cache` volume: free the space with `docker compose exec worker-cpu rm -rf /home/appuser/.cache/huggingface/hub/models--istupakov--canary-1b-v2-onnx`, and delete the **Word timing aligner**, about 1.8 GB, under **Model downloads** in **Settings > AI providers > Advanced** unless the transcription endpoint is on (#1210).
+
 ## Migration
 
 <!-- Each Alembic revision by id and what it adds or changes, new or retired config keys and environment variables, and the backup format. -->
 
 - The backup format stays at 3. A transcript row in a new archive can carry its speakers' naming acts under `name_anchors`, which an older release ignores (#1199).
+- The `enable_canonical_transcript_writes` key in `config.json` is retired and ignored on load. An install that had set it to `false` by hand now stores transcripts as every other install does, so line splits, background speakers and transcript corrections from MCP work there too (#1213).
+- `transcription_backend` set to `canary` in `data/config.json` reads as `parakeet`, and is written as `parakeet` the next time an administrator saves a setting there. `canary_model` is retired: it is ignored, dropped from `config.json` on that save and from a user's settings on their next save (#1210).
 - `b7e4c1a9d2f6` changes no table. In each meeting's AI notes, outside **User Notes**, it replaces a speaker's label with the name the transcript shows for that speaker, and leaves a label it cannot name for certain as it is. An archive made before the upgrade restores its notes with their labels: renaming the speaker, even to the same name, or regenerating the notes names them (#1197).
 
 ## Rollback
@@ -73,6 +79,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 <!-- The revision a downgrade goes back to, the order to roll back in, and what a downgrade loses. -->
 
 - Downgrading past `b7e4c1a9d2f6` changes nothing: the notes keep the names it gave them (#1197).
+- A downgrade keeps Parakeet once an administrator has saved a setting; choose Canary again under **Settings > Transcription** to go back to it (#1210).
 
 ## Known issues
 

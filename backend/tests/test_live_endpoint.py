@@ -693,8 +693,9 @@ def test_a_local_model_counts_only_when_it_is_on_disk(monkeypatch):
         {"transcription_backend": "whisper", "whisper_model_size": "large"}
     )
     assert not on_disk({"transcription_backend": "parakeet"})
+    # Canary, removed in #1210, has no model to find.
     assert not on_disk({"transcription_backend": "canary"})
-    assert found == ["nemo-parakeet-tdt-0.6b-v3", "nemo-canary-1b-v2"]
+    assert found == ["nemo-parakeet-tdt-0.6b-v3"]
 
 
 # --- the live task --------------------------------------------------------------------

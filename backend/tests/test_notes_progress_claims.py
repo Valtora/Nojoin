@@ -69,13 +69,11 @@ async def test_regenerate_notes_claims_without_a_lost_runs_step(
     assert tuple(claimed) == ("generating", None)
 
 
-@pytest.mark.parametrize("canonical_enabled", [False, True])
 def test_the_pipeline_hands_notes_to_the_io_lane_without_a_lost_runs_step(
     monkeypatch: pytest.MonkeyPatch,
     publication_engine: Engine,
-    canonical_enabled: bool,
 ) -> None:
-    _configure_pipeline(monkeypatch, canonical_enabled)
+    _configure_pipeline(monkeypatch)
     monkeypatch.setattr(
         pipeline, "assign_and_identify_speakers", lambda *args, **kwargs: None
     )

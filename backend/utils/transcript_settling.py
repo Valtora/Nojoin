@@ -90,9 +90,7 @@ def durable_settling_state(state: dict[str, Any] | None) -> dict[str, Any] | Non
 def new_capture_settling_state(*, capture_epoch: int) -> CaptureSettlingState | None:
     """Mark explicitly enabled new captures; old recordings remain unmarked."""
     settings = _capture_policy_settings()
-    if settings["live_text_settling"] == "off" or not config_manager.get(
-        "enable_canonical_transcript_writes", True
-    ):
+    if settings["live_text_settling"] == "off":
         return None
     return {
         "version": 1,
@@ -149,10 +147,7 @@ def update_capture_settling_state(
         updated["generation"] = str(uuid4())
         settings = _capture_policy_settings()
         updated["policy"] = {
-            "enabled": None
-            if settings["live_text_settling"] != "off"
-            and config_manager.get("enable_canonical_transcript_writes", True)
-            else False,
+            "enabled": None if settings["live_text_settling"] != "off" else False,
         }
         updated.pop("last_step_index", None)
         updated.pop("last_decode_id", None)

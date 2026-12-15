@@ -14,7 +14,6 @@ const ready = (source?: ModelSource) => ({
 const statusWithEmbedding = (source?: ModelSource): SystemModelStatus => ({
   whisper: ready(),
   parakeet: ready(),
-  canary: ready(),
   pyannote: ready("cache"),
   embedding: ready(source),
   segmentation: ready("cache"),

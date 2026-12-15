@@ -24,9 +24,7 @@ interface RecordingLanguageFieldProps {
 
 /**
  * The language one recording is transcribed in, for the import and reprocess
- * dialogs. Hidden on an engine that can't take a language (Parakeet). On one
- * that can't detect (Canary) Auto-detect is left out and a stored "auto" shows
- * as English, which is what that engine transcribes it as.
+ * dialogs. Hidden on an engine that can't take a language (Parakeet).
  */
 export default function RecordingLanguageField({
   value,
@@ -68,30 +66,19 @@ export default function RecordingLanguageField({
   const capability = engine ? registry?.engine_capabilities[engine] : undefined;
   if (!registry || !capability || !capability.forced_language) return null;
 
-  const canAutoDetect = capability.auto_detect !== false;
-  const languages = registry.transcription_languages.filter(
-    (language) => canAutoDetect || language.code !== "auto",
-  );
-  const shown =
-    value === null ? DEFAULT_VALUE : !canAutoDetect && value === "auto" ? "en" : value;
-
   return (
     <Select
       id={`${idPrefix}-select`}
       label="Language"
-      hint={
-        canAutoDetect
-          ? "Your default is the transcription language in Settings."
-          : capability.guidance
-      }
-      value={shown}
+      hint="Your default is the transcription language in Settings."
+      value={value ?? DEFAULT_VALUE}
       onChange={(event) =>
         onChange(event.target.value === DEFAULT_VALUE ? null : event.target.value)
       }
       disabled={disabled}
     >
       <option value={DEFAULT_VALUE}>Your default</option>
-      {languages.map((language) => (
+      {registry.transcription_languages.map((language) => (
         <option key={language.code} value={language.code}>
           {language.label}
         </option>

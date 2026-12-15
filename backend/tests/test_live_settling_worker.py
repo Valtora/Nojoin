@@ -304,7 +304,8 @@ def test_an_endpoint_capture_turns_settling_off_on_a_gpu_too(
     assert not rolling_lane.observations
 
 
-@pytest.mark.parametrize("backend", ["whisper", "parakeet", "canary"])
+# The transcription endpoint stands for an engine whose answers lack word times.
+@pytest.mark.parametrize("backend", ["whisper", "parakeet", "openai_compatible"])
 @pytest.mark.parametrize("alignment_failure", [False, True])
 def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
     tmp_path: Path,
@@ -327,7 +328,7 @@ def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
 
     def infer(path: str, _config: Any) -> Any:
         calls.append(sf.info(path).duration)
-        if backend == "canary":
+        if backend == "openai_compatible":
             return source
         return {**source, "segments": [{**source["segments"][0], "words": timed}]}
 
@@ -365,7 +366,7 @@ def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
     assert device == "cuda"
     assert payload["source_channel_activity"]["channel_count"] == 2
     assert "source_channel_evidence" in payload
-    if backend == "canary" and alignment_failure:
+    if backend == "openai_compatible" and alignment_failure:
         assert payload["alignment_error"] == "unavailable"
         assert words[0]["word"] == "Hello, world!"
         assert words[0]["start_ms"] is None and words[0]["end_ms"] is None
