@@ -14,6 +14,7 @@ import numpy as np
 from backend.processing.engines.errors import is_task_interruption
 from backend.processing.final_run_record import note_final_turns
 from backend.processing.nemotron_types import NemotronStateError, validate_probabilities
+from backend.processing.overlap_words import NativeVotes
 from backend.processing.speaker_cap import normalize_speaker_cap
 from backend.utils.config_manager import config_manager
 
@@ -136,14 +137,20 @@ def slot_seconds(probabilities: np.ndarray) -> list[float]:
     return [round(float(frames) / 100, 2) for frames in active.sum(axis=0)]
 
 
-def _native_pass(
+def _native_pass(  # noqa: PLR0913 - the pass's inputs, its status and its votes
     audio_path: str,
     community: Annotation,
     device: str,
     status: dict,
     recording_id: int | None,
+    native: dict | None = None,
 ) -> Annotation:
-    """Contain failed inference frames so outer cleanup can collect CUDA objects."""
+    """Contain failed inference frames so outer cleanup can collect CUDA objects.
+
+    When the union is kept, ``native["votes"]`` gets Nemotron's probabilities
+    (a host numpy array) and each union label's channel, for the merge's
+    contested words (``backend/processing/overlap_words.py``).
+    """
     runtime = None
     status.update(route="native", reason="running")
     try:
@@ -178,11 +185,13 @@ def _native_pass(
                 status.update(route="community_channel_7", reason="channel_7_active")
                 return community
             reason = "channel_7_slots_free"
-        native = native_annotation(probabilities, uri=community.uri)
-        note_final_turns("nemotron", native)
-        result = union_diarization(community, native)
+        native_turns = native_annotation(probabilities, uri=community.uri)
+        note_final_turns("nemotron", native_turns)
+        result = union_diarization(community, native_turns)
         note_final_turns("union", result)
         status.update(route="union", reason=reason)
+        if native is not None:
+            native["votes"] = NativeVotes.for_union(probabilities, result.labels())
         return result
     except Exception as exc:
         if is_task_interruption(exc) or isinstance(exc, CancelledError):
@@ -205,25 +214,28 @@ def _native_pass(
     return community
 
 
-def diarize_final_audio(
+def diarize_final_audio(  # noqa: PLR0913 - keyword-only stage outputs
     audio_path: str,
     config: dict | None = None,
     max_speakers: int | None = None,
     *,
     status: dict | None = None,
     recording_id: int | None = None,
+    native: dict | None = None,
 ) -> Annotation | None:
     """Return today's annotation unchanged when native cannot safely improve it.
 
     A recording with a speaker cap goes through ``_diarize_capped`` instead. An
-    out-of-range cap is no cap, as ``diarize_audio`` treats it.
+    out-of-range cap is no cap, as ``diarize_audio`` treats it. ``native``, when
+    given, receives ``votes`` (``NativeVotes``) on a route that keeps the union,
+    whole or merged down to the cap, and nothing on any other route.
     """
     from backend.processing.diarize import diarize_audio
 
     outcome = status if status is not None else {}
     cap = normalize_speaker_cap(max_speakers)
     if cap is not None:
-        return _diarize_capped(audio_path, config, cap, outcome, recording_id)
+        return _diarize_capped(audio_path, config, cap, outcome, recording_id, native)
     outcome.update(route="ineligible", reason="community_empty")
     community = diarize_audio(audio_path, config=config, max_speakers=max_speakers)
     note_final_turns("community", community)
@@ -237,17 +249,20 @@ def diarize_final_audio(
         outcome["reason"] = "cpu"
         return community
     try:
-        return _native_pass(audio_path, community, device, outcome, recording_id)
+        return _native_pass(
+            audio_path, community, device, outcome, recording_id, native
+        )
     finally:
         release_final_native()
 
 
-def _diarize_capped(
+def _diarize_capped(  # noqa: PLR0913 - the pass's inputs, its status and its votes
     audio_path: str,
     config: dict | None,
     cap: int,
     outcome: dict,
     recording_id: int | None,
+    native: dict | None = None,
 ) -> Annotation | None:
     """Final speakers for a recording with a speaker cap (#871).
 
@@ -284,11 +299,13 @@ def _diarize_capped(
     if community is None or not community:
         return community
     try:
-        candidate = _native_pass(audio_path, community, device, outcome, recording_id)
+        candidate = _native_pass(
+            audio_path, community, device, outcome, recording_id, native
+        )
     finally:
         release_final_native()
     return choose_capped_speakers(
-        audio_path, config, cap, community, candidate, outcome, recording_id
+        audio_path, config, cap, community, candidate, outcome, recording_id, native
     )
 
 
@@ -300,6 +317,7 @@ def choose_capped_speakers(  # noqa: PLR0913 - the pass's inputs and its status
     candidate: Annotation,
     status: dict,
     recording_id: int | None = None,
+    native: dict | None = None,
 ) -> Annotation | None:
     """Keep the union, merged down to the cap when it is over it (#1234).
 
@@ -318,6 +336,10 @@ def choose_capped_speakers(  # noqa: PLR0913 - the pass's inputs and its status
     community-1 with the cap: the uncapped run when that already fits, since
     pyannote applies ``max_speakers`` only when it finds more speakers than
     that, or a second run with the cap, after Nemotron has been released.
+
+    ``native["votes"]``, set by the native pass for the union, follows the
+    result: a merged-down speaker holds the channels of every speaker merged
+    into it, and community-1 with the cap gets no votes.
     """
     from backend.processing.diarize import diarize_audio
 
@@ -343,7 +365,13 @@ def choose_capped_speakers(  # noqa: PLR0913 - the pass's inputs and its status
         voiceprints = _union_voiceprints(candidate, audio_path, config)
         result, steps = merge_down_to_cap(candidate, cap, voiceprints)
         status.update(route="union_merged", reason="union_over_cap", merge_steps=steps)
+        if native is not None and native.get("votes") is not None:
+            native["votes"] = native["votes"].relabelled(
+                {step["merged"]: step["into"] for step in steps}
+            )
     else:
+        if native is not None:
+            native.pop("votes", None)
         reused = community_speakers <= cap
         status.update(
             route="community_capped",

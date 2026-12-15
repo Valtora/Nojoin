@@ -3,6 +3,12 @@ from itertools import groupby
 from typing import Any, Dict, List, Optional
 
 from backend.processing.live_limits import DEFAULT_MAX_SEGMENT_S
+from backend.processing.overlap_words import (
+    NativeVotes,
+    contested_words,
+    settle_by_native_votes,
+    settle_by_neighbours,
+)
 from backend.processing.processing_tuning import (
     LINE_BREAK_PAUSE_KEY,
     TUNING_SPECS,
@@ -40,7 +46,10 @@ ISOLATED_WORD_FLIP_MAX_GAP_S = TUNING_SPECS[WORD_FLIP_MAX_GAP_KEY].default
 
 
 def combine_transcription_diarization(
-    transcription: dict, diarization: Any, config: Optional[dict] = None
+    transcription: dict,
+    diarization: Any,
+    config: Optional[dict] = None,
+    native_votes: Optional[NativeVotes] = None,
 ) -> Optional[List[Dict]]:
     """Combines Whisper segments with Pyannote diarization.
 
@@ -55,6 +64,9 @@ def combine_transcription_diarization(
         diarization: The pyannote.core.Annotation object from diarization.
         config: The recording owner's merged settings; supplies the
             word_flip_* smoothing limits (word-level path only).
+        native_votes: Nemotron's probabilities and each label's channels,
+            when the speaker route kept the union; they settle contested
+            words the neighbours do not (``backend/processing/overlap_words.py``).
 
     Returns:
         A list of dictionaries, each representing a segment with start, end,
@@ -81,7 +93,9 @@ def combine_transcription_diarization(
             key=lambda seg: bool(seg.get("words")),
         ):
             if has_words:
-                combined.extend(_combine_word_level(list(run), speaker_turns, config))
+                combined.extend(
+                    _combine_word_level(list(run), speaker_turns, config, native_votes)
+                )
             else:
                 combined.extend(_combine_segment_level(list(run), speaker_turns))
         return combined
@@ -161,7 +175,7 @@ def _combine_segment_level(segments, speaker_turns):
     return final_segments
 
 
-def _combine_word_level(segments, speaker_turns, config=None):
+def _combine_word_level(segments, speaker_turns, config=None, native_votes=None):
     """High-precision logic: Align individual words to speakers."""
     from pyannote.core import Segment
 
@@ -214,12 +228,7 @@ def _combine_word_level(segments, speaker_turns, config=None):
         overlapping_speakers = [
             spk
             for spk, duration in sorted_speakers[1:]
-            if _speaker_overlap_is_significant(
-                duration,
-                word_duration,
-                min_duration_s=WORD_OVERLAP_MIN_DURATION_S,
-                min_ratio=WORD_OVERLAP_MIN_RATIO,
-            )
+            if word_overlap_is_significant(duration, word_duration)
         ]
         return [primary_speaker, *overlapping_speakers]
 
@@ -238,6 +247,13 @@ def _combine_word_level(segments, speaker_turns, config=None):
 
     # Each pass's changes are counted for the final run's record (#1216).
     speakers = speakers_before(word_assignments)
+    # A word two speakers' turns both cover (#1235).
+    open_contests = settle_by_neighbours(
+        word_assignments, contested_words(word_assignments, speaker_turns)
+    )
+    speakers = count_speaker_changes("overlap_neighbours", word_assignments, speakers)
+    settle_by_native_votes(word_assignments, open_contests, native_votes)
+    speakers = count_speaker_changes("overlap_nemotron", word_assignments, speakers)
     _attribute_gap_words(word_assignments, speaker_turns)
     speakers = count_speaker_changes("gap_words", word_assignments, speakers)
     _smooth_isolated_word_speaker_flips(
@@ -485,6 +501,16 @@ def _ordered_metadata_values(values) -> list[str]:
         if value_text and value_text not in ordered_values:
             ordered_values.append(value_text)
     return ordered_values
+
+
+def word_overlap_is_significant(overlap_s: float, word_s: float) -> bool:
+    """Whether another speaker's overlap of a word makes it contested (50 ms and 35%)."""
+    return _speaker_overlap_is_significant(
+        overlap_s,
+        word_s,
+        min_duration_s=WORD_OVERLAP_MIN_DURATION_S,
+        min_ratio=WORD_OVERLAP_MIN_RATIO,
+    )
 
 
 def _speaker_overlap_is_significant(
