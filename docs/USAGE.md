@@ -388,7 +388,7 @@ Before 3.1.0 a **Mute non-speech for transcription** switch could stop transcrip
 
 ### When Voiceprints Need Rebuilding
 
-When an upgrade changes how voiceprints are made, Nojoin rebuilds your saved voiceprints from the original audio in the background, a few meetings at a time. There is nothing to press. Until a voiceprint is rebuilt it is not used for automatic identification, so recognition can be weaker for a while after such an upgrade. A person whose meetings each hold less than 20 seconds of their clear speech keeps the outdated voiceprint, and is not recognised until you link them to a speaker in a meeting with enough.
+When an upgrade changes how voiceprints are made, Nojoin rebuilds your saved voiceprints from the original audio in the background, a few meetings at a time. There is nothing to press. Until a voiceprint is rebuilt it is not used for automatic identification, **Create Voiceprint** does not suggest that person, and **Scan Library for Matches** neither links that person nor counts them against another, so recognition can be weaker for a while after such an upgrade. A person whose meetings each hold less than 20 seconds of their clear speech keeps the outdated voiceprint, and is not recognised until you link them to a speaker in a meeting with enough.
 
 A voiceprint that cannot be rebuilt, because its meeting's audio was removed or its speaker no longer has any speech in the transcript, is cleared. The person and the meeting's speaker remain, so you can link them by hand or save a new voiceprint from a later meeting.
 

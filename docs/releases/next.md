@@ -51,6 +51,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### People, tasks and calendar
 
+- **Create Voiceprint** and **Scan Library for Matches** no longer compare a voiceprint with one saved before the current voiceprint method, so they no longer suggest or link the wrong person from an outdated voiceprint. That person is matched again once the automatic rebuild updates their voiceprint (#1232).
+
 ### Settings and administration
 
 - Restoring a backup a second time no longer adds a second copy of each task, notes structure, calendar invitation record and assistant change-log entry, and a restored task keeps its link to a meeting **Skip** kept (#1199).
