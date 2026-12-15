@@ -943,27 +943,38 @@ def test_classify_speech_splits_long_forced_trailing_region():
     assert cut == 31.0
 
 
-def test_live_state_preserves_last_speaker_label(tmp_path):
-    """Live state persists the last stable speaker label across runs."""
+def test_live_state_reads_a_file_with_retired_label_keys(tmp_path):
+    """A capture in flight across an upgrade may hold a state.json an older
+    release wrote with label keys nothing reads now; it still reads, and the
+    keys are dropped."""
     from backend.processing.live_transcribe import read_live_state, write_live_state
 
     live_dir = tmp_path / "live"
     live_dir.mkdir()
-
-    write_live_state(
-        live_dir,
-        {"next_expected": 3, "buffer_abs_start": 4.5, "last_speaker_label": "LIVE_02"},
+    (live_dir / _STATE_FILENAME).write_text(
+        json.dumps(
+            {
+                "next_expected": 3,
+                "buffer_abs_start": 4.5,
+                "last_speaker_label": "LIVE_02",
+                "source_channel_labels": {"microphone": "LIVE_01"},
+            }
+        ),
+        encoding="utf-8",
     )
 
     state = read_live_state(live_dir)
 
     assert state["next_expected"] == 3
     assert state["buffer_abs_start"] == 4.5
-    assert state["last_speaker_label"] == "LIVE_02"
+    assert "last_speaker_label" not in state
+    assert "source_channel_labels" not in state
+    write_live_state(live_dir, state)
+    assert read_live_state(live_dir) == state
 
 
-def test_live_state_persists_source_channel_labels_and_sequence_outcomes(tmp_path):
-    """Source-channel labels and live sequence outcomes survive state round trip."""
+def test_live_state_persists_sequence_outcomes(tmp_path):
+    """Live sequence outcomes survive a state round trip."""
     from backend.processing.live_transcribe import read_live_state, write_live_state
 
     live_dir = tmp_path / "live"
@@ -974,11 +985,6 @@ def test_live_state_persists_source_channel_labels_and_sequence_outcomes(tmp_pat
         {
             "next_expected": 4,
             "buffer_abs_start": 6.25,
-            "source_channel_labels": {
-                "microphone": "LIVE_01",
-                "system": "LIVE_02",
-                "ignored": "",
-            },
             "sequence_outcomes": {
                 "2": {
                     "outcome": "consumed",
@@ -997,10 +1003,6 @@ def test_live_state_persists_source_channel_labels_and_sequence_outcomes(tmp_pat
 
     state = read_live_state(live_dir)
 
-    assert state["source_channel_labels"] == {
-        "microphone": "LIVE_01",
-        "system": "LIVE_02",
-    }
     assert state["sequence_outcomes"] == {
         "2": {"outcome": "consumed", "reason": "live_run_completed", "run": [2, 3]},
         "3": {"outcome": "failed", "reason": "live_run_failed", "error": "boom"},
@@ -1025,7 +1027,6 @@ def test_live_state_defaults_to_sequence_zero(tmp_path):
 
     assert state["next_expected"] == 0
     assert state["buffer_abs_start"] == 2.5
-    assert state["source_channel_labels"] == {}
     assert state["sequence_outcomes"] == {}
 
 
@@ -1040,7 +1041,6 @@ def test_live_state_corrupt_file_falls_back_to_sequence_zero(tmp_path):
 
     assert state["next_expected"] == 0
     assert state["buffer_abs_start"] == 0.0
-    assert state["source_channel_labels"] == {}
     assert state["sequence_outcomes"] == {}
 
 
@@ -2102,52 +2102,6 @@ def test_live_source_channel_analysis_marks_unclear_overlap_low_confidence():
     assert _source_channel_speaker_confidence(payload) is None
 
 
-def test_live_source_channel_evidence_prefers_microphone_label():
-    from backend.processing.live_transcribe import (
-        LIVE_SOURCE_AUTHORITY_CLEAR,
-        _build_live_source_channel_evidence,
-    )
-
-    evidence = _build_live_source_channel_evidence(
-        {
-            "dominant_source": "microphone",
-            "primary_source": "microphone",
-            "primary_share": 0.92,
-            "secondary_share": 0.08,
-            "source_overlap": False,
-        },
-        {"microphone": "LIVE_01"},
-    )
-
-    assert evidence.authority == LIVE_SOURCE_AUTHORITY_CLEAR
-    assert evidence.preferred_label == "LIVE_01"
-    assert evidence.excluded_labels == ()
-    assert evidence.to_payload()["reason"] == "microphone_dominant_preferred_label"
-
-
-def test_live_source_channel_evidence_excludes_microphone_for_system_audio():
-    from backend.processing.live_transcribe import (
-        LIVE_SOURCE_AUTHORITY_CLEAR,
-        _build_live_source_channel_evidence,
-    )
-
-    evidence = _build_live_source_channel_evidence(
-        {
-            "dominant_source": "system",
-            "primary_source": "system",
-            "primary_share": 0.88,
-            "secondary_share": 0.12,
-            "source_overlap": False,
-        },
-        {"microphone": "LIVE_01"},
-    )
-
-    assert evidence.authority == LIVE_SOURCE_AUTHORITY_CLEAR
-    assert evidence.preferred_label is None
-    assert evidence.excluded_labels == ("LIVE_01",)
-    assert evidence.to_payload()["reason"] == "system_dominant_excludes_microphone"
-
-
 def test_live_source_channel_evidence_overlap_reduces_authority():
     from backend.processing.browser_live_audio import LIVE_SOURCE_AUTHORITY_OVERLAP
     from backend.processing.live_asr_payload import _build_live_confidence_payload
@@ -2160,10 +2114,7 @@ def test_live_source_channel_evidence_overlap_reduces_authority():
         "secondary_share": 0.26,
         "source_overlap": True,
     }
-    evidence = _build_live_source_channel_evidence(
-        source_activity,
-        {"microphone": "LIVE_01"},
-    )
+    evidence = _build_live_source_channel_evidence(source_activity)
     payload = _build_live_confidence_payload(
         region_segment_payloads=[],
         region_start_ms=100,
@@ -2173,8 +2124,6 @@ def test_live_source_channel_evidence_overlap_reduces_authority():
     )
 
     assert evidence.authority == LIVE_SOURCE_AUTHORITY_OVERLAP
-    assert evidence.preferred_label is None
-    assert evidence.excluded_labels == ()
     assert evidence.speaker_confidence <= 0.54
     assert (
         payload["source_channel_evidence"]["authority"] == LIVE_SOURCE_AUTHORITY_OVERLAP
@@ -2193,9 +2142,7 @@ def _live_confidence_payload_for(source_activity: dict):
         region_start_ms=100,
         region_end_ms=800,
         source_activity=source_activity,
-        source_channel_evidence=_build_live_source_channel_evidence(
-            source_activity, {}
-        ),
+        source_channel_evidence=_build_live_source_channel_evidence(source_activity),
     )
 
 

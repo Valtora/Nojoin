@@ -525,8 +525,6 @@ def _regions(captions, live_config: dict, tmp_path: Path) -> list[dict]:
         context_window_samples=0,
         live_dir=tmp_path,
         live_config=live_config,
-        source_channel_labels={},
-        state={},
         captions=captions,
     )
 

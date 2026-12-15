@@ -83,7 +83,6 @@ def _publish(
         sequence=0,
         run=[0],
         new_segments=[],
-        state={},
         live_config={"_settling_public_changed": True},
         live_config_hash="config",
         live_model_name="model",

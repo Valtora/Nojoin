@@ -112,8 +112,6 @@ def _apply_automatic_meeting_intelligence_result(
     resolved_template: ResolvedNotesTemplate | None = None,
     notes_run_id: str | UUID | None = None,
 ) -> bool:
-    from backend.processing.embedding import cosine_similarity
-
     with session.no_autoflush:
         transcript = lock_owned_run(session, recording.id, notes_run_id, NOTES_RUN)
     if transcript is None:
@@ -126,27 +124,12 @@ def _apply_automatic_meeting_intelligence_result(
         if isinstance(segment, dict)
     ]
     eligible_labels = get_speakers_eligible_for_llm_renaming(speakers)
-
-    embedding_similarity_scores: dict[str, float] = {}
-    for speaker in speakers:
-        if not speaker.embedding or not speaker.diarization_label:
-            continue
-        from backend.models.speaker import GlobalSpeaker
-
-        global_speaker = None
-        if speaker.global_speaker_id:
-            global_speaker = session.get(GlobalSpeaker, speaker.global_speaker_id)
-        if global_speaker and global_speaker.embedding:
-            score = cosine_similarity(speaker.embedding, global_speaker.embedding)
-            embedding_similarity_scores[speaker.diarization_label] = score
-
     llm_result = build_mapping_based_speaker_suggestions(
         result.speaker_mapping,
         segments=segments,
         eligible_labels=eligible_labels,
         meeting_context=meeting_context,
         source="llm",
-        embedding_similarity_scores=embedding_similarity_scores,
     )
 
     suggestion_count = 0

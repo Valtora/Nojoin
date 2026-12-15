@@ -25,7 +25,12 @@ from ..processing_tuning import (
     resolve_tuning,
 )
 from . import onnx_asr_backstop as backstop
-from .base import VAD_MUTED_INPUT, TranscriptionEngine
+from .base import (
+    SEGMENT_PAUSE_S,
+    SILENT_WINDOW_PEAK,
+    VAD_MUTED_INPUT,
+    TranscriptionEngine,
+)
 from .errors import (
     TranscriptionError,
     is_out_of_memory,
@@ -37,10 +42,6 @@ from .window_cuts import quiet_window_boundaries
 logger = logging.getLogger(__name__)
 
 os.environ.setdefault("ORT_LOG_SEVERITY_LEVEL", "1")
-
-# Gap (seconds) between consecutive words that starts a new segment. A gap
-# equal to it, as two starts the cap plus 0.8 s apart leave, does not.
-SEGMENT_PAUSE_THRESHOLD_S = 0.8
 
 # The longest (seconds) a word lasts. onnx-asr returns only token start times,
 # so a word ends at the earliest of the next word's start, the end of the
@@ -55,10 +56,6 @@ WORD_LENGTH_CAP_S = TUNING_SPECS[ASR_WORD_LENGTH_CAP_KEY].default
 # at 30 s on either device. Shorter windows are also faster, since attention
 # grows with the square of the window.
 MAX_CHUNK_DURATION_S = 30.0
-
-# Peak level below which a window holds nothing to transcribe. VAD writes
-# non-speech as exact zeros, and decoding a window of them can only invent text.
-SILENT_WINDOW_PEAK = 1e-4
 
 # Longest call (seconds) that decodes a window's skipped speech again
 # (onnx_asr_backstop). A longer hole is split like a window, so the retry
@@ -196,7 +193,7 @@ def map_onnx_asr_recognition(
     segments: list[dict] = []
     current: list[dict] = [words[0]]
     for word in words[1:]:
-        if exceeds(word["start"] - current[-1]["end"], SEGMENT_PAUSE_THRESHOLD_S):
+        if exceeds(word["start"] - current[-1]["end"], SEGMENT_PAUSE_S):
             segments.append(current)
             current = [word]
         else:

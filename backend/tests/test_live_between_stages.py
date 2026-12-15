@@ -207,7 +207,6 @@ def _record_stages(monkeypatch: pytest.MonkeyPatch, order: list) -> None:
         monkeypatch,
         "backend.processing.audio_preprocessing",
         cleanup_temp_file=lambda *a, **k: None,
-        convert_wav_to_mp3=lambda *a, **k: None,
         preprocess_audio_for_vad=stage("normalise", "/tmp/recording_vad.wav"),
         repair_audio_file=lambda *a, **k: None,
         validate_audio_file=lambda *a, **k: None,
