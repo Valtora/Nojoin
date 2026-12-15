@@ -1,7 +1,7 @@
 """The audio final-pass transcription hears once diarisation has run (#670).
 
 With ``enable_vad`` on, the VAD stage writes two files of the same length and
-rate: the normalised 16 kHz mono file, and a copy with every sample outside
+rate: the 16 kHz mono file, and a copy with every sample outside
 speech set to zero. Muting never cuts audio, so both share one time base.
 Speaker separation (diarisation, the phantom filter and final-pass voiceprints)
 always hears the unmuted file (#486). Each side once had a switch, and both are
