@@ -916,17 +916,6 @@ def _paths_point_to_same_media_impl(path_a: str | None, path_b: str | None) -> b
     )
 
 
-def _can_delete_source_audio(recording: Recording) -> bool:
-    if not recording.audio_path or not recording.proxy_path:
-        return False
-    if not os.path.exists(recording.audio_path) or not os.path.exists(
-        recording.proxy_path
-    ):
-        return False
-
-    return not _paths_point_to_same_media(recording.audio_path, recording.proxy_path)
-
-
 def _recording_uses_browser_capture_impl(session, recording_id: int) -> bool:
     try:
         statement = (

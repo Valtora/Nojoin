@@ -47,7 +47,7 @@ from ...utils.transcription_endpoint import (
     endpoint_provider,
     endpoint_settings,
 )
-from .base import CAPTURE_LANGUAGE, TranscriptionEngine
+from .base import CAPTURE_LANGUAGE, SILENT_WINDOW_PEAK, TranscriptionEngine
 from .errors import TranscriptionError
 from .openai_compatible_response import (
     EndpointResponseError,
@@ -58,9 +58,6 @@ from .window_cuts import quiet_window_boundaries
 
 logger = logging.getLogger(__name__)
 
-# Peak level below which a window holds nothing to send. VAD writes non-speech
-# as exact zeros; the onnx-asr engines skip silent windows the same way.
-SILENT_PEAK = 1e-4
 # Silence kept before and after a window's speech when its zero ends are trimmed.
 EDGE_PAD_S = 0.5
 
@@ -183,7 +180,7 @@ def speech_bounds(samples, sample_rate: int) -> tuple[int, int] | None:
     """The frames of a window worth sending: its signal, padded, or None if silent."""
     import numpy as np
 
-    loud = np.flatnonzero(np.abs(samples) >= SILENT_PEAK)
+    loud = np.flatnonzero(np.abs(samples) >= SILENT_WINDOW_PEAK)
     if loud.size == 0:
         return None
     pad = int(EDGE_PAD_S * sample_rate)

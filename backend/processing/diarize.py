@@ -26,7 +26,6 @@ warnings.filterwarnings("ignore", message="TensorFloat-32")
 warnings.filterwarnings("ignore", message="std(): degrees of freedom is <= 0")
 
 DEFAULT_PIPELINE = "pyannote/speaker-diarization-community-1"
-OFFLINE_DIARIZATION_CONFIG = "backend/processing/offline_diarization_config.yaml"
 
 # Cache for loaded pipelines
 _pipeline_cache = {}
@@ -227,100 +226,4 @@ def diarize_audio(
 
     except Exception as e:
         logger.error("Diarization failed with error: %s", e, exc_info=True)
-        # Clear cache if it's a runtime error (e.g. CUDA OOM or device issue)
-        if isinstance(e, RuntimeError):
-            cache_key = (DEFAULT_PIPELINE, device_str)
-            if cache_key in _pipeline_cache:
-                logger.warning(
-                    f"Clearing pipeline cache for pipeline on {device_str} due to error."
-                )
-                del _pipeline_cache[cache_key]
-                if device_str == "cuda":
-                    torch.cuda.empty_cache()
         return None
-
-
-def diarize_audio_with_progress(
-    audio_path: str, progress_callback=None, cancel_check=None
-) -> Annotation | None:
-    """Performs speaker diarization with progress callback (0-100%) using a subprocess to capture progress from stdout. Supports cancellation."""
-    import pickle
-    import re
-    import subprocess
-    import sys
-    import tempfile
-
-    if not os.path.exists(audio_path):
-        logger.error("Audio file not found for diarization: %s", audio_path)
-        return None
-
-    device_str = config_manager.get("processing_device", "cpu")
-    pipeline_config_path = OFFLINE_DIARIZATION_CONFIG
-    logger.info(
-        f"Starting diarization for {audio_path} using offline config: {pipeline_config_path}, device: {device_str} (subprocess mode)"
-    )
-
-    # Regex to match progress lines from subprocess (e.g., "PROGRESS: 50")
-    progress_re = re.compile(r"PROGRESS:\s*(\d+)")
-    try:
-        with tempfile.NamedTemporaryFile(
-            suffix="_diarization.pkl", delete=False
-        ) as tmp:
-            output_path = tmp.name
-        script_path = os.path.join(
-            os.path.dirname(__file__), "diarize_subprocess_entry.py"
-        )
-        cmd = [
-            sys.executable,
-            script_path,
-            audio_path,
-            output_path,
-            pipeline_config_path,
-            device_str,
-        ]
-        process = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
-        )
-        last_percent = -1
-        all_output = []
-        for line in process.stdout:
-            all_output.append(line)
-            if cancel_check and cancel_check():
-                logger.info("Diarization cancelled during subprocess output read.")
-                process.terminate()
-                process.wait()
-                return None
-            match = progress_re.search(line)
-            if match:
-                percent = int(match.group(1))
-                if percent != last_percent and progress_callback:
-                    progress_callback(min(percent, 100))
-                    last_percent = percent
-            if line.strip():
-                logger.debug("[diarization-subprocess] %s", line.strip())
-        process.wait()
-        if cancel_check and cancel_check():
-            logger.info("Diarization cancelled after subprocess wait.")
-            return None
-        if progress_callback:
-            progress_callback(100)
-        if process.returncode != 0:
-            logger.error(
-                f"Diarization subprocess failed with code {process.returncode}"
-            )
-            logger.error("Subprocess output:\n" + "".join(all_output))
-            return None
-        with open(output_path, "rb") as f:
-            diarization_result = pickle.load(f)
-        logger.info("Diarization completed for %s (subprocess mode).", audio_path)
-        return _filter_short_segments(diarization_result, min_duration_s=0.1)
-    except Exception as e:
-        logger.error(
-            f"Error during diarization subprocess for {audio_path}: {e}", exc_info=True
-        )
-        return None
-    finally:
-        try:
-            os.remove(output_path)
-        except OSError:
-            pass

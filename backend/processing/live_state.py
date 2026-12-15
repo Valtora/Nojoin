@@ -14,7 +14,6 @@ from backend.utils.recording_storage import recording_upload_temp_dir
 
 LIVE_INITIAL_SEQUENCE = 0
 _STATE_FILENAME = "state.json"
-_STATE_SOURCE_CHANNEL_LABELS_KEY = "source_channel_labels"
 _STATE_SEQUENCE_OUTCOMES_KEY = "sequence_outcomes"
 _STATE_LIVE_TITLE_ATTEMPTS_KEY = "live_title_attempts"
 _MAX_LIVE_SEQUENCE_OUTCOMES = 200
@@ -27,23 +26,9 @@ def _default_live_state() -> dict:
         "buffer_abs_start": 0.0,
         # Seconds of audio in live/buffer.wav, for when that file cannot be read.
         "buffer_len_s": None,
-        "last_speaker_label": None,
-        _STATE_SOURCE_CHANNEL_LABELS_KEY: {},
         _STATE_SEQUENCE_OUTCOMES_KEY: {},
         _STATE_LIVE_TITLE_ATTEMPTS_KEY: 0,
     }
-
-
-def _sanitize_source_channel_labels(value: Any) -> dict[str, str]:
-    if not isinstance(value, dict):
-        return {}
-    labels: dict[str, str] = {}
-    for key, label in value.items():
-        source_name = str(key or "").strip()
-        speaker_label = str(label or "").strip()
-        if source_name and speaker_label:
-            labels[source_name] = speaker_label
-    return labels
 
 
 def _sanitize_sequence_outcomes(value: Any) -> dict[str, dict[str, Any]]:
@@ -116,10 +101,6 @@ def _normalize_live_state(raw_state: dict | None) -> dict:
             "next_expected": max(LIVE_INITIAL_SEQUENCE, next_expected),
             "buffer_abs_start": max(0.0, buffer_abs_start),
             "buffer_len_s": buffer_len_s,
-            "last_speaker_label": raw_state.get("last_speaker_label") or None,
-            _STATE_SOURCE_CHANNEL_LABELS_KEY: _sanitize_source_channel_labels(
-                raw_state.get(_STATE_SOURCE_CHANNEL_LABELS_KEY)
-            ),
             _STATE_SEQUENCE_OUTCOMES_KEY: _sanitize_sequence_outcomes(
                 raw_state.get(_STATE_SEQUENCE_OUTCOMES_KEY)
             ),
@@ -174,12 +155,6 @@ def write_live_state(live_dir, state: dict) -> None:
     }
     if normalized_state["buffer_len_s"] is not None:
         state_payload["buffer_len_s"] = normalized_state["buffer_len_s"]
-    if normalized_state.get("last_speaker_label"):
-        state_payload["last_speaker_label"] = normalized_state["last_speaker_label"]
-    if normalized_state.get(_STATE_SOURCE_CHANNEL_LABELS_KEY):
-        state_payload[_STATE_SOURCE_CHANNEL_LABELS_KEY] = normalized_state[
-            _STATE_SOURCE_CHANNEL_LABELS_KEY
-        ]
     if normalized_state.get(_STATE_SEQUENCE_OUTCOMES_KEY):
         state_payload[_STATE_SEQUENCE_OUTCOMES_KEY] = normalized_state[
             _STATE_SEQUENCE_OUTCOMES_KEY

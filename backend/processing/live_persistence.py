@@ -85,7 +85,6 @@ def _persist_live_run(
     sequence: int,
     run: list[int],
     new_segments: list[dict],
-    state: dict,
     live_config: dict,
     live_config_hash: str,
     live_model_name: str,
@@ -206,7 +205,6 @@ def _persist_live_run(
                             max(segment["end"] for segment in new_segments),
                             3,
                         ),
-                        "last_speaker_label": state.get("last_speaker_label"),
                     },
                     log=logger,
                 )

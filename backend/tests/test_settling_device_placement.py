@@ -70,8 +70,6 @@ def _transcribe_region(
         context_window_samples=0,
         live_dir=tmp_path,
         live_config=config,
-        source_channel_labels={},
-        state={},
     )
 
 

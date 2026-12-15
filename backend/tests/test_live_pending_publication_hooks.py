@@ -40,7 +40,6 @@ def test_whole_line_persistence_publishes_cuda_pending_and_preserves_cpu_or_off(
         new_segments=[
             {"start": 1.0, "end": 2.0, "speaker": "UNKNOWN", "text": "hello"}
         ],
-        state={},
         live_config={"_settling_device": device},
         live_config_hash="test",
         live_model_name="test",

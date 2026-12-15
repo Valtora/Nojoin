@@ -47,8 +47,6 @@ def test_unset_values_resolve_to_todays_literals(config, key, literal) -> None:
 
 
 def test_module_constants_keep_todays_literals() -> None:
-    assert phantom_filter.PHANTOM_MAX_DURATION_S == 3.0
-    assert phantom_filter.PHANTOM_MAX_SEGMENTS == 3
     assert phantom_filter.PHANTOM_EMBEDDING_FLOOR == 0.35
     assert phantom_filter.PHANTOM_MERGE_THRESHOLD == 0.60
     assert transcript_utils.ISOLATED_WORD_FLIP_MAX_DURATION_S == 0.45

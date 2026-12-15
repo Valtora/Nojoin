@@ -138,7 +138,6 @@ def _publish(recording_id: int, token: CapturePublicationToken) -> bool:
         sequence=0,
         run=[0],
         new_segments=[],
-        state={},
         live_config={"_settling_device": "cpu"},
         live_config_hash="test",
         live_model_name="test",

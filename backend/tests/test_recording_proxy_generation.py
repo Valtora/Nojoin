@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -125,15 +124,6 @@ def create_recording_row(
                 "user_id": None,
             },
         )
-
-
-def test_can_delete_source_audio_returns_false_for_same_file(tmp_path: Path) -> None:
-    audio_path = tmp_path / "meeting.mp3"
-    audio_path.write_bytes(b"fake-mp3")
-
-    recording = SimpleNamespace(audio_path=str(audio_path), proxy_path=str(audio_path))
-
-    assert tasks_module._can_delete_source_audio(recording) is False
 
 
 def test_generate_proxy_task_reuses_imported_mp3_without_deleting_it(

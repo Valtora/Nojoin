@@ -97,7 +97,6 @@ def test_live_write_during_stop_waits_for_finalize_and_writes_nothing(
                     sequence=1,
                     run=[0, 1],
                     new_segments=[dict(LAST_LINE)],
-                    state={},
                     live_config={},
                     live_config_hash="live-hash",
                     live_model_name="live-model",

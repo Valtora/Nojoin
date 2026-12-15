@@ -24,12 +24,9 @@ from math import isfinite
 from typing import Any
 
 from backend.processing.alignment_spans import AlignedWord, map_alignment_spans
+from backend.processing.engines.base import SEGMENT_PAUSE_S
 
 logger = logging.getLogger(__name__)
-
-# Gap (seconds) between words that starts a new segment when an answer has
-# words but no segments, as the onnx-asr mapper splits Parakeet's words.
-SEGMENT_PAUSE_S = 0.8
 
 _LANGUAGE_CODE = re.compile(r"^[a-z]{2,3}$")
 

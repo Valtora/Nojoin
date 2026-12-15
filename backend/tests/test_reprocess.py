@@ -1056,7 +1056,6 @@ def _transcription_config(
     )
     _install(
         "backend.processing.audio_preprocessing",
-        convert_wav_to_mp3=lambda *a, **k: None,
         preprocess_audio_for_vad=_ok_preprocess,
         validate_audio_file=lambda *a, **k: None,
         cleanup_temp_file=lambda *a, **k: None,
@@ -1255,7 +1254,6 @@ def test_process_recording_task_rolls_back_before_persisting_error_state(monkeyp
     )
     _install(
         "backend.processing.audio_preprocessing",
-        convert_wav_to_mp3=lambda *a, **k: None,
         preprocess_audio_for_vad=lambda path: "/tmp/recording_vad.wav",
         validate_audio_file=lambda *a, **k: None,
         cleanup_temp_file=lambda *a, **k: None,

@@ -3,9 +3,6 @@
 
 from ...utils.transcription_models import PARAKEET_MODEL_IDS
 from .onnx_asr_engine import OnnxAsrEngine
-from .onnx_asr_engine import (
-    map_onnx_asr_result as map_parakeet_result,  # noqa: F401  backward-compat alias
-)
 
 
 class ParakeetEngine(OnnxAsrEngine):

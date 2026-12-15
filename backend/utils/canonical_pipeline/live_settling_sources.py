@@ -29,7 +29,7 @@ def partition_source_metadata(words: list[dict[str, Any]]) -> dict[str, Any]:
     activity: dict[str, Any] = {"channel_count": channels, "sample_count": samples}
     if channels > 1 and samples > 0:
         _channel_summary(activity, activities, channels, samples)
-    evidence = _build_live_source_channel_evidence(activity, {}).to_payload()
+    evidence = _build_live_source_channel_evidence(activity).to_payload()
     return {"source_channel_activity": activity, "source_channel_evidence": evidence}
 
 

@@ -7,10 +7,6 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.celery_app import celery_app
-from backend.processing.browser_live_audio import (
-    BROWSER_LIVE_MICROPHONE_SOURCE,
-    LIVE_SOURCE_AUTHORITY_CLEAR,
-)
 from backend.processing.engines.errors import TranscriptionError
 from backend.processing.live_asr_payload import (
     _build_live_confidence_payload,
@@ -55,7 +51,6 @@ from backend.processing.live_settling import (
     unsettled_regions,
 )
 from backend.processing.live_state import (
-    _STATE_SOURCE_CHANNEL_LABELS_KEY,
     LIVE_INITIAL_SEQUENCE,
     _live_lane_has_consumed,
     _record_live_sequence_outcome,
@@ -367,18 +362,15 @@ def _transcribe_live_regions(
     context_window_samples: int,
     live_dir,
     live_config: dict,
-    source_channel_labels: dict,
-    state: dict,
     captions: LiveCaptions | None = None,
 ) -> list[dict]:
     """Transcribe each completed speech region into provisional live segments.
 
-    Mutates ``state`` and ``source_channel_labels`` to carry the last
-    stable speaker label forward. Heavy ML inference imports (torch, the
-    engine via transcribe_audio) stay inside this worker-only helper so module
-    import time stays light. An endpoint capture's ``captions`` send the
-    regions in one request; the local engine takes any it did not transcribe,
-    unless the captions are paused (``live_endpoint``).
+    Heavy ML inference imports (torch, the engine via transcribe_audio) stay
+    inside this worker-only helper so module import time stays light. An
+    endpoint capture's ``captions`` send the regions in one request; the local
+    engine takes any it did not transcribe, unless the captions are paused
+    (``live_endpoint``).
     """
     import tempfile
 
@@ -402,10 +394,7 @@ def _transcribe_live_regions(
         if region.numel() == 0:
             continue
         source_activity = _analyze_live_source_channels(region_channels)
-        source_channel_evidence = _build_live_source_channel_evidence(
-            source_activity,
-            source_channel_labels,
-        )
+        source_channel_evidence = _build_live_source_channel_evidence(source_activity)
         logger.info(
             (
                 "Live speech region source analysis for recording %s sequence %s "
@@ -505,16 +494,6 @@ def _transcribe_live_regions(
                 ),
             }
         )
-        if speaker_label != "UNKNOWN":
-            state["last_speaker_label"] = speaker_label
-            if (
-                source_channel_evidence.authority == LIVE_SOURCE_AUTHORITY_CLEAR
-                and source_channel_evidence.dominant_source
-                == BROWSER_LIVE_MICROPHONE_SOURCE
-            ):
-                source_channel_labels.setdefault(
-                    BROWSER_LIVE_MICROPHONE_SOURCE, speaker_label
-                )
 
     return new_segments
 
@@ -612,7 +591,6 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
     live_dir.mkdir(parents=True, exist_ok=True)
 
     state = read_live_state(live_dir)
-    source_channel_labels = state[_STATE_SOURCE_CHANNEL_LABELS_KEY]
     session = get_sync_session()
     try:
         manifest_rows = _load_recording_audio_window_manifests(session, recording_id)
@@ -841,7 +819,6 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                 combined_abs_start,
                 speech,
                 expected_token,
-                source_channel_labels,
                 first_sequence=run[0],
             ),
             live_config,
@@ -869,8 +846,6 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                 context_window_samples=W,
                 live_dir=live_dir,
                 live_config=live_config,
-                source_channel_labels=source_channel_labels,
-                state=state,
                 captions=captions,
             )
         )
@@ -893,7 +868,6 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                     sequence=sequence,
                     run=run,
                     new_segments=new_segments,
-                    state=state,
                     live_config=live_config,
                     live_config_hash=live_config_hash,
                     live_model_name=live_model_name,
