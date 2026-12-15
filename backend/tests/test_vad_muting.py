@@ -1,75 +1,31 @@
-"""Which final-pass stages read the VAD-muted audio (#486)."""
+"""The audio transcription hears once diarisation has run (#670), and the
+retired switches that once chose each stage's audio (#961, #1211)."""
 
 from __future__ import annotations
 
-import logging
+import json
 
 import numpy as np
 import pytest
 import soundfile
 
 from backend.processing import vad_muting
-from backend.processing.vad_muting import (
-    MutedStages,
-    diarised_turns,
-    muted_stages,
-    write_union_muted_audio,
-)
-from backend.utils.config_manager import get_default_user_settings
+from backend.processing.vad_muting import diarised_turns, write_union_muted_audio
+from backend.utils.config_manager import ConfigManager, get_default_user_settings
 
 
-def test_only_transcription_is_muted_by_default():
-    """An install upgraded from before the switch has no key stored, so its
-    speaker side hears the unmuted file."""
-    default = MutedStages(transcription=True, diarization=False)
-    assert muted_stages({}) == default
-    assert muted_stages(None) == default
-    assert muted_stages({"vad_mute_diarization": None}) == default
+@pytest.mark.parametrize("key", ["vad_mute_diarization", "vad_mute_transcription"])
+def test_a_retired_vad_mute_switch_is_no_default_and_leaves_config_json(tmp_path, key):
+    """Never offered as a user default, so never stamped on a row, and an
+    install's config.json drops a stored value on load (#961, #1211)."""
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({key: True, "enable_vad": False}), encoding="utf-8")
 
+    manager = ConfigManager(config_path=str(path))
 
-def test_the_user_default_matches_the_stages_default():
-    defaults = get_default_user_settings()
-
-    assert defaults["vad_mute_diarization"] is False
-    # Retired by #961: not offered as a default, so never stamped on a row.
-    assert "vad_mute_transcription" not in defaults
-
-
-@pytest.mark.parametrize("diarization", [True, False])
-def test_faster_speaker_separation_mutes_only_the_speaker_side(diarization):
-    config = {"enable_vad": True, "vad_mute_diarization": diarization}
-
-    assert muted_stages(config) == MutedStages(True, diarization)
-
-
-@pytest.mark.parametrize("stored", [False, True, "false", None])
-def test_a_retired_transcription_switch_is_not_read(stored, caplog):
-    """#961: a user who had turned transcription muting off gets the default."""
-    config = {"enable_vad": True, "vad_mute_transcription": stored}
-
-    with caplog.at_level(logging.WARNING, logger="backend.processing.vad_muting"):
-        stages = muted_stages(config)
-
-    assert stages == MutedStages(transcription=True, diarization=False)
-    assert caplog.text == ""
-
-
-def test_vad_off_mutes_nothing_whatever_the_switch_holds():
-    config = {"enable_vad": False, "vad_mute_diarization": True}
-
-    assert muted_stages(config) == MutedStages(transcription=False, diarization=False)
-
-
-@pytest.mark.parametrize("value", ["false", "true", 0, 1])
-def test_a_value_that_is_not_a_bool_falls_back_to_the_default(value, caplog):
-    """A processing run never fails over a setting: it takes the shipped default."""
-    config = {"vad_mute_diarization": value}
-
-    with caplog.at_level(logging.WARNING, logger="backend.processing.vad_muting"):
-        stages = muted_stages(config)
-
-    assert stages == MutedStages(transcription=True, diarization=False)
-    assert "vad_mute_diarization" in caplog.text
+    assert key not in get_default_user_settings()
+    assert key not in manager.get_all()
+    assert manager.get("enable_vad") is False
 
 
 # --- the union file transcription hears (#670) -------------------------------

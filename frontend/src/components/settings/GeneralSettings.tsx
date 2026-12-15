@@ -420,25 +420,6 @@ export default function GeneralSettings({
           </SettingsRow>
 
           <SettingsRow
-            id="recording-vad-mute-diarization"
-            labelId="recording-vad-mute-diarization-label"
-            descriptionId="recording-vad-mute-diarization-help"
-            label="Faster speaker separation"
-            description="Speaker separation skips what voice activity detection heard as silence. Long recordings finish sooner, up to about a third faster without a GPU, but speakers are told apart less well, especially with one microphone for the room. Needs voice activity detection."
-            controlClassName={SETTINGS_CONTROL_END}
-          >
-            <Switch
-              aria-labelledby="recording-vad-mute-diarization-label"
-              aria-describedby="recording-vad-mute-diarization-help"
-              checked={settings.vad_mute_diarization === true} // Default false
-              disabled={settings.enable_vad === false}
-              onCheckedChange={(checked) =>
-                onUpdate({ ...settings, vad_mute_diarization: checked })
-              }
-            />
-          </SettingsRow>
-
-          <SettingsRow
             id="recording-remeasure-delivery"
             labelId="recording-remeasure-delivery-label"
             descriptionId="recording-remeasure-delivery-help"
