@@ -32,6 +32,7 @@ from backend.processing import final_run_record as record
 from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.tests.postgres_setup import fresh_schema
 from backend.tests.test_final_diarization import _run as run_final_speakers
+from backend.tests.test_final_diarization import fill_slots
 from backend.tests.test_final_diarization import lane as lane
 from backend.tests.test_pipeline_stages import (
     _FakeRecording,
@@ -287,9 +288,9 @@ def test_union_route_keeps_each_diarisers_turns(lane: types.SimpleNamespace) -> 
 
 
 def test_channel_7_keeps_nemotrons_turns_without_a_union(
-    lane: types.SimpleNamespace,
+    lane: types.SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lane.probabilities[:5, 7] = 0.9
+    fill_slots(lane, monkeypatch, [final.FULL_SLOT_SECONDS] * 8)
     with record.collecting(5):
         _result, status = run_final_speakers(lane)
         turns = record.final_run_row().metrics["turns"]
