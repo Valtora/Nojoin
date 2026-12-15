@@ -51,6 +51,29 @@ def _get_engine(name: str):
     return engine
 
 
+def describe_transcription(config: dict) -> dict:
+    """What the configured engine ran with, for a final run's record (#1216).
+
+    ``engine``, and the cached engine's ``model``, ``precision``, ``device``,
+    endpoint ``provider`` and ``window_s`` (its longest window), each None
+    where the engine does not know it. Reads the cache only: an engine that
+    has not run is not created or loaded.
+    """
+    backend = config.get("transcription_backend", "whisper")
+    details: dict = {
+        "engine": backend,
+        "model": None,
+        "precision": None,
+        "device": None,
+        "provider": None,
+        "window_s": None,
+    }
+    engine = _ENGINE_REGISTRY.get(backend)
+    if engine is not None:
+        details.update(engine.describe(config))
+    return details
+
+
 def transcription_engine(name: str):
     """The shared engine instance for ``name``, created on first use."""
     return _get_engine(name)

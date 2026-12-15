@@ -1,5 +1,6 @@
 from concurrent.futures import CancelledError
 
+from backend.processing import final_run_record as final_record
 from backend.processing.engines.errors import (
     TranscriptionError,
     is_task_interruption,
@@ -366,6 +367,7 @@ def _finalize_transcript_and_notes(
         recording_id=recording.id,
         segments=[dict(segment) for segment in updated_segments],
         trigger_source="worker",
+        run_record=final_record.final_run_row(),
     )
     updated_segments = refresh_transcript_projection_from_canonical(
         session,
@@ -558,6 +560,7 @@ def process_recording_task(
 
     from backend.processing.audio_preprocessing import cleanup_temp_file
 
+    record_token = final_record.start(recording_id)  # what the run keeps (#1216)
     try:
         if staged:
             # Settled failures preserve the previous view and a terminal ERROR,
@@ -748,6 +751,7 @@ def process_recording_task(
         return None
 
     finally:
+        final_record.end(record_token)
         for temp_file in temp_files:
             cleanup_temp_file(temp_file)
 

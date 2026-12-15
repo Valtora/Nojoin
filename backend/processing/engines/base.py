@@ -48,6 +48,15 @@ class TranscriptionEngine(ABC):
     @abstractmethod
     def transcribe(self, audio_path: str, config: dict) -> dict: ...
 
+    def describe(self, config: dict) -> dict:
+        """What the engine ran with for ``config``, as far as it knows.
+
+        Any of ``model``, ``precision``, ``device``, ``provider`` and
+        ``window_s``; ``processing.transcribe.describe_transcription`` fills in
+        the rest. Never loads a model. Default: nothing known.
+        """
+        return {}
+
     def release(self) -> None:
         """Release cached models / VRAM. Default no-op."""
         return None

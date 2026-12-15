@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
+from backend.processing.final_run_record import observe_metric
+
 logger = logging.getLogger(__name__)
 
 PIPELINE_METRIC_PREFIX = "pipeline_metric"
@@ -69,6 +71,8 @@ def record_pipeline_metric(
     )
     line = json.dumps(event, sort_keys=True, separators=(",", ":"))
     (log or logger).info("%s %s", PIPELINE_METRIC_PREFIX, line)
+    # A final run in progress keeps its decisions on its record (#1216).
+    observe_metric(event)
 
     jsonl_path = os.getenv(METRICS_JSONL_ENV)
     if jsonl_path:

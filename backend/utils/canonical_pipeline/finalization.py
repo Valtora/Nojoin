@@ -1,5 +1,7 @@
 """Final reconciliation of canonical utterances and manual speaker inheritance."""
 
+from typing import TYPE_CHECKING
+
 from .assignment import _resolve_recording_speaker_for_value
 from .constants import *
 from .manual_speaker_parts import (
@@ -19,6 +21,9 @@ from .queries import (
 from .scope import _lock_active_lines
 from .segmentation import *
 from .speaker import *
+
+if TYPE_CHECKING:
+    from backend.processing.final_run_record import FinalRunRow
 
 
 def _clear_pending_label(payload: dict[str, Any]) -> None:
@@ -145,7 +150,14 @@ def finalize_utterances_from_segments(
     reused_live_asr: bool = False,
     trigger_source: str = "system",
     idempotency_key: str | None = None,
+    run_record: "FinalRunRow | None" = None,
 ) -> list[TranscriptUtterance]:
+    """Publish a final pass's segments as the recording's canonical utterances.
+
+    ``run_record`` is what the final pass kept for replay (#1216), stored on
+    the FINALIZE run row this creates. A pass whose segments match an existing
+    run's idempotency key publishes nothing new and stores no record.
+    """
     transcript = _load_transcript(session, recording_id, lock=True)
     recording = session.get(Recording, recording_id)
     if transcript is None or recording is None:
@@ -188,6 +200,7 @@ def finalize_utterances_from_segments(
             max((segment.get("end", 0.0) for segment in segments), default=0.0)
         ),
         idempotency_key=run_idempotency_key,
+        **(run_record.columns() if run_record is not None else {}),
     )
 
     final_pass_segments = segments

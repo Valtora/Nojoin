@@ -10,12 +10,25 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
+from backend.processing.final_run_record import counting_word_passes
 from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.processing.processing_tuning import LINE_BREAK_PAUSE_KEY, resolve_tuning
 from backend.utils.capture_resume import RESUME_BOUNDARIES, with_resume_boundaries
 from backend.utils.transcript_resume_segments import resume_segment_groups
 
 logger = logging.getLogger(__name__)
+
+# The passes counted in final_word_speaker_passes: words given another
+# speaker by the gap-word, flip-smoothing and sentence-start passes, short
+# segments found and the segments their fold removed.
+_WORD_LEVEL_PASSES = frozenset({"gap_words", "flip_smoothing", "sentence_start"})
+_COUNTED_PASSES = (
+    "gap_words",
+    "flip_smoothing",
+    "sentence_start",
+    "short_segments",
+    "short_segment_fold",
+)
 
 
 def drop_unheard_words(result: dict, audio_path: str, recording_id: int) -> dict:
@@ -110,16 +123,17 @@ def _place_unattributed_lines(
     line_break_pause_s: float | None,
     resume_boundaries_ms: list[int],
     recording_id: int,
-) -> None:
+) -> dict[str, Any] | None:
     """Give lines the diariser missed the speaker they run on from (#1205).
 
     ``line_break_pause_s`` is None when no line came from diarisation, and
-    then there is no speaker to give.
+    then there is no speaker to give. Returns the placement's counts, or None
+    when it did not run.
     """
     from backend.processing.unattributed_lines import place_unattributed_lines
 
     if line_break_pause_s is None:
-        return
+        return None
     placement = place_unattributed_lines(
         final_segments,
         line_break_pause_s=line_break_pause_s,
@@ -132,6 +146,7 @@ def _place_unattributed_lines(
             payload=placement.as_payload(),
             log=logger,
         )
+    return placement.as_payload()
 
 
 def combine_and_consolidate_segments(
@@ -160,6 +175,8 @@ def combine_and_consolidate_segments(
         consolidate_diarized_transcript,
     )
 
+    # How many words or segments each word-to-speaker pass changed (#1216).
+    pass_counts: dict[str, int] = {}
     combined_segments = []
     if diarization_result:
         line_break_pause_s = resolve_tuning(config, LINE_BREAK_PAUSE_KEY)
@@ -167,9 +184,10 @@ def combine_and_consolidate_segments(
             **(config or {}),
             LINE_BREAK_PAUSE_KEY: line_break_pause_s,
         }
-        combined_segments = combine_transcription_diarization(
-            transcription_result, diarization_result, combination_config
-        )
+        with counting_word_passes(pass_counts):
+            combined_segments = combine_transcription_diarization(
+                transcription_result, diarization_result, combination_config
+            )
     else:
         logger.info("Diarization result missing or disabled. Skipping combination.")
 
@@ -206,16 +224,29 @@ def combine_and_consolidate_segments(
             combined_segments.append(fallback_segment)
 
     resume_boundaries_ms = (config or {}).get(RESUME_BOUNDARIES, [])
-    final_segments = [
-        segment
-        for group in resume_segment_groups(combined_segments, resume_boundaries_ms)
-        for segment in consolidate_diarized_transcript(group, **consolidation_options)
-    ]
-    _place_unattributed_lines(
+    with counting_word_passes(pass_counts):
+        final_segments = [
+            segment
+            for group in resume_segment_groups(combined_segments, resume_boundaries_ms)
+            for segment in consolidate_diarized_transcript(
+                group, **consolidation_options
+            )
+        ]
+    placement = _place_unattributed_lines(
         final_segments,
         consolidation_options.get("line_break_pause_s"),
         resume_boundaries_ms,
         recording_id,
+    )
+    record_pipeline_metric(
+        stage="final_word_speaker_passes",
+        recording_id=recording_id,
+        payload={
+            "word_level": bool(pass_counts.keys() & _WORD_LEVEL_PASSES),
+            **{name: pass_counts.get(name, 0) for name in _COUNTED_PASSES},
+            "unattributed_lines": placement,
+        },
+        log=logger,
     )
 
     # The cluster label the diariser gave each line, or the one a line the

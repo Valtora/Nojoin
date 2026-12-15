@@ -57,6 +57,7 @@ def ensure_processing_run(
     span_start_ms: int | None = None,
     span_end_ms: int | None = None,
     idempotency_key: str | None = None,
+    metrics: dict[str, Any] | None = None,
 ) -> ProcessingRun:
     if idempotency_key:
         existing_run = session.execute(
@@ -80,6 +81,7 @@ def ensure_processing_run(
         span_start_ms=span_start_ms,
         span_end_ms=span_end_ms,
         idempotency_key=idempotency_key,
+        metrics=metrics,
         started_at=utc_now(),
         completed_at=utc_now() if status == ProcessingRunStatus.COMPLETED else None,
     )
