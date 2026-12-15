@@ -256,10 +256,11 @@ def test_a_word_sharing_exactly_the_overlap_ratio_decides_the_same_wherever_it_f
     offset_s,
 ):
     """Speaker A holds 140 ms of the 400 ms middle word: exactly the 35% a
-    secondary speaker needs to count as overlapping, so the word is not an
-    isolated flip and keeps B. In float seconds that share measures
-    0.3499999999999998 at the start of a meeting and 0.35000000000000037
-    1.2 s in, and the decision used to follow the rounding."""
+    secondary speaker needs to count as overlapping, so the word is contested
+    and goes to A, the speaker of the words either side (#1235). Short of the
+    limit it would keep B, with flip smoothing off as here. In float seconds that share measures 0.3499999999999998 at the start of a
+    meeting and 0.35000000000000037 1.2 s in, and the decision used to follow
+    the rounding."""
 
     def at(seconds: float) -> float:
         return seconds + offset_s
@@ -286,9 +287,11 @@ def test_a_word_sharing_exactly_the_overlap_ratio_decides_the_same_wherever_it_f
         ]
     )
 
-    result = combine_transcription_diarization(transcription, diarization)
+    result = combine_transcription_diarization(
+        transcription, diarization, {"word_flip_max_duration_s": 0.0}
+    )
 
-    assert [segment["speaker"] for segment in result] == ["A", "B", "A"]
+    assert [segment["speaker"] for segment in result] == ["A"]
 
 
 def _flip_transcription(gap_s: float = 0.0) -> dict:

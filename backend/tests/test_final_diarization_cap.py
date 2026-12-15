@@ -126,12 +126,14 @@ def _native(lane: SimpleNamespace, channels: int) -> None:
 
 def _run(lane: SimpleNamespace, cap: int | None) -> tuple[Annotation | None, dict]:
     status: dict[str, Any] = {}
+    lane.native = {}
     result = final.diarize_final_audio(
         "meeting.wav",
         config={"processing_device": "cuda:1"},
         max_speakers=cap,
         status=status,
         recording_id=42,
+        native=lane.native,
     )
     return result, status
 
@@ -153,6 +155,7 @@ def test_union_within_the_cap_is_kept_from_one_community_run(
         "speakers": 2,
     }
     assert capped.calls == ["community:None", "release", "cuda:1", "infer", "clear"]
+    assert capped.native["votes"].channels == {"N:L0": (0,), "N:L1": (1,)}
 
 
 def test_union_over_the_cap_is_merged_down_to_it(capped: SimpleNamespace) -> None:
@@ -179,6 +182,8 @@ def test_union_over_the_cap_is_merged_down_to_it(capped: SimpleNamespace) -> Non
     ]
     assert status["speakers"] == 2
     assert "community_reused" not in status
+    # The merged speaker holds both channels for the merge's contested words.
+    assert capped.native["votes"].channels == {"N:L0": (0,), "N:L1": (1, 2)}
     # Voiceprints wait until Nemotron has been released, on the same device,
     # and community-1 runs once, without the cap.
     assert capped.calls == [
@@ -322,6 +327,7 @@ def test_channel_seven_falls_back_to_community_with_the_cap(
     assert status["union_speakers"] is None
     assert status["community_reused"] is not rerun
     assert ("community:2" in capped.calls) is rerun
+    assert "votes" not in capped.native
 
 
 def test_native_failure_falls_back_to_community_with_the_cap(
