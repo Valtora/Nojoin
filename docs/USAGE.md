@@ -186,9 +186,9 @@ The **Captures** tab lists these files during recording, processing and afterwar
 
 The note saves first, then its file uploads. A file that fails to upload shows on its note with the reason, **Retry** and **Discard**, and after **Stop** it is listed with the notes not saved yet until you choose; Discard keeps the note. Nojoin asks before you close the page while a file has not uploaded. The file is held in the tab until then, so closing the tab anyway loses it.
 
-**Use in notes** is off for every file until you turn it on, in the viewer that opens when you click or tap the file. It can be turned on for the formats **Attach Docs** takes; any other file stays on its note to download, and Nojoin never opens or shows it. Only once it is on does Nojoin read a file ([Visual Analysis](#visual-analysis), or local OCR without an AI model), and only files switched on reach the AI meeting notes, Meeting Chat and search. The notes mention one by its time, as in "(attached at 12:34)", rather than show it. Documents attached with **Attach Docs** are always read, as before. Turning a file on or off after the notes were written shows the banner that offers to regenerate them.
+**Use in notes** is off for every file until you turn it on, in the viewer that opens when you click or tap the file. It can be turned on for the formats **Attach Docs** takes; any other file stays on its note to download, and Nojoin never opens or shows it. Only once it is on does Nojoin read a file ([Visual Analysis](#visual-analysis), or local OCR without an AI model), and only what it reads there reaches the AI meeting notes, Meeting Chat and search. The notes mention such a file by its time, as in "(attached at 12:34)". A PNG or JPEG is also shown in the notes, whether it is on or off: see [Captures In The Notes](#captures-in-the-notes). Documents attached with **Attach Docs** are always read, as before. Turning a file on or off after the notes were written shows the banner that offers to regenerate them.
 
-**Remove**, in the viewer, removes the file once you confirm, during the meeting or after it. A note whose text is still only what came with its file goes too: a capture's note that reads only **Screen capture**, or a note that reads only the file's name, as one added with nothing typed does. The match is exact, so a note reading the name in other capitals or without its extension stays. A note you have captioned, or that has any other text, stays as a text note without the file. Removing a file that is on for the notes shows the banner that offers to regenerate them, as turning it off does. A removed file can't be brought back.
+**Remove**, in the viewer, removes the file once you confirm, during the meeting or after it. A note whose text is still only what came with its file goes too: a capture's note that reads only **Screen capture**, or a note that reads only the file's name, as one added with nothing typed does. The match is exact, so a note reading the name in other capitals or without its extension stays. A note you have captioned, or that has any other text, stays as a text note without the file. Removing an image, or any file that is on for the notes, shows the banner that offers to regenerate them, as turning it off does. A removed file can't be brought back.
 
 A still holds whatever the shared screen showed, faces included. Nojoin reads the shared video only when you ask for a capture, and keeps no video otherwise.
 
@@ -507,6 +507,18 @@ A name you chose, with **Rename**, by editing the title on the meeting's page or
 **Settings > Transcription > Glossary** holds project names, acronyms, products and corrections for words the AI commonly mishears, one per line as `Term: meaning`. Administrators keep a **Shared glossary** that everyone can read; your own entries are added to it, and yours wins where both define the same term.
 
 The glossary is used for notes and by Meeting Edge. It does not change the transcript.
+
+### Captures In The Notes
+
+Generated notes show every image on your notes, a still of the shared screen or a PNG or JPEG you added, in the section it belongs to, with its note's text and time under it.
+
+- The AI chooses the place by topic, or by what was being said at the image's time. It goes by the image's time and its note's text, and by what Nojoin read in the image only when **Use in notes** is on for it. With that off, the image is never sent to the AI provider. The text is sent either way, as it is with your other notes, so captioning a still helps it land in the right section.
+- An image the AI leaves out goes beside the image placed nearest in time, or in a **Captures** section at the end when none is near.
+- Click or tap an image to open it. Point at it, or tab to it, for **Move up**, **Move down** and **Remove from the notes**; a touch screen always shows them. You can also drag it, or select it and press Delete, and undo brings it back. Removing it from the notes keeps the note and its file.
+- The text and time follow the note when you edit or move it. An image whose note or file was deleted reads **This capture is no longer available.** until you regenerate the notes or remove it.
+- Adding or deleting an image after the notes were written shows the banner that offers to regenerate them. Notes written before this release show no images until you regenerate them.
+- Regenerating places every image again, the ones you removed included. Meeting Chat, when it rewrites the notes, keeps the images it leaves in and adds none back.
+- PDF, Word and text exports of the meeting notes leave the images out. In an export of the transcript, PDF and Word show them beside their notes, as before.
 
 ### Tables In Notes
 
