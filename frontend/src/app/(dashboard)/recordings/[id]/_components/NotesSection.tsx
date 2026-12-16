@@ -3,7 +3,7 @@
 import type { NotesSaveOutcome } from "@/lib/notesSave";
 import { ButtonBase } from "@/components/ui/nativeBases";
 import { memo, useState } from "react";
-import { FileText, RefreshCw, X } from "lucide-react";
+import { FileText, Loader2, RefreshCw, X } from "lucide-react";
 
 import NotesView from "@/components/NotesView";
 import RichTextEditor from "@/components/RichTextEditor";
@@ -117,6 +117,21 @@ export default function NotesSection({
           >
             <X className="h-4 w-4" />
           </ButtonBase>
+        </div>
+      )}
+      {/* Someone viewing has no Generate button to read the step from, so it is
+          a line here. The region stays mounted, so a screen reader hears the
+          line appear as well as change. */}
+      {!canGenerate && (
+        <div role="status">
+          {isGenerating && (
+            <p className="flex items-start gap-2 border-b border-control-border px-3 py-3 text-sm text-contrast-helper md:px-6">
+              <Loader2 aria-hidden="true" className="mt-0.5 h-4 w-4 flex-shrink-0 animate-spin" />
+              <span className="min-w-0 break-words">
+                {recording.transcript?.notes_progress ?? "Generating notes..."}
+              </span>
+            </p>
+          )}
         </div>
       )}
       {inFlight ? <>
