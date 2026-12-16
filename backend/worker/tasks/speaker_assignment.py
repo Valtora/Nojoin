@@ -807,7 +807,34 @@ def assign_and_identify_speakers(
     _learn_from_matches(session, recording, matched, final_segments)
 
 
+def number_speakers(session, recording_id: int, final_segments: list[dict]) -> None:
+    """Give each label without a speaker row an unnamed one, "Speaker 1" onwards.
+
+    What a run falls back to when its speakers could not be assigned: the
+    labels still tell the voices apart.
+    """
+    known = set(
+        session.exec(
+            select(RecordingSpeaker.diarization_label).where(
+                RecordingSpeaker.recording_id == recording_id
+            )
+        ).all()
+    )
+    labels = _collect_ordered_final_speaker_labels(final_segments)
+    for number, label in enumerate(labels, start=1):
+        if label not in known:
+            session.add(
+                RecordingSpeaker(
+                    recording_id=recording_id,
+                    diarization_label=label,
+                    name=f"Speaker {number}",
+                )
+            )
+    session.flush()
+
+
 __all__ = [
     "assign_and_identify_speakers",
+    "number_speakers",
     "_collect_ordered_final_speaker_labels",
 ]
