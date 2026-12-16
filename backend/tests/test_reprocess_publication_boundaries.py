@@ -57,13 +57,16 @@ def test_success_retires_every_old_dependency_id(
     assert_retired(before, publication_snapshot(engine))
 
 
-def test_voiceprints_taken_before_the_merge_are_taken_once_before_the_clear(
+@pytest.mark.parametrize("taken_early", [True, False])
+def test_a_gpu_reprocess_extracts_once_before_the_clear(
     worker_database: tuple[Engine, int],
     monkeypatch: pytest.MonkeyPatch,
+    taken_early: bool,
 ) -> None:
-    """On a GPU run the voiceprints are taken before the merge (#1206). The
-    reprocess still extracts before it clears the previous run's state, once,
-    and nothing commits between that clear and the publication."""
+    """On a GPU run the voiceprints are taken before the merge (#1206), or by
+    the reprocess preparation when that failed. Either way the reprocess
+    extracts before it clears the previous run's state, once, and nothing
+    commits between that clear and the publication."""
     engine, recording_id = worker_database
     _configure(monkeypatch)
     seed_dependencies(engine, recording_id)
@@ -100,7 +103,13 @@ def test_voiceprints_taken_before_the_merge_are_taken_once_before_the_clear(
     )
     embedding_core = sys.modules["backend.processing.embedding_core"]
     monkeypatch.setattr(embedding_core, "extract_embeddings", extract, raising=False)
-    monkeypatch.setattr(line_voices, "_on_gpu", lambda device: True)
+
+    def on_gpu(device: str) -> bool:
+        if not taken_early:
+            raise RuntimeError("no driver")
+        return True
+
+    monkeypatch.setattr(line_voices, "_on_gpu", on_gpu)
     monkeypatch.setattr(
         final_publication,
         "clear_previous_reprocess_state",

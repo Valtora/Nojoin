@@ -114,18 +114,39 @@ class _LabelWork:
     existing_speaker: RecordingSpeaker | None
 
 
-def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) -> dict:
-    """Extract a measured voiceprint per diarized speaker, if enabled, once per
-    run: voiceprints taken before the merge (``line_voices.py``) are reused."""
+def _voiceprints_wanted(ctx, diarization_result) -> bool:
+    if not ctx.merged_config.get("enable_auto_voiceprints", True):
+        logger.info("Skipping voiceprint extraction (enable_auto_voiceprints=False)")
+        return False
+    return bool(diarization_result)
+
+
+def extract_run_voiceprints(ctx, diarization_result) -> dict:
+    """Extract a measured voiceprint per diarized speaker, if enabled.
+
+    Writes no progress and commits nothing: before the merge
+    (``line_voices.py``), a first-time recording's text is not published yet,
+    and a failed write there would lose it.
+    """
     from backend.processing.embedding_core import extract_embeddings
 
+    if not _voiceprints_wanted(ctx, diarization_result):
+        return {}
+    logger.info("Extracting speaker voiceprints (enable_auto_voiceprints=True)")
+    return extract_embeddings(
+        ctx.diarization_audio_path,
+        diarization_result,
+        device_str=ctx.merged_config.get("processing_device", "cpu"),
+        config=ctx.merged_config,
+    )
+
+
+def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) -> dict:
+    """The run's voiceprints: the ones taken before the merge
+    (``line_voices.py``), or extracted now, showing the step as progress."""
     if getattr(ctx, "speaker_voiceprints", None) is not None:
         return ctx.speaker_voiceprints
-    merged_config = ctx.merged_config
-    if not merged_config.get("enable_auto_voiceprints", True):
-        logger.info("Skipping voiceprint extraction (enable_auto_voiceprints=False)")
-        return {}
-    if not diarization_result:
+    if not _voiceprints_wanted(ctx, diarization_result):
         return {}
 
     session = ctx.session
@@ -136,14 +157,7 @@ def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) 
     recording.processing_progress = 90
     session.add(recording)
     session.commit()
-    logger.info("Extracting speaker voiceprints (enable_auto_voiceprints=True)")
-
-    return extract_embeddings(
-        ctx.diarization_audio_path,
-        diarization_result,
-        device_str=merged_config.get("processing_device", "cpu"),
-        config=merged_config,
-    )
+    return extract_run_voiceprints(ctx, diarization_result)
 
 
 def _identity_from_existing_row(

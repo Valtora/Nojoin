@@ -627,7 +627,7 @@ def process_recording_task(
         release_asr_vram()
         run_waiting_live_work(ctx, "speakers")
 
-        # --- Stage: merge & save, voiceprints first on a GPU (#1206) ---
+        # --- Stage: merge & save, voiceprints first, no transaction open (#1206) ---
         self.update_state(state="PROCESSING", meta={"progress": 85, "stage": "Saving"})
         recording.processing_step = f"Saving transcript...{device_suffix}"
         recording.processing_progress = 85
@@ -639,9 +639,9 @@ def process_recording_task(
             diarization_result,
             enable_diarization=enable_diarization,
             recording_id=recording_id,
+            line_voices=voices_before_merge(ctx, diarization_result),
             config=final_merge_config(merged_config, transcript, session, recording_id),
             native_votes=ctx.native_votes,
-            line_voices=voices_before_merge(ctx, recording, diarization_result),
         )
         ctx.native_votes = None
 
