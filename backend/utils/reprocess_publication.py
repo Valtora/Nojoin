@@ -58,11 +58,13 @@ def holds_unpublished_live_lines(session: Session, recording_id: int) -> bool:
 
     The transcript's status alone cannot say so: a restore drops the marker of
     a failed reprocess and keeps its error, and the earlier run's speakers must
-    not carry their names onto a new pass's labels.
+    not carry their names onto a new pass's labels. A restored published line
+    is stable, even one that kept its live source.
     """
     lines = list_active_utterances(session, recording_id)
     return bool(lines) and all(
-        line.source_kind == "live" and line.state != TranscriptUtteranceState.FINALIZED
+        line.source_kind == "live"
+        and line.state == TranscriptUtteranceState.PROVISIONAL
         for line in lines
     )
 

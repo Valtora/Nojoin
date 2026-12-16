@@ -169,10 +169,16 @@ def test_retry_resets_generated_products_in_place(
     assert len(stub_celery_dispatch) == 1
 
 
+# A published line keeps its live source when it was corrected or its final line
+# matched it exactly, which can be all of them.
+@pytest.mark.parametrize(
+    "live_source", [{"fence-a"}, {"fence-a", "fence-b", "fence-c"}]
+)
 def test_retrying_a_restored_failed_reprocess_starts_from_no_speakers(
     publication_database: Database,
     stub_celery_dispatch: Any,
     monkeypatch: pytest.MonkeyPatch,
+    live_source: set[str],
 ) -> None:
     """A restore keeps a failed reprocess's error and drops its marker, so only
     the lines still say that an earlier run published them."""
@@ -187,8 +193,7 @@ def test_retrying_a_restored_failed_reprocess_starts_from_no_speakers(
         )
         for line in session.exec(select(TranscriptUtterance)).all():
             line.state = TranscriptUtteranceState.STABLE
-            # A line that matched its live one exactly keeps the live source.
-            line.source_kind = "live" if line.public_id == "fence-a" else "finalize"
+            line.source_kind = "live" if line.public_id in live_source else "finalize"
             session.add(line)
         session.commit()
         assert session.exec(select(RecordingSpeaker)).first() is not None
