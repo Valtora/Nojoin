@@ -147,6 +147,16 @@ class TranscriptPublicRead(PublicModel):
     settling_required: bool = Field(
         default=False, exclude_if=lambda value: value is False
     )
+    # Retry Processing keeps these lines, with their speakers and names, until
+    # its own pass publishes: they are the capture's live lines, and the first
+    # pass failed before publishing over them (#1263). True from that failure
+    # until the retry publishes, so the retry dialog has nothing to warn about
+    # and the page goes on showing the lines while the retry runs. Only the
+    # recording detail read works it out (recordings/routes_query.py,
+    # _retry_keeps_lines); other reads leave it out.
+    retry_keeps_lines: bool = Field(
+        default=False, exclude_if=lambda value: value is False
+    )
     text: Optional[str] = None
     segments: list[dict[str, Any]] = Field(default_factory=list)
     notes: Optional[str] = None
@@ -460,6 +470,7 @@ def serialize_transcript(
     recording_public_id: str,
     segments_override: Optional[list[dict]] = None,
     text_override: Optional[str] = None,
+    retry_keeps_lines: bool = False,
 ) -> TranscriptPublicRead:
     from backend.services.recording_access import ai_failure_for_caller
     from backend.utils.canonical_pipeline.guards import settling_required
@@ -477,6 +488,7 @@ def serialize_transcript(
         text=transcript.text if text_override is None else text_override,
         change_sequence=transcript.change_sequence,
         settling_required=settling_required(transcript),
+        retry_keeps_lines=retry_keeps_lines,
         # The durable projection retains inference/protection evidence for
         # backfill and backup; public reads expose the ordinary segment fields.
         segments=[
@@ -578,6 +590,7 @@ def serialize_recording(
     calendar_event: Optional[CalendarEvent] = None,
     transcript_segments_override: Optional[list[dict]] = None,
     transcript_text_override: Optional[str] = None,
+    transcript_retry_keeps_lines: bool = False,
     speakers_override: Optional[list[RecordingSpeaker]] = None,
     tags_override: Optional[Sequence[TagRead]] = None,
     captured_audio_seconds: Optional[float] = None,
@@ -601,6 +614,7 @@ def serialize_recording(
             recording_public_id=recording.public_id,
             segments_override=transcript_segments_override,
             text_override=transcript_text_override,
+            retry_keeps_lines=transcript_retry_keeps_lines,
         )
 
     speakers: list[RecordingSpeakerPublicRead] = []

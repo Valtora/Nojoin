@@ -636,6 +636,13 @@ export interface GenerateNotesResponse extends NotesRunPublicRead {
 export interface Transcript extends BaseDBModel {
   /** Captured settling policy or settled history; independent of current settings. */
   settling_required?: boolean;
+  /**
+   * Retry Processing keeps these lines, with their speakers and names, until
+   * its own pass publishes: they are the capture's live lines, and the first
+   * pass failed before publishing over them. Set from that failure until the
+   * retry publishes, and only on the recording's detail read (#1274).
+   */
+  retry_keeps_lines?: boolean;
   recording_id: RecordingId;
   /** Moves when a writer changes what this transcript shows; idle pages poll it. */
   change_sequence?: number;

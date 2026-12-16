@@ -74,6 +74,10 @@ from backend.utils.live_audio_clock import (
 )
 from backend.utils.notes_templates import is_admin_role
 from backend.utils.processing_eta import estimate_processing_eta
+from backend.utils.reprocess_publication import (
+    holds_unpublished_live_lines,
+    reprocess_publication_pending,
+)
 from backend.utils.stored_paths import confined_recording_path
 from backend.utils.time import utc_now
 from backend.utils.timezones import (
@@ -380,6 +384,41 @@ async def get_recordings_calendar(
 _LIVE_AI_STATUSES = frozenset({RecordingStatus.UPLOADING, RecordingStatus.PAUSED})
 
 
+# A retry waits in the queue, then runs.
+_RETRY_RUN_STATUSES = frozenset({RecordingStatus.QUEUED, RecordingStatus.PROCESSING})
+
+
+async def _retry_keeps_lines(
+    db: AsyncSession, recording: Recording, transcript: Transcript | None
+) -> bool:
+    """Whether Retry Processing keeps the transcript's lines (#1274).
+
+    It keeps the lines of a first pass that failed before publishing, as
+    ``_reset_generated_recording_state`` decides (#1263). A completed
+    transcript or a retained reprocess is a publication the retry replaces.
+    The page polls this read, so the lines are read only where the answer is
+    used: on a failed recording, for the retry dialog, and while a retry
+    runs, for the page's feed. A retry resets the transcript to "pending".
+    """
+    if (
+        transcript is None
+        or transcript.transcript_status == "completed"
+        or reprocess_publication_pending(transcript)
+    ):
+        return False
+    failed = recording.status == RecordingStatus.ERROR
+    retrying = (
+        recording.status in _RETRY_RUN_STATUSES
+        and transcript.transcript_status == "pending"
+    )
+    if not (failed or retrying):
+        return False
+    recording_id = recording.id
+    return await db.run_sync(
+        lambda session: holds_unpublished_live_lines(session, recording_id)
+    )
+
+
 def _recording_etag(
     status: RecordingStatus,
     change_sequence: int | None,
@@ -618,6 +657,9 @@ async def get_recording(
         calendar_event=linked_event,
         transcript_segments_override=transcript_segments_override,
         transcript_text_override=transcript_text_override,
+        transcript_retry_keeps_lines=await _retry_keeps_lines(
+            db, recording, transcript
+        ),
         speakers_override=speakers_override,
         captured_audio_seconds=captured_audio_seconds,
         live_audio_ms=live_audio_ms,

@@ -321,8 +321,10 @@ export default function TranscriptSection({
         currentTranscriptionLanguage={recording.transcription_language ?? null}
         failed
         // A failed reprocess keeps the transcript it would have replaced,
-        // and a retry replaces it.
-        hasTranscript={transcriptSegments.length > 0 || Boolean(recording.transcript?.text)}
+        // and a retry replaces it. The live lines a failed first pass left
+        // stay through the retry (#1274).
+        hasTranscript={recording.transcript?.retry_keeps_lines !== true &&
+          (transcriptSegments.length > 0 || Boolean(recording.transcript?.text))}
       />
       {/* A note from the live note box that never saved, or text left in it,
           outlives processing: listed here until saved or discarded. */}

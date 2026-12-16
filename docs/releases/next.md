@@ -28,6 +28,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Recording and capture
 
+- **Retry processing** on a meeting whose first processing failed before transcription finished no longer warns that manual edits will be lost, since the retry keeps them, and the **Transcript** tab goes on showing the meeting's lines while the retry runs (#1274).
+
 ### Transcription and speakers
 
 - When transcription finishes but identifying the speakers fails, a meeting recorded without **Refine live words** now shows its final transcript instead of the live lines. Corrections and names from the meeting are kept (#1264).
