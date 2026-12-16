@@ -294,6 +294,7 @@ export default function RecordingPage({ params }: PageProps) {
     <SpeakerTurnHighlightProvider key={recording.id}>
     <NoteFilesProvider
       recordingId={recording.id}
+      access={recording.access}
       notes={timelineNotes}
       noteEdits={noteEdits}
       onPlay={canPlayback ? (seconds) => handlePlaySegment(seconds) : undefined}

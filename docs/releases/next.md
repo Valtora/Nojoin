@@ -32,6 +32,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Meetings, tags and search
 
+- Someone a meeting is shared with to view no longer sees **Attach Docs**, or **Use in notes** and **Remove** on a note's file, and only the owner sees **Discard Recording** while the meeting is processing (#1270, #1271).
+
 ### Notes and AI providers
 
 ### People, tasks and calendar
