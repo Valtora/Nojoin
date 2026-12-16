@@ -12,7 +12,9 @@ from uuid import UUID
 
 from sqlmodel import Session
 
+from backend.services.meeting_captures import place_generated_captures
 from backend.services.timeline_note_service import RecordingTimelineNotes
+from backend.utils.capture_placement import MeetingCapture
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import (
@@ -111,6 +113,7 @@ def _apply_automatic_meeting_intelligence_result(
     provider: str | None,
     resolved_template: ResolvedNotesTemplate | None = None,
     notes_run_id: str | UUID | None = None,
+    captures: Sequence[MeetingCapture] | None = None,
 ) -> bool:
     with session.no_autoflush:
         transcript = lock_owned_run(session, recording.id, notes_run_id, NOTES_RUN)
@@ -158,8 +161,11 @@ def _apply_automatic_meeting_intelligence_result(
         recording.gist_live = False
     # A label the model left unmapped reads as the transcript shows it, so a
     # later rename finds it by that name too (#1197).
-    transcript.notes = name_speaker_labels(
-        result.notes_markdown, transcript_names_by_label(speakers)
+    transcript.notes = place_generated_captures(
+        session,
+        recording.id,
+        name_speaker_labels(result.notes_markdown, transcript_names_by_label(speakers)),
+        captures or (),
     )
     transcript.notes_status = "completed"
     transcript.notes_run_id = None
@@ -316,6 +322,7 @@ def _run_automatic_meeting_intelligence_stage_impl(
         glossary=notes_context.glossary,
         meeting_metadata=notes_context.metadata,
         documents=notes_context.documents,
+        captures=notes_context.captures,
     )
 
     if update_processing_status:
@@ -390,6 +397,7 @@ def _run_automatic_meeting_intelligence_stage_impl(
             provider=llm_config.provider,
             resolved_template=resolved_template,
             notes_run_id=notes_run_id,
+            captures=request.captures,
         )
         if not published:
             return None

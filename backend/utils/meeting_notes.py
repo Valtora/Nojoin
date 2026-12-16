@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from backend.utils.capture_placement import MeetingCapture, capture_numbers
 from backend.utils.live_speaker_labels import speaker_prompt_name
 from backend.utils.speaker_names.placeholder import (
     is_placeholder_speaker_name as is_placeholder_speaker_name,
@@ -250,6 +251,8 @@ class AttachedDocument:
     # transcript's own timestamps, or None for a note on the whole meeting.
     note_at_ms: Optional[int] = None
     attached_to_note: bool = False
+    # That note's public id, which says whether the file is a listed capture.
+    note_id: Optional[str] = None
 
 
 # Document text is untrusted input. It is uploaded by the user, but its contents
@@ -283,11 +286,22 @@ _NOTE_FILE_SECTION_NOTE = (
     "embed, link or describe it as a file."
 )
 
+# Added only when one of those files is an image the prompt also lists under
+# # Screen Captures, so the model can tell the two are the same picture.
+_CAPTURE_DOCUMENT_NOTE = (
+    "One with a capture number is what that screen capture shows. Its marker, "
+    "as the Screen Captures section describes, is how it is placed in the notes."
+)
+
 
 def build_documents_prompt_section(
     documents: Optional[Sequence[AttachedDocument]],
+    captures: Optional[Sequence[MeetingCapture]] = None,
 ) -> str:
-    """Render the attached-documents block, or a fixed fallback when there are none."""
+    """Render the attached-documents block, or a fixed fallback when there are none.
+
+    ``captures`` are those the same prompt lists, whose numbers the block names.
+    """
     usable = [
         document
         for document in (documents or [])
@@ -299,6 +313,9 @@ def build_documents_prompt_section(
     blocks: List[str] = [_DOCUMENT_SECTION_PREAMBLE]
     if any(document.attached_to_note for document in usable):
         blocks.append(_NOTE_FILE_SECTION_NOTE)
+    numbers = capture_numbers(captures)
+    if any(document.note_id in numbers for document in usable):
+        blocks.append(_CAPTURE_DOCUMENT_NOTE)
     for document in usable:
         note = " (truncated)" if document.truncated else ""
         origin = (
@@ -310,6 +327,8 @@ def build_documents_prompt_section(
             at = document.note_at_ms
             stamp = "meeting" if at is None else _format_prompt_timestamp(at / 1000)
             origin += f' note_at="{stamp}"'
+        if document.note_id in numbers:
+            origin += f' capture="{numbers[document.note_id]}"'
         blocks.append(
             f'<attached_document title="{escape_prompt_attribute(document.title)}"'
             f"{origin}{note}>\n"
@@ -448,6 +467,8 @@ class NotesPromptContext:
     # Parsed text of the meeting's attached documents. Uncapped by design,
     # matching the transcript, which has never been truncated either.
     documents: Optional[Sequence["AttachedDocument"]] = None
+    # The images on the user's notes, which the model places by number.
+    captures: Optional[Sequence[MeetingCapture]] = None
 
 
 def build_glossary_prompt_section(

@@ -2,6 +2,8 @@ from uuid import UUID
 
 from backend.models.recording import is_side_run_hold
 from backend.models.transcript import TRANSCRIPTION_FAILED_NOTES_MESSAGE
+from backend.services.meeting_captures import place_generated_captures
+from backend.utils.capture_markers import without_capture_markers
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import (
@@ -194,6 +196,8 @@ def generate_notes_task(
             session.rollback()
             return
         notes = name_speaker_labels(notes, speaker_map)
+        captures = notes_context.captures or ()
+        notes = place_generated_captures(session, recording_id, notes, captures)
         transcript.notes = append_user_notes_section(notes, appendix)
         transcript.notes_status = "completed"
         transcript.notes_run_id = None
@@ -227,20 +231,16 @@ def generate_notes_task(
 
             from backend.processing.text_embedding import get_text_embedding_service
 
-            note_chunks = []
             CHUNK_SIZE = 1000
             OVERLAP = 100
-
-            if notes:
-                start = 0
-                while start < len(notes):
-                    end = start + CHUNK_SIZE
-                    note_chunks.append(notes[start:end])
-                    start += CHUNK_SIZE - OVERLAP
+            words = without_capture_markers(notes)
+            note_chunks = [
+                words[start : start + CHUNK_SIZE]
+                for start in range(0, len(words), CHUNK_SIZE - OVERLAP)
+            ]
 
             if note_chunks:
-                embedding_service = get_text_embedding_service()
-                vectors = embedding_service.embed(note_chunks)
+                vectors = get_text_embedding_service().embed(note_chunks)
 
                 for i, (text_chunk, vector) in enumerate(zip(note_chunks, vectors)):
                     db_chunk = ContextChunk(

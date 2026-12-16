@@ -60,12 +60,19 @@ SLOW_MODEL = "fake-slow:latest"
 DEFAULT_RETRY_AFTER_SECONDS = 60
 DEFAULT_SLOW_SECONDS = 120.0
 
+# The capture markers exercise the worker's check of them, as no model places
+# every one well: the second sits inside a list item, the third names a capture
+# no meeting has, and any beyond two are left out. A meeting without captures
+# gets its notes with none of these lines.
 NOTES = (
     "## Summary\n\n"
     "These notes were written by the fake LLM server, which does not read the "
     "transcript.\n\n"
+    "[[capture:1]]\n\n"
     "## Action Items\n\n"
-    "- Check the notes appear in the meeting view."
+    "- Check the notes appear in the meeting view. [[capture:2]]\n"
+    "- Check each screen capture appears once.\n\n"
+    "[[capture:9999]]"
 )
 TITLE = "Fake LLM Meeting"
 GIST = "Canned meeting summary from the fake LLM server."

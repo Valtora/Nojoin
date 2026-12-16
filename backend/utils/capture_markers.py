@@ -24,7 +24,7 @@ Nothing here reads the database or knows which captures exist: placing them is
 from __future__ import annotations
 
 import re
-from typing import Callable, Iterable, Mapping, Optional
+from typing import Callable, Iterable, Mapping, Optional, Sequence
 
 _MARKER_LINE = re.compile(
     r"[ \t]*\\?\[\\?\[capture:"
@@ -59,39 +59,44 @@ def heading_level(line: str) -> int:
     return len(match.group(1)) if match else 0
 
 
-def remove_lines(lines: list[str], indexes: Iterable[int]) -> list[str]:
+def remove_lines(lines: Sequence[str], indexes: Iterable[int]) -> list[str]:
     """``lines`` without those at ``indexes``, as if they had never been there.
 
-    A blank line on either side becomes one, and a heading the removal leaves
+    The blank lines on either side become one, and a heading the removal leaves
     with nothing under it goes too, as does one above it left empty by that.
     """
-    kept = list(lines)
-    for index in sorted(indexes, reverse=True):
-        del kept[index]
-        _close_gap(kept, index)
-        while (heading := _emptied_heading(kept, index)) is not None:
-            del kept[heading]
-            _close_gap(kept, heading)
-            index = heading
+    gone = set(indexes)
+    for index in sorted(gone, reverse=True):
+        emptied = _emptied_heading(lines, gone, index)
+        while emptied is not None:
+            gone.add(emptied)
+            emptied = _emptied_heading(lines, gone, emptied)
+    kept: list[str] = []
+    in_gap = False
+    for index, line in enumerate(lines):
+        if index in gone:
+            in_gap = True
+            continue
+        if line.strip():
+            in_gap = False
+        elif in_gap and not (kept and kept[-1].strip()):
+            continue
+        kept.append(line)
     return kept
 
 
-def _close_gap(lines: list[str], index: int) -> None:
-    blank_above = index == 0 or not lines[index - 1].strip()
-    if blank_above and index < len(lines) and not lines[index].strip():
-        del lines[index]
+def _emptied_heading(lines: Sequence[str], gone: set[int], index: int) -> Optional[int]:
+    """The heading just above ``index`` when nothing is left in its section."""
 
+    def left(at: int) -> bool:
+        return at not in gone and bool(lines[at].strip())
 
-def _emptied_heading(lines: list[str], index: int) -> Optional[int]:
-    """The heading just above ``index`` when no text follows it in its section."""
-    above = index - 1
-    while above >= 0 and not lines[above].strip():
-        above -= 1
-    level = heading_level(lines[above]) if above >= 0 else 0
+    above = next((at for at in range(index - 1, -1, -1) if left(at)), None)
+    level = heading_level(lines[above]) if above is not None else 0
     if not level:
         return None
-    below = next((line for line in lines[index:] if line.strip()), None)
-    if below is None or 0 < heading_level(below) <= level:
+    below = next((at for at in range(index + 1, len(lines)) if left(at)), None)
+    if below is None or 0 < heading_level(lines[below]) <= level:
         return above
     return None
 
