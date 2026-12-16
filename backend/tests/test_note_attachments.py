@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,6 +35,7 @@ from backend.utils import document_storage
 from backend.utils.capture_markers import capture_marker
 from backend.utils.meeting_notes import build_documents_prompt_section
 from backend.utils.notes_templates import load_attached_documents
+from backend.utils.time import utc_now
 from backend.worker.tasks import documents as document_tasks
 
 # The timeline notes API's app and SQLite database, shared as fixtures.
@@ -303,6 +305,28 @@ async def test_switching_on_starts_the_parse_and_either_way_marks_notes_stale(
     async with session_maker() as session:
         stale = (await session.execute(select(Transcript))).scalar_one()
     assert stale.notes_stale_documents is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("minutes", "restarted"), [(1, False), (60, True)])
+async def test_turning_a_file_off_and_on_restarts_a_read_lost_with_its_worker(
+    client: AsyncClient, uploads: list[tuple], session_maker, minutes, restarted
+) -> None:
+    note = await _note(client)
+    attachment = (await _attach(client, note["id"])).json()
+    uploads.clear()
+    path = f"{BASE}/{note['id']}/attachment"
+    async with session_maker() as session:
+        await session.execute(
+            text("UPDATE documents SET status = 'PROCESSING', updated_at = :at"),
+            {"at": utc_now() - timedelta(minutes=minutes)},
+        )
+        await session.commit()
+
+    assert (await client.patch(path, json={"use_in_notes": False})).status_code == 200
+    assert (await client.patch(path, json={"use_in_notes": True})).status_code == 200
+
+    assert uploads == ([_read_of(attachment, reparse=True)] if restarted else [])
 
 
 @pytest.mark.anyio
