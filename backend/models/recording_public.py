@@ -16,6 +16,7 @@ from backend.models.document import (
     parse_looks_stalled,
 )
 from backend.models.live_settling_public import public_transcript_segment
+from backend.models.notes_public import reported_error_message
 from backend.models.recording import (
     ClientStatus,
     Recording,
@@ -34,7 +35,6 @@ from backend.processing.embedding import (
 )
 from backend.utils.generation_claim import (
     GENERATING,
-    reported_generation_error,
     reported_generation_status,
 )
 from backend.utils.language_notice import language_notice
@@ -398,6 +398,10 @@ _CONTACT_FIELDS: dict[str, object] = {
 }
 
 
+# What someone viewing a shared meeting reads in place of the stored reason.
+MEETING_EDGE_FAILED_LINE = "Meeting Edge could not be updated."
+
+
 def _global_speaker_read(speaker: RecordingSpeaker) -> Optional[GlobalSpeakerRead]:
     from backend.services.recording_access import viewer_owns_library
 
@@ -457,6 +461,7 @@ def serialize_transcript(
     segments_override: Optional[list[dict]] = None,
     text_override: Optional[str] = None,
 ) -> TranscriptPublicRead:
+    from backend.services.recording_access import ai_failure_for_caller
     from backend.utils.canonical_pipeline.guards import settling_required
     from backend.utils.speaker_names.live_suggestions import shown_in_transcript_read
 
@@ -487,7 +492,11 @@ def serialize_transcript(
         meeting_edge_focus=transcript.meeting_edge_focus,
         meeting_edge_payload=transcript.meeting_edge_payload,
         meeting_edge_status=transcript.meeting_edge_status,
-        meeting_edge_error_message=transcript.meeting_edge_error_message,
+        meeting_edge_error_message=ai_failure_for_caller(
+            transcript.meeting_edge_status,
+            transcript.meeting_edge_error_message,
+            MEETING_EDGE_FAILED_LINE,
+        ),
         speaker_name_suggestions=[
             SpeakerNameSuggestionRead.model_validate(item)
             for item in (transcript.speaker_name_suggestions or [])
@@ -507,15 +516,7 @@ def serialize_transcript(
             getattr(transcript, "notes_stale_background", False)
         ),
         transcript_status=transcript.transcript_status,
-        error_message=(
-            transcript.error_message
-            if transcript.transcript_status == "error"
-            else reported_generation_error(
-                transcript.notes_status,
-                transcript.updated_at,
-                transcript.error_message,
-            )
-        ),
+        error_message=reported_error_message(transcript),
     )
 
 

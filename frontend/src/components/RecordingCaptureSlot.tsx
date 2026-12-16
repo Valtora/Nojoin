@@ -6,6 +6,7 @@ import { Loader2, Mic, Pause, Trash2, Upload } from "lucide-react";
 import { useCapture } from "@/lib/capture/CaptureProvider";
 import { isLiveCaptureInProgress } from "@/lib/liveCapture";
 import type { AudioClock } from "@/lib/notes/audioClock";
+import { canEditRecording, ownsRecording } from "@/lib/sharing/access";
 import { ClientStatus, RecordingStatus, type Recording } from "@/types";
 
 import DocumentUploadModal from "./DocumentUploadModal";
@@ -110,7 +111,9 @@ export default function RecordingCaptureSlot({
   if (!isCapturing && !locallyFinalising &&
     (recording.status === RecordingStatus.PROCESSED || recording.status === RecordingStatus.ERROR)) return null;
 
-  const attachDocuments = (
+  // Attaching a document needs edit access, so someone who can only view
+  // the meeting is not offered it.
+  const attachDocuments = canEditRecording(recording) ? (
     <ButtonBase
       data-ui-fill="card" data-ui-border="full" chrome="action" type="button"
       onClick={() => setIsUploadOpen(true)}
@@ -120,7 +123,7 @@ export default function RecordingCaptureSlot({
       <Upload className="h-4 w-4" />
       Attach Docs
     </ButtonBase>
-  );
+  ) : null;
 
   return (
     <section aria-label="Recording status and controls" className="flex min-w-0 flex-col gap-3">
@@ -151,8 +154,9 @@ export default function RecordingCaptureSlot({
           )}
           {attachDocuments}
           {/* A finished meeting whose notes regenerate or that is being
-              reprocessed is in the pipeline too, and goes to the bin (#833). */}
-          {isPipeline && recording.discardable ? (
+              reprocessed is in the pipeline too, and goes to the bin (#833).
+              Only the owner can discard. */}
+          {isPipeline && recording.discardable && ownsRecording(recording) ? (
             <ButtonBase
               data-ui-fill="card" data-ui-hover="status-danger" data-ui-border="full" chrome="action"
               type="button" onClick={() => setConfirmingDiscard(true)} disabled={isDiscarding}

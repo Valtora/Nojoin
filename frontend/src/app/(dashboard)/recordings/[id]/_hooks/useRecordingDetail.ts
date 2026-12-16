@@ -24,8 +24,8 @@ import {
   DEFAULT_MEETING_EDGE_CONTEXT_LEVEL,
 } from "@/lib/meetingEdgeContext";
 import { getErrorDetail, getErrorStatus, isAbortError } from "@/lib/errors";
-import { notesErrorDetail } from "@/lib/transcriptErrors";
-import { ownsRecording } from "@/lib/sharing/access";
+import { NOTES_FAILED_FOR_VIEWERS, notesErrorDetail } from "@/lib/transcriptErrors";
+import { canEditRecording, ownsRecording } from "@/lib/sharing/access";
 import {
   RECORDING_UPDATED_EVENT,
   dispatchRecordingRenamed,
@@ -519,11 +519,13 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
 
   useEffect(() => {
     if (!recording) return;
-    const notesError =
-      recording.transcript?.notes_status === "error"
+    let notesError: string | null = null;
+    if (recording.transcript?.notes_status === "error") {
+      notesError = canEditRecording(recording)
         ? notesErrorDetail(recording.transcript) ||
           "Meeting notes could not be generated. Configure an AI provider and model in Settings, then try again."
-        : null;
+        : NOTES_FAILED_FOR_VIEWERS;
+    }
 
     const last = lastNotesErrorRef.current;
     lastNotesErrorRef.current = { recordingId: recording.id, error: notesError };

@@ -5,7 +5,7 @@ import { forgetNoteOutboxes, noteOutboxFor } from "@/lib/notes/noteOutboxes";
 import type { NoteEdits } from "@/lib/notes/useNoteEdits";
 import { useNotificationStore } from "@/lib/notificationStore";
 import { coded, NO_ANSWER, resetNotesServer, server } from "@/test/fakeNotesServer";
-import type { NoteAttachment, NoteFileRemoval, TimelineNote } from "@/types";
+import type { NoteAttachment, NoteFileRemoval, RecordingAccess, TimelineNote } from "@/types";
 
 const setNoteFileUseInNotes = vi.fn(async () => ({}));
 const removeNoteFile = vi.fn<(recordingId: string, noteId: string) => Promise<NoteFileRemoval>>(
@@ -57,7 +57,9 @@ const lastNotice = () => useNotificationStore.getState().activeNotifications.at(
 /** The viewer for one note, opened, with the page's refresh and Play. */
 const openViewer = async (
   shown: TimelineNote,
-  { onChanged = vi.fn(), onPlay }: { onChanged?: () => void; onPlay?: (s: number) => void } = {},
+  { onChanged = vi.fn(), onPlay, access }: {
+    onChanged?: () => void; onPlay?: (s: number) => void; access?: RecordingAccess;
+  } = {},
 ) => {
   const Opener = () => {
     const open = useOpenNoteFile();
@@ -66,6 +68,7 @@ const openViewer = async (
   render(
     <NoteFilesProvider
       recordingId={RECORDING}
+      access={access}
       notes={[shown]}
       noteEdits={noteEdits}
       onChanged={onChanged}
@@ -139,6 +142,59 @@ describe("a note's file", () => {
     expect(viewer).toHaveTextContent("On: Nojoin reads it once the meeting stops.");
     expect(viewer).not.toHaveTextContent("Being read");
     expect(viewer).toHaveTextContent("Images start on.");
+  });
+
+  // Both routes need edit access, so the server refuses anyone who can only view (#1270).
+  it.each([
+    { access: "owner", edits: true },
+    { access: "edit", edits: true },
+    { access: "view", edits: false },
+  ] as const)("offers Use in notes and Remove to $access access only if it can edit", async ({ access, edits }) => {
+    const viewer = await openViewer(note("still", 65_000, file()), { access, onPlay: vi.fn() });
+
+    expect(within(viewer).queryByRole("switch") !== null).toBe(edits);
+    expect(within(viewer).queryByText("Use in notes") !== null).toBe(edits);
+    expect(within(viewer).queryByRole("button", { name: "Remove" }) !== null).toBe(edits);
+    // The file, its picture, its download and its moment stay for everyone.
+    expect(within(viewer).getByRole("img")).toHaveAttribute("alt", "screen-capture.png, on the note at 01:05");
+    expect(viewer).toHaveTextContent("Off: the AI doesn't read this image.");
+    expect(within(viewer).getByRole("button", { name: "Download" })).toBeEnabled();
+    expect(within(viewer).getByRole("button", { name: "Play from 01:05" })).toBeEnabled();
+  });
+
+  it("tells only someone with the switch to turn a file off before the meeting stops", async () => {
+    const viewer = await openViewer(
+      note("still", 65_000, file({ use_in_notes: true, awaits_stop: true })),
+      { access: "view" },
+    );
+
+    expect(viewer).toHaveTextContent("On: Nojoin reads it once the meeting stops.");
+    expect(viewer).not.toHaveTextContent("Turn it off");
+  });
+
+  it("drops an open question about removing the file once the caller can only view", async () => {
+    const shown = note("still", 65_000, file());
+    const Opener = () => {
+      const open = useOpenNoteFile();
+      return <button onClick={() => open?.(shown.id)}>Open</button>;
+    };
+    const page = (access: RecordingAccess) => (
+      <NoteFilesProvider recordingId={RECORDING} access={access} notes={[shown]} noteEdits={noteEdits}>
+        <Opener />
+      </NoteFilesProvider>
+    );
+    const view = render(page("edit"));
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
+    expect(screen.getByTestId("note-file-remove-confirm")).toBeInTheDocument();
+
+    // The owner archived the meeting, which leaves its editors only reading it.
+    view.rerender(page("view"));
+
+    const viewer = screen.getByRole("dialog");
+    expect(within(viewer).queryByTestId("note-file-remove-confirm")).toBeNull();
+    expect(within(viewer).queryByRole("button", { name: /Remove/ })).toBeNull();
+    expect(within(viewer).getByRole("button", { name: "Download" })).toBeEnabled();
   });
 
   it("names a note on the whole meeting as Your notes does, not by a time", async () => {
