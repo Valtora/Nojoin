@@ -115,9 +115,12 @@ class _LabelWork:
 
 
 def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) -> dict:
-    """Extract a measured voiceprint per diarized speaker, if enabled."""
+    """Extract a measured voiceprint per diarized speaker, if enabled, once per
+    run: voiceprints taken before the merge (``line_voices.py``) are reused."""
     from backend.processing.embedding_core import extract_embeddings
 
+    if getattr(ctx, "speaker_voiceprints", None) is not None:
+        return ctx.speaker_voiceprints
     merged_config = ctx.merged_config
     if not merged_config.get("enable_auto_voiceprints", True):
         logger.info("Skipping voiceprint extraction (enable_auto_voiceprints=False)")

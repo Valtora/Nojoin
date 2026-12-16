@@ -27,6 +27,7 @@ from .final_segments import (
     drop_unheard_words,
     final_merge_config,
 )
+from .line_voices import voices_before_merge
 from .live_between_stages import run_waiting_live_work
 from .notes_handoff import defer_automatic_notes
 from .side_runs import release_holds_among
@@ -60,8 +61,7 @@ class _PipelineRunContext:
     device_suffix: str
     temp_files: list[str]
     merged_config: dict
-    # Set once the VAD stage has written the unmuted (16k mono) audio the
-    # speaker side reads; consumed by the speaker-assignment stage for voiceprints.
+    # The unmuted 16k mono audio the VAD stage writes, which voiceprints read.
     diarization_audio_path: str | None = None
     final_transcript_published: bool = False
     speaker_voiceprints: dict | None = None
@@ -607,7 +607,6 @@ def process_recording_task(
         vad_result = run_vad_stage(ctx, recording, audio_path)
         if vad_result.finished:
             return
-        # Cache for the speaker-assignment stage.
         ctx.diarization_audio_path = vad_result.diarization_audio_path
 
         # --- Stage: diarization, first: its turns open what ASR hears (#670) ---
@@ -628,7 +627,7 @@ def process_recording_task(
         release_asr_vram()
         run_waiting_live_work(ctx, "speakers")
 
-        # --- Stage: merge & save ---
+        # --- Stage: merge & save, voiceprints first on a GPU (#1206) ---
         self.update_state(state="PROCESSING", meta={"progress": 85, "stage": "Saving"})
         recording.processing_step = f"Saving transcript...{device_suffix}"
         recording.processing_progress = 85
@@ -642,6 +641,7 @@ def process_recording_task(
             recording_id=recording_id,
             config=final_merge_config(merged_config, transcript, session, recording_id),
             native_votes=ctx.native_votes,
+            line_voices=voices_before_merge(ctx, recording, diarization_result),
         )
         ctx.native_votes = None
 
