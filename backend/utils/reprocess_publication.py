@@ -9,12 +9,14 @@ from backend.models.pipeline import (
     DiarizationWindowResult,
     SpeakerCorrectionEvent,
     TranscriptUtterance,
+    TranscriptUtteranceState,
 )
 from backend.models.speaker import RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
 from backend.utils.canonical_pipeline.background_carry import hold_background_choices
 from backend.utils.canonical_pipeline.constants import _load_transcript
+from backend.utils.canonical_pipeline.queries import list_active_utterances
 from backend.utils.capture_resume import durable_resume_state
 from backend.utils.final_run_records import keep_latest_final_run
 from backend.utils.transcript_change import change_sequence_bump
@@ -48,6 +50,20 @@ def reprocess_publication_complete(transcript: Transcript | None) -> bool:
         is True
         and transcript is not None
         and transcript.transcript_status == "completed"
+    )
+
+
+def holds_unpublished_live_lines(session: Session, recording_id: int) -> bool:
+    """Whether the active lines are all the capture's, none published by a final pass.
+
+    The transcript's status alone cannot say so: a restore drops the marker of
+    a failed reprocess and keeps its error, and the earlier run's speakers must
+    not carry their names onto a new pass's labels.
+    """
+    lines = list_active_utterances(session, recording_id)
+    return bool(lines) and all(
+        line.source_kind == "live" and line.state != TranscriptUtteranceState.FINALIZED
+        for line in lines
     )
 
 
