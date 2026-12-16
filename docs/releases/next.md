@@ -54,8 +54,9 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Notes and AI providers
 
 - AI meeting notes no longer keep a speaker's label, such as `N:L1` or `SPEAKER_02`, after you rename, link or merge that speaker. New notes show a speaker the AI could not name as the transcript does, such as **Speaker 1**, and the upgrade names the labels left in your existing notes (#1197).
-- Generated meeting notes now show the images on your notes, such as stills of the shared screen, in the section each belongs to, with its caption and time, whether **Use in notes** is on or off; you can move or remove them in the editor. Notes already written show them once you regenerate them, and exports of the notes leave them out (#1242).
+- Generated meeting notes now show the images on your notes, such as stills of the shared screen, in the section each belongs to, with its caption and time, whether **Use in notes** is on or off; you can move or remove them in the editor. Notes already written show them once you regenerate them (#1242).
 - Images on your notes, such as stills of the shared screen, now go to your AI provider by default, so the meeting notes, Meeting Chat and search can use the text, tables and charts in them. An image you add while recording waits until you stop: turn **Use in notes** off for it before then and it is never sent. Images you already have keep their setting, and other files still start off (#1242).
+- PDF and Word exports of the meeting notes now show those images where the notes place them, with their time and text, and text exports name each one there. They belong to the meeting notes, so unticking **Include your notes** does not leave them out (#1243).
 - Someone a meeting is shared with to view now sees a line at the top of **Meeting notes** while its AI notes generate, with the step a long meeting's notes are on (#1117).
 
 ### People, tasks and calendar

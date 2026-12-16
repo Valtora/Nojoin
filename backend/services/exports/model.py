@@ -73,6 +73,8 @@ class ListItem:
     text: Inline
     depth: int = 0
     ordered: bool = False
+    # An ordered item's number, or None to count on from the item before it.
+    number: int | None = None
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,18 @@ class ListBlock:
     """A list flattened to items with a depth, the shape Word list styles take."""
 
     items: tuple[ListItem, ...]
+
+    def numbers(self) -> list[int]:
+        """Each item's number at its own depth, the same in every format."""
+        numbers: list[int] = []
+        last: dict[int, int] = {}
+        for item in self.items:
+            # A deeper list ends with the item it is under.
+            last = {depth: n for depth, n in last.items() if depth <= item.depth}
+            following = last.get(item.depth, 0) + 1
+            last[item.depth] = following if item.number is None else item.number
+            numbers.append(last[item.depth])
+        return numbers
 
 
 @dataclass(frozen=True)
@@ -164,7 +178,10 @@ _POINTS_PER_PIXEL = 72 / 96
 
 @dataclass(frozen=True)
 class ImageBlock:
-    """A picture under its caption, as a note's image sits in the transcript.
+    """A picture with its caption: the image on a note.
+
+    The caption is above it in the transcript, where it is the note's own line,
+    and below it in the meeting notes (``caption_below``), as the app shows it.
 
     ``data`` is a JPEG already scaled for print. PDF and DOCX draw the caption
     and the picture together; plain text cannot hold a picture, so it prints
@@ -177,6 +194,7 @@ class ImageBlock:
     height_px: int
     alt_text: str
     fallback: tuple["Block", ...]
+    caption_below: bool = False
 
     def size_pt(self, max_width_pt: float) -> tuple[float, float]:
         """Its printed size: as a screen shows it, shrunk to fit the column."""
@@ -208,7 +226,7 @@ class Section:
     ``markdown_source`` is set on the notes section only. Notes are stored as
     Markdown and a plain-text export keeps them as written, so the TXT renderer
     prints the source (with its tables realigned) instead of re-serialising
-    blocks that were parsed from it.
+    blocks that were parsed from it. Each image is a line of text in it.
     """
 
     key: str

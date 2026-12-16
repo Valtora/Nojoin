@@ -220,8 +220,8 @@ def add_hyperlink(paragraph: Any, url: str) -> Any:
     return hyperlink
 
 
-def restart_numbering(document: Any, style_name: str) -> int | None:
-    """A fresh numbering instance for one list, so each list counts from 1.
+def restart_numbering(document: Any, style_name: str, start: int = 1) -> int | None:
+    """A fresh numbering instance for one list, so each counts from its own start.
 
     Every paragraph in a numbered list style shares one numbering instance by
     default, which makes a second list carry on from the first. A new
@@ -238,7 +238,7 @@ def restart_numbering(document: Any, style_name: str) -> int | None:
         return None
     current = numbering.num_having_numId(num_pr.numId.val)
     new_num = numbering.add_num(current.abstractNumId.val)
-    new_num.add_lvlOverride(ilvl=0).add_startOverride(1)
+    new_num.add_lvlOverride(ilvl=0).add_startOverride(start)
     return int(new_num.numId)
 
 
