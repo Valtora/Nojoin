@@ -12,3 +12,9 @@ export const captureMarker = (noteId: string): string => `[[capture:${noteId}]]`
 /** The note id of the marker this line is, or null for any other line. */
 export const captureMarkerId = (line: string): string | null =>
   MARKER_LINE.exec(line)?.[1] ?? null;
+
+/** Text without its marker lines, for a view that cannot show the image. */
+export const withoutCaptureMarkers = (text: string): string =>
+  text.includes("capture:")
+    ? text.split("\n").filter((line) => captureMarkerId(line) === null).join("\n")
+    : text;
