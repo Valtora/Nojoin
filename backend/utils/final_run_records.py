@@ -200,10 +200,10 @@ def load_final_run_record(session, recording_id: int) -> FinalRunRecord | None:
         recording_id: The recording's row id.
 
     Returns:
-        The latest FINALIZE run's record. A pass that found no speech makes
-        no FINALIZE run unless the recording kept live lines, so the latest
-        record can predate the transcript; compare ``created_at`` with the
-        recording's ``processing_completed_at``.
+        The latest FINALIZE run's record. Before #1255 a pass that found no
+        speech made no FINALIZE run unless the recording had settled live
+        lines, so an older transcript's latest record can predate it; compare
+        ``created_at`` with the recording's ``processing_completed_at``.
     """
     records = load_final_run_records(session, recording_id)
     return records[0] if records else None
