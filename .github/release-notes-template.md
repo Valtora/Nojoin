@@ -18,16 +18,16 @@ Nojoin 4.1.0 tells speakers apart better, lets you move background voices out of
 
 ### Before you upgrade
 
-- New images on your notes, such as screen captures, now go to your AI provider unless you turn **Use in notes** off. During a recording, nothing is sent until you stop. Images you already have keep their setting.
+- New images on your notes, such as screen captures, now go to your AI provider unless you turn **Use in notes** off. One added while you record waits until you stop, so you can turn it off first. One added later is sent at once. Images you already have keep their setting.
 - The Canary engine is removed. An installation set to Canary moves to Parakeet by itself, and the [full notes](https://github.com/Valtora/Nojoin/blob/v{{VERSION}}/docs/releases/{{VERSION}}.md#upgrade) give the command that frees up to 4 GB.
-- **Faster speaker separation** is removed. Where it was on, processing on a server without a GPU can take up to about a third longer.
+- **Faster speaker separation** is removed. Where it was on, speaker separation on a server without a GPU can take up to about half as long again on long recordings.
 - The `live_speaker_labels_keep_nemotron` setting is removed. Meetings with more than eight voices get the default live labels.
 
 ### What's new
 
 - Meeting notes show your screen captures beside the text about them and can use the text, tables and charts in them. PDF and Word exports include them.
 - Move speakers or single lines, such as a television, to the background, and they leave the transcript, notes, search and exports until you restore them.
-- Speech the speaker model missed now gets a speaker, and words spoken over each other go to the right person more often. Reprocess a meeting to apply it.
+- Speech the speaker model missed now usually gets a speaker, and words spoken over each other go to the right person more often. Reprocess a meeting to apply it.
 - Live transcription catches up between the steps of another recording's processing, and keeps what was said while it was behind.
 - Backups restore more faithfully, and a restored meeting takes edits without being reprocessed first.
 
