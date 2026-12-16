@@ -130,6 +130,8 @@ class _FakeSession:
         self.added: list = []
         self.committed = 0
         self.speaker_rows: list = []
+        # What the stub canonical finaliser was last given; None before it runs.
+        self.published: list[dict] | None = None
         self._speaker_seq = 9000
         self.no_autoflush = nullcontext()
 
@@ -176,14 +178,12 @@ def _stub_canonical_store_for_fake_sessions(monkeypatch) -> None:
     """
     from backend.utils import canonical_pipeline
 
-    published: dict[int, list[dict]] = {}
-
     def finalize(session, *, recording_id, segments, **kwargs):
         if hasattr(session, "execute"):
             return canonical_pipeline.finalize_utterances_from_segments(
                 session, recording_id=recording_id, segments=segments, **kwargs
             )
-        published[recording_id] = [dict(segment) for segment in segments]
+        session.published = [dict(segment) for segment in segments]
         return None
 
     def refresh(session, recording_id, *args, **kwargs):
@@ -191,7 +191,7 @@ def _stub_canonical_store_for_fake_sessions(monkeypatch) -> None:
             return canonical_pipeline.refresh_transcript_projection_from_canonical(
                 session, recording_id, *args, **kwargs
             )
-        return published.get(recording_id, [])
+        return session.published or []
 
     monkeypatch.setattr(tasks_module, "finalize_utterances_from_segments", finalize)
     monkeypatch.setattr(
@@ -394,8 +394,8 @@ def test_success_path_persists_consolidated_segments_and_completes(monkeypatch):
 
 
 def test_no_speech_short_circuits_to_processed_with_empty_transcript(monkeypatch):
-    """The VAD stage's <1s speech short-circuit yields PROCESSED with an empty
-    transcript (empty string + empty segments) and never invokes ASR."""
+    """The VAD stage's <1s speech short-circuit yields PROCESSED, publishes a pass
+    with no final segments and never invokes ASR."""
     recording = _FakeRecording(702)
     transcript = _FakeTranscript(702)
     session = _FakeSession(recording, transcript)
@@ -423,8 +423,7 @@ def test_no_speech_short_circuits_to_processed_with_empty_transcript(monkeypatch
     assert recording.status == RecordingStatus.PROCESSED
     assert recording.client_status == ClientStatus.IDLE
     assert recording.processing_step == "Completed (No speech detected)"
-    assert transcript.text == ""
-    assert transcript.segments == []
+    assert session.published == []
     assert transcript.transcript_status == "completed"
 
 
@@ -1526,7 +1525,7 @@ def test_no_speech_still_completes_empty_with_the_speaker_side_unmuted(monkeypat
 
     assert result is None
     assert recording.processing_step == "Completed (No speech detected)"
-    assert transcript.text == ""
+    assert session.published == []
 
 
 @pytest.mark.parametrize(
