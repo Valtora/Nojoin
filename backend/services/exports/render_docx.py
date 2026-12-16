@@ -305,17 +305,17 @@ class _BodyWriter:
         return paragraph
 
     def _list(self, container: Any, block: ListBlock) -> None:
-        numbering: dict[int, int | None] = {}
-        for item in block.items:
+        # For each depth, Word's numbering instance and the number it gave last.
+        numbering: dict[int, tuple[int | None, int]] = {}
+        for item, number in zip(block.items, block.numbers(), strict=True):
             styles = _NUMBER_STYLES if item.ordered else _BULLET_STYLES
             style = styles[min(item.depth, len(styles) - 1)]
             paragraph = container.add_paragraph(style=style)
             if item.ordered:
-                if item.depth not in numbering:
-                    numbering[item.depth] = docx_parts.restart_numbering(
-                        self.doc, style
-                    )
-                num_id = numbering[item.depth]
+                num_id, last = numbering.get(item.depth, (None, None))
+                if last is None or number != last + 1:
+                    num_id = docx_parts.restart_numbering(self.doc, style, number)
+                numbering[item.depth] = (num_id, number)
                 if num_id is not None:
                     docx_parts.apply_numbering(paragraph, num_id)
             add_spans(paragraph, item.text)

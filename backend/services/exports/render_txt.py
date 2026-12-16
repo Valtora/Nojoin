@@ -66,13 +66,8 @@ def _paragraph(block: Paragraph) -> str:
 
 def _list(block: ListBlock) -> str:
     lines = []
-    counters: dict[int, int] = {}
-    for item in block.items:
-        counters = {
-            depth: count for depth, count in counters.items() if depth <= item.depth
-        }
-        counters[item.depth] = counters.get(item.depth, 0) + 1
-        marker = f"{counters[item.depth]}. " if item.ordered else "- "
+    for item, number in zip(block.items, block.numbers(), strict=True):
+        marker = f"{number}. " if item.ordered else "- "
         indent = "  " * item.depth
         body = spans_text(item.text).split("\n")
         lines.append(indent + marker + body[0])

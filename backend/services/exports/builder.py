@@ -39,7 +39,12 @@ from .formatting import (
     format_meeting_datetime,
     format_transcript_time,
 )
-from .markdown_blocks import captures_as_text, notes_to_blocks
+from .markdown_blocks import (
+    captures_as_text,
+    notes_to_blocks,
+    parse_notes,
+    unix_newlines,
+)
 from .model import (
     LINE_BREAK,
     Block,
@@ -109,7 +114,7 @@ def _absent(text: str) -> tuple[Block, ...]:
 
 
 def _notes_section(parts: MeetingParts) -> Section:
-    notes = parts.notes or ""
+    notes = unix_newlines(parts.notes or "")
     if not parts.include_user_notes:
         notes = split_user_notes_section(notes)[0].rstrip()
     if not notes.strip():
@@ -125,11 +130,12 @@ def _notes_section(parts: MeetingParts) -> Section:
         note, file = by_id.get(note_id), parts.note_files.get(note_id)
         lines[note_id] = _capture_line(note, file)
         blocks[note_id] = _capture_block(note, file)
+    tokens = parse_notes(notes)
     return Section(
         "notes",
         SECTION_TITLES["notes"],
-        notes_to_blocks(notes, blocks),
-        markdown_source=captures_as_text(notes, lines),
+        notes_to_blocks(tokens, blocks),
+        markdown_source=captures_as_text(notes, tokens, lines),
     )
 
 

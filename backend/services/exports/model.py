@@ -73,6 +73,8 @@ class ListItem:
     text: Inline
     depth: int = 0
     ordered: bool = False
+    # An ordered item's number, or None to count on from the item before it.
+    number: int | None = None
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,18 @@ class ListBlock:
     """A list flattened to items with a depth, the shape Word list styles take."""
 
     items: tuple[ListItem, ...]
+
+    def numbers(self) -> list[int]:
+        """Each item's number at its own depth, the same in every format."""
+        numbers: list[int] = []
+        last: dict[int, int] = {}
+        for item in self.items:
+            # A deeper list ends with the item it is under.
+            last = {depth: n for depth, n in last.items() if depth <= item.depth}
+            following = last.get(item.depth, 0) + 1
+            last[item.depth] = following if item.number is None else item.number
+            numbers.append(last[item.depth])
+        return numbers
 
 
 @dataclass(frozen=True)

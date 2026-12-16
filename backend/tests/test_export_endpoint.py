@@ -467,3 +467,54 @@ def test_captures_in_the_notes_come_from_this_meeting_and_never_fail_the_file(
             assert len(WordDocument(BytesIO(response.content)).inline_shapes) == 1
     # Once where the notes place it, and once under its note in the transcript.
     assert len(WordDocument(BytesIO(both.content)).inline_shapes) == 2
+
+
+def test_a_text_export_names_images_without_drawing_them(
+    api, tmp_path, monkeypatch
+) -> None:
+    public_id = "00000000-0000-4000-8000-000000000001"
+    Image.new("RGB", (320, 180), (240, 240, 240)).save(tmp_path / "slide.png")
+    drawn = []
+    draw = routes_export.render_for_export
+    monkeypatch.setattr(
+        routes_export,
+        "render_for_export",
+        lambda path: drawn.append(path) or draw(path),
+    )
+
+    async def go():
+        recording = await api.setup(notes=f"## Fees\n\n{capture_marker(public_id)}")
+        async with api.state.maker() as session:
+            session.add(
+                TimelineNote(
+                    id=101,
+                    public_id=public_id,
+                    recording_id=7,
+                    created_by_user_id=1,
+                    kind="point",
+                    body="Budget slide",
+                    anchor_ms=6_000,
+                )
+            )
+            session.add(
+                Document(
+                    recording_id=7,
+                    note_id=101,
+                    title="slide.png",
+                    file_path=str(tmp_path / "slide.png"),
+                    file_type="image/png",
+                    status=DocumentStatus.PENDING,
+                )
+            )
+            await session.commit()
+        sections = ["notes", "transcript"]
+        text = await api.export(recording, sections=sections, export_format="txt")
+        drawn_for_text = len(drawn)
+        await api.export(recording, sections=sections, export_format="pdf")
+        return text, drawn_for_text
+
+    text, drawn_for_text = asyncio.run(go())
+
+    assert "Attached: slide.png at 00:06" in text.text
+    assert "Budget slide\n> Attached: slide.png" in text.text
+    assert (drawn_for_text, len(drawn)) == (0, 1)

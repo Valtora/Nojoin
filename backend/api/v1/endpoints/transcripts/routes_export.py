@@ -23,6 +23,7 @@ from backend.services.exports import (
     render,
 )
 from backend.services.exports.builder import NoteFile
+from backend.services.exports.markdown_blocks import unix_newlines
 from backend.services.exports.speaker_colors import (
     analytics_speaker_colors,
     parse_client_colors,
@@ -151,11 +152,12 @@ def _print_image(document: Document) -> RenderedImage | None:
 
 
 def _note_files(
-    loaded: RecordingTimelineNotes, only: Collection[str] | None
+    loaded: RecordingTimelineNotes, only: Collection[str] | None, *, draw: bool
 ) -> dict[str, NoteFile]:
     """Each note's file by the note's public id, images drawn at print size.
 
     ``only`` names the notes whose files are wanted, or is None for every note.
+    Without ``draw`` a file is its name alone, all a text export prints.
     """
     files: dict[str, NoteFile] = {}
     for note in loaded.notes:
@@ -163,7 +165,7 @@ def _note_files(
         if document is None or (only is not None and note.public_id not in only):
             continue
         files[note.public_id] = NoteFile(
-            title=document.title, image=_print_image(document)
+            title=document.title, image=_print_image(document) if draw else None
         )
     return files
 
@@ -192,7 +194,11 @@ async def _meeting_parts(
     )
     # A capture in the meeting notes is looked up among this recording's notes
     # alone, so a marker that names any other note finds nothing.
-    placed = capture_marker_ids(transcript.notes or "") if "notes" in sections else []
+    placed = (
+        capture_marker_ids(unix_newlines(transcript.notes or ""))
+        if "notes" in sections
+        else []
+    )
     in_transcript = query.include_notes and "transcript" in sections
     loaded = (
         await load_recording_timeline_notes_async(db, recording.id, with_files=True)
@@ -203,7 +209,10 @@ async def _meeting_parts(
     # are drawn off the event loop.
     note_files = (
         await run_in_threadpool(
-            _note_files, loaded, None if in_transcript else set(placed)
+            _note_files,
+            loaded,
+            None if in_transcript else set(placed),
+            draw=query.export_format != "txt",
         )
         if loaded is not None
         else {}

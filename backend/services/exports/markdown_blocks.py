@@ -193,7 +193,9 @@ class _NotesConverter:
         self._heading_offset = heading_offset
         self._captures = captures
         self._blocks: list[Block] = []
-        self._list_stack: list[bool] = []
+        # The open lists, outermost first: an ordered list's current number,
+        # or None for a bulleted one.
+        self._list_stack: list[int | None] = []
         self._list_items: list[ListItem] = []
         self._item_open = False
         self._quote_depth = 0
@@ -268,17 +270,26 @@ class _NotesConverter:
             ListItem(
                 text=spans,
                 depth=len(self._list_stack) - 1,
-                ordered=self._list_stack[-1],
+                ordered=self._list_stack[-1] is not None,
+                number=self._list_stack[-1],
             )
         )
         self._item_open = False
 
     def _item_start(self, tokens: Sequence[Token], index: int) -> int:
         self._item_open = True
+        if self._list_stack and self._list_stack[-1] is not None:
+            self._list_stack[-1] += 1
         return index + 1
 
     def _list_open(self, tokens: Sequence[Token], index: int) -> int:
-        self._list_stack.append(tokens[index].type == "ordered_list_open")
+        # A list a picture, table or code block cuts in two goes on with its own
+        # numbers, so an item has the number the notes page gives it.
+        number: int | None = None
+        if tokens[index].type == "ordered_list_open":
+            start = tokens[index].attrGet("start")
+            number = (1 if start is None else int(start)) - 1
+        self._list_stack.append(number)
         return index + 1
 
     def _list_close(self, tokens: Sequence[Token], index: int) -> int:
@@ -324,8 +335,22 @@ class _NotesConverter:
         return index + 1
 
 
+def unix_newlines(text: str) -> str:
+    """``text`` with every line ending as markdown-it reads it.
+
+    A lone carriage return ends a line for the parser and not for
+    ``split("\n")``, so line numbers would disagree between the two.
+    """
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def parse_notes(notes: str) -> list[Token]:
+    """The tokens ``notes_to_blocks`` and ``captures_as_text`` read."""
+    return build_parser().parse(notes)
+
+
 def notes_to_blocks(
-    markdown_text: str, captures: Mapping[str, Block] | None = None
+    tokens: Sequence[Token], captures: Mapping[str, Block] | None = None
 ) -> tuple[Block, ...]:
     """Notes as blocks, with their headings shifted so the shallowest is level 1.
 
@@ -334,7 +359,6 @@ def notes_to_blocks(
     title the export adds. ``captures`` gives the block drawn for each marker, by
     its note's id; a marker without one draws nothing.
     """
-    tokens = build_parser().parse(markdown_text or "")
     levels = [int(token.tag[1:]) for token in tokens if token.type == "heading_open"]
     offset = 1 - min(levels) if levels else 0
     return _NotesConverter(offset, captures or {}).convert(tokens)
@@ -343,13 +367,16 @@ def notes_to_blocks(
 # -- plain text -------------------------------------------------------------
 
 
-def captures_as_text(markdown_text: str, captures: Mapping[str, str]) -> str:
+def captures_as_text(
+    notes: str, tokens: Sequence[Token], captures: Mapping[str, str]
+) -> str:
     """The notes with each capture's marker line replaced by its text.
 
     The text stands as a paragraph of its own, as the picture does elsewhere.
+    ``notes`` has ``unix_newlines`` and ``tokens`` are its own.
     """
-    lines = markdown_text.split("\n")
-    for token in reversed(build_parser().parse(markdown_text)):
+    lines = notes.split("\n")
+    for token in reversed(tokens):
         if token.type != CAPTURE or token.map is None:
             continue
         at = token.map[0]

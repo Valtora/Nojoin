@@ -25,6 +25,8 @@ interface ExportModalProps {
   hasNotes: boolean;
   /** Whether the reader has saved notes on the timeline; without any, there is nothing to tick. */
   hasTimelineNotes: boolean;
+  /** Whether the meeting notes show images, which stay in a file without the reader's notes. */
+  notesShowImages: boolean;
   /** False until the meeting has been processed, which is when analytics exist. */
   hasAnalytics: boolean;
   /** False when the recording's audio is gone, so there is nothing to export. */
@@ -125,7 +127,7 @@ const defaultSections = (hasNotes: boolean): ExportSection[] =>
   hasNotes ? ["notes"] : ["transcript"];
 
 /** Where the reader's notes would go in a file of these sections. */
-const myNotesDescription = (notes: boolean, transcript: boolean): string => {
+const myNotesPlace = (notes: boolean, transcript: boolean): string => {
   if (notes && transcript) {
     return "Your notes in the transcript, and the User Notes that end the meeting notes";
   }
@@ -134,12 +136,17 @@ const myNotesDescription = (notes: boolean, transcript: boolean): string => {
   return "Tick Meeting notes or Transcript to include them";
 };
 
+/** A caption is the reader's own text, so the tick says that it does not cover one. */
+const IMAGES_STAY =
+  "Unticking this does not remove the images in the meeting notes or their captions.";
+
 export default function ExportModal({
   isOpen,
   onClose,
   onExport,
   hasNotes,
   hasTimelineNotes,
+  notesShowImages,
   hasAnalytics,
   hasAudio,
 }: ExportModalProps) {
@@ -153,6 +160,7 @@ export default function ExportModal({
   // The reader's notes sit in the transcript, and generated notes end with
   // them under User Notes, so the tick governs both.
   const carriesMyNotes = hasNotesSection || hasTranscript;
+  const myNotesPlaceText = myNotesPlace(hasNotesSection, hasTranscript);
 
   // Start each opening from what this recording can actually export.
   useOnDepsChange([isOpen], () => {
@@ -252,7 +260,11 @@ export default function ExportModal({
               onChange={() => setIncludeNotes((current) => !current)}
               icon={<NotebookPen className="h-5 w-5" />}
               label="Include your notes"
-              description={myNotesDescription(hasNotesSection, hasTranscript)}
+              description={
+                hasNotesSection && notesShowImages
+                  ? `${myNotesPlaceText}. ${IMAGES_STAY}`
+                  : myNotesPlaceText
+              }
             />
           ) : null}
         </fieldset>

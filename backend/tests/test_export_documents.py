@@ -18,6 +18,8 @@ from zipfile import ZipFile
 import pdfplumber
 import pytest
 from docx import Document
+from docx.oxml.ns import qn
+from markdown_it import MarkdownIt
 from PIL import Image
 from reportlab.platypus import KeepTogether
 
@@ -40,6 +42,7 @@ from backend.services.exports.formatting import (
 )
 from backend.services.exports.markdown_blocks import (
     notes_to_blocks,
+    parse_notes,
     realign_markdown_tables,
 )
 from backend.services.exports.model import (
@@ -282,6 +285,141 @@ def test_a_heading_moves_to_the_next_page_with_its_picture() -> None:
     assert "Topics" in page and "Fees" in page
 
 
+def _pages(parts) -> list[tuple[str, int]]:
+    """Each page's text, and how many pictures it shows."""
+    payload = render(build_document(parts, ["notes"]), "pdf")
+    with pdfplumber.open(BytesIO(payload)) as pdf:
+        return [
+            (
+                page.extract_text(),
+                # The letterhead's logo is the only image this narrow.
+                sum(image["width"] > 100 for image in page.images),
+            )
+            for page in pdf.pages
+        ]
+
+
+def test_short_sections_with_pictures_share_pages() -> None:
+    notes = [_note(number, f"Still{number}.") for number in range(1, 9)]
+    parts = _with_captures(
+        "\n\n".join(
+            f"## Topic{number}.\n\n{_marker(note)}"
+            for number, note in enumerate(notes, start=1)
+        ),
+        *((note, NoteFile("slide.png", _picture(480, 270))) for note in notes),
+    )
+
+    pages = _pages(parts)
+
+    # Two fit on a page, the first one included, under the section's title.
+    assert [pictures for _, pictures in pages] == [2, 2, 2, 2]
+    for number in range(1, 9):
+        with_heading = [text for text, _ in pages if f"Topic{number}." in text]
+        assert len(with_heading) == 1 and f"Still{number}." in with_heading[0]
+    for text, pictures in pages:
+        assert pictures == text.count("Topic") == text.count("Still")
+
+
+def test_a_caption_longer_than_its_page_leaves_no_heading_behind() -> None:
+    note = _note(1, "word " * 700)
+    parts = _with_captures(
+        "\n\n".join([*["They rose."] * 20, "## Topics", _marker(note)]),
+        (note, NoteFile("slide.png", _picture())),
+    )
+
+    assert [pictures for text, pictures in _pages(parts) if "Topics" in text] == [1]
+
+
+def _word_numbers(payload: bytes) -> dict[str, int]:
+    """The number Word gives each numbered paragraph, by the paragraph's text."""
+    document = Document(BytesIO(payload))
+    numbering = document.part.numbering_part.element
+    counts: dict[int, int] = {}
+    numbers = {}
+    for paragraph in document.paragraphs:
+        if not paragraph.style.name.startswith("List Number"):
+            continue
+        num_id = paragraph._p.pPr.numPr.numId.val
+        if num_id not in counts:
+            start = numbering.num_having_numId(num_id).find(
+                f"{qn('w:lvlOverride')}/{qn('w:startOverride')}"
+            )
+            counts[num_id] = int(start.get(qn("w:val"))) - 1
+        counts[num_id] += 1
+        numbers[paragraph.text] = counts[num_id]
+    return numbers
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        ("1. ash\n\n{marker}\n\n2. bay\n3. elm", {"ash": 1, "bay": 2, "elm": 3}),
+        ("1. ash\n{marker}\n2. bay", {"ash": 1, "bay": 2}),
+        ("7. ash\n8. bay", {"ash": 7, "bay": 8}),
+        ("1. ash\n\n   ```\n   code\n   ```\n2. bay", {"ash": 1, "bay": 2}),
+        (
+            "1. ash\n   1. fir\n   2. oak\n2. bay\n   1. yew",
+            {"ash": 1, "fir": 1, "oak": 2, "bay": 2, "yew": 1},
+        ),
+    ],
+    ids=["marker", "marker-close", "start", "code", "nested"],
+)
+def test_numbered_items_keep_their_numbers_in_every_format(markdown, expected) -> None:
+    note = _note(1)
+    parts = _with_captures(
+        markdown.format(marker=_marker(note)), (note, NoteFile("a.png", _picture()))
+    )
+    files = {
+        kind: render(build_document(parts, ["notes"]), kind)
+        for kind in ("txt", "pdf", "docx")
+    }
+
+    assert _word_numbers(files["docx"]) == expected
+    for kind in ("txt", "pdf"):
+        lines = [line.strip() for line in exported_text(files[kind], kind).splitlines()]
+        for text, number in expected.items():
+            assert f"{number}. {text}" in lines, kind
+
+
+@pytest.mark.parametrize("export_format", ["txt", "pdf", "docx"])
+@pytest.mark.parametrize("before", ["a\rb\rc\rd\n", "They rose.\r\rBy 4%.\r\n\r\n"])
+def test_a_lone_carriage_return_does_not_misplace_a_capture(
+    export_format, before
+) -> None:
+    note = _note(1)
+    parts = _with_captures(
+        f"{before}{_marker(note)}\nThe end.", (note, NoteFile("slide.png"))
+    )
+
+    text = exported_text(
+        render(build_document(parts, ["notes"]), export_format), export_format
+    )
+
+    lines = [line for line in text.splitlines() if line.strip()]
+    at = lines.index("Attached: slide.png at 01:05")
+    assert lines[at - 1] in ("d", "By 4%.")
+    assert lines[at + 1] == "The end."
+    assert "[[capture" not in text
+
+
+def test_the_notes_are_parsed_once(monkeypatch) -> None:
+    parsed = []
+    parse = MarkdownIt.parse
+    monkeypatch.setattr(
+        MarkdownIt,
+        "parse",
+        lambda self, source, env=None: parsed.append(source) or parse(self, source),
+    )
+    note = _note(1)
+
+    build_document(
+        _with_captures(f"## Fees\n\n{_marker(note)}", (note, NoteFile("a.png"))),
+        ["notes"],
+    )
+
+    assert len(parsed) == 1
+
+
 def test_every_picture_shares_its_page_with_its_caption() -> None:
     shapes = [(1280, 720), (700, 1600), (1600, 60), (1280, 720), (400, 300)]
     notes = [_note(number, f"Still{number}") for number in range(1, len(shapes) + 1)]
@@ -323,7 +461,8 @@ def test_every_picture_shares_its_page_with_its_caption() -> None:
 def test_exports_read_the_marker_lines_the_notes_editor_reads(case) -> None:
     shown = Paragraph(plain("shown"))
     blocks = notes_to_blocks(
-        case["line"], {case["id"] or "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d": shown}
+        parse_notes(case["line"]),
+        {case["id"] or "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d": shown},
     )
 
     assert (blocks == (shown,)) is (case["id"] is not None)
