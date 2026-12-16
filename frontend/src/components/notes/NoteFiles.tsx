@@ -140,6 +140,9 @@ const readState = (file: NoteAttachment): string => {
       ? "Off: the AI doesn't read this image. Meeting notes written from now on still show it."
       : "Off: the AI notes, Meeting Chat and search leave it out.";
   }
+  if (file.awaits_stop) {
+    return "On: Nojoin reads it once the meeting stops. Turn it off before then and the AI never gets it.";
+  }
   if (file.status === "PENDING" || file.status === "PROCESSING") {
     return "Being read. The AI notes, Meeting Chat and search draw on it once that finishes.";
   }
@@ -544,7 +547,7 @@ function NoteFileViewer({
             </p>
             <p id={switchHelpId} className="mt-0.5 text-sm text-contrast-helper">
               {file.readable
-                ? `Off by default. ${file.is_image ? "Meeting notes written from now on show this image either way. " : ""}On, Nojoin reads the file, and the AI notes, Meeting Chat and search use it. Turning it either way marks notes already written to regenerate.`
+                ? `${file.is_image ? "Images start on. Meeting notes written from now on show this image either way." : "Off by default."} On, Nojoin reads the file, and the AI notes, Meeting Chat and search use it. Turning it either way marks notes already written to regenerate.`
                 : "Unavailable: Nojoin can't read this kind of file, so it stays here to download."}
             </p>
           </div>

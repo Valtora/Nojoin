@@ -8,6 +8,7 @@ the ``backend.worker.tasks`` package namespace with no call-site changes.
 
 import dataclasses
 import logging
+from typing import Any
 from uuid import UUID
 
 from sqlmodel import Session
@@ -30,6 +31,10 @@ from backend.utils.notes_cancellation import NotesRunCancelled, checking_notes_r
 from backend.utils.notes_progress import reporting_notes_progress
 from backend.utils.timeline_notes import render_timeline_for_llm
 from backend.utils.transcript_change import change_sequence_bump
+from backend.worker.tasks.capture_reading import (
+    queue_waiting_captures,
+    wait_for_captures,
+)
 from backend.worker.tasks.constants import *  # noqa: F401,F403 -- shared task surface
 from backend.worker.tasks.notes_progress import notes_progress_writer
 from backend.worker.tasks.side_runs import claim_heartbeat
@@ -223,6 +228,49 @@ def _start_automatic_notes_run(
     return transcript
 
 
+def _skip_automatic_notes(
+    session: Session,
+    recording: Recording,
+    transcript: Transcript,
+    speakers: Sequence[RecordingSpeaker],
+    deterministic_result: Any,
+    *,
+    reason: str,
+) -> None:
+    """End a run that has nothing to ask a model, keeping the rules' suggestions."""
+    logger.info(
+        "Skipping automatic meeting intelligence for recording %s: %s",
+        recording.id,
+        reason,
+    )
+    suggestion_count = _persist_generated_speaker_name_suggestions(
+        session,
+        recording=recording,
+        transcript=transcript,
+        speakers=speakers,
+        inference_result=deterministic_result,
+        origin="automatic_meeting_intelligence",
+        provider=None,
+        replaced_reason="automatic_meeting_intelligence_refresh",
+    )
+    retire_run(transcript, NOTES_RUN)
+    session.add(transcript)
+    session.execute(change_sequence_bump(recording.id))
+    session.commit()
+    if suggestion_count:
+        record_pipeline_metric(
+            stage="speaker_name_suggestions_generated",
+            recording_id=recording.id,
+            payload={
+                "origin": "automatic_meeting_intelligence",
+                "suggestion_count": suggestion_count,
+                "rule_based_count": len(deterministic_result.suggestions),
+                "llm_count": 0,
+            },
+            log=logger,
+        )
+
+
 def _run_automatic_meeting_intelligence_stage_impl(
     *,
     session,
@@ -243,6 +291,9 @@ def _run_automatic_meeting_intelligence_stage_impl(
     # update_processing_status is False when this runs as a deferred IO task: the
     # recording has already been marked Completed by the GPU pipeline, so we must
     # not reset its processing_step/progress back to the "Generating Notes" stage.
+    # Queued even when no notes follow, as chat and search read captures too, and
+    # before the claim, whose lock its commit would release.
+    queue_waiting_captures(session, recording.id)
     transcript = _start_automatic_notes_run(
         session,
         recording.id,
@@ -266,37 +317,14 @@ def _run_automatic_meeting_intelligence_stage_impl(
     )
     missing_llm_config = llm_config.missing_configuration_message()
     if not cleaned_transcript or missing_llm_config:
-        logger.info(
-            "Skipping automatic meeting intelligence for recording %s: %s",
-            recording.id,
-            missing_llm_config or "transcript is empty",
-        )
-        suggestion_count = _persist_generated_speaker_name_suggestions(
+        _skip_automatic_notes(
             session,
-            recording=recording,
-            transcript=transcript,
-            speakers=speakers,
-            inference_result=deterministic_result,
-            origin="automatic_meeting_intelligence",
-            provider=None,
-            replaced_reason="automatic_meeting_intelligence_refresh",
+            recording,
+            transcript,
+            speakers,
+            deterministic_result,
+            reason=missing_llm_config or "transcript is empty",
         )
-        retire_run(transcript, NOTES_RUN)
-        session.add(transcript)
-        session.execute(change_sequence_bump(recording.id))
-        session.commit()
-        if suggestion_count:
-            record_pipeline_metric(
-                stage="speaker_name_suggestions_generated",
-                recording_id=recording.id,
-                payload={
-                    "origin": "automatic_meeting_intelligence",
-                    "suggestion_count": suggestion_count,
-                    "rule_based_count": len(deterministic_result.suggestions),
-                    "llm_count": 0,
-                },
-                log=logger,
-            )
         return None
 
     language_preferences = resolve_language_preferences(
@@ -304,6 +332,8 @@ def _run_automatic_meeting_intelligence_stage_impl(
         transcription_backend=llm_config.merged_config.get("transcription_backend"),
         detected_transcription_language=detected_transcription_language,
     )
+    if not wait_for_captures(session, recording.id, notes_run_id):
+        return None
     notes_context, resolved_template = build_notes_prompt_context(
         session,
         recording=recording,

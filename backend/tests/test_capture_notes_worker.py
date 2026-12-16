@@ -38,6 +38,7 @@ from backend.utils.meeting_intelligence import (
     AutomaticMeetingIntelligenceResult,
     build_automatic_meeting_intelligence_prompt,
 )
+from backend.worker.tasks import capture_reading
 
 # Generated notes are indexed for search, which embeds them (#689).
 pytestmark = pytest.mark.usefixtures("stub_text_embedding")
@@ -254,6 +255,42 @@ def test_a_capture_switched_off_reaches_the_model_as_time_and_caption_alone(
         "between the <attached_document "
     )
     assert 'note_at="40:00" capture="2">' in prompt
+
+
+def test_a_capture_left_unread_by_the_meeting_is_read_before_its_notes(
+    run: _Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def seed(session: Session) -> None:
+        _capture(session, 1, 10)
+        _capture(session, 2, 40, on=True)
+        session.execute(delete(DocumentPage))
+        for document in session.exec(select(Document)).all():
+            document.status = DocumentStatus.PENDING
+
+    queued: list[int] = []
+
+    def read_while_waiting(_seconds: float) -> None:
+        with Session(run.engine) as session:
+            document = session.get(Document, queued[0])
+            document.status = DocumentStatus.READY
+            session.add(
+                DocumentPage(
+                    document_id=document.id, page_number=1, content="Margin 41%"
+                )
+            )
+            session.commit()
+
+    monkeypatch.setattr(
+        capture_reading.celery_app,
+        "send_task",
+        lambda name, args: queued.append(args[0]),
+    )
+    monkeypatch.setattr(capture_reading.time, "sleep", read_while_waiting)
+    run.seed(seed)
+    run.notes("## Summary\n\nText.")
+
+    assert queued == [102]
+    assert "Margin 41%" in run.prompts[0]
 
 
 def test_a_marker_typed_into_a_note_or_spoken_is_not_one(run: _Run) -> None:

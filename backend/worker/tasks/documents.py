@@ -808,8 +808,11 @@ def rebuild_recording_index_task(self, recording_id: int):
         ).all()
 
         if not pages:
-            if not feeds_notes(document):
-                # A note's file switched off was never parsed: nothing to embed.
+            if not feeds_notes(document) or (
+                document.note_id and document.status == DocumentStatus.PENDING
+            ):
+                # A note's file switched off, or waiting for its recording to
+                # stop, was never parsed: nothing to embed.
                 continue
             # Parsed before pages were stored, so there is no text to re-embed.
             # Structural only: a silent re-run of visual parsing on upgrade

@@ -81,8 +81,8 @@ class Document(BaseDBModel, table=True):
             unique=True,
         ),
     )
-    # An attachment's switch, off by default: only while it is on is the file
-    # parsed and read by notes, Meeting Chat and search. A document with no
+    # An attachment's switch, on from the start for an image alone: only while it
+    # is on is the file parsed and read by notes, Meeting Chat and search. A document with no
     # note ignores it and is always read (backend.utils.note_attachments).
     use_in_notes: bool = Field(
         default=False,

@@ -9,6 +9,7 @@ from backend.processing.engines.errors import (
 from backend.utils.import_batch import IMPORT_PREPARATION_STEPS
 from backend.utils.reprocess_publication import restore_retained_publication
 
+from .capture_reading import queue_waiting_captures
 from .constants import *
 from .final_asr import (
     ENDPOINT_PROCESSING_STEP,
@@ -582,9 +583,7 @@ def process_recording_task(
         device_suffix = ctx.device_suffix
 
         recording.status = RecordingStatus.PROCESSING
-        # Stamp the task actually doing the work, not just the one the API dispatched.
-        # The startup sweep uses this to tell a live run from one whose worker died,
-        # and the worker's own re-queue path does not set it.
+        # The startup sweep tells a live run from a dead worker's by its task.
         recording.celery_task_id = self.request.id
         recording.processing_progress = 20
         if (
@@ -595,6 +594,8 @@ def process_recording_task(
         recording.processing_completed_at = None
         session.add(recording)
         session.commit()
+        if llm_config.provider not in _LOCAL_LLM_PROVIDERS:
+            queue_waiting_captures(session, recording_id)
         session.refresh(recording)
 
         # --- Stage: resolve/restore/validate source audio ---

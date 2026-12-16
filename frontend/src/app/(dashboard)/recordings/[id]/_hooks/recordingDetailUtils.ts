@@ -88,6 +88,7 @@ export const noteFilesBeingRead = (notes: readonly TimelineNote[] | null): boole
   !!notes?.some(
     ({ attachment }) =>
       attachment?.use_in_notes &&
+      !attachment.awaits_stop &&
       (attachment.status === "PENDING" || attachment.status === "PROCESSING"),
   );
 
