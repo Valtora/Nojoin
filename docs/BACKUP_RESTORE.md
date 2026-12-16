@@ -91,6 +91,8 @@ Before changing anything, the restore checks the archive's format version, that 
 
 A meeting counts as already here when its `meeting_uid` or `public_id` matches, or, for archives older than those identifiers, its audio file name. Both identifiers are restored, so recording links keep working and later backups from the same source merge without duplicates. A restored recording whose file name or identifier clashes with an unrelated one here gets a new one instead of failing.
 
+A meeting restored by a release from 1.7.0 to 4.0.1 refuses transcript and speaker edits, even after an upgrade. To make it editable without reprocessing it, restore the same archive again with **Overwrite**, which keeps the corrections and locks the archive holds; **Skip** leaves the meeting as it is, and a backup made after that first restore does not help. **Overwrite** replaces every meeting in the archive that is already here, so what you changed in those meetings since the backup is lost (names, notes, tags and any reprocess), and meetings you deleted since come back.
+
 ### What Else to Expect
 
 - A user whose username already exists here keeps their current account and password, and the archive's records for that username are given to them. Other users are created with their archived password hashes and acceptance times. An archive made before 4.0.0 has no acceptance times, so the users it creates are asked to accept the terms of use at their next visit, as an upgrade asks them.
