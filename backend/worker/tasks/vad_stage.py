@@ -24,7 +24,6 @@ from backend.utils.reprocess_publication import (
 )
 
 from .constants import *  # noqa: F403
-from .final_asr import mark_transcript_without_speech
 from .live_between_stages import run_waiting_live_work
 
 if TYPE_CHECKING:
@@ -42,8 +41,9 @@ class VadStageResult:
     VAD-muted file on the same time base, or the unmuted file with VAD off; it
     feeds ASR unless diarisation then opens it
     (``transcription_audio_after_diarization``). ``finished`` signals the "no
-    speech detected" short-circuit: an empty transcript has been persisted and
-    the recording marked PROCESSED, so the orchestrator returns ``None``.
+    speech detected" short-circuit: the pass has been published with no final
+    words and the recording marked PROCESSED, so the orchestrator returns
+    ``None``.
     """
 
     transcription_audio_path: str | None
@@ -52,7 +52,16 @@ class VadStageResult:
 
 
 def _complete_without_speech(session, recording: Recording) -> None:
-    """Persist an empty transcript and mark the recording PROCESSED."""
+    """Publish a final pass that heard no speech and mark the recording PROCESSED.
+
+    The pass replaces the transcript like any other, on every recording: the
+    finaliser reconciles the canonical lines with no final segments, so edited
+    wording and splits stay and every other line is retired (#1255). An ordinary
+    reprocess deletes its lines first, edits included, so it keeps none. What is
+    left is the whole transcript, usually nothing. A previous transcription
+    failure is cleared; a notes error is not (``Transcript.complete_transcription``).
+    ``notes_status`` is left alone, and no notes run follows.
+    """
     transcript = session.exec(
         select(Transcript)
         .where(Transcript.recording_id == recording.id)
@@ -65,7 +74,10 @@ def _complete_without_speech(session, recording: Recording) -> None:
     recording.processing_completed_at = utc_now()
 
     if not transcript:
-        transcript = Transcript(recording_id=recording.id)
+        # An import's: nothing made it a transcript before its first pass.
+        transcript = Transcript(recording_id=recording.id, text="", segments=[])
+        session.add(transcript)
+        session.flush()
     transcript.clear_meeting_edge_error()
 
     if reprocess_publication_pending(transcript):
@@ -74,25 +86,15 @@ def _complete_without_speech(session, recording: Recording) -> None:
         clear_reprocess_published(transcript)
         transcript.language_detection = None
 
-    if (getattr(transcript, "settling_state", None) or {}).get("settled") is True:
-        from backend.utils.canonical_pipeline import (
-            finalize_utterances_from_segments,
-            refresh_transcript_projection_from_canonical,
-        )
-
-        # An empty successful pass is still a replacement. Reconcile protected
-        # human work and retire unprotected canonical lines under this fence.
-        finalize_utterances_from_segments(
-            session,
-            recording_id=recording.id,
-            segments=[],
-            trigger_source="worker",
-            run_record=final_run_row(),
-        )
-        refresh_transcript_projection_from_canonical(session, recording.id)
-        transcript.complete_transcription()
-    else:
-        mark_transcript_without_speech(transcript)
+    finalize_utterances_from_segments(
+        session,
+        recording_id=recording.id,
+        segments=[],
+        trigger_source="worker",
+        run_record=final_run_row(),
+    )
+    refresh_transcript_projection_from_canonical(session, recording.id)
+    transcript.complete_transcription()
 
     mark_recording_audio_chunks_ready_for_cleanup(
         session,
@@ -110,8 +112,8 @@ def run_vad_stage(
 ) -> VadStageResult:
     """Preprocess audio to 16k mono and (when enabled) mute non-speech regions.
 
-    On the "no speech" short-circuit, persists an empty transcript, marks the
-    recording PROCESSED, and returns ``finished=True`` so the orchestrator
+    On the "no speech" short-circuit, publishes the pass with no final words,
+    marks the recording PROCESSED, and returns ``finished=True`` so the orchestrator
     returns without running ASR. VAD runs whenever ``enable_vad`` is on, so the
     short-circuit always holds. Otherwise returns each stage's audio path.
     """
