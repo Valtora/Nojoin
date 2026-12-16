@@ -47,6 +47,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - On a processed meeting, a line you give a person from **People** now goes to the speaker already suggested as that person, such as **Alex** marked **Suggested**, and confirms it. Before, the line got a new speaker and the meeting showed Alex twice (#1222).
 - A line corrected through the API or MCP during a meeting without **Refine live words** now keeps the correction when processing finishes, with **Review final wording** showing the final wording beside it. Before, processing replaced it unless its final line started and ended at the same millisecond, so the correction was lost (#1218).
 - A meeting recorded without **Refine live words** in which processing finds no speech now says no speech was detected. Before, its transcript kept the live lines, which notes, chat, exports and MCP read too. A live line corrected through the API or MCP is kept. A meeting already processed this way loses its live lines when you reprocess it, along with any correction made to them (#1255).
+- When processing fails before transcription finishes on a meeting recorded without **Refine live words**, **Retry Processing** now keeps the lines corrected through the API or MCP during the meeting, and the names given to its speakers. Before, the retry deleted them (#1263).
 
 ### Meetings, tags and search
 

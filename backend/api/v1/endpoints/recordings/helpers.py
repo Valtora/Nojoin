@@ -61,6 +61,7 @@ from backend.utils.recording_storage import (
     RECORDING_UPLOAD_RETENTION_HOURS,
 )
 from backend.utils.reprocess_publication import (
+    holds_unpublished_live_lines,
     mark_reprocess_pending,
     reprocess_publication_pending,
 )
@@ -718,7 +719,10 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
     """Delete generated meeting artefacts while preserving recording metadata and documents.
 
     The user's timeline notes hang off the recording, not the transcript, so
-    they survive untouched.
+    they survive untouched. So do the lines, speakers and names of a recording
+    with word settling, and those of a first pass that failed before it
+    published: they are the meeting's only transcript, corrections included,
+    and the next pass reconciles them as the failed one would have (#1263).
     """
     transcript_result = await db.execute(
         select(Transcript).where(Transcript.recording_id == recording_id)
@@ -750,7 +754,7 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
         db.add(existing_transcript)
         await db.flush()
         return
-    if preserve_live_work:
+    if existing_transcript is not None:
         from backend.utils.canonical_pipeline import (
             ensure_canonical_backfill,
             refresh_transcript_projection_from_canonical,
@@ -763,6 +767,10 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
         await db.run_sync(
             lambda session: ensure_canonical_backfill(session, recording_id)
         )
+        preserve_live_work = preserve_live_work or await db.run_sync(
+            lambda session: holds_unpublished_live_lines(session, recording_id)
+        )
+    if preserve_live_work:
         await db.run_sync(
             lambda session: refresh_transcript_projection_from_canonical(
                 session, recording_id
