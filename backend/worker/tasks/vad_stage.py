@@ -56,7 +56,8 @@ def _complete_without_speech(session, recording: Recording) -> None:
 
     The pass replaces the transcript like any other, on every recording: the
     finaliser reconciles the canonical lines with no final segments, so edited
-    wording and splits stay and every other line is retired (#1255). What is
+    wording and splits stay and every other line is retired (#1255). An ordinary
+    reprocess deletes its lines first, edits included, so it keeps none. What is
     left is the whole transcript, usually nothing. A previous transcription
     failure is cleared; a notes error is not (``Transcript.complete_transcription``).
     ``notes_status`` is left alone, and no notes run follows.
