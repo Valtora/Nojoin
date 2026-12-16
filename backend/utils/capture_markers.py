@@ -66,11 +66,18 @@ def remove_lines(lines: Sequence[str], indexes: Iterable[int]) -> list[str]:
     with nothing under it goes too, as does one above it left empty by that.
     """
     gone = set(indexes)
-    for index in sorted(gone, reverse=True):
-        emptied = _emptied_heading(lines, gone, index)
-        while emptied is not None:
-            gone.add(emptied)
-            emptied = _emptied_heading(lines, gone, emptied)
+    # Upwards, knowing the level of the next line left and what went above it.
+    below: Optional[int] = None
+    emptied = False
+    for index in range(len(lines) - 1, -1, -1):
+        if index in gone:
+            emptied = True
+        elif lines[index].strip():
+            level = heading_level(lines[index])
+            if emptied and level and (below is None or 0 < below <= level):
+                gone.add(index)
+            else:
+                below, emptied = level, False
     kept: list[str] = []
     in_gap = False
     for index, line in enumerate(lines):
@@ -83,22 +90,6 @@ def remove_lines(lines: Sequence[str], indexes: Iterable[int]) -> list[str]:
             continue
         kept.append(line)
     return kept
-
-
-def _emptied_heading(lines: Sequence[str], gone: set[int], index: int) -> Optional[int]:
-    """The heading just above ``index`` when nothing is left in its section."""
-
-    def left(at: int) -> bool:
-        return at not in gone and bool(lines[at].strip())
-
-    above = next((at for at in range(index - 1, -1, -1) if left(at)), None)
-    level = heading_level(lines[above]) if above is not None else 0
-    if not level:
-        return None
-    below = next((at for at in range(index + 1, len(lines)) if left(at)), None)
-    if below is None or 0 < heading_level(lines[below]) <= level:
-        return above
-    return None
 
 
 def without_capture_markers(notes: str) -> str:

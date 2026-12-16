@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from markdown_it import MarkdownIt
 
@@ -151,6 +153,28 @@ def test_two_captures_named_in_one_marker_are_both_placed():
     assert notes == f"## Topic\n\nText.\n\n{m(1)}\n\n{m(2)}\n\nMore."
 
 
+@pytest.mark.parametrize(
+    ("written", "expected"),
+    [
+        ("- [[capture:1]]: Layout", "- Layout"),
+        ("2. [[capture:1]] - Layout", "2. Layout"),
+        ("- [ ] **[[capture:1]]:** Layout", "- [ ] Layout"),
+        ("> [[capture:1]], Layout", "> Layout"),
+        ("### [[capture:1]]: Pricing page", "### Pricing page"),
+        ("[[capture:1]] .NET and -5", ".NET and -5"),
+        ("**Layout [[capture:1]]**, agreed", "**Layout**, agreed"),
+        ("- **[[capture:1]]: Layout**", "- **Layout**"),
+        ("See **[[capture:1]] the layout** now", "See **the layout** now"),
+        ("The **old** [[capture:1]] *layout*", "The **old** *layout*"),
+    ],
+)
+def test_the_text_round_a_marker_keeps_its_markdown(written, expected):
+    """A model often writes a caption beside the marker, in the same line."""
+    assert place(f"## Topic\n\n{written}\n\nMore.", ONE) == (
+        f"## Topic\n\n{expected}\n\n{m(1)}\n\nMore."
+    )
+
+
 # --- What is not a marker ----------------------------------------------------
 
 PROSE = [
@@ -163,6 +187,7 @@ PROSE = [
     "[[Capture 2 shows the layout]]",
     "They play [[Capture the flag]], then [capture] and [[capture]].",
     "See [capture 1](https://example.com).",
+    "[[Capture 1]](https://example.com)",
     "```toml\n[[capture]]\nname = 'a'\n\n[capture 1]\n\n\n[[capture 1]]\n```",
 ]
 
@@ -330,17 +355,29 @@ def test_a_marker_above_the_first_heading_is_placed_again():
     )
 
 
-def test_a_title_under_a_leading_marker_is_taken_off_too():
-    assert place("[[capture:1]]\n\n# Planning\n\n## Summary\n\nText.", ONE) == (
-        f"## Summary\n\nText.\n\n## Captures\n\n{m(1)}"
+def test_a_top_level_heading_under_a_leading_marker_is_a_section():
+    """The notes lost their title before this, so this one is no title."""
+    assert place("[[capture:1]]\n# Budget\nText.\n# Hiring\nMore.", ONE) == (
+        f"# Budget\nText.\n# Hiring\nMore.\n\n# Captures\n\n{m(1)}"
     )
 
 
-def test_leading_markers_are_taken_off():
-    opening = "\n[[capture:1]]\n- [[capture:2]]\n\n## Summary"
-    assert without_leading_markers(opening, [ONE, TWO]) == "## Summary"
-    assert without_leading_markers(opening, None) == opening
-    assert without_leading_markers("\n## Summary", [ONE]) == "\n## Summary"
+def test_a_capture_under_the_first_top_level_heading_stays_there():
+    notes = "# Budget\n\n{}\n\nText."
+    assert place(notes.format("[[capture:1]]"), ONE) == notes.format(m(1))
+
+
+@pytest.mark.parametrize(
+    ("opening", "expected"),
+    [
+        ("\n[[capture:1]]\n- [[capture:2]]\n\n## Summary", "## Summary"),
+        ("[[capture:1]]\n# Planning\n[[capture:2]]\n## A", "# Planning\n## A"),
+        ("# Planning\n[[capture:1]]\n# A", "# Planning\n[[capture:1]]\n# A"),
+    ],
+)
+def test_leading_markers_are_taken_off(opening, expected):
+    assert without_leading_markers(opening, [ONE, TWO]) == expected
+    assert without_leading_markers(opening, None).strip() == opening.strip()
 
 
 @pytest.mark.parametrize("written", ["## Summary", "[[capture:1]]", "[[capture:7]]"])
@@ -478,3 +515,19 @@ def test_reading_a_long_hostile_answer_stays_quick():
         "```\n" * 10_000,
     ):
         place(f"## Summary\n\n{filler}\n\n[[capture:1]]", ONE)
+
+
+@pytest.mark.parametrize(
+    "notes",
+    [
+        pytest.param("[[capture:99]]\n" * 20_000, id="markers"),
+        pytest.param("## Topic\n[[capture:99]]\n" * 13_000, id="sections"),
+        pytest.param("- One [[capture:1]]" + "\n" * 60_000 + "  x", id="blank lines"),
+    ],
+)
+def test_the_time_it_takes_grows_with_the_length_alone(notes):
+    """The transcript's row is locked meanwhile. This takes well under a second
+    for each, and took 15 or more when it grew with the square."""
+    started = time.process_time()
+    place(notes, ONE)
+    assert time.process_time() - started < 8
