@@ -18,8 +18,11 @@ from .final_asr import (
     transcribe_with_gpu_oom_retry,
 )
 from .final_publication import (
+    failure_step,
+    final_words_outlive_failure,
     finish_reprocess_projection,
     prepare_reprocess_speakers,
+    roll_back_failed_run,
     staged_publication_required,
 )
 from .final_publication import persist_final_transcript as _persist_final_transcript
@@ -66,6 +69,8 @@ class _PipelineRunContext:
     diarization_audio_path: str | None = None
     final_transcript_published: bool = False
     speaker_voiceprints: dict | None = None
+    # The stage a failure is reported as (failure_step), where it is known.
+    failed_stage: str | None = None
     # Nemotron's probabilities for the merge (overlap_words.NativeVotes) on the
     # union routes; dropped once the merge has read them.
     native_votes: Any = None
@@ -653,7 +658,10 @@ def process_recording_task(
 
         # --- Stage: speaker assignment / identification ---
         prepare_reprocess_speakers(ctx, recording, transcript, diarization_result)
-        assign_and_identify_speakers(ctx, recording, final_segments, diarization_result)
+        with final_words_outlive_failure(ctx, final_segments, staged=staged):
+            assign_and_identify_speakers(
+                ctx, recording, final_segments, diarization_result
+            )
 
         # --- Stage: finalize transcript + notes/title ---
         _finalize_transcript_and_notes(
@@ -702,20 +710,12 @@ def process_recording_task(
         logger.error(
             "Audio processing error for %s: %s", recording_id, e, exc_info=True
         )
-        if hasattr(session, "rollback"):
-            try:
-                session.rollback()
-            except Exception as rollback_exc:  # noqa: BLE001 -- boundary: rollback is best-effort
-                logger.warning(
-                    "Failed to rollback session after audio processing error for %s: %s",
-                    recording_id,
-                    rollback_exc,
-                )
+        roll_back_failed_run(session, recording_id)
         restore_retained_publication(session, recording_id)
         recording = session.get(Recording, recording_id)
         if recording:
             recording.status = RecordingStatus.ERROR
-            recording.processing_step = f"Error: {str(e)}"
+            recording.processing_step = failure_step(ctx, e)
             recording.processing_completed_at = None
             session.add(recording)
             session.commit()
@@ -733,25 +733,14 @@ def process_recording_task(
             log=logger,
         )
         logger.error("Processing failed for %s: %s", recording_id, e, exc_info=True)
-        if hasattr(session, "rollback"):
-            try:
-                session.rollback()
-            except Exception as rollback_exc:  # noqa: BLE001 -- boundary: rollback is best-effort
-                logger.warning(
-                    "Failed to rollback session after processing error for %s: %s",
-                    recording_id,
-                    rollback_exc,
-                )
+        roll_back_failed_run(session, recording_id)
         # An interrupted pass included: nothing retries it, and a Retry
         # retains the completed transcript again.
         restore_retained_publication(session, recording_id)
         recording = session.get(Recording, recording_id)
         if recording:
             recording.status = RecordingStatus.ERROR
-            # A transcription failure's message already says what failed.
-            recording.processing_step = (
-                str(e) if isinstance(e, TranscriptionError) else f"System Error: {e}"
-            )
+            recording.processing_step = failure_step(ctx, e)
             recording.processing_completed_at = None
             session.add(recording)
             session.commit()

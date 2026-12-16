@@ -18,7 +18,7 @@ from backend.models.user import User
 from backend.services.recording_access import (
     Access,
     get_recording_for,
-    viewer_owns_library,
+    note_caller_access,
 )
 
 _TOO_LOW = {
@@ -46,5 +46,5 @@ async def recording_for(
                 status_code=status.HTTP_403_FORBIDDEN, detail=_TOO_LOW[need]
             ) from refusal
         raise
-    viewer_owns_library.set(level is Access.OWNER)
+    note_caller_access(level)
     return recording

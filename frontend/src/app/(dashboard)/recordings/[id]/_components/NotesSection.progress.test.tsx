@@ -87,8 +87,27 @@ describe("the notes tab while a long meeting's notes generate", () => {
     expect(status).toHaveTextContent("Drafting notes, part 2 of 5");
     expect(screen.queryByRole("button", { name: /Cancel|Generat|Drafting/ })).not.toBeInTheDocument();
 
-    view.rerender(panel("error", null));
+    view.rerender(panel("completed", null));
     expect(screen.getByRole("status")).toBe(status);
     expect(status).toBeEmptyDOMElement();
+
+    // A run that failed says so, and the line stays for whoever opens the page later.
+    view.rerender(panel("error", null));
+    expect(status).toHaveTextContent(/^Meeting notes could not be generated\.$/);
+    expect(screen.queryByRole("button", { name: /Cancel|Generat|Drafting/ })).not.toBeInTheDocument();
+  });
+
+  it("says nothing of an earlier failure to a viewer while the meeting processes again", () => {
+    render(<NotesSection active inFlight isGenerating={false} canUndo={false} canRedo={false}
+      recording={{
+        id: "rec-1",
+        status: RecordingStatus.PROCESSING,
+        access: "view",
+        transcript: { notes: "", notes_status: "error", transcript_status: "pending" },
+      } as Recording}
+      onNotesChange={vi.fn()} onGenerateNotes={vi.fn()} onCancelNotes={vi.fn()} onFindAndReplace={vi.fn()}
+      onUndo={vi.fn()} onRedo={vi.fn()} onExport={vi.fn()} />);
+
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
   });
 });

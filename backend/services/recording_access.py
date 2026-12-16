@@ -44,6 +44,9 @@ INSUFFICIENT_ACCESS_DETAIL = "insufficient_access"
 # shared with see who spoke, not the owner's address book. True outside a
 # request (workers, MCP), which only ever act for the owner.
 viewer_owns_library: ContextVar[bool] = ContextVar("viewer_owns_library", default=True)
+# Whether the caller of the current request may change the recording it
+# resolved, set beside the one above. :func:`ai_failure_for_caller` reads it.
+viewer_can_edit: ContextVar[bool] = ContextVar("viewer_can_edit", default=True)
 NOT_FOUND_DETAIL = "Recording not found"
 
 
@@ -61,6 +64,28 @@ class Access(IntEnum):
 
 
 _LEVEL_ACCESS = {ShareLevel.VIEW.value: Access.VIEW, ShareLevel.EDIT.value: Access.EDIT}
+
+
+def note_caller_access(level: Access) -> None:
+    """Keep the caller's ``level`` for the reads that leave fields out by it."""
+    viewer_owns_library.set(level is Access.OWNER)
+    viewer_can_edit.set(level >= Access.EDIT)
+
+
+def ai_failure_for_caller(
+    status: Optional[str], reason: Optional[str], line: str
+) -> Optional[str]:
+    """The stored ``reason`` AI work on a meeting failed, as the caller may read it.
+
+    The reason can quote the AI provider, or name the provider, model or
+    account of whoever ran the work. The owner and editors read it, since they
+    can run the work again. Anyone viewing reads ``line`` once ``status`` is
+    ``error``, and never the stored text. The choice rests on the status
+    alone, so no reason stored later needs recognising here.
+    """
+    if viewer_can_edit.get():
+        return reason
+    return line if status == "error" else None
 
 
 def share_applies_to(user: User, groups: Sequence[str]) -> ColumnElement[bool]:
@@ -319,10 +344,10 @@ async def resolve_grant(
             if refusal.status_code != status.HTTP_404_NOT_FOUND:
                 raise
         else:
-            viewer_owns_library.set(True)
+            note_caller_access(Access.OWNER)
             return RecordingGrant(recording=recording, access=Access.OWNER, user=user)
     recording, level = await get_recording_for(db, recording_id, user, need)
-    viewer_owns_library.set(level is Access.OWNER)
+    note_caller_access(level)
     return RecordingGrant(recording=recording, access=level, user=user)
 
 
