@@ -77,10 +77,12 @@ def person_sample_sources(person_id: int, user_id: int, scan: int) -> Select:
 # none is this person's, so stale JSON never gives them reassigned speech.
 # Transcripts with no lines yet (the demo meeting until its lines are first
 # read, a restore still rebuilding) fall back to their JSON segments. A speaker
-# only becomes inactive while its meeting has lines, and keeps that status when
-# the lines go (a restore, every line deleted), so its JSON speech stays out as
-# the lines last had it; new lines set the status afresh. Only segments whose
-# times are numbers a transcript line could hold, seconds whose milliseconds fit
+# becomes inactive once its meeting has had lines and it holds no current one,
+# also when a final pass that finds no speech supersedes every line (#1267).
+# A meeting with no line rows at all, a restore still rebuilding or lines
+# deleted outright, leaves its speakers' status as the lines last had it, so
+# their JSON speech stays out; new lines set the status afresh. Only segments
+# whose times are numbers a transcript line could hold, seconds whose milliseconds fit
 # its bigint, are summed, in numeric so nothing overflows: a malformed or
 # out-of-range segment such as 1e400 counts as no speech instead of failing the
 # whole history. Each link's lines are summed through the index on
