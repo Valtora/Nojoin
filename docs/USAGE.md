@@ -336,7 +336,7 @@ Nothing is deleted. Background lines are left out of the transcript until you tu
 
 Moving speakers or lines does not regenerate the AI meeting notes, since each run uses AI quota. **Meeting notes** says the notes are out of date and offers **Regenerate**, so several moves cost one run.
 
-Speakers and lines can be moved once the recording has finished processing, by its owner or anyone it is shared with to edit. Restoring a speaker brings back every line that follows it; a line you moved on its own stays in the background until you restore that line too. Merging a speaker into a background speaker moves its lines to the background. **Retry Processing** makes a new transcript, which starts with nothing in the background.
+Speakers and lines can be moved once the recording has finished processing, by its owner or anyone it is shared with to edit. Restoring a speaker brings back every line that follows it; a line you moved on its own stays in the background until you restore that line too. Merging a speaker into a background speaker moves its lines to the background. **Retry Processing** makes a new transcript and keeps your choices: a speaker in the background stays there on the speaker who now has most of its speech, and a line you moved on its own on the new line that overlaps it most. A choice stays only where that speech is also most of the new speaker's or line's, so when processing joins a television with someone it talked over, both come back into the transcript and you can move the television again.
 
 ### Undoing An Automatic Merge
 

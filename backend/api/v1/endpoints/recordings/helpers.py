@@ -729,7 +729,7 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
         from backend.utils.generation_run import retire_run
 
         retire_run(existing_transcript, NOTES_RUN)
-        # The run writes new notes, and new speakers drop every choice (#1204).
+        # The run writes new notes from the lines it leaves in the transcript.
         existing_transcript.notes_stale_background = False
     preserve_live_work = bool(
         existing_transcript is not None
@@ -755,9 +755,6 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
             ensure_canonical_backfill,
             refresh_transcript_projection_from_canonical,
         )
-        from backend.utils.canonical_pipeline.background import (
-            clear_background_choices,
-        )
         from backend.utils.speaker_names.durability import persist_name_anchors
 
         await db.run_sync(lambda session: persist_name_anchors(session, recording_id))
@@ -765,10 +762,6 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
         # Rebuild archived protected lines before replacing their projection.
         await db.run_sync(
             lambda session: ensure_canonical_backfill(session, recording_id)
-        )
-        # Kept lines are matched to the new pass's speakers afresh.
-        await db.run_sync(
-            lambda session: clear_background_choices(session, recording_id)
         )
         await db.run_sync(
             lambda session: refresh_transcript_projection_from_canonical(
