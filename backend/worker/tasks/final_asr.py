@@ -2,9 +2,8 @@
 
 The engines raise ``TranscriptionError`` instead of returning ``None`` (see
 ``backend/processing/engines/errors.py``). This module holds what the pipeline
-does with that: retry a GPU out-of-memory once, persist a failure that survives
-the retry as a failed transcript rather than an empty, completed one, and clear
-such a failure when a later run finds no speech at all.
+does with that: retry a GPU out-of-memory once, and persist a failure that
+survives the retry as a failed transcript rather than an empty, completed one.
 """
 
 import logging
@@ -128,16 +127,3 @@ def mark_transcript_failed(session, recording_id: int, message: str) -> None:
     transcript.fail_transcription(message)
     session.add(transcript)
     session.commit()
-
-
-def mark_transcript_without_speech(transcript: Transcript) -> None:
-    """Complete a transcript as empty because the audio held no speech.
-
-    A previous transcription failure is cleared; a notes error is not
-    (``Transcript.complete_transcription``). ``notes_status`` is left alone:
-    there is nothing to summarise, so no notes run follows, which is also what
-    the success path does when meeting intelligence skips an empty transcript.
-    """
-    transcript.text = ""
-    transcript.segments = []
-    transcript.complete_transcription()

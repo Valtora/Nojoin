@@ -46,6 +46,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Meetings of about six or more people on a server with a GPU now keep the better speaker separation unless every one of the diariser's eight speaker slots holds real speech, so a sound lasting a second or two no longer switches a whole meeting to the weaker one. Reprocess a meeting to apply it (#1239).
 - On a processed meeting, a line you give a person from **People** now goes to the speaker already suggested as that person, such as **Alex** marked **Suggested**, and confirms it. Before, the line got a new speaker and the meeting showed Alex twice (#1222).
 - A line corrected through the API or MCP during a meeting without **Refine live words** now keeps the correction when processing finishes, with **Review final wording** showing the final wording beside it. Before, processing replaced it unless its final line started and ended at the same millisecond, so the correction was lost (#1218).
+- A meeting recorded without **Refine live words** in which processing finds no speech now says no speech was detected. Before, its transcript kept the live lines, which notes, chat, exports and MCP read too. A live line corrected through the API or MCP is kept. A meeting already processed this way loses its live lines when you reprocess it, along with any correction made to them (#1255).
 
 ### Meetings, tags and search
 
@@ -65,7 +66,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - **Clear all existing data** keeps each kept user's single sign-on link and this machine's own settings, such as the processing device and the web app address, and also empties a separate uploads folder (#1199).
 - A backup now carries the names you gave speakers and the suggested names you removed on every recording, not only those that used word settling, and a restored meeting's analytics no longer read as out of date or hide a later edit (#1199).
 - Taking a backup now also warns when attached documents were archived without their files, because a file was missing on disk, could not be read, or would have taken another document's name in the archive (#1199).
-- A meeting restored from a backup now takes transcript and speaker edits as it did before the backup, keeping your corrections and locks. Before, every restored meeting refused edits until it was reprocessed, and the reprocess deleted those corrections. A meeting already restored by an earlier release still needs reprocessing before it takes edits (#1217).
+- A meeting restored from a backup now takes transcript and speaker edits as it did before the backup, keeping your corrections and locks. Before, every restored meeting refused edits until it was reprocessed, and the reprocess deleted those corrections. A meeting already restored by an earlier release takes edits once you restore the same archive again with **Overwrite**, which discards what you changed in that archive's meetings since the backup; otherwise it still needs reprocessing (#1217, #1253).
 - Processing now keeps a record of what each recording's last two runs decided about speakers, in the database, about 0.1 to 0.2 MB a run for a 90-minute meeting. Nothing in the app shows it yet, and backups leave it out (#1216).
 
 ### API and MCP
