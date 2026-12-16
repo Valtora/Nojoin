@@ -57,6 +57,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### People, tasks and calendar
 
 - **Create Voiceprint** and **Scan Library for Matches** no longer compare a voiceprint with one saved before the current voiceprint method, so they no longer suggest or link the wrong person from an outdated voiceprint. That person is matched again once the automatic rebuild updates their voiceprint (#1232).
+- With **Learn voiceprints from unconfirmed names** on, **Retry Processing** no longer lets a speaker that stays in the background change a person's voiceprint. Before, a television that sounded like someone in People could. With that setting on, one voice matched in a meeting also no longer affects how the meeting's other voices are matched (#1254).
 
 ### Settings and administration
 

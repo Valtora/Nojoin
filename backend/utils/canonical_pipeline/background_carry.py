@@ -17,6 +17,10 @@ An ordinary reprocess deletes the old rows before the new speakers are assigned
 (``clear_previous_reprocess_state``), so it takes their choices first and holds
 them on the session for the finaliser, within that transaction. A settled
 reprocess keeps its rows, so the finaliser reads them itself.
+
+Speaker assignment asks where the choices will land before the finaliser gives
+them (``speakers_ending_in_background``), since a background speaker's voice
+teaches no voiceprint (#1254).
 """
 
 from collections import defaultdict
@@ -110,17 +114,23 @@ def hold_background_choices(session, recording_id: int) -> None:
     session.info[_HELD_KEY] = (transaction, held)
 
 
+def _held_choices(session) -> dict[int, BackgroundChoices]:
+    """The choices held in this transaction, by recording.
+
+    An entry from another transaction was rolled back with the rows it came
+    from, which are back in the database.
+    """
+    transaction, held = session.info.get(_HELD_KEY, (None, {}))
+    return held if transaction is session.get_transaction() else {}
+
+
 def take_background_choices(
     session, recording_id: int, lines: Sequence[TranscriptUtterance]
 ) -> BackgroundChoices:
-    """The choices this run carries: those held for it, or those on ``lines``.
-
-    A held entry from another transaction was rolled back with the rows it
-    came from, which are back in ``lines``.
-    """
-    transaction, held = session.info.get(_HELD_KEY, (None, {}))
-    if transaction is session.get_transaction() and recording_id in held:
-        return held.pop(recording_id)
+    """The choices this run carries: those held for it, or those on ``lines``."""
+    held = _held_choices(session).pop(recording_id, None)
+    if held is not None:
+        return held
     return background_choices(session, recording_id, lines)
 
 
@@ -133,12 +143,12 @@ def _held_ms(speech: Iterable[Span], final_lines: Sequence[Line], label: str) ->
     )
 
 
-def _carry_speakers(
+def _landed_speakers(
     choices: Sequence[CarriedSpeaker],
     final_segments: Sequence[dict[str, Any]],
     by_id: dict[int, RecordingSpeaker],
-) -> list[RecordingSpeaker]:
-    """The speakers each choice lands on, already moved to the background."""
+) -> dict[int, CarriedSpeaker]:
+    """The choice each of the new run's speakers takes, by the speaker's id."""
     by_label = {
         speaker.diarization_label: speaker
         for speaker in by_id.values()
@@ -148,7 +158,7 @@ def _carry_speakers(
     spoken: dict[str, int] = defaultdict(int)
     for label, start, end in final_lines:
         spoken[label] += end - start
-    moved: list[RecordingSpeaker] = []
+    landed: dict[int, CarriedSpeaker] = {}
     for choice in choices:
         label = place_speech(choice.speech, final_lines).label
         holder = by_label.get(label or "")
@@ -158,10 +168,38 @@ def _carry_speakers(
         if _held_ms(choice.speech, final_lines, label) * 2 <= spoken[label]:
             continue
         holder = surviving_speaker(holder, by_id)
-        holder.is_background = True
-        holder.background_edit_source = choice.edit_source
-        moved.append(holder)
-    return moved
+        if holder.id is not None:
+            landed[holder.id] = choice
+    return landed
+
+
+def _speakers_by_id(session, recording_id: int) -> dict[int, RecordingSpeaker]:
+    session.flush()
+    return {
+        int(speaker.id): speaker
+        for speaker in _load_recording_speakers(session, recording_id)
+        if speaker.id
+    }
+
+
+def speakers_ending_in_background(
+    session, recording_id: int, final_segments: Sequence[dict[str, Any]]
+) -> set[int]:
+    """The speakers the finaliser will leave in the background, by id.
+
+    Asked once the run's merges are done, so ``final_segments`` and the
+    speakers are the ones the finaliser gets. The choices stay for it to take.
+    """
+    by_id = _speakers_by_id(session, recording_id)
+    choices = _held_choices(session).get(recording_id)
+    if choices is None:
+        choices = background_choices(
+            session, recording_id, list_active_utterances(session, recording_id)
+        )
+    if not choices:
+        # The finaliser clears nothing when it has no choice to carry.
+        return {key for key, speaker in by_id.items() if speaker.is_background}
+    return set(_landed_speakers(choices.speakers, final_segments, by_id))
 
 
 def _landed_lines(
@@ -199,14 +237,13 @@ def carry_background_choices(
     ``final_segments`` are the final pass's, before preservation adds lines it
     keeps; ``lines`` are the lines the run published, in transcript order.
     """
-    session.flush()
-    by_id = {
-        int(speaker.id): speaker
-        for speaker in _load_recording_speakers(session, recording_id)
-        if speaker.id
-    }
-    for speaker in _carry_speakers(choices.speakers, final_segments, by_id):
-        session.add(speaker)
+    by_id = _speakers_by_id(session, recording_id)
+    moved = _landed_speakers(choices.speakers, final_segments, by_id)
+    for speaker_id, taken in moved.items():
+        holder = by_id[speaker_id]
+        holder.is_background = True
+        holder.background_edit_source = taken.edit_source
+        session.add(holder)
     landed = _landed_lines(choices.lines, lines)
     for line in lines:
         choice = landed.get(line.id or 0)
@@ -249,5 +286,6 @@ __all__ = [
     "carry_background_choices",
     "hold_background_choices",
     "refresh_background_fields",
+    "speakers_ending_in_background",
     "take_background_choices",
 ]

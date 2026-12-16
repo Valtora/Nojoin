@@ -21,6 +21,9 @@ from sqlmodel import col
 
 from backend.models.pipeline import TranscriptUtterance
 from backend.models.speaker_name_event import SpeakerNameEvent
+from backend.utils.canonical_pipeline.background_carry import (
+    speakers_ending_in_background,
+)
 from backend.utils.canonical_pipeline.constants import (
     SPEAKER_ASSIGNMENT_AUTHORITY_MANUAL,
     SPEAKER_ASSIGNMENT_SOURCE_MANUAL,
@@ -325,10 +328,6 @@ def _identity_from_voiceprint(
         return None
 
     logger.info(f"Identified {label} as {best_match.name} (Score: {best_score:.2f})")
-    # Nobody has confirmed the match, even when it is strong enough to show
-    # a plain name, so by default it teaches the person's voiceprint nothing.
-    if library_learns_automatically(owner_settings(session, recording.user_id)):
-        _learn_from_confident_match(session, best_match, embedding, best_score)
     return _ResolvedIdentity(
         name=best_match.name,
         global_speaker_id=best_match.id,
@@ -669,6 +668,39 @@ def _fold_live_merges(  # noqa: PLR0913 - the loop's state, handed over whole
         )
 
 
+def _learn_from_matches(
+    session,
+    recording: Recording,
+    matched: list[_LabelWork],
+    final_segments: list[dict],
+) -> None:
+    """Let each voiceprint match teach its person, where the owner allows it.
+
+    Nobody has confirmed a match, even when it is strong enough to show a
+    plain name, so by default it teaches the person's voiceprint nothing.
+    Nor does a speaker that ends the run in the background, known only once
+    the merges are done (#1254).
+    """
+    if not matched or not library_learns_automatically(
+        owner_settings(session, recording.user_id)
+    ):
+        return
+    background = speakers_ending_in_background(session, recording.id, final_segments)
+    for work in matched:
+        speaker = surviving_speaker(session, recording.id, work.label)
+        if speaker is not None and speaker.id in background:
+            logger.info(
+                "Not learning from %s: its speaker stays in the background",
+                work.label,
+            )
+            continue
+        person = session.get(GlobalSpeaker, work.identity.global_speaker_id)
+        if person is not None:
+            _learn_from_confident_match(
+                session, person, work.embedding, work.identity.confidence
+            )
+
+
 def assign_and_identify_speakers(
     ctx,
     recording: Recording,
@@ -704,6 +736,7 @@ def assign_and_identify_speakers(
     # Final speakers a live merge folds into another, made once the loop is
     # done, so they take no "Speaker N" of their own.
     folded: list[str] = []
+    matched: list[_LabelWork] = []
 
     for label in ordered_speakers:
         if label in carried.folds:
@@ -743,6 +776,8 @@ def assign_and_identify_speakers(
             ),
             existing_speaker=existing_speaker,
         )
+        if identity.name_source == SOURCE_VOICEPRINT:
+            matched.append(work)
 
         target = resolved_names_map.get(identity.name)
         if target and target["label"] != label:
@@ -769,6 +804,7 @@ def assign_and_identify_speakers(
     _run_duplicate_merge_pass(ctx, recording, final_segments, diarization_result)
     apply_pending_names(session, recording, carried.pending)
     _move_live_lines(session, recording, carried.live_lines)
+    _learn_from_matches(session, recording, matched, final_segments)
 
 
 __all__ = [
