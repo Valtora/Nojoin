@@ -152,12 +152,19 @@ _WRITTEN = re.compile(
     r"(?P<marker>(?P<open>(?:\\?\[){1,2})[ \t]{0,3}capture\b[ \t]{0,3}[:：#]?[ \t]{0,3}"
     r"(?:(?P<id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
     r"|(?P<numbers>\d{1,9}(?:[ \t]{0,3}[,;&][ \t]{0,3}\d{1,9}){0,20}))"
-    r"[ \t]{0,3}(?:\\?\]){1,2})(?P=wrap)(?!\()",
+    r"[ \t]{0,3}(?:\\?\]){1,2}+)(?P=wrap)(?!\()",
     re.IGNORECASE,
 )
 _EXACT = re.compile(r"\[\[capture:(?:[0-9a-f-]{36}|\d+)\]\]")
-_TITLE = re.compile(r"\s*#[ \t][^\n]*\n*")
 _LIST_MARKER = re.compile(r"(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)")
+# All that stands before the first word of a line, the emphasis last.
+_LINE_START = re.compile(
+    r"(?:[\s>]|#{1,6}\s|(?:[-*+]|\d{1,9}[.)])\s|\[[ xX]\]\s)*([*_`]{0,3})"
+)
+# What parts a marker at the start of a line from the caption after it.
+_SEPARATOR = re.compile(r"\s*(?:：|[-–—:,;.]+(?=[\s*_`]|$))?\s*")
+# Emphasis or a code span, where it closes.
+_CLOSING = re.compile(r"[*_`]+(?![\w*`])")
 
 
 @dataclass(frozen=True)
@@ -225,13 +232,26 @@ def _without(line: str, found: Sequence[re.Match[str]], group: str | int = 0) ->
 
 
 def _joined(left: str, right: str) -> str:
-    """The text either side of a marker that was taken out of a sentence."""
-    if not left.strip():
+    """The text either side of a marker that was taken out of it.
+
+    A line keeps the mark that makes it a list item or a heading, and emphasis
+    stays against the words it is on.
+    """
+    if start := _LINE_START.fullmatch(left):
+        right = _SEPARATOR.sub("", right, count=1)
+        emphasis = start[1]
+        if emphasis and right.startswith(emphasis):
+            return left.removesuffix(emphasis) + right.removeprefix(emphasis).lstrip()
+        return left + right
+    if _CLOSING.match(right):
+        return left.rstrip() + right
+    before = left.rstrip("*_`")
+    if before != left and before.endswith((" ", "(")):
         return left + right.lstrip()
     left, right = left.rstrip(), right.lstrip()
     if left.endswith("(") and right.startswith(")"):
         left, right = left[:-1].rstrip(), right[1:].lstrip()
-    gap = " " if right and right[0] not in ".,;:!?)" else ""
+    gap = " " if right and right[0] not in ".,;:!?)]" else ""
     return f"{left}{gap}{right}"
 
 
@@ -325,7 +345,7 @@ class _Settling:
         self._pending: list[str] = []
         self._pending_alone = False
         # A marker's line was just written or taken away, so one blank line
-        # after it is enough.
+        # after it is enough, as it is before one still to be written.
         self._gap = False
         # Lines that held nothing but markers the notes may not have.
         self._dropped: set[int] = set()
@@ -362,7 +382,7 @@ class _Settling:
     def _write(self, text: str, code: bool) -> None:
         if code or text.strip():
             self._gap = False
-        elif self._gap and self._out and not self._out[-1].strip():
+        elif (self._gap or self._pending) and not self._previous():
             return
         self._out.append(text)
 
@@ -382,13 +402,12 @@ class _Settling:
 
     def _breaks_before(self, index: int) -> bool:
         """Whether a marker can stand between what is written and this line."""
-        if index in self._answer.code:
-            return False
         line, previous = self._lines[index], self._previous()
-        if not line.strip():
-            rest = self._lines[index + 1 :]
-            return not _continues(next((each for each in rest if each.strip()), ""))
-        if _continues(line):
+        # A blank line leaves it to the next one with text in it. An indented
+        # line belongs to the list item above it.
+        if index in self._answer.code or not line.strip():
+            return False
+        if line.startswith(("  ", "\t")):
             return False
         if not previous or heading_level(previous):
             return True
@@ -397,11 +416,6 @@ class _Settling:
         if heading_level(line) or _LIST_MARKER.match(line):
             return True
         return self._pending_alone
-
-
-def _continues(line: str) -> bool:
-    """Whether a line is indented, so it belongs to the list item above it."""
-    return line.startswith(("  ", "\t")) and bool(line.strip())
 
 
 def _settle(notes: str, reader: _Reader, names: Mapping[str, str]) -> str:
@@ -419,12 +433,20 @@ def _settle(notes: str, reader: _Reader, names: Mapping[str, str]) -> str:
 def without_leading_markers(
     notes: str, captures: Optional[Sequence[MeetingCapture]]
 ) -> str:
-    """An answer without the markers above its first line of text.
+    """An answer without the markers above its first section.
 
     Notes open with a heading, and an image above it belongs to no section. A
-    title line is no text here: the caller takes it off, wherever it stood.
+    title line may come first, which the caller takes off. Where a section of
+    the title's own level follows, the markers between the two stay, or the
+    caller could take that heading for a title as well.
     """
-    return _without_leading(notes, _reader(captures))
+    reader = _reader(captures)
+    opening = _without_leading(notes, reader)
+    title, _, rest = opening.lstrip("\n").partition("\n")
+    sections = _without_leading(rest, reader)
+    if heading_level(title) != 1 or heading_level(sections.lstrip("\n")) == 1:
+        return opening
+    return f"{title}\n{sections}"
 
 
 def _reader(captures: Optional[Sequence[MeetingCapture]]) -> _Reader:
@@ -433,16 +455,12 @@ def _reader(captures: Optional[Sequence[MeetingCapture]]) -> _Reader:
 
 
 def _without_leading(notes: str, reader: _Reader) -> str:
+    """The notes from their first line that is more than markers."""
     answer = _Answer(notes, reader)
-    kept: list[str] = []
     for index, line in enumerate(answer.lines):
-        if answer.reads[index].alone:
-            continue
-        if line.strip() and (any(map(str.strip, kept)) or heading_level(line) != 1):
-            if len(kept) == index:
-                return notes
-            return "\n".join([*kept, *answer.lines[index:]]).lstrip("\n")
-        kept.append(line)
+        if not answer.reads[index].alone and line.strip():
+            led = any(read.alone for read in answer.reads[:index])
+            return "\n".join(answer.lines[index:]) if led else notes
     return notes
 
 
@@ -545,11 +563,7 @@ def _place(
     names: Mapping[str, str],
     captures: Sequence[tuple[str, Optional[int]]],
 ) -> str:
-    opening = _without_leading(notes, reader)
-    if not _TITLE.match(notes) and (title := _TITLE.match(opening)):
-        # Nothing took this title off, as a marker stood above it.
-        opening = opening[title.end() :]
-    settled = _settle(opening, reader, names)
+    settled = _settle(_without_leading(notes, reader), reader, names)
     placed = set(capture_marker_ids(settled))
     if all(note_id in placed for note_id, _ in captures):
         return settled
