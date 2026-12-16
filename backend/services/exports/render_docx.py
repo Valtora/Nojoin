@@ -437,16 +437,23 @@ class _BodyWriter:
         paragraph.paragraph_format.space_after = Pt(10)
 
     def _image(self, container: Any, block: ImageBlock) -> None:
-        caption = container.add_paragraph(style="Quote")
-        add_spans(caption, block.caption, color=theme.MUTED)
-        # The caption stays on the picture's page.
-        caption.paragraph_format.keep_with_next = True
+        # The caption stays on the picture's page, above it or below.
+        if not block.caption_below:
+            caption = container.add_paragraph(style="Quote")
+            add_spans(caption, block.caption, color=theme.MUTED)
+            caption.paragraph_format.keep_with_next = True
         width, _height = block.size_pt(TEXT_WIDTH_PT)
         paragraph = container.add_paragraph()
         paragraph.add_run().add_picture(BytesIO(block.data), width=Pt(width))
         docx_parts.picture_alt_text(paragraph, block.alt_text)
         docx_parts.picture_outline(paragraph, theme.RULE)
         paragraph.paragraph_format.space_after = Pt(8)
+        if block.caption_below:
+            paragraph.paragraph_format.space_after = Pt(3)
+            paragraph.paragraph_format.keep_with_next = True
+            caption = container.add_paragraph()
+            add_spans(caption, block.caption, size=9, color=theme.MUTED)
+            caption.paragraph_format.space_after = Pt(12)
 
     def _transcript(self, container: Any, block: TranscriptLine) -> None:
         paragraph = container.add_paragraph()

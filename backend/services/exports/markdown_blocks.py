@@ -1,17 +1,22 @@
 """Meeting notes, which are stored as Markdown, as export blocks.
 
 Parsing uses ``markdown-it-py`` with ``MARKDOWN_RULES``: CommonMark plus the
-two GFM rules the notes editor can produce. Every export format reads the same
-parse, so the formats can never disagree about what counts as a table.
+two GFM rules the notes editor can produce, and the marker line that places an
+image capture (``backend.utils.capture_markers``). Every export format reads the
+same parse, so the formats can never disagree about what counts as a table or a
+capture.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_block import StateBlock
 from markdown_it.token import Token
+
+from backend.utils.capture_markers import capture_marker_id
 
 from .model import (
     LINE_BREAK,
@@ -43,8 +48,40 @@ _MARK_TOGGLES: dict[str, tuple[str, bool]] = {
 }
 
 
+# The token a capture's marker line becomes, with the note's id in its ``meta``.
+CAPTURE = "capture"
+
+
+def _capture_rule(
+    state: StateBlock, start_line: int, _end_line: int, silent: bool
+) -> bool:
+    """Reads a marker line as the notes editor does (``captureNode.ts``)."""
+    # The whole line as written, so a marker that opens a list item or a quote
+    # is text.
+    start = state.src.rfind("\n", 0, state.bMarks[start_line]) + 1
+    note_id = capture_marker_id(state.src[start : state.eMarks[start_line]])
+    if note_id is None:
+        return False
+    if silent:
+        return True
+    state.line = start_line + 1
+    token = state.push(CAPTURE, "", 0)
+    token.meta = {"note_id": note_id}
+    token.map = [start_line, state.line]
+    return True
+
+
 def build_parser() -> MarkdownIt:
-    return MarkdownIt("commonmark").enable(list(MARKDOWN_RULES))
+    parser = MarkdownIt("commonmark").enable(list(MARKDOWN_RULES))
+    # Ahead of indented code, so spaces before a marker never hide it. The
+    # marker ends the text, quote, list or table it directly follows.
+    parser.block.ruler.before(
+        "code",
+        CAPTURE,
+        _capture_rule,
+        {"alt": ["paragraph", "reference", "blockquote", "list"]},
+    )
+    return parser
 
 
 class _Marks:
@@ -152,8 +189,9 @@ def _collect_table(tokens: Sequence[Token], index: int) -> tuple[Table, int]:
 class _NotesConverter:
     """Walks a flat markdown-it token stream and emits blocks."""
 
-    def __init__(self, heading_offset: int) -> None:
+    def __init__(self, heading_offset: int, captures: Mapping[str, Block]) -> None:
         self._heading_offset = heading_offset
+        self._captures = captures
         self._blocks: list[Block] = []
         self._list_stack: list[bool] = []
         self._list_items: list[ListItem] = []
@@ -174,6 +212,7 @@ class _NotesConverter:
             "ordered_list_close": self._list_close,
             "list_item_open": self._item_start,
             "html_block": self._html_block,
+            CAPTURE: self._capture,
         }
 
     def convert(self, tokens: Sequence[Token]) -> tuple[Block, ...]:
@@ -278,21 +317,49 @@ class _NotesConverter:
             self._emit(Paragraph((Span(text),)))
         return index + 1
 
+    def _capture(self, tokens: Sequence[Token], index: int) -> int:
+        block = self._captures.get(tokens[index].meta["note_id"])
+        if block is not None:
+            self._emit(block)
+        return index + 1
 
-def notes_to_blocks(markdown_text: str) -> tuple[Block, ...]:
+
+def notes_to_blocks(
+    markdown_text: str, captures: Mapping[str, Block] | None = None
+) -> tuple[Block, ...]:
     """Notes as blocks, with their headings shifted so the shallowest is level 1.
 
     Generated notes open at ``##`` while hand-written ones may open at ``#``.
     Either way the notes' own top heading sits directly beneath the section
-    title the export adds.
+    title the export adds. ``captures`` gives the block drawn for each marker, by
+    its note's id; a marker without one draws nothing.
     """
     tokens = build_parser().parse(markdown_text or "")
     levels = [int(token.tag[1:]) for token in tokens if token.type == "heading_open"]
     offset = 1 - min(levels) if levels else 0
-    return _NotesConverter(offset).convert(tokens)
+    return _NotesConverter(offset, captures or {}).convert(tokens)
 
 
 # -- plain text -------------------------------------------------------------
+
+
+def captures_as_text(markdown_text: str, captures: Mapping[str, str]) -> str:
+    """The notes with each capture's marker line replaced by its text.
+
+    The text stands as a paragraph of its own, as the picture does elsewhere.
+    """
+    lines = markdown_text.split("\n")
+    for token in reversed(build_parser().parse(markdown_text)):
+        if token.type != CAPTURE or token.map is None:
+            continue
+        at = token.map[0]
+        paragraph = [captures.get(token.meta["note_id"], "")]
+        if at > 0 and lines[at - 1].strip():
+            paragraph.insert(0, "")
+        if at + 1 < len(lines) and lines[at + 1].strip():
+            paragraph.append("")
+        lines[at : at + 1] = paragraph
+    return "\n".join(lines)
 
 
 def _cell_sources(tokens: Sequence[Token], index: int) -> tuple[list[list[str]], int]:

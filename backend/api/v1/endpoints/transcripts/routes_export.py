@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Collection
 from typing import Annotated, Literal
 
 from fastapi import Depends, HTTPException, Query, Response
@@ -9,6 +10,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
+from backend.models.document import Document
 from backend.models.recording import Recording
 from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
@@ -37,9 +39,14 @@ from backend.services.timeline_note_service import (
     load_recording_timeline_notes_async,
 )
 from backend.utils.canonical_pipeline import build_transcript_segments_for_read
+from backend.utils.capture_markers import capture_marker_ids
 from backend.utils.config_defaults import EXPORT_BRANDING_KEY
 from backend.utils.config_manager import config_manager
-from backend.utils.note_attachments import is_image, render_for_export
+from backend.utils.note_attachments import (
+    RenderedImage,
+    is_image,
+    render_for_export,
+)
 from backend.utils.speaker_names.live import with_live_speaker_names
 from backend.utils.stored_paths import confined_document_path
 from backend.utils.timezones import get_user_timezone_name, utc_naive_to_timezone
@@ -73,7 +80,8 @@ class ExportQuery(BaseModel):
     speaker_colors: str | None = Field(default=None, max_length=16_384)
     # The reader's own notes: in the transcript section, and the ``## User
     # Notes`` section that ends the generated notes. Off for a file shared
-    # without them.
+    # without them. The captures placed in the generated notes are part of
+    # those notes and stay either way.
     include_notes: bool = True
 
     def requested_sections(self) -> tuple[str, ...]:
@@ -130,16 +138,33 @@ async def _load_recording(
     return recording
 
 
-def _note_files(loaded: RecordingTimelineNotes) -> dict[str, NoteFile]:
-    """Each note's file by the note's public id, images drawn at print size."""
+def _print_image(document: Document) -> RenderedImage | None:
+    """The document's picture at print size, or None for one that can't be drawn."""
+    path = confined_document_path(document.file_path)
+    if not path or not is_image(document):
+        return None
+    try:
+        return render_for_export(path)
+    except Exception:  # noqa: BLE001 -- boundary: a damaged image costs the export that picture, not the file; the traceback is logged
+        logger.exception("Could not draw document %s for an export", document.id)
+        return None
+
+
+def _note_files(
+    loaded: RecordingTimelineNotes, only: Collection[str] | None
+) -> dict[str, NoteFile]:
+    """Each note's file by the note's public id, images drawn at print size.
+
+    ``only`` names the notes whose files are wanted, or is None for every note.
+    """
     files: dict[str, NoteFile] = {}
     for note in loaded.notes:
         document = loaded.attachments.get(note.id)
-        if document is None:
+        if document is None or (only is not None and note.public_id not in only):
             continue
-        path = confined_document_path(document.file_path)
-        image = render_for_export(path) if path and is_image(document) else None
-        files[note.public_id] = NoteFile(title=document.title, image=image)
+        files[note.public_id] = NoteFile(
+            title=document.title, image=_print_image(document)
+        )
     return files
 
 
@@ -165,15 +190,23 @@ async def _meeting_parts(
         if "analytics" in sections
         else None
     )
+    # A capture in the meeting notes is looked up among this recording's notes
+    # alone, so a marker that names any other note finds nothing.
+    placed = capture_marker_ids(transcript.notes or "") if "notes" in sections else []
+    in_transcript = query.include_notes and "transcript" in sections
     loaded = (
         await load_recording_timeline_notes_async(db, recording.id, with_files=True)
-        if query.include_notes and "transcript" in sections
+        if placed or in_transcript
         else None
     )
     # Scaling a screen-sized image takes a fraction of a second, so the files
     # are drawn off the event loop.
     note_files = (
-        await run_in_threadpool(_note_files, loaded) if loaded is not None else {}
+        await run_in_threadpool(
+            _note_files, loaded, None if in_transcript else set(placed)
+        )
+        if loaded is not None
+        else {}
     )
     label_colors = resolve_label_colors(
         [str(segment.get("speaker") or "Unknown") for segment in segments]

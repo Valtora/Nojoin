@@ -7,7 +7,8 @@ timeline notes sit in the transcript: notes on the whole meeting first and
 last, the rest after the line they fall on. Generated notes also end with them,
 under ``## User Notes``. A note's file follows its note: a picture in PDF and
 Word, else a line naming it. A file exported without the reader's notes
-leaves out all of them.
+leaves out all of them. The generated notes also show the image captures their
+markers place, with or without the reader's notes.
 """
 
 from __future__ import annotations
@@ -18,13 +19,14 @@ from datetime import datetime
 from typing import Any
 
 from backend.models.timeline_note import TimelineNoteKind
-from backend.utils.capture_markers import without_capture_markers
+from backend.utils.capture_markers import capture_marker_ids
 from backend.utils.live_speaker_labels import speaker_display_name
 from backend.utils.meeting_notes import split_user_notes_section
 from backend.utils.note_attachments import RenderedImage
 from backend.utils.timeline_notes import (
     NotePlacement,
     TimelineNoteLike,
+    format_timeline_ms,
     iter_timeline,
     note_time_ms,
     place_timeline_notes,
@@ -37,7 +39,7 @@ from .formatting import (
     format_meeting_datetime,
     format_transcript_time,
 )
-from .markdown_blocks import notes_to_blocks
+from .markdown_blocks import captures_as_text, notes_to_blocks
 from .model import (
     LINE_BREAK,
     Block,
@@ -85,13 +87,15 @@ class MeetingParts:
     analytics: Mapping[str, Any] | None = None
     # Analytics speaker key -> hex colour.
     analytics_colors: Mapping[str, str] = field(default_factory=dict)
-    # The reader's timeline notes, placed among the transcript's lines.
+    # The reader's timeline notes, placed among the transcript's lines. A
+    # capture in the meeting notes takes its time and caption from its note.
     timeline_notes: Sequence[TimelineNoteLike] = ()
     # Each note's file, by the note's public id.
     note_files: Mapping[str, NoteFile] = field(default_factory=dict)
     # False leaves the reader's own notes out of the whole file: the timeline
-    # notes above and the ``## User Notes`` section that ends generated notes.
-    # The stored notes are not changed.
+    # notes in the transcript and the ``## User Notes`` section that ends
+    # generated notes. The captures placed in the generated notes stay, and the
+    # stored notes are not changed.
     include_user_notes: bool = True
 
 
@@ -108,21 +112,76 @@ def _notes_section(parts: MeetingParts) -> Section:
     notes = parts.notes or ""
     if not parts.include_user_notes:
         notes = split_user_notes_section(notes)[0].rstrip()
-    # The generated notes are exported as text: a capture is not drawn where
-    # they place it, so its marker goes rather than print as it is written.
-    notes = without_capture_markers(notes)
     if not notes.strip():
         return Section(
             "notes",
             SECTION_TITLES["notes"],
             _absent("No meeting notes have been generated for this meeting."),
         )
+    blocks: dict[str, Block] = {}
+    lines: dict[str, str] = {}
+    by_id = {note.public_id: note for note in parts.timeline_notes}
+    for note_id in capture_marker_ids(notes):
+        note, file = by_id.get(note_id), parts.note_files.get(note_id)
+        lines[note_id] = _capture_line(note, file)
+        blocks[note_id] = _capture_block(note, file)
     return Section(
         "notes",
         SECTION_TITLES["notes"],
-        notes_to_blocks(notes),
-        markdown_source=notes,
+        notes_to_blocks(notes, blocks),
+        markdown_source=captures_as_text(notes, lines),
     )
+
+
+def _note_start_ms(note: TimelineNoteLike) -> int | None:
+    """Where a note's stretch begins, or None for one on the whole meeting."""
+    if note.kind in (TimelineNoteKind.HEAD.value, TimelineNoteKind.TAIL.value):
+        return None
+    if note.kind == TimelineNoteKind.SELECTION.value and note.start_ms is not None:
+        return note.start_ms
+    return note_time_ms(note)
+
+
+def _capture_line(note: TimelineNoteLike | None, file: NoteFile | None) -> str:
+    """What stands for a capture in the notes where its picture cannot be drawn."""
+    start_ms = _note_start_ms(note) if note is not None else None
+    at = f" at {format_timeline_ms(start_ms)}" if start_ms is not None else ""
+    if file is not None:
+        return f"Attached: {' '.join(file.title.split())}{at}"
+    return f"{'The' if at else 'This'} capture{at} is no longer available."
+
+
+def _capture_block(note: TimelineNoteLike | None, file: NoteFile | None) -> Block:
+    """A capture in the meeting notes, as the notes page shows it.
+
+    ``CaptureInNotes.tsx`` has the same caption: the time, then the note's text.
+    """
+    line = Paragraph(plain(_capture_line(note, file)), tone="muted")
+    if note is None or file is None or file.image is None:
+        return line
+    start_ms = _note_start_ms(note)
+    if start_ms is not None:
+        where = format_timeline_ms(start_ms)
+    elif note.kind == TimelineNoteKind.TAIL.value:
+        where = "After the transcript"
+    else:
+        where = "Before the transcript"
+    caption = [Span(where, bold=True)]
+    for index, text in enumerate(_body_lines(note)):
+        caption += [LINE_BREAK, Span(text)] if index else [Span(f"  {text}")]
+    return ImageBlock(
+        caption=tuple(caption),
+        data=file.image.data,
+        width_px=file.image.width_px,
+        height_px=file.image.height_px,
+        alt_text=file.title,
+        fallback=(line,),
+        caption_below=True,
+    )
+
+
+def _body_lines(note: TimelineNoteLike) -> list[str]:
+    return [line.strip() for line in note.body.splitlines() if line.strip()]
 
 
 # What a note on selected words shows of them.
@@ -169,25 +228,16 @@ def _note_block(placement: NotePlacement[TimelineNoteLike]) -> Paragraph:
     elif placement.slot == "tail":
         label = (Span("Note after the transcript", bold=True),)
     else:
-        selection = note.kind == TimelineNoteKind.SELECTION.value
-        start_ms = (
-            note.start_ms
-            if selection and note.start_ms is not None
-            else note_time_ms(note)
-        )
         label = (
-            Span(format_transcript_time(start_ms / 1000) + " "),
+            Span(format_transcript_time((_note_start_ms(note) or 0) / 1000) + " "),
             Span("Note", bold=True),
         )
-        if selection:
+        if note.kind == TimelineNoteKind.SELECTION.value:
             label += (Span(f" on “{_quote(note.quoted_text)}”", italic=True),)
-        body = " / ".join(
-            part.strip() for part in note.body.splitlines() if part.strip()
-        )
+        body = " / ".join(_body_lines(note))
         return Paragraph((*label, Span(": " + body)), tone="quote")
-    lines = [line.strip() for line in note.body.splitlines() if line.strip()]
     spans: list[Span] = [*label, Span(":")]
-    for line in lines:
+    for line in _body_lines(note):
         spans += [LINE_BREAK, Span(line)]
     return Paragraph(tuple(spans), tone="quote")
 

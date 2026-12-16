@@ -269,7 +269,11 @@ A file is named for the meeting's day in your timezone, its name and what it hol
 - **Speakers keep their colours** in charts and the transcript. A colour too light to read as text, such as yellow, is printed in a darker shade.
 - **Text files** keep the notes as Markdown, with table columns padded to line up, and list a chart's figures in place of the chart.
 
-Every exported transcript line carries a `[MM:SS]` timestamp and the speaker's name, in all three formats. Your own notes sit in the transcript, each set apart as a quote: notes on the whole meeting first and last, the rest after the line they fall on, with their `[MM:SS]` time. The generated meeting notes also end with them under **User Notes**, as they were when the notes were generated. A note's file follows its note: PDF and Word files show a picture under it, and otherwise the note has a line `Attached: <name>`. When the recording has saved notes of yours, untick **Include your notes** to leave them and their files out, say when you share the file. Only the file changes: the notes in Nojoin keep their **User Notes**. An administrator can turn the Nojoin branding off ([Exported Files](ADMIN.md#exported-files)).
+Every exported transcript line carries a `[MM:SS]` timestamp and the speaker's name, in all three formats. Your own notes sit in the transcript, each set apart as a quote: notes on the whole meeting first and last, the rest after the line they fall on, with their `[MM:SS]` time. The generated meeting notes also end with them under **User Notes**, as they were when the notes were generated. A note's file follows its note: PDF and Word files show a picture under it, and otherwise the note has a line `Attached: <name>`. When the recording has saved notes of yours, untick **Include your notes** to leave them and their files out, say when you share the file. Only the file changes: the notes in Nojoin keep their **User Notes**.
+
+The images in the meeting notes ([Captures In The Notes](#captures-in-the-notes)) are part of those notes, so they are in every file that has the meeting notes, with **Include your notes** ticked or not. PDF and Word files show each image where the notes place it, with its note's time and text under it. To keep an image and its text out of the file, remove it from the meeting notes first. A text file has a line such as `Attached: budget.png at 12:34` in its place, and so does any file when the image cannot be read. An image whose note or file was deleted leaves a line saying the capture is no longer available.
+
+An administrator can turn the Nojoin branding off ([Exported Files](ADMIN.md#exported-files)).
 
 Longer transcript lines produce fewer timestamps and paragraphs. Text exports retain each whole line; PDF and Word wrap it across the page and continue onto another page when needed. The full wording and each note's time are retained. Audio exports are unaffected.
 
@@ -518,7 +522,7 @@ Generated notes show every image on your notes, a still of the shared screen or 
 - The text and time follow the note when you edit or move it. An image whose note or file was deleted reads **This capture is no longer available.** until you regenerate the notes or remove it.
 - Adding or deleting an image after the notes were written shows the banner that offers to regenerate them. Notes written before this release show no images until you regenerate them.
 - Regenerating places every image again, the ones you removed included. Meeting Chat, when it rewrites the notes, keeps the images it leaves in and adds none back.
-- PDF, Word and text exports of the meeting notes leave the images out. In an export of the transcript, PDF and Word show them beside their notes, as before.
+- PDF and Word exports of the meeting notes show the images in the same places, and a text export names each one there ([Exporting A Meeting](#exporting-a-meeting)).
 
 ### Tables In Notes
 

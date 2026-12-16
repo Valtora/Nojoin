@@ -9,20 +9,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+import zlib
 from datetime import datetime
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
+from docx import Document as WordDocument
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from PIL import Image
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
 from backend.api.v1.endpoints.transcripts import routes_analytics, routes_export
 from backend.api.v1.endpoints.transcripts.router import router
+from backend.models.document import Document, DocumentStatus
 from backend.models.recording import Recording
 from backend.models.speaker import RecordingSpeaker
 from backend.models.timeline_note import TimelineNote
@@ -45,6 +51,7 @@ from backend.tests.sqlite_schemas import (
     TRANSCRIPTS_SCHEMA,
     USERS_SCHEMA,
 )
+from backend.utils.capture_markers import capture_marker
 from backend.utils.config_defaults import EXPORT_BRANDING_KEY
 from backend.utils.config_manager import config_manager
 
@@ -338,15 +345,6 @@ def test_leaving_the_readers_notes_out_drops_them_from_the_notes_too(
 def test_a_notes_file_follows_its_note_unless_my_notes_are_left_out(
     api, tmp_path
 ) -> None:
-    import io
-
-    from docx import Document as WordDocument
-    from PIL import Image
-    from sqlmodel import select
-
-    from backend.models.document import Document, DocumentStatus
-    from backend.models.timeline_note import TimelineNote
-
     frame = tmp_path / "frame.png"
     Image.new("RGB", (320, 180), (240, 240, 240)).save(frame, format="PNG")
 
@@ -383,6 +381,89 @@ def test_a_notes_file_follows_its_note_unless_my_notes_are_left_out(
     assert "> [00:06] Note: Check the budget\n> Attached: capture.png" in kept.text
     assert "capture.png" not in left_out.text
     assert docx.status_code == 200, docx.text
-    word = WordDocument(io.BytesIO(docx.content))
+    word = WordDocument(BytesIO(docx.content))
     assert len(word.inline_shapes) == 1
     assert "[00:06] Note: Check the budget" in exported_text(docx.content, "docx")
+
+
+def test_captures_in_the_notes_come_from_this_meeting_and_never_fail_the_file(
+    api, tmp_path
+) -> None:
+    """One good image, one damaged, one missing, and one of another meeting."""
+    ids = {
+        key: f"00000000-0000-4000-8000-{number:012d}"
+        for number, key in enumerate(("good", "damaged", "missing", "other"), start=1)
+    }
+    Image.new("RGB", (320, 180), (240, 240, 240)).save(tmp_path / "good.png")
+    Image.new("RGB", (320, 180), (10, 10, 10)).save(tmp_path / "other.png")
+    # A header chunk cut short, on which Pillow raises a bare ValueError.
+    header = b"IHDR" + bytes(5)
+    (tmp_path / "damaged.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + (5).to_bytes(4, "big")
+        + header
+        + zlib.crc32(header).to_bytes(4, "big")
+    )
+    notes = "## Fees\n\nThey rose.\n\n" + "\n\n".join(map(capture_marker, ids.values()))
+
+    async def go():
+        recording = await api.setup(notes=notes)
+        async with api.state.maker() as session:
+            session.add(User(id=2, username="bob", hashed_password="x", role="user"))
+            session.add(
+                Recording(id=8, name="Other", audio_path="/tmp/o.wav", user_id=2)
+            )
+            for number, (key, public_id) in enumerate(ids.items(), start=101):
+                session.add(
+                    TimelineNote(
+                        id=number,
+                        public_id=public_id,
+                        recording_id=8 if key == "other" else 7,
+                        created_by_user_id=1,
+                        kind="point",
+                        body=f"The {key} slide",
+                        anchor_ms=number * 1_000,
+                    )
+                )
+                session.add(
+                    Document(
+                        recording_id=8 if key == "other" else 7,
+                        note_id=number,
+                        title=f"{key}.png",
+                        file_path=str(tmp_path / f"{key}.png"),
+                        file_type="image/png",
+                        status=DocumentStatus.PENDING,
+                    )
+                )
+            await session.commit()
+        files = {
+            (export_format, include_notes): await api.export(
+                recording,
+                sections=["notes"],
+                export_format=export_format,
+                include_notes=include_notes,
+            )
+            for export_format in ("txt", "pdf", "docx")
+            for include_notes in ("true", "false")
+        }
+        return files, await api.export(
+            recording, sections=["notes", "transcript"], export_format="docx"
+        )
+
+    files, both = asyncio.run(go())
+
+    for (export_format, _), response in files.items():
+        assert response.status_code == 200, response.text
+        text = exported_text(response.content, export_format)
+        assert "Attached: damaged.png at 01:42" in text, text
+        assert "Attached: missing.png at 01:43" in text, text
+        assert "This capture is no longer available." in text, text
+        assert "other" not in text and "[[capture" not in text, text
+        if export_format == "txt":
+            assert "Attached: good.png at 01:41" in text, text
+        else:
+            assert "01:41 The good slide" in " ".join(text.split()), text
+        if export_format == "docx":
+            assert len(WordDocument(BytesIO(response.content)).inline_shapes) == 1
+    # Once where the notes place it, and once under its note in the transcript.
+    assert len(WordDocument(BytesIO(both.content)).inline_shapes) == 2

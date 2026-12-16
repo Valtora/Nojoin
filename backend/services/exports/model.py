@@ -164,7 +164,10 @@ _POINTS_PER_PIXEL = 72 / 96
 
 @dataclass(frozen=True)
 class ImageBlock:
-    """A picture under its caption, as a note's image sits in the transcript.
+    """A picture with its caption: the image on a note.
+
+    The caption is above it in the transcript, where it is the note's own line,
+    and below it in the meeting notes (``caption_below``), as the app shows it.
 
     ``data`` is a JPEG already scaled for print. PDF and DOCX draw the caption
     and the picture together; plain text cannot hold a picture, so it prints
@@ -177,6 +180,7 @@ class ImageBlock:
     height_px: int
     alt_text: str
     fallback: tuple["Block", ...]
+    caption_below: bool = False
 
     def size_pt(self, max_width_pt: float) -> tuple[float, float]:
         """Its printed size: as a screen shows it, shrunk to fit the column."""
@@ -208,7 +212,7 @@ class Section:
     ``markdown_source`` is set on the notes section only. Notes are stored as
     Markdown and a plain-text export keeps them as written, so the TXT renderer
     prints the source (with its tables realigned) instead of re-serialising
-    blocks that were parsed from it.
+    blocks that were parsed from it. Each image is a line of text in it.
     """
 
     key: str

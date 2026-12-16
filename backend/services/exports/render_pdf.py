@@ -152,6 +152,12 @@ class _Styles:
         )
 
     @cached_property
+    def caption(self) -> ParagraphStyle:
+        return self._style(
+            "caption", fontSize=8.8, leading=12.5, textColor=_hex(theme.MUTED)
+        )
+
+    @cached_property
     def title(self) -> ParagraphStyle:
         return self._style(
             "title", fontName=theme.FONT_SEMIBOLD, fontSize=21, leading=26, spaceAfter=4
@@ -333,6 +339,8 @@ class _StoryBuilder:
         # Where the heading that introduces the next chart starts in the story,
         # while only paragraphs have followed it.
         lead_in: int | None = None
+        # Where the headings directly above the next block start, if any.
+        headings: int | None = None
         for block in blocks:
             rendered = self._renderers[type(block)](block)
             if isinstance(block, ChartBlock) and lead_in is not None:
@@ -340,6 +348,15 @@ class _StoryBuilder:
                 # so a heading never ends a page whose chart is on the next.
                 rendered = [KeepTogether(story[lead_in:] + rendered)]
                 del story[lead_in:]
+            elif isinstance(block, ImageBlock) and headings is not None:
+                # ReportLab's keepWithNext does not hold a heading to a group
+                # that moves to the next page, as a picture and its caption do.
+                rendered = [KeepTogether(story[headings:] + rendered)]
+                del story[headings:]
+            if not isinstance(block, Heading):
+                headings = None
+            elif headings is None:
+                headings = len(story)
             if isinstance(block, Heading):
                 lead_in = len(story)
             elif not isinstance(block, Paragraph):
@@ -503,11 +520,11 @@ class _StoryBuilder:
         return [Spacer(1, 2), ChartFlowable(block.chart), Spacer(1, 12)]
 
     def _image(self, block: ImageBlock) -> list[Flowable]:
-        # Under its caption's indent, in a hairline frame so a white slide
-        # keeps its edge on the page. The caption stays on the picture's page,
-        # so a note's picture never starts a page whose note is on the
-        # page before.
-        indent = self.styles.quote.leftIndent
+        # In a hairline frame, so a white slide keeps its edge on the page. The
+        # caption stays on the picture's page, so a note's picture never starts
+        # a page whose note is on the page before. A caption above the picture
+        # is a quoted note, and the picture takes its indent.
+        indent = 0 if block.caption_below else self.styles.quote.leftIndent
         width, height = block.size_pt(FRAME_WIDTH - indent)
         framed = RLTable(
             [[RLImage(BytesIO(block.data), width=width, height=height)]],
@@ -526,6 +543,18 @@ class _StoryBuilder:
             )
         )
         framed.hAlign = "LEFT"
+        if block.caption_below:
+            return [
+                KeepTogether(
+                    [
+                        Spacer(1, 4),
+                        framed,
+                        Spacer(1, 4),
+                        self._para(block.caption, self.styles.caption),
+                        Spacer(1, 12),
+                    ]
+                )
+            ]
         return [
             KeepTogether(
                 [
