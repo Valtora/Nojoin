@@ -8,7 +8,7 @@ its result through ``drop_unheard_words`` before anything reads it.
 
 import logging
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from backend.processing.final_run_record import counting_word_passes
 from backend.processing.overlap_words import NativeVotes
@@ -16,6 +16,9 @@ from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.processing.processing_tuning import LINE_BREAK_PAUSE_KEY, resolve_tuning
 from backend.utils.capture_resume import RESUME_BOUNDARIES, with_resume_boundaries
 from backend.utils.transcript_resume_segments import resume_segment_groups
+
+if TYPE_CHECKING:
+    from backend.processing.unattributed_lines import LineVoices
 
 logger = logging.getLogger(__name__)
 
@@ -135,12 +138,15 @@ def _place_unattributed_lines(
     line_break_pause_s: float | None,
     resume_boundaries_ms: list[int],
     recording_id: int,
+    line_voices: "LineVoices | None" = None,
 ) -> dict[str, Any] | None:
-    """Give lines the diariser missed the speaker they run on from (#1205).
+    """Give lines the diariser missed the speaker whose voice they match (#1206)
+    or that they run on from (#1205).
 
     ``line_break_pause_s`` is None when no line came from diarisation, and
-    then there is no speaker to give. Returns the placement's counts, or None
-    when it did not run.
+    then there is no speaker to give. ``line_voices`` is None where no
+    voiceprints were taken before the merge, and then timing alone decides.
+    Returns the placement's counts, or None when it did not run.
     """
     from backend.processing.unattributed_lines import place_unattributed_lines
 
@@ -150,8 +156,14 @@ def _place_unattributed_lines(
         final_segments,
         line_break_pause_s=line_break_pause_s,
         resume_boundaries_ms=resume_boundaries_ms,
+        voices=line_voices,
     )
-    if placement.bridged_lines or placement.run_on_lines or placement.left_lines:
+    if (
+        placement.bridged_lines
+        or placement.run_on_lines
+        or placement.voice_lines
+        or placement.left_lines
+    ):
         record_pipeline_metric(
             stage="final_unattributed_lines",
             recording_id=recording_id,
@@ -169,6 +181,7 @@ def combine_and_consolidate_segments(  # noqa: PLR0913 - keyword-only merge inpu
     recording_id: int,
     config: Mapping[str, Any] | None = None,
     native_votes: NativeVotes | None = None,
+    line_voices: "LineVoices | None" = None,
 ) -> list[dict]:
     """Merge ASR + diarization into consolidated final segments.
 
@@ -180,8 +193,9 @@ def combine_and_consolidate_segments(  # noqa: PLR0913 - keyword-only merge inpu
     boundaries, including short-segment folding. Raw ASR fallback keeps the
     default consolidation policy. Its ``resume_boundaries_ms`` (the capture
     resume cuts) are breaks that no line or short-segment fold crosses. A line
-    the merge leaves ``UNKNOWN`` next to attributed speech then takes a speaker
-    from it (``backend/processing/unattributed_lines.py``). ``native_votes``
+    the merge leaves ``UNKNOWN`` then takes the speaker its voice matches in
+    ``line_voices``, or one from the attributed speech next to it
+    (``backend/processing/unattributed_lines.py``). ``native_votes``
     (Nemotron's probabilities, on the union routes) settles the contested
     words their neighbours leave open (``backend/processing/overlap_words.py``).
     """
@@ -255,6 +269,7 @@ def combine_and_consolidate_segments(  # noqa: PLR0913 - keyword-only merge inpu
         consolidation_options.get("line_break_pause_s"),
         resume_boundaries_ms,
         recording_id,
+        line_voices,
     )
     record_pipeline_metric(
         stage="final_word_speaker_passes",
