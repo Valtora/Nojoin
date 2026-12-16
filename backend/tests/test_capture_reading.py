@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, Callable
 
 import pytest
@@ -114,20 +115,42 @@ def test_files_the_broker_refused_are_queued_by_the_next_run(
 
 
 @pytest.mark.parametrize(
-    ("status", "stage"),
-    [(DocumentStatus.PENDING, "Queued"), (DocumentStatus.PROCESSING, "Indexing")],
+    ("status", "force", "read"),
+    [
+        (DocumentStatus.PENDING, False, True),
+        (DocumentStatus.PROCESSING, False, False),
+        (DocumentStatus.READY, False, False),
+        (DocumentStatus.READY, True, True),
+    ],
 )
-def test_a_lost_read_is_started_afresh_once(
-    session: Session, stub_celery_dispatch: list, status: DocumentStatus, stage: str
+def test_a_second_message_for_a_file_does_not_read_it_again(  # noqa: PLR0913 - fixtures and cases are parameters
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    status: DocumentStatus,
+    force: bool,
+    read: bool,
 ) -> None:
-    """Afresh: a resumed read of an image whose page is stored fails it."""
-    _file(session, 1, status=status, parse_stage=stage)
-    _age(session, minutes=11)
+    """A repeated read fails on the first one's page, and would lose it."""
+    session.execute(text(DOCUMENT_PAGES_SCHEMA))
+    image = tmp_path / "capture.png"
+    image.touch()
+    _file(session, 1, status=status)
+    reads: list[int] = []
+    monkeypatch.setattr(document_tasks, "confined_document_path", lambda _p: str(image))
+    monkeypatch.setattr(document_tasks, "_clear_previous_parse", lambda *_a: None)
+    monkeypatch.setattr(
+        document_tasks, "_parse_document", lambda _s, d, *_a: reads.append(d.id)
+    )
+    task = document_tasks.process_document_task
+    monkeypatch.setattr(task, "_session", session, raising=False)
 
-    capture_reading.queue_waiting_captures(session, 10)
-    capture_reading.queue_waiting_captures(session, 10)
+    task.run(1, force)
 
-    assert [args for _, args, _ in stub_celery_dispatch] == [[1, True, AUTHOR]]
+    assert reads == ([1] if read else [])
+    assert session.get(Document, 1).status == (
+        DocumentStatus.PROCESSING if read else status
+    )
 
 
 @pytest.fixture

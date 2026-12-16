@@ -19,6 +19,7 @@ import logging
 import os
 from typing import List, Optional
 
+from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import select
@@ -324,6 +325,18 @@ def _clear_previous_parse(session, document: Document) -> None:
     session.commit()
 
 
+def _claim_read(session, document_id: int) -> bool:
+    """Whether this task is the one that takes the document from PENDING."""
+    claimed = session.execute(
+        update(Document)
+        .where(Document.id == document_id)
+        .where(Document.status == DocumentStatus.PENDING)
+        .values(status=DocumentStatus.PROCESSING)
+    )
+    session.commit()
+    return claimed.rowcount == 1
+
+
 @celery_app.task(  # noqa: F405
     name="backend.worker.tasks.process_document_task",
     base=DatabaseTask,  # noqa: F405
@@ -338,7 +351,9 @@ def process_document_task(
     """Parse an uploaded document into pages, then embed those pages.
 
     ``force_reparse`` discards any previous result first; without it the task
-    resumes, skipping pages already stored. Visual analysis runs on the AI
+    reads only a document still waiting for it. A second message for one file,
+    as from its switch turned off and on while it was queued, then does nothing:
+    two reads at once would each fail on the other's pages. Visual analysis runs on the AI
     settings of ``requested_by_user_id``, who uploaded or reparsed it.
     """
     session = self.session
@@ -352,6 +367,9 @@ def process_document_task(
         document.parse_stage = None
         session.add(document)
         session.commit()
+        return
+    if not force_reparse and not _claim_read(session, document_id):
+        logger.info("Document %s is already read or being read.", document_id)
         return
 
     try:

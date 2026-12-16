@@ -13,7 +13,6 @@ import time
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, or_
 from sqlmodel import Session, col, select
 
 from backend.celery_app import celery_app
@@ -30,47 +29,35 @@ logger = logging.getLogger(__name__)
 # The notes go ahead once this long has passed with no file finishing.
 WAIT_SECONDS = 120.0
 POLL_SECONDS = 2.0
-# A read this old was lost with its worker: no run waits for it, and the next
-# one queues it again.
-LOST_AFTER = timedelta(minutes=10)
+# A read that has not moved for this long is behind large documents, or was lost
+# with its worker: the notes don't wait for it.
+STALLED_AFTER = timedelta(minutes=10)
 
 _UNREAD = (DocumentStatus.PENDING, DocumentStatus.PROCESSING)
 
 
 def queue_waiting_captures(session: Session, recording_id: int) -> None:
-    """Queue the read of each file on a note that nobody is reading.
+    """Queue the read of each file on a note that waited for the recording to stop.
 
-    One that waited for the recording to stop, or whose read was lost. Each runs
-    on the AI settings of its note's author, who added it. Commits, the caller's
-    work included. A failure is only logged, and leaves the file waiting for the
-    next call: a capture left unread costs the notes its text, not the meeting.
+    Each runs on the AI settings of its note's author, who added it. Commits, the
+    caller's work included. A failure is only logged, and leaves the file waiting
+    for the next call: a capture left unread costs the notes its text, not the
+    meeting.
     """
     try:
-        waiting = and_(
-            col(Document.status) == DocumentStatus.PENDING,
-            col(Document.parse_stage).is_(None),
-        )
-        lost = and_(
-            col(Document.status).in_(_UNREAD),
-            col(Document.updated_at) < utc_now() - LOST_AFTER,
-        )
         rows = session.exec(
             select(Document, TimelineNote.created_by_user_id)
             .join(TimelineNote, col(Document.note_id) == col(TimelineNote.id))
             .where(Document.recording_id == recording_id)
             .where(col(Document.use_in_notes).is_(True))
-            .where(or_(waiting, lost))
+            .where(Document.status == DocumentStatus.PENDING)
+            .where(col(Document.parse_stage).is_(None))
             .with_for_update(of=Document, skip_locked=True)
         ).all()
         unsent = []
         for document, author_id in rows:
-            # A lost read may have stored its page, which a resumed one skips
-            # and then reports as an image with nothing in it.
-            again = document.parse_stage is not None
-            unsent.append((document.id, [document.id, again, author_id]))
-            document.status = DocumentStatus.PENDING
+            unsent.append((document.id, [document.id, False, author_id]))
             document.parse_stage = "Queued"
-            document.updated_at = utc_now()
             session.add(document)
         session.commit()
     except Exception:  # noqa: BLE001 -- boundary: the meeting is processed, and its notes written, without the captures
@@ -96,7 +83,7 @@ def _put_back(session: Session, document_ids: list[int]) -> None:
             document.parse_stage = None
             session.add(document)
         session.commit()
-    except Exception:  # noqa: BLE001 -- boundary: a file left queued is taken for lost later
+    except Exception:  # noqa: BLE001 -- boundary: its user can still turn the file off and on
         session.rollback()
         logger.exception("Could not put documents %s back to waiting", document_ids)
 
@@ -109,7 +96,7 @@ def _being_read(session: Session, recording_id: int) -> set[int]:
         .where(col(Document.note_id).is_not(None))
         .where(col(Document.use_in_notes).is_(True))
         .where(col(Document.status).in_(_UNREAD))
-        .where(col(Document.updated_at) > utc_now() - LOST_AFTER)
+        .where(col(Document.updated_at) > utc_now() - STALLED_AFTER)
     ).all()
     session.commit()
     return {int(document_id) for document_id in ids if document_id is not None}

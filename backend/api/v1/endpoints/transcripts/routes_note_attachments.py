@@ -111,12 +111,12 @@ async def _file_was_removed(db: AsyncSession, note_pk: int) -> bool:
 
 
 async def _queue_read(
-    db: AsyncSession, document: Document, *, reparse: bool, user_id: int | None
+    db: AsyncSession, document_id: int, *, reparse: bool, user_id: int | None
 ) -> None:
     """Read the file on the AI settings of whoever added it or turned it on."""
     task = await dispatch_task(
         "backend.worker.tasks.process_document_task",
-        args=[document.id, reparse, user_id],
+        args=[document_id, reparse, user_id],
     )
     from backend.models.task import register_task_ownership
 
@@ -184,13 +184,15 @@ async def attach_file_to_note(  # noqa: PLR0913 - FastAPI dependencies are param
     except IntegrityError:
         # Another upload for this note landed first; this one's file is gone.
         raise HTTPException(status_code=409, detail=ATTACHMENT_EXISTS_DETAIL) from None
-    if document.use_in_notes:
-        await _mark_written_notes_stale(db, recording_pk)
     await db.commit()
     await db.refresh(document)
+    attachment = serialize_attachment(document)
+    # The recording may be deleted from here on, and the file with it.
+    if attachment.is_image:
+        await _mark_written_notes_stale(db, recording_pk)
     if read_now:
-        await _queue_read(db, document, reparse=False, user_id=user_id)
-    return serialize_attachment(document)
+        await _queue_read(db, attachment.id, reparse=False, user_id=user_id)
+    return attachment
 
 
 @router.patch(
@@ -214,6 +216,7 @@ async def set_note_file_use_in_notes(  # noqa: PLR0913 - FastAPI dependencies ar
     user_id = current_user.id
     grant = await _resolve_note_grant(grant, db, recording_id, current_user)
     recording = grant.recording
+    recording_pk = recording.id
     document = await _attachment(db, await _note(db, recording, note_id))
     if document is None:
         raise HTTPException(status_code=404, detail=NO_ATTACHMENT_DETAIL)
@@ -231,12 +234,14 @@ async def set_note_file_use_in_notes(  # noqa: PLR0913 - FastAPI dependencies ar
         document.error_message = None
         document.parse_stage = "Queued"
     db.add(document)
-    await _mark_written_notes_stale(db, recording.id)
     await db.commit()
     await db.refresh(document)
+    attachment = serialize_attachment(document)
+    # The recording may be deleted from here on, and the file with it.
+    await _mark_written_notes_stale(db, recording_pk)
     if parse:
-        await _queue_read(db, document, reparse=reparse, user_id=user_id)
-    return serialize_attachment(document)
+        await _queue_read(db, attachment.id, reparse=reparse, user_id=user_id)
+    return attachment
 
 
 @router.delete(
@@ -286,10 +291,12 @@ async def remove_file_from_note(
     await db.execute(delete(Document).where(col(Document.id) == document.id))
     note.file_removed = True
     db.add(note)
-    await _mark_written_notes_stale(
-        db, recording_pk, showing=None if fed_notes else note.public_id
-    )
+    public_id = note.public_id
     await db.commit()
     await delete_document_files([file_path], logger=logger)
     await db.refresh(note)
-    return NoteFileRemovedRead(note=await _read(db, note, recording_public_id))
+    removed = NoteFileRemovedRead(note=await _read(db, note, recording_public_id))
+    await _mark_written_notes_stale(
+        db, recording_pk, showing=None if fed_notes else public_id
+    )
+    return removed
