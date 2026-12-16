@@ -55,6 +55,8 @@ const submit = async () => {
 
 beforeEach(() => {
   vi.mocked(getSettings).mockResolvedValue({});
+  // A finished recording's dialog reads whether it used word settling.
+  vi.mocked(getRecording).mockResolvedValue({ id: "rec-1", transcript: { segments: [] } } as unknown as Recording);
 });
 
 afterEach(() => {
@@ -185,6 +187,13 @@ describe("ReprocessDialog for a failed recording", () => {
     expect(await screen.findByText(REPLACES)).toBeInTheDocument();
   });
 
+  it("reads nothing when the page says whether a transcript is shown", async () => {
+    renderWithProviders(<ReprocessDialog {...props} failed hasTranscript />);
+    await screen.findByLabelText("Language");
+
+    expect(getRecording).not.toHaveBeenCalled();
+  });
+
   it("finds out for itself, as the rail needs, and warns until it knows", async () => {
     let answer: (recording: Recording) => void = () => {};
     vi.mocked(getRecording).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
@@ -254,6 +263,65 @@ describe("ReprocessDialog for a failed recording", () => {
     expect(addNotification).toHaveBeenCalledWith({ type: "success", message: "Processing started again." });
     expect((updated.mock.calls[0][0] as CustomEvent).detail).toEqual({ id: "rec-1" });
     window.removeEventListener("recording-updated", updated);
+  });
+});
+
+describe("ReprocessDialog for a finished recording", () => {
+  // As the rail opens it, whose list carries no transcript.
+  const props = {
+    recordingId: "rec-1",
+    isOpen: true,
+    onClose: vi.fn(),
+    currentMaxSpeakers: null,
+    currentTranscriptionLanguage: null,
+    failed: false,
+  };
+  const line = { start: 0, end: 1, speaker: "SPEAKER_00", text: "Hi" };
+  const GENERAL = /the corrections and speaker names you made are lost/;
+  const KEEPS = /keeps the corrections, splits and speaker names you made/;
+
+  beforeEach(() => {
+    vi.mocked(getLanguageOptions).mockResolvedValue(registry);
+  });
+
+  it("says a recording that used word settling keeps its corrections, once it knows", async () => {
+    let answer: (recording: Recording) => void = () => {};
+    vi.mocked(getRecording).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    renderWithProviders(<ReprocessDialog {...props} />);
+
+    expect(await screen.findByText(GENERAL)).toBeInTheDocument();
+    await act(async () => answer({
+      id: "rec-1",
+      transcript: { segments: [line], text: "Hi", settling_required: true },
+    } as unknown as Recording));
+
+    expect(getRecording).toHaveBeenCalledWith("rec-1");
+    const warning = screen.getByText(KEEPS);
+    expect(warning).toHaveTextContent("makes the transcript and speakers for this recording again");
+    expect(warning).toHaveTextContent("The meeting notes are cleared at once");
+    expect(warning).toHaveTextContent("Your own notes, tags and documents are kept.");
+    expect(screen.queryByText(GENERAL)).toBeNull();
+  });
+
+  it.each([
+    ["it did not use word settling", () => vi.mocked(getRecording).mockResolvedValue({
+      id: "rec-1",
+      transcript: { segments: [line], text: "Hi" },
+    } as unknown as Recording)],
+    ["it cannot be read", () => vi.mocked(getRecording).mockRejectedValue(new Error("offline"))],
+  ])("gives the general warning when %s", async (_, arrange) => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    arrange();
+    renderWithProviders(<ReprocessDialog {...props} />);
+
+    await vi.waitFor(() => expect(getRecording).toHaveBeenCalledWith("rec-1"));
+    await act(async () => {});
+    const warning = screen.getByText(GENERAL);
+    expect(warning).toHaveTextContent("replaces the current transcript and speakers");
+    expect(warning).toHaveTextContent("The meeting notes stay until processing writes new ones");
+    expect(warning).toHaveTextContent("Your own notes, tags and documents are kept.");
+    expect(screen.queryByText(KEEPS)).toBeNull();
+    quiet.mockRestore();
   });
 });
 
