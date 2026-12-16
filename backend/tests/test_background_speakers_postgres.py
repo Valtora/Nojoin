@@ -12,7 +12,7 @@ use. Alice Example owns the meeting. Every name here is made up.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -44,6 +44,8 @@ from backend.models.recording import (
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.processing import embedding_core
+from backend.processing.embedding import RecordingVoiceprint
 from backend.processing.embedding_version import EMBEDDING_METHOD_VERSION
 from backend.services.meeting_analytics.query import compute_recording_analytics
 from backend.tests.postgres_setup import fresh_schema
@@ -53,11 +55,19 @@ from backend.utils.canonical_pipeline import (
     ensure_canonical_backfill,
     list_active_utterances,
 )
-from backend.utils.canonical_pipeline.background import SETTLED_RECORDING_REQUIRED
+from backend.utils.canonical_pipeline.background import (
+    SETTLED_RECORDING_REQUIRED,
+    LineChoice,
+    set_speakers_background,
+    set_utterance_background,
+)
 from backend.utils.canonical_pipeline.finalization import (
     finalize_utterances_from_segments,
 )
+from backend.utils.canonical_pipeline.live_settling_projection import row_words
+from backend.utils.canonical_pipeline.split import SplitCommand, split_utterance
 from backend.utils.reprocess_publication import clear_previous_reprocess_state
+from backend.worker.tasks import embeddings as embedding_tasks
 from backend.worker.tasks.speaker_assignment import assign_and_identify_speakers
 
 pytestmark = pytest.mark.anyio
@@ -817,3 +827,235 @@ async def test_a_voice_back_from_the_background_teaches_its_voiceprint(
         "Bob Example": _taught(BOB, LIKE_BOB),
         "Dana Example": DANA,
     }
+
+
+ALICE = [0.0, 0.0, 1.0]
+# Close enough to Alice Example's voice for the drift guard to let it in.
+LIKE_ALICE = [0.3122, 0.0, 0.95]
+# A speaker by label, or one line by its words, and whether it goes to the
+# background or comes back.
+Choice = tuple[str, bool]
+
+
+def _choose(db: Database, recording: Recording, *choices: Choice) -> None:
+    """Move speakers and lines as the background routes do, in another session."""
+    with Session(db.engine) as session:
+        for target, background in choices:
+            if target.startswith("SPEAKER_"):
+                set_speakers_background(
+                    session,
+                    recording_id=recording.id,
+                    diarization_labels=[target],
+                    background=background,
+                )
+            else:
+                set_utterance_background(
+                    session,
+                    recording_id=recording.id,
+                    choice=LineChoice(_ids(db, recording)[target], background),
+                )
+            session.commit()
+
+
+def _alice(
+    session: Session, db: Database, recording: Recording
+) -> tuple[GlobalSpeaker, RecordingSpeaker]:
+    """Alice Example, and her speaker in the meeting."""
+    person = session.get(GlobalSpeaker, db.person.id)
+    assert person is not None
+    speaker = session.exec(
+        select(RecordingSpeaker)
+        .where(RecordingSpeaker.recording_id == recording.id)
+        .where(RecordingSpeaker.global_speaker_id == person.id)
+    ).one()
+    return person, speaker
+
+
+def _seed_with_alices_voice(db: Database) -> Recording:
+    """Alice Example and her speaker in the meeting both have a voiceprint."""
+    recording = _seed(db)
+    with Session(db.engine) as session:
+        for row in _alice(session, db, recording):
+            row.embedding = ALICE
+            row.embedding_version = EMBEDDING_METHOD_VERSION
+        session.commit()
+    return recording
+
+
+def _alices_voice(db: Database, recording: Recording) -> list[list[float] | None]:
+    """The voiceprints of Alice Example and of her speaker in the meeting."""
+    with Session(db.engine) as session:
+        return [row.embedding for row in _alice(session, db, recording)]
+
+
+async def _move_line(
+    client: AsyncClient, recording: Recording, index: int, label: str
+) -> None:
+    response = await client.put(
+        f"/api/v1/transcripts/{recording.public_id}/segments/{index}",
+        json={"new_speaker_name": "Alice Example", "diarization_label": label},
+    )
+    assert response.status_code == 200, response.text
+
+
+Learn = Callable[..., int]
+
+
+@pytest.fixture
+def learn(
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    stub_celery_dispatch: list[Any],
+    caplog: pytest.LogCaptureFixture,
+) -> Learn:
+    """Run the first voiceprint task a moved line queued, as the worker would.
+
+    The model is stubbed: it hears a voice like Alice Example's, and calls
+    ``while_running`` as it does. Returns how many times the model ran.
+    """
+
+    def _run(while_running: Callable[[], None] = lambda: None) -> int:
+        runs: list[Any] = []
+
+        def _extract(_audio: str, segments: Any, **_: Any) -> RecordingVoiceprint:
+            runs.append(segments)
+            while_running()
+            return RecordingVoiceprint(embedding=LIKE_ALICE, speech_seconds=2.0)
+
+        task = embedding_tasks.update_speaker_embedding_task
+        args, kwargs = next(
+            (args, kwargs)
+            for name, args, kwargs in stub_celery_dispatch
+            if name == task.name
+        )
+        monkeypatch.setattr(embedding_core, "extract_embedding_for_segments", _extract)
+        monkeypatch.setattr(
+            embedding_tasks,
+            "select_recording_audio_for_embedding",
+            lambda recording: recording.audio_path,
+        )
+        with Session(db.engine) as session:
+            monkeypatch.setattr(task, "_session", session)
+            task.run(*args, **(kwargs or {}))
+        # The task logs a failure and returns, which would read as a refusal.
+        assert "Failed to update speaker embedding" not in caplog.text
+        return len(runs)
+
+    return _run
+
+
+@pytest.mark.parametrize(
+    ("before", "waiting", "running", "learns"),
+    [
+        pytest.param([], [], [], True, id="in-the-transcript"),
+        pytest.param(
+            [("SPEAKER_01", True), (WEATHER, False)],
+            [],
+            [],
+            True,
+            id="line-restored-from-a-background-speaker",
+        ),
+        pytest.param([("SPEAKER_00", True)], [], [], False, id="background-speaker"),
+        # The line is in the transcript, but a background speaker's voice
+        # teaches nobody until the speaker is restored.
+        pytest.param(
+            [("SPEAKER_01", True), (WEATHER, False), ("SPEAKER_00", True)],
+            [],
+            [],
+            False,
+            id="restored-line-to-a-background-speaker",
+        ),
+        pytest.param([(WEATHER, True)], [], [], False, id="background-line"),
+        pytest.param(
+            [], [("SPEAKER_00", True)], [], False, id="speaker-moved-while-queued"
+        ),
+        pytest.param([], [(WEATHER, True)], [], False, id="line-moved-while-queued"),
+        pytest.param(
+            [], [], [("SPEAKER_00", True)], False, id="speaker-moved-while-running"
+        ),
+        pytest.param([], [], [(WEATHER, True)], False, id="line-moved-while-running"),
+    ],
+)
+async def test_a_line_given_to_alice_teaches_no_voiceprint_from_the_background(  # noqa: PLR0913 - fixtures and cases
+    db: Database,
+    client: AsyncClient,
+    learn: Learn,
+    before: list[Choice],
+    waiting: list[Choice],
+    running: list[Choice],
+    learns: bool,
+) -> None:
+    """A line of the television's is given to Alice Example, whose voiceprint and
+    whose speaker's learn from it only while neither is in the background (#1266).
+    """
+    recording = _seed_with_alices_voice(db)
+    _choose(db, recording, *before)
+
+    await _move_line(client, recording, 1, "SPEAKER_00")
+    _choose(db, recording, *waiting)
+    runs = learn(lambda: _choose(db, recording, *running))
+
+    taught = [(v + h) / 2 for v, h in zip(ALICE, LIKE_ALICE)]
+    expected = pytest.approx(taught if learns else ALICE)
+    assert _alices_voice(db, recording) == [expected, expected]
+    # The model never runs for a line already in the background.
+    assert runs == (1 if learns or running else 0)
+
+
+def _split_weather(db: Database, recording: Recording) -> str:
+    """Split the weather line before "brings"; returns the second part's words."""
+    words = [
+        {"word": word, "start_ms": 4000 + i * 400, "end_ms": 4400 + i * 400}
+        for i, word in enumerate(["Tonight's", " weather", " brings", " heavy rain."])
+    ]
+    with Session(db.engine) as session:
+        line = next(
+            line
+            for line in list_active_utterances(session, recording.id)
+            if line.text == WEATHER
+        )
+        line.confidence_payload = {"asr_segments": [{"words": words}]}
+        session.flush()
+        _, second = split_utterance(
+            session,
+            SplitCommand(
+                recording.id, line.public_id, row_words(line)[2]["id"], line.revision
+            ),
+        )
+        session.commit()
+        return second.text
+
+
+@pytest.mark.parametrize("change", ["moved-on", "merged", "split"])
+async def test_a_line_that_changed_while_queued_teaches_nothing_from_the_background(
+    db: Database, client: AsyncClient, learn: Learn, change: str
+) -> None:
+    """The line, or a part of it, reached the background by another change (#1266).
+
+    It moved on to the television, or Alice Example's speaker was merged into
+    it; or the line was split and its second part moved to the background.
+    """
+    recording = _seed_with_alices_voice(db)
+    await _move_line(client, recording, 1, "SPEAKER_00")
+
+    if change == "split":
+        _choose(db, recording, (_split_weather(db, recording), True))
+    else:
+        _choose(db, recording, ("SPEAKER_01", True))
+        if change == "moved-on":
+            await _move_line(client, recording, 1, "SPEAKER_01")
+        else:
+            merged = await client.post(
+                f"/api/v1/speakers/recordings/{recording.public_id}/merge",
+                json={
+                    "source_speaker_label": "SPEAKER_00",
+                    "target_speaker_label": "SPEAKER_01",
+                },
+            )
+            assert merged.status_code == 200, merged.text
+    before = _alices_voice(db, recording)
+
+    runs = learn()
+
+    assert _alices_voice(db, recording) == before
+    assert runs == 0
