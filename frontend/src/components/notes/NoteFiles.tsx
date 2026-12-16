@@ -122,10 +122,10 @@ export const removalQuestion = (
       : noteGoesWithItsFile(note, file)
         ? `Remove this file and its note? The note ${place} has only the file's name as its text, so it goes too.`
         : `Remove this file? Its note ${place} stays, with its text.`,
-    file.is_image
-      ? "The meeting notes show this image, so notes already written are marked to regenerate."
-      : file.use_in_notes
-        ? "The file is used in notes, so notes already written are marked to regenerate."
+    file.use_in_notes
+      ? "The file is used in notes, so notes already written are marked to regenerate."
+      : file.is_image
+        ? "Meeting notes that show this image are marked to regenerate."
         : null,
     "This cannot be undone.",
   ]
@@ -137,7 +137,7 @@ const readState = (file: NoteAttachment): string => {
   if (!file.readable) return "Download only: Nojoin can't read this kind of file.";
   if (!file.use_in_notes) {
     return file.is_image
-      ? "Off: the meeting notes show it, but the AI doesn't read the image."
+      ? "Off: the AI doesn't read this image. Meeting notes written from now on still show it."
       : "Off: the AI notes, Meeting Chat and search leave it out.";
   }
   if (file.status === "PENDING" || file.status === "PROCESSING") {
@@ -544,7 +544,7 @@ function NoteFileViewer({
             </p>
             <p id={switchHelpId} className="mt-0.5 text-sm text-contrast-helper">
               {file.readable
-                ? `Off by default. ${file.is_image ? "The meeting notes show this image either way. " : ""}On, Nojoin reads the file, and the AI notes, Meeting Chat and search use it. Turning it either way marks notes already written to regenerate.`
+                ? `Off by default. ${file.is_image ? "Meeting notes written from now on show this image either way. " : ""}On, Nojoin reads the file, and the AI notes, Meeting Chat and search use it. Turning it either way marks notes already written to regenerate.`
                 : "Unavailable: Nojoin can't read this kind of file, so it stays here to download."}
             </p>
           </div>

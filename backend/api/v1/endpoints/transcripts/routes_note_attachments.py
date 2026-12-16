@@ -5,8 +5,9 @@ A note holds one file of any type, stored as a document with ``note_id`` set
 they do for any document, and the file takes its time from its note. The
 client uploads it once the note is saved. The file is not parsed until its
 switch is turned on, which only a readable format allows, and turning the
-switch either way marks notes already written as stale. So does adding or
-removing an image, which the notes show whatever its switch says (#1242).
+switch either way marks notes already written as stale. So does adding an
+image, which new notes show whatever its switch says, and removing one from a
+meeting whose notes show it (#1242).
 Deleting the note deletes the file (``routes_timeline_notes``).
 
 Removing the file (#734) is one request, so the file and what becomes of its
@@ -239,8 +240,8 @@ async def remove_file_from_note(
     own delete does, leaving its tombstone; the answer's ``note`` is then
     null. Any other note stays without its file and takes no other. A
     file switched into the notes marks notes already written as stale, as
-    switching it off does, and so does any image. A note that is gone is the
-    404 or 410 its delete would give, and one with no file a 404.
+    switching it off does, and so does an image those notes show. A note that
+    is gone is the 404 or 410 its delete would give, and one with no file a 404.
     """
     # Read before any rollback, which expires the request's user.
     edge_enabled = is_meeting_edge_enabled(getattr(current_user, "settings", None))
@@ -263,14 +264,14 @@ async def remove_file_from_note(
             db, note, write_token=None, edge_enabled=edge_enabled and grant.is_owner
         )
         return NoteFileRemovedRead(note=None)
-    file_path = document.file_path
-    in_notes = bool(document.use_in_notes) or is_image(document)
+    file_path, fed_notes = document.file_path, bool(document.use_in_notes)
     # Its pages and chunks cascade, so search and chat lose it with the row.
     await db.execute(delete(Document).where(col(Document.id) == document.id))
     note.file_removed = True
     db.add(note)
-    if in_notes:
-        await _mark_written_notes_stale(db, recording_pk)
+    await _mark_written_notes_stale(
+        db, recording_pk, showing=None if fed_notes else note.public_id
+    )
     await db.commit()
     await delete_document_files([file_path], logger=logger)
     await db.refresh(note)
