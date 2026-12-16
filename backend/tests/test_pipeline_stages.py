@@ -174,9 +174,17 @@ def _stub_canonical_store_for_fake_sessions(monkeypatch) -> None:
 
     A database session publishes through the real canonical writer. The
     stand-in has no utterance table, so its final segments come back as the
-    rebuilt projection, which is what canonical rows read back as.
+    rebuilt projection, which is what canonical rows read back as, and it
+    holds no background choices for the finaliser.
     """
     from backend.utils import canonical_pipeline
+    from backend.worker.tasks import final_publication
+
+    hold = final_publication.hold_background_choices
+
+    def hold_choices(session, recording_id):
+        if hasattr(session, "execute"):
+            hold(session, recording_id)
 
     def finalize(session, *, recording_id, segments, **kwargs):
         if hasattr(session, "execute"):
@@ -193,6 +201,7 @@ def _stub_canonical_store_for_fake_sessions(monkeypatch) -> None:
             )
         return session.published or []
 
+    monkeypatch.setattr(final_publication, "hold_background_choices", hold_choices)
     monkeypatch.setattr(tasks_module, "finalize_utterances_from_segments", finalize)
     monkeypatch.setattr(
         tasks_module, "refresh_transcript_projection_from_canonical", refresh

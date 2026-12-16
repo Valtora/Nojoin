@@ -216,11 +216,12 @@ def finalize_utterances_from_segments(
     )
 
     # Background choices go to the rows of this run that hold their speech,
-    # once it has written them (#1207); the rest are dropped.
+    # once it has written them (#1207); the rest are dropped, and so is every
+    # mark on a row a reprocess reuses (#1265).
     background_choices = take_background_choices(
         session, recording_id, active_utterances
     )
-    if background_choices:
+    if background_choices is not None:
         clear_background_choices(session, recording_id)
 
     final_pass_segments = segments
@@ -774,7 +775,7 @@ def finalize_utterances_from_segments(
             resulting_revision=utterance.revision,
         )
 
-    if background_choices:
+    if background_choices is not None:
         carry_background_choices(
             session, recording_id, background_choices, final_pass_segments, utterances
         )
