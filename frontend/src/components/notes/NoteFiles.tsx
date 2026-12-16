@@ -31,7 +31,8 @@ import { selectSavedNotes, useNoteOutbox } from "@/lib/notes/useNoteOutbox";
 import { useNotificationStore } from "@/lib/notificationStore";
 import { notifyRequestError } from "@/lib/notifyRequestError";
 import type { NoteEdits } from "@/lib/notes/useNoteEdits";
-import type { NoteAttachment, RecordingId, TimelineNote } from "@/types";
+import { canEditRecording } from "@/lib/sharing/access";
+import type { NoteAttachment, RecordingAccess, RecordingId, TimelineNote } from "@/types";
 
 import Button from "../ui/Button";
 import Modal from "../ui/Modal";
@@ -133,7 +134,7 @@ export const removalQuestion = (
     .join(" ");
 };
 
-const readState = (file: NoteAttachment): string => {
+const readState = (file: NoteAttachment, canEdit: boolean): string => {
   if (!file.readable) return "Download only: Nojoin can't read this kind of file.";
   if (!file.use_in_notes) {
     return file.is_image
@@ -141,7 +142,10 @@ const readState = (file: NoteAttachment): string => {
       : "Off: the AI notes, Meeting Chat and search leave it out.";
   }
   if (file.awaits_stop) {
-    return "On: Nojoin reads it once the meeting stops. Turn it off before then and the AI never gets it.";
+    // Only someone with the switch can turn it off.
+    return canEdit
+      ? "On: Nojoin reads it once the meeting stops. Turn it off before then and the AI never gets it."
+      : "On: Nojoin reads it once the meeting stops.";
   }
   if (file.status === "PENDING" || file.status === "PROCESSING") {
     return "Being read. The AI notes, Meeting Chat and search draw on it once that finishes.";
@@ -154,6 +158,11 @@ const readState = (file: NoteAttachment): string => {
 
 interface NoteFilesProviderProps {
   recordingId: RecordingId;
+  /**
+   * The caller's access to the meeting, as the recording gives it; without
+   * it, the owner's. Use in notes and Remove need edit access.
+   */
+  access?: RecordingAccess;
   /** The recording's notes as last listed; null while they load. */
   notes: readonly TimelineNote[] | null;
   /** The page's note edits, so the viewer shows a note as moved or edited here. */
@@ -168,10 +177,11 @@ interface NoteFilesProviderProps {
 /**
  * The recording page's note files: what a note's line and the Captures tab
  * open, and the viewer they open, with the file's Use in notes switch and
- * Remove.
+ * Remove for anyone who can edit the meeting.
  */
 export function NoteFilesProvider({
   recordingId,
+  access,
   notes,
   noteEdits,
   onPlay,
@@ -207,6 +217,7 @@ export function NoteFilesProvider({
       <NotesByIdContext.Provider value={notes && byId}>{children}</NotesByIdContext.Provider>
       <NoteFileViewer
         recordingId={recordingId}
+        canEdit={canEditRecording({ access })}
         note={note?.attachment ? note : null}
         onClose={() => setOpenId(null)}
         returnFocus={returnFocus}
@@ -344,6 +355,8 @@ export function NoteFileUpload({
 
 interface NoteFileViewerProps {
   recordingId: RecordingId;
+  /** Whether to offer Use in notes and Remove, which the server refuses without edit access. */
+  canEdit: boolean;
   /** The note whose file to show; null keeps the viewer closed. */
   note: TimelineNote | null;
   onClose: () => void;
@@ -360,6 +373,7 @@ const notify = (message: string) =>
 
 function NoteFileViewer({
   recordingId,
+  canEdit,
   note,
   onClose,
   returnFocus,
@@ -387,7 +401,8 @@ function NoteFileViewer({
     );
   }
   const atMs = noteFileTimeMs(note);
-  const confirming = confirmingId === file.id;
+  // A question left open as the caller loses edit access goes with Remove.
+  const confirming = canEdit && confirmingId === file.id;
   const noteGoes = noteGoesWithItsFile(note, file);
 
   const close = () => {
@@ -461,7 +476,7 @@ function NoteFileViewer({
       returnFocus={returnFocus}
       size="xl"
       title={file.title}
-      description={readState(file)}
+      description={readState(file, canEdit)}
       footer={
         confirming ? (
           <div
@@ -489,14 +504,16 @@ function NoteFileViewer({
           </div>
         ) : (
           <>
-            <Button
-              ref={removeRef}
-              onClick={askToRemove}
-              iconLeft={<Trash2 aria-hidden="true" className="h-4 w-4" />}
-              className="mr-auto"
-            >
-              Remove
-            </Button>
+            {canEdit ? (
+              <Button
+                ref={removeRef}
+                onClick={askToRemove}
+                iconLeft={<Trash2 aria-hidden="true" className="h-4 w-4" />}
+                className="mr-auto"
+              >
+                Remove
+              </Button>
+            ) : null}
             <Button
               onClick={() => void download()}
               iconLeft={<Download aria-hidden="true" className="h-4 w-4" />}
@@ -540,25 +557,27 @@ function NoteFileViewer({
           </span>{" "}
           {note.body}
         </p>
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <p id={switchLabelId} className="text-sm font-semibold text-foreground">
-              Use in notes
-            </p>
-            <p id={switchHelpId} className="mt-0.5 text-sm text-contrast-helper">
-              {file.readable
-                ? `${file.is_image ? "Images start on. Meeting notes written from now on show this image either way." : "Off by default."} On, Nojoin reads the file, and the AI notes, Meeting Chat and search use it. Turning it either way marks notes already written to regenerate.`
-                : "Unavailable: Nojoin can't read this kind of file, so it stays here to download."}
-            </p>
+        {canEdit ? (
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p id={switchLabelId} className="text-sm font-semibold text-foreground">
+                Use in notes
+              </p>
+              <p id={switchHelpId} className="mt-0.5 text-sm text-contrast-helper">
+                {file.readable
+                  ? `${file.is_image ? "Images start on. Meeting notes written from now on show this image either way." : "Off by default."} On, Nojoin reads the file, and the AI notes, Meeting Chat and search use it. Turning it either way marks notes already written to regenerate.`
+                  : "Unavailable: Nojoin can't read this kind of file, so it stays here to download."}
+              </p>
+            </div>
+            <Switch
+              checked={file.use_in_notes}
+              disabled={busy || removing || !file.readable}
+              onCheckedChange={(checked) => void toggle(checked)}
+              aria-labelledby={switchLabelId}
+              aria-describedby={switchHelpId}
+            />
           </div>
-          <Switch
-            checked={file.use_in_notes}
-            disabled={busy || removing || !file.readable}
-            onCheckedChange={(checked) => void toggle(checked)}
-            aria-labelledby={switchLabelId}
-            aria-describedby={switchHelpId}
-          />
-        </div>
+        ) : null}
       </div>
     </Modal>
   );

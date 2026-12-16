@@ -34,6 +34,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Meetings, tags and search
 
+- Someone a meeting is shared with to view no longer sees **Attach Docs**, or **Use in notes** and **Remove** on a note's file, and only the owner sees **Discard Recording** while the meeting is processing (#1270, #1271).
+
 ### Notes and AI providers
 
 - When the notes, the AI analysis or Meeting Edge fails on a shared meeting, someone who can only view it now reads that it failed, without the AI provider's error. The owner and people who can edit still see the reason (#1272).
