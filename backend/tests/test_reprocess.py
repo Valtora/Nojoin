@@ -988,6 +988,7 @@ def _transcription_config(
 
     class _FakeLlmConfig:
         merged_config = dict(base_config)
+        provider = "openai"
 
     monkeypatch.setattr(
         tasks_module, "resolve_llm_config", lambda *a, **k: _FakeLlmConfig()
@@ -1035,6 +1036,10 @@ def _transcription_config(
             pass
 
     monkeypatch.setattr(tasks_module.pipeline, "_release_pipeline_vram", lambda: None)
+    # Its query comes before transcription, where this session stops the task.
+    monkeypatch.setattr(
+        tasks_module.pipeline, "queue_waiting_captures", lambda *a: None
+    )
 
     fake_session = _FakeSession()
 
@@ -1167,6 +1172,7 @@ def test_process_recording_task_rolls_back_before_persisting_error_state(monkeyp
 
     class _FakeLlmConfig:
         merged_config = dict(base_config)
+        provider = "openai"
 
     monkeypatch.setattr(
         tasks_module, "resolve_llm_config", lambda *a, **k: _FakeLlmConfig()

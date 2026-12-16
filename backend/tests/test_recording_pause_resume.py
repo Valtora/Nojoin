@@ -243,6 +243,7 @@ CREATE TABLE documents (
     content_type VARCHAR(255),
     size_bytes INTEGER,
     status VARCHAR(32),
+    parse_stage VARCHAR(50),
     note_id INTEGER,
     use_in_notes BOOLEAN NOT NULL DEFAULT 0
 )
