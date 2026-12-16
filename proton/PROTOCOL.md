@@ -319,7 +319,7 @@ Mapped onto the neutral model: `provider_event_id` is the remote ID, `revision` 
 No session, no network. Result:
 
 ```json
-{"helper": "nojoin-proton", "protocol": 1, "go_version": "go1.27.4", "app_version": "Other",
+{"helper": "nojoin-proton", "protocol": 1, "go_version": "go1.27.5", "app_version": "Other",
  "operations": ["version", "login_start", "..."]}
 ```
 

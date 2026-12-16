@@ -79,6 +79,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Deployment and dependencies
 
+- The Proton Calendar helper in the `api` and `worker-io` images is built with Go 1.27.5 and `golang.org/x/net` 0.64.0, which fix five high severity advisories (#1275).
+
 ## Upgrade
 
 <!-- Steps beyond the usual upgrade commands, which the release body and DEPLOYMENT.md give. -->
