@@ -184,25 +184,32 @@ class _Automatic(_Run):
             )
 
 
+def _regenerate_database(tmp_path: Path) -> Any:
+    engine = regenerated._create_notes_task_database(
+        tmp_path,
+        owner_settings={"llm_provider": "anthropic", "anthropic_model": "claude-test"},
+    )
+    with engine.begin() as connection:
+        for schema in (DOCUMENTS_SCHEMA, DOCUMENT_PAGES_SCHEMA):
+            connection.execute(text(schema))
+    return engine
+
+
 @pytest.fixture(params=["automatic", "regenerated"])
 def run(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     if request.param == "automatic":
         engine = automatic._create_worker_ai_database(tmp_path)
-        schemas = (TIMELINE_NOTES_SCHEMA, DOCUMENTS_SCHEMA, DOCUMENT_PAGES_SCHEMA)
+        with engine.begin() as connection:
+            for schema in (
+                TIMELINE_NOTES_SCHEMA,
+                DOCUMENTS_SCHEMA,
+                DOCUMENT_PAGES_SCHEMA,
+            ):
+                connection.execute(text(schema))
         harness: _Run = _Automatic(engine, monkeypatch)
     else:
-        engine = regenerated._create_notes_task_database(
-            tmp_path,
-            owner_settings={
-                "llm_provider": "anthropic",
-                "anthropic_model": "claude-test",
-            },
-        )
-        schemas = (DOCUMENTS_SCHEMA, DOCUMENT_PAGES_SCHEMA)
+        engine = _regenerate_database(tmp_path)
         harness = _Regenerate(engine, monkeypatch)
-    with engine.begin() as connection:
-        for schema in schemas:
-            connection.execute(text(schema))
     yield harness
     engine.dispose()
 
@@ -285,10 +292,33 @@ def test_a_capture_added_or_deleted_while_the_model_wrote_counts(run: _Run) -> N
 
 
 def test_a_meeting_without_captures_gets_the_models_notes(run: _Run) -> None:
-    answer = "## Summary\n\nText.\n\n\n- One  \n- Two"
+    answer = (
+        "## Summary\n\nAna agreed the layout in [Capture 2].\n\n\n- One  \n- Two\n\n"
+        "[[capture:1]]\n\n```toml\n[[capture]]\n```"
+    )
 
     assert run.notes(answer) == answer
     assert "Screen Captures" not in run.prompts[0]
+
+
+@pytest.mark.parametrize("answer", ["", " \n"])
+def test_an_empty_regenerate_reply_is_stored_as_it_is_without_captures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """A list of captures alone would pass for finished notes."""
+    engine = _regenerate_database(tmp_path)
+    run = _Regenerate(engine, monkeypatch)
+
+    without = run.notes(answer)
+    run.seed(lambda session: _capture(session, 1, None, body="Fees by quarter"))
+    with_one = run.notes(answer)
+
+    assert "capture" not in with_one.lower()
+    assert without.strip() == with_one.strip() == ""
+    with Session(engine) as session:
+        stored = session.exec(select(Transcript)).one().notes
+    assert stored.strip().startswith("## User Notes\n- [User] ")
+    engine.dispose()
 
 
 @pytest.mark.parametrize("broken", ["load_meeting_captures", "place_captures"])
@@ -320,16 +350,7 @@ def test_notes_survive_a_failure_to_place_their_captures(
 def test_search_indexes_the_notes_without_their_markers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stub_text_embedding
 ) -> None:
-    engine = regenerated._create_notes_task_database(
-        tmp_path,
-        owner_settings={
-            "llm_provider": "anthropic",
-            "anthropic_model": "claude-test",
-        },
-    )
-    with engine.begin() as connection:
-        connection.execute(text(DOCUMENTS_SCHEMA))
-        connection.execute(text(DOCUMENT_PAGES_SCHEMA))
+    engine = _regenerate_database(tmp_path)
     run = _Regenerate(engine, monkeypatch)
     run.seed(lambda session: _capture(session, 1, 10))
 

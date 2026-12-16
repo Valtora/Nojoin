@@ -68,6 +68,8 @@ def test_only_a_chat_that_can_change_the_notes_sees_where_captures_are() -> None
     editing = build_chat_context(notes, TRANSCRIPT, notes_tool=True)
 
     assert notes in editing and CAPTURE_LINES in editing
+    # One shown as code is written back as code, which no longer shows the image.
+    assert "`" not in CAPTURE_LINES
     assert build_chat_context(notes, TRANSCRIPT) == build_chat_context(
         plain, TRANSCRIPT
     )

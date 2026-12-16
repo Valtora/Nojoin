@@ -36,7 +36,7 @@ Answer from what is provided here: the meeting notes, the transcript and any rel
 # Sent with the notes tool when the notes show screen captures, since the tool
 # rewrites them whole. A chat that cannot change the notes never sees a marker.
 CAPTURE_LINES = """# SCREEN CAPTURES IN THE NOTES
-A line of the meeting notes that reads `[[capture:...]]` shows one of the user's screen captures there. When you update the notes, keep each of these lines exactly as it is, on a line of its own, with the section that discusses it, unless the user asks you to move or remove one. Never make one up, and never write one in a reply."""
+A line of the meeting notes that reads [[capture:...]] shows one of the user's screen captures there. When you update the notes, keep each of these lines exactly as it is, on a line of its own, with the section that discusses it, unless the user asks you to move or remove one. Never make one up, and never write one in a reply."""
 
 
 @dataclass(frozen=True)

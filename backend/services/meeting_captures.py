@@ -57,12 +57,15 @@ def place_generated_captures(
     ``numbered`` are the captures its prompt listed. The recording's captures
     are read again here, so one added or deleted while the model wrote counts;
     the caller holds the transcript row locked. The user's own notes, if
-    already appended, are left as they are.
+    already appended, are left as they are, and so is an answer with no notes
+    in it, which a list of captures would make look like one.
 
     A failure never costs the generated notes: they are saved with the markers
     that are certain to be right.
     """
     written, user_notes = split_user_notes_section(notes)
+    if not written.strip():
+        return notes
     try:
         with session.begin_nested():
             current = load_meeting_captures(session, recording_id)
@@ -74,4 +77,6 @@ def place_generated_captures(
             recording_id,
         )
         placed = vouched_captures(written, numbered)
-    return f"{placed.rstrip()}\n\n{user_notes}" if user_notes else placed
+    if placed == written:
+        return notes
+    return "\n\n".join(filter(None, [placed.rstrip(), user_notes]))
