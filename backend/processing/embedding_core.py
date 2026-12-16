@@ -10,6 +10,7 @@ from backend.processing.embedding_version import (
     EMBEDDING_METHOD_VERSION,
     LEGACY_EMBEDDING_METHOD_VERSION,
 )
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.config_manager import config_manager
 from backend.utils.pyannote_model_utils import resolve_local_pyannote_model
 
@@ -130,6 +131,8 @@ def load_embedding_model(device_str: str, hf_token: str = None):
             )
             raise RuntimeError(f"Could not load embedding model: {e}") from e
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error(f"Failed to load embedding model: {e}", exc_info=True)
         raise RuntimeError(
             "Could not load embedding model from the configured or bundled source."
@@ -201,6 +204,27 @@ def _crop_embedding(model, audio_path: str, segment) -> Optional[np.ndarray]:
     return _unit(emb)
 
 
+def _embed_crops(model, audio_path: str, crops, subject: str) -> List[np.ndarray]:
+    """Embed each crop, leaving out any that fails or gives no usable vector.
+
+    ``subject`` says in the log whose crop failed.
+    """
+    embeddings = []
+    for seg in crops:
+        try:
+            unit_embedding = _crop_embedding(model, audio_path, seg)
+            if unit_embedding is not None:
+                embeddings.append(unit_embedding)
+        except Exception as e:  # noqa: BLE001 -- boundary: one crop failing must not lose the speaker's other crops
+            # A time limit or a termination is not a failed crop: it must reach Celery.
+            if is_task_interruption(e):
+                raise
+            logger.warning(
+                "Failed to extract embedding for %s segment %s: %s", subject, seg, e
+            )
+    return embeddings
+
+
 def _split_long_segment(segment, max_length_s: float = EMBEDDING_MAX_CROP_S) -> list:
     """Chop a turn into crops of at most ``max_length_s`` seconds.
 
@@ -235,6 +259,8 @@ def _select_voiceprint_crops(segments, overlap=None) -> list:
         try:
             timeline = timeline.extrude(overlap)
         except Exception as e:  # noqa: BLE001 -- boundary: overlap removal is an optimisation
+            if is_task_interruption(e):
+                raise
             logger.warning("Could not extrude overlapped speech: %s", e)
 
     candidates = []
@@ -331,22 +357,17 @@ def extract_embeddings(
         try:
             overlap = diarization_result.get_overlap()
         except Exception as e:  # noqa: BLE001 -- boundary: not all annotations support this
+            if is_task_interruption(e):
+                raise
             logger.warning("Could not compute overlapped speech regions: %s", e)
             overlap = None
 
         for label, segments in speaker_segments.items():
             crops = _select_voiceprint_crops(segments, overlap)
 
-            speaker_embeddings = []
-            for seg in crops:
-                try:
-                    unit_embedding = _crop_embedding(model, audio_path, seg)
-                    if unit_embedding is not None:
-                        speaker_embeddings.append(unit_embedding)
-                except Exception as e:  # noqa: BLE001 -- boundary: one crop failing must not lose the speaker's other crops
-                    logger.warning(
-                        f"Failed to extract embedding for speaker {label} segment {seg}: {e}"
-                    )
+            speaker_embeddings = _embed_crops(
+                model, audio_path, crops, f"speaker {label}"
+            )
 
             # Outlier filtering drops crops unlike the rest, which is how a
             # mis-diarised turn from another speaker is kept out of the mean.
@@ -365,6 +386,8 @@ def extract_embeddings(
         return embeddings
 
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error(f"Embedding extraction failed: {e}", exc_info=True)
         return {}
 
@@ -418,17 +441,7 @@ def extract_embedding_for_segments(
             [Segment(start, end) for start, end in segments]
         )
 
-        speaker_embeddings = []
-        for seg in crops:
-            try:
-                unit_embedding = _crop_embedding(model, audio_path, seg)
-                if unit_embedding is not None:
-                    speaker_embeddings.append(unit_embedding)
-            except Exception as e:  # noqa: BLE001 -- boundary: one crop failing must not lose the speaker's other crops
-                logger.warning(
-                    f"Failed to extract embedding for segment ({seg.start:.2f}, {seg.end:.2f}): {e}"
-                )
-                continue
+        speaker_embeddings = _embed_crops(model, audio_path, crops, "selected")
 
         if not speaker_embeddings:
             logger.warning(
@@ -444,6 +457,8 @@ def extract_embedding_for_segments(
         )
 
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error(f"Embedding extraction for segments failed: {e}", exc_info=True)
         return None
 
