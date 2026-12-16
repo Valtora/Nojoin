@@ -162,6 +162,10 @@ class _FakeSession:
     def get(self, model, identity):
         return self._rows.get(getattr(model, "__name__", ""))
 
+    def execute(self, statement):
+        """The task's one query: the segment is not in the background."""
+        return SimpleNamespace(scalar=lambda: False)
+
     def add(self, value):
         pass
 

@@ -38,6 +38,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### People, tasks and calendar
 
+- Giving a transcript line to a speaker in the background no longer changes that speaker's voiceprint, or that of the person they are linked to. Nor does a line that is itself in the background, or one you move there before the voiceprint has been updated (#1266).
+
 ### Settings and administration
 
 ### API and MCP
