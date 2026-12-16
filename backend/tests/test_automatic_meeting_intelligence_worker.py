@@ -16,8 +16,11 @@ from backend.models.timeline_note import TimelineNote
 from backend.models.transcript import Transcript
 from backend.services.timeline_note_service import RecordingTimelineNotes
 from backend.tests.sqlite_schemas import (
+    DOCUMENT_PAGES_SCHEMA,
+    DOCUMENTS_SCHEMA,
     RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
     SPEAKER_NAME_EVENTS_SCHEMA,
+    TIMELINE_NOTES_SCHEMA,
     TRANSCRIPT_UTTERANCES_SCHEMA,
     USERS_SCHEMA,
 )
@@ -206,6 +209,9 @@ def _create_worker_ai_database(tmp_path: Path) -> Any:
             connection.execute(text(statement))
         connection.execute(text(RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA))
         for schema in (
+            DOCUMENTS_SCHEMA,
+            DOCUMENT_PAGES_SCHEMA,
+            TIMELINE_NOTES_SCHEMA,
             USERS_SCHEMA,
             TRANSCRIPT_UTTERANCES_SCHEMA,
             SPEAKER_NAME_EVENTS_SCHEMA,

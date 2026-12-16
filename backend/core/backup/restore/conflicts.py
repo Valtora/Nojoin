@@ -17,6 +17,7 @@ from backend.core.backup import runtime
 from backend.core.backup.paths import _build_runtime_document_path
 from backend.core.backup.restore.context import RowOutcome, _RowContext
 from backend.core.backup.restore.identity import _claim_unique_public_id
+from backend.utils.capture_markers import replace_capture_ids
 
 logger = logging.getLogger(__name__)
 
@@ -416,7 +417,7 @@ def _resolve_timeline_notes(ctx: "_RowContext") -> "RowOutcome":
     second copy), or by the tombstone of a note deleted since the backup, is
     minted afresh: a public id names one note while its recording exists, so
     a write still in flight for the deleted note cannot land on the restored
-    one.
+    one. The meeting's notes place a capture by that id, so they follow it.
     """
     public_id = ctx.item_data.get("public_id")
     existing = ctx.session.exec(
@@ -433,9 +434,32 @@ def _resolve_timeline_notes(ctx: "_RowContext") -> "RowOutcome":
             f"restoring it as {new_pid}."
         )
         ctx.item_data["public_id"] = new_pid
-        return RowOutcome.INSERT
-    _claim_unique_public_id(ctx)
+    else:
+        _claim_unique_public_id(ctx)
+    _follow_note_id_in_notes(ctx, public_id)
     return RowOutcome.INSERT
+
+
+def _follow_note_id_in_notes(ctx: "_RowContext", archived_id: Any) -> None:
+    """Point the marker of a capture whose note id changed at the new id.
+
+    Transcripts are restored before timeline notes. Only the transcript this
+    restore inserted can hold the archived id: a recording kept from the target
+    skips its rows, and the note of one listed twice keeps the id it has.
+    """
+    new_id = ctx.item_data.get("public_id")
+    if not archived_id or new_id == archived_id:
+        return
+    transcript = ctx.session.exec(
+        select(runtime.Transcript).where(
+            runtime.Transcript.recording_id == ctx.item_data["recording_id"]
+        )
+    ).first()
+    if transcript is not None and transcript.notes:
+        transcript.notes = replace_capture_ids(
+            transcript.notes, {str(archived_id): str(new_id)}
+        )
+        ctx.session.add(transcript)
 
 
 def _resolve_documents(ctx: "_RowContext") -> "RowOutcome":

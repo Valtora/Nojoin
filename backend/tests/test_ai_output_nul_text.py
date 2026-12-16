@@ -390,6 +390,25 @@ def test_the_chat_notes_tool_saves_notes_without_nul(
     assert replies[0] == NOTES_UPDATE
 
 
+def test_the_chat_notes_tool_saves_only_the_captures_the_notes_had(
+    saved_notes: dict[str, str],
+) -> None:
+    """One it made up is dropped, one it left out stays out, one it moved moves."""
+    first, second, unknown = (
+        f"[[capture:00000000-0000-4000-8000-00000000000{n}]]" for n in (1, 2, 3)
+    )
+    before = f"# Notes\n\n{first}\n\n{second}\n\n- Launch"
+    backend = LLMBackend().for_notes_editor()
+
+    list(
+        backend._save_chat_notes(
+            1, f"# Notes\n\n- Launch\n\n{second}\n\n{unknown}", before
+        )
+    )
+
+    assert saved_notes == {"notes": f"# Notes\n\n- Launch\n\n{second}"}
+
+
 class _AnthropicToolStream:
     """An Anthropic chat stream whose one event is a notes tool call."""
 

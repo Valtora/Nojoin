@@ -222,3 +222,24 @@ def test_a_replace_counts_and_marks_only_the_lines_it_changes() -> None:
         {"text": "the build", "text_manually_edited": True, "text_edit_source": "api"},
         {"text": "no match"},
     ]
+
+
+@pytest.mark.parametrize(
+    ("find", "case_sensitive", "use_regex"),
+    [("a1", True, False), ("A1", False, False), ("[a-f][0-9]", True, True)],
+    ids=["plain", "any-case", "regex"],
+)
+def test_a_replace_leaves_the_markers_that_place_captures_alone(
+    find: str, case_sensitive: bool, use_regex: bool
+) -> None:
+    """The id in one is not text of the notes: changing it loses the image."""
+    marker = "[[capture:a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1]]"
+    transcript = Transcript(
+        segments=[], notes=f"Room a1.\n\n{marker}\n\nAsk a1 again.\n\n{marker}"
+    )
+
+    _apply_find_replace(
+        transcript, find, "B2", case_sensitive=case_sensitive, use_regex=use_regex
+    )
+
+    assert transcript.notes == (f"Room B2.\n\n{marker}\n\nAsk B2 again.\n\n{marker}")

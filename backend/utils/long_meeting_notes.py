@@ -28,17 +28,25 @@ from __future__ import annotations
 import logging
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Callable, Mapping, Optional, Sequence, TypeVar
 
+from backend.utils.capture_placement import (
+    MERGE_CAPTURES_RULE,
+    MeetingCapture,
+    capture_text_guard,
+    without_leading_markers,
+)
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.languages import build_output_language_prompt_section
+from backend.utils.long_meeting_captures import PartCaptures
 from backend.utils.meeting_intelligence import (
     AutomaticMeetingIntelligenceRequest,
     AutomaticMeetingIntelligenceResult,
     MeetingIntelligenceContractError,
     build_title_preference_instruction,
     finalise_automatic_meeting_intelligence_result,
+    format_transcript_clock,
     keep_offered_speaker_labels,
 )
 from backend.utils.meeting_notes import (
@@ -57,10 +65,12 @@ from backend.utils.notes_progress import report_notes_progress
 from backend.utils.nul_chars import strip_nul
 from backend.utils.prompt_blocks import PromptBlock, render_prompt_blocks
 from backend.utils.speaker_name_suggestions import detect_rule_based_speaker_suggestions
+from backend.utils.timeline_notes import format_timeline_ms
 from backend.utils.transcript_parts import (
     TIMESTAMP_PATTERN,
     TranscriptPart,
     split_transcript,
+    timestamp_seconds,
     utf8_size,
 )
 
@@ -195,6 +205,14 @@ class LongMeetingContext:
     language: str
     notes_spec: str
     request: Optional[AutomaticMeetingIntelligenceRequest] = None
+    captures: Optional[Sequence[MeetingCapture]] = None
+
+    def __post_init__(self) -> None:
+        guard = capture_text_guard(self.captures)
+        for field in fields(self):
+            text = getattr(self, field.name)
+            if isinstance(text, str):
+                object.__setattr__(self, field.name, guard(text))
 
 
 def context_for_notes(  # noqa: PLR0913 - one argument per prompt section
@@ -206,15 +224,17 @@ def context_for_notes(  # noqa: PLR0913 - one argument per prompt section
 ) -> LongMeetingContext:
     """The sections of a Regenerate Notes prompt, as LLMBackend.build_notes_prompt writes them."""
     notes_context = notes_context or NotesPromptContext()
+    captures = notes_context.captures
     return LongMeetingContext(
         speaker_mapping=speaker_mapping_table,
         metadata=build_meeting_metadata_prompt_section(notes_context.metadata),
         glossary=build_glossary_prompt_section(notes_context.glossary),
         user_notes=build_user_notes_prompt_section(user_notes),
         meeting_context=build_meeting_context_prompt_section(meeting_context),
-        documents=build_documents_prompt_section(notes_context.documents),
+        documents=build_documents_prompt_section(notes_context.documents, captures),
         language=build_output_language_prompt_section(output_language_instruction),
         notes_spec=build_notes_body_spec(notes_context.notes_sections),
+        captures=captures,
     )
 
 
@@ -228,12 +248,13 @@ def context_for_request(
         glossary=build_glossary_prompt_section(request.glossary),
         user_notes=build_user_notes_prompt_section(request.user_notes),
         meeting_context=build_meeting_context_prompt_section(request.meeting_context),
-        documents=build_documents_prompt_section(request.documents),
+        documents=build_documents_prompt_section(request.documents, request.captures),
         language=build_output_language_prompt_section(
             request.output_language_instruction
         ),
         notes_spec=build_notes_body_spec(request.notes_sections),
         request=request,
+        captures=request.captures,
     )
 
 
@@ -287,18 +308,19 @@ def _labels_section(labels: Sequence[str]) -> str:
     return "\n".join(lines)
 
 
-def build_part_prompt(
+def build_part_prompt(  # noqa: PLR0913 - the part, its length and its captures
     context: LongMeetingContext,
     index: int,
     total: int,
     part: TranscriptPart,
     words: Optional[int] = None,
+    captures: Optional[str] = None,
 ) -> str:
     """The prompt for one part's draft.
 
     Everything before the part's own instructions is the same for every part
     of the meeting, so a server that reuses a cached prompt prefix reads it
-    once.
+    once. ``captures`` lists the images taken during this part.
     """
     request = context.request
     labels = request.unresolved_speakers if request is not None else ()
@@ -322,6 +344,7 @@ def build_part_prompt(
             *_shared_blocks(context, documents=True),
             ("# Notes Format", context.notes_spec),
             ("# This Part", _part_instructions(index, total, part, words)),
+            ("# Screen Captures", captures),
             ("# Transcript Part", part.text),
             (None, _closing(closing, words)),
         ]
@@ -448,6 +471,7 @@ def build_merge_prompt(  # noqa: PLR0913 - the merge's scope, length and speaker
             *_shared_blocks(context, documents=False),
             ("# Notes Format", context.notes_spec),
             ("# Combining Rules", _combining_rules(scope, words)),
+            ("# Screen Captures", MERGE_CAPTURES_RULE if context.captures else None),
             ("# Notes of the Parts", part_notes),
             (None, closing),
         ]
@@ -528,15 +552,14 @@ def _title_and_notes_reader(
         text, names = _split_tagged(answer, request.unresolved_speakers)
         # The gist is optional: an answer without one keeps the previous gist.
         gist = None
-        gist_match = _TAGGED_GIST.search(text)
-        if gist_match:
+        if gist_match := _TAGGED_GIST.search(text):
             gist = gist_match.group(1)
             text = text[: gist_match.start()] + text[gist_match.end() :]
-        match = _TAGGED_TITLE.search(text)
-        if match:
+        if match := _TAGGED_TITLE.search(text):
             title = match.group(1)
             text = text[: match.start()] + text[match.end() :]
-        else:
+        text = without_leading_markers(text, request.captures)
+        if not match:
             # A model that drops the tags tends to open with a "# Title" line.
             lines = text.strip().splitlines()
             if not lines or not lines[0].startswith("# "):
@@ -618,13 +641,6 @@ _TRANSCRIPT_LINE = re.compile(
 )
 
 
-def _seconds(timestamp: str) -> float:
-    seconds = 0.0
-    for field in timestamp.split(":"):
-        seconds = seconds * 60 + int(field)
-    return seconds
-
-
 def introduced_names(
     transcript: str,
     labels: Sequence[str],
@@ -642,8 +658,8 @@ def introduced_names(
             start, end, speaker, text = match.groups()
             segments.append(
                 {
-                    "start": _seconds(start),
-                    "end": _seconds(end or start),
+                    "start": timestamp_seconds(start),
+                    "end": timestamp_seconds(end or start),
                     "speaker": speaker,
                     "text": text,
                 }
@@ -699,6 +715,10 @@ class _PartsRun:
         self.context = context
         self.complete = complete
         self.budget = budget
+        self.captures = PartCaptures(
+            context.captures,
+            format_transcript_clock if context.request else format_timeline_ms,
+        )
         self.mappings: list[dict[str, str]] = []
         self.disputed: dict[str, tuple[str, ...]] = {}
         self.total = 0
@@ -762,10 +782,14 @@ class _PartsRun:
                 "window, or use a provider with a larger context.",
                 window=window,
             )
-        return self.budget.bytes_for(room)
+        # The most a part's captures can take. A part still too long is halved.
+        listed = self.budget.tokens(self.captures.longest_section())
+        return self.budget.bytes_for(max(room - listed, window // 4))
 
-    def _draft(self, part: TranscriptPart, index: int) -> str:
-        prompt = build_part_prompt(self.context, index, self.total, part, self.words)
+    def _draft(self, part: TranscriptPart, index: int, captures: Optional[str]) -> str:
+        prompt = build_part_prompt(
+            self.context, index, self.total, part, self.words, captures
+        )
         step = f"Drafting notes, part {index} of {self.total}"
         if self.context.request is None:
             return self._ask(prompt, _read_markdown, step)
@@ -776,14 +800,15 @@ class _PartsRun:
         return notes
 
     def draft_all(self, transcript: str) -> list[_Notes]:
-        queue = split_transcript(transcript, self._part_limit())
+        queue = split_transcript(self.captures.guarded(transcript), self._part_limit())
         self.total = len(queue)
         drafts: list[_Notes] = []
         while queue:
             part = queue.pop(0)
             index = len(drafts) + 1
+            captures = self.captures.taken_before(queue[0] if queue else None)
             try:
-                text = self._draft(part, index)
+                text = self._draft(part, index, self.captures.section(captures))
             except ContextWindowExceededError:
                 # The estimate ran low, or the answer needed more room than it
                 # was left: halve the part and draft the halves.
@@ -800,6 +825,7 @@ class _PartsRun:
                     len(halves),
                 )
                 continue
+            text = self.captures.drafted(text, captures)
             drafts.append(_Notes(text, index, index, part.start, part.end))
             logger.info("Drafted notes for part %s of %s", index, self.total)
         return drafts
@@ -885,6 +911,7 @@ class _PartsRun:
                 *self._combine_group(group[:middle]),
                 *self._combine_group(group[middle:]),
             ]
+        text = self.captures.combined(text, (item.text for item in group))
         logger.info("Combined the notes of %s", _describe(group, self.total))
         return [
             _Notes(text, group[0].first, group[-1].last, group[0].start, group[-1].end)

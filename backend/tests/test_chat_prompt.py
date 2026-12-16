@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from backend.utils.capture_markers import capture_marker
 from backend.utils.chat_prompt import (
+    CAPTURE_LINES,
     TranscriptExcerpts,
     anthropic_cached_system,
     build_chat_context,
@@ -56,6 +58,24 @@ def test_no_excerpts_tells_the_model_to_answer_from_the_notes() -> None:
     assert "# Transcript Excerpts:" not in context
     assert "no passages of it could be selected" in context
     assert "Answer from the meeting notes above" in context
+
+
+def test_only_a_chat_that_can_change_the_notes_sees_where_captures_are() -> None:
+    marker = capture_marker("00000000-0000-4000-8000-000000000001")
+    notes = f"# Notes\n\n{marker}\n\n- decided X"
+    plain = "# Notes\n\n- decided X"
+
+    editing = build_chat_context(notes, TRANSCRIPT, notes_tool=True)
+
+    assert notes in editing and CAPTURE_LINES in editing
+    # One shown as code is written back as code, which no longer shows the image.
+    assert "`" not in CAPTURE_LINES
+    assert build_chat_context(notes, TRANSCRIPT) == build_chat_context(
+        plain, TRANSCRIPT
+    )
+    for notes_tool in (False, True):
+        context = build_chat_context(plain, TRANSCRIPT, notes_tool=notes_tool)
+        assert "capture" not in context.lower()
 
 
 def test_build_chat_messages_maps_history_roles_and_puts_question_last() -> None:

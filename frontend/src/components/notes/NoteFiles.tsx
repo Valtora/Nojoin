@@ -51,6 +51,20 @@ interface NoteFilesValue {
 
 const NoteFilesContext = createContext<NoteFilesValue | null>(null);
 
+/** The recording's notes by id as the page shows them, or null while they load. */
+const NotesByIdContext = createContext<ReadonlyMap<string, TimelineNote> | null>(null);
+
+/**
+ * The note a capture in the meeting notes belongs to: undefined while the
+ * notes load, and null once the note or its image is gone.
+ */
+export const useCaptureNote = (noteId: string): TimelineNote | null | undefined => {
+  const notes = useContext(NotesByIdContext);
+  if (!notes) return undefined;
+  const note = notes.get(noteId);
+  return note?.attachment?.is_image ? note : null;
+};
+
 /** Opens a note's file in the viewer; does nothing outside a recording page. */
 export const useOpenNoteFile = () => useContext(NoteFilesContext)?.open ?? null;
 
@@ -98,7 +112,7 @@ export const noteGoesWithItsFile = (note: NoteText, file: Pick<NoteAttachment, "
 /** What the viewer asks before it removes a note's file, saying what else happens. */
 export const removalQuestion = (
   note: NoteText,
-  file: Pick<NoteAttachment, "title" | "use_in_notes">,
+  file: Pick<NoteAttachment, "title" | "use_in_notes" | "is_image">,
   atMs: number | null,
 ): string => {
   const { place } = noteFileWhere(note, atMs);
@@ -110,7 +124,9 @@ export const removalQuestion = (
         : `Remove this file? Its note ${place} stays, with its text.`,
     file.use_in_notes
       ? "The file is used in notes, so notes already written are marked to regenerate."
-      : null,
+      : file.is_image
+        ? "Meeting notes that show this image are marked to regenerate."
+        : null,
     "This cannot be undone.",
   ]
     .filter(Boolean)
@@ -119,7 +135,14 @@ export const removalQuestion = (
 
 const readState = (file: NoteAttachment): string => {
   if (!file.readable) return "Download only: Nojoin can't read this kind of file.";
-  if (!file.use_in_notes) return "Off: the AI notes, Meeting Chat and search leave it out.";
+  if (!file.use_in_notes) {
+    return file.is_image
+      ? "Off: the AI doesn't read this image. Meeting notes written from now on still show it."
+      : "Off: the AI notes, Meeting Chat and search leave it out.";
+  }
+  if (file.awaits_stop) {
+    return "On: Nojoin reads it once the meeting stops. Turn it off before then and the AI never gets it.";
+  }
   if (file.status === "PENDING" || file.status === "PROCESSING") {
     return "Being read. The AI notes, Meeting Chat and search draw on it once that finishes.";
   }
@@ -162,11 +185,11 @@ export function NoteFilesProvider({
   const returnFocus = useRef<HTMLElement | null>(null);
   const { outbox, snapshot } = useNoteOutbox(recordingId, selectSavedNotes);
   const { apply } = noteEdits;
-  const note = useMemo(
-    () =>
-      apply(shownNotes(notes, snapshot)).find((candidate) => candidate.id === openId) ?? null,
-    [apply, notes, snapshot, openId],
+  const byId = useMemo(
+    () => new Map(apply(shownNotes(notes, snapshot)).map((shown) => [shown.id, shown])),
+    [apply, notes, snapshot],
   );
+  const note = (openId && byId.get(openId)) || null;
   const value = useMemo(
     () => ({
       recordingId,
@@ -181,7 +204,7 @@ export function NoteFilesProvider({
   );
   return (
     <NoteFilesContext.Provider value={value}>
-      {children}
+      <NotesByIdContext.Provider value={notes && byId}>{children}</NotesByIdContext.Provider>
       <NoteFileViewer
         recordingId={recordingId}
         note={note?.attachment ? note : null}
@@ -524,7 +547,7 @@ function NoteFileViewer({
             </p>
             <p id={switchHelpId} className="mt-0.5 text-sm text-contrast-helper">
               {file.readable
-                ? "Off by default. On, Nojoin reads the file, and the AI notes, Meeting Chat and search use it. Turning it either way marks notes already written to regenerate."
+                ? `${file.is_image ? "Images start on. Meeting notes written from now on show this image either way." : "Off by default."} On, Nojoin reads the file, and the AI notes, Meeting Chat and search use it. Turning it either way marks notes already written to regenerate.`
                 : "Unavailable: Nojoin can't read this kind of file, so it stays here to download."}
             </p>
           </div>

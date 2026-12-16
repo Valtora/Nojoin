@@ -6,7 +6,8 @@ during the meeting, or a file pasted or dropped into the note box. It is a
 as a document is, and takes its time from its note. Unlike a document
 attached to the meeting, it is parsed, and read by notes generation, Meeting
 Chat and search, only while its ``use_in_notes`` switch is on, and only a
-format the parser reads (``is_readable``) can be switched on. Every other file
+format the parser reads (``is_readable``) can be switched on. An image is on
+from the start, any other file off. Every other file
 is kept to download: served as ``application/octet-stream``, never previewed,
 rendered, run or unpacked.
 
@@ -28,7 +29,7 @@ from typing import Optional
 from sqlalchemy import and_, or_
 from sqlmodel import col, select
 
-from backend.models.document import Document
+from backend.models.document import Document, DocumentStatus
 from backend.models.timeline_note import TimelineNote, TimelineNoteKind
 from backend.processing.documents import SUPPORTED_EXTENSIONS
 
@@ -62,6 +63,19 @@ EXPORT_MAX_EDGE_PX = 1600
 def feeds_notes(document: Document) -> bool:
     """Whether the AI reads this document: any document, an attachment when on."""
     return document.note_id is None or bool(document.use_in_notes)
+
+
+def awaits_stop(document: Document) -> bool:
+    """Whether an image is on but unread until its recording stops.
+
+    A read that is queued or running names its stage, so none means nobody has
+    asked for one yet.
+    """
+    return (
+        feeds_notes(document)
+        and document.status == DocumentStatus.PENDING
+        and document.parse_stage is None
+    )
 
 
 def feeds_notes_clause():

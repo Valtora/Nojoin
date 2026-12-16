@@ -7,6 +7,8 @@ import { TableKit } from '@tiptap/extension-table';
 import { Markdown } from 'tiptap-markdown';
 import { useEffect, useRef } from 'react';
 
+import { NotesEditableContext } from '@/components/notes/CaptureInNotes';
+import { CaptureNode, NotesDocument } from '@/components/notes/captureNode';
 import { SafeLink } from '@/lib/SafeLink';
 import { SearchExtension } from '@/lib/SearchExtension';
 import { SpellCheckExtension } from '@/lib/SpellCheckExtension';
@@ -53,8 +55,11 @@ export default function RichTextEditor({
     extensions: [
       // StarterKit includes Link and Underline. Its Link is switched off for
       // SafeLink, so a link mark is registered once: two copies ran their
-      // plugins twice (#621).
-      StarterKit.configure({ link: false }),
+      // plugins twice (#621). Its document gives way to the notes' own, which
+      // also takes the image captures placed between blocks (#1242).
+      StarterKit.configure({ link: false, document: false }),
+      NotesDocument,
+      CaptureNode,
       SafeLink.configure({
         autolink: true,
         linkOnPaste: true,
@@ -137,7 +142,9 @@ export default function RichTextEditor({
     // the clearance padding is room after long notes, never extra height
     // for short ones.
     <SurfaceBase data-ui-fill="card" kind="pane" className="relative flex h-full w-full flex-col overflow-y-auto bg-surface-card pb-clear-floating-0">
-      <EditorContent editor={editor} className="flex-1" />
+      <NotesEditableContext.Provider value={editable}>
+        <EditorContent editor={editor} className="flex-1" />
+      </NotesEditableContext.Provider>
     </SurfaceBase>
   );
 }

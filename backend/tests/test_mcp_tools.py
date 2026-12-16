@@ -76,6 +76,7 @@ from backend.tests.sqlite_schemas import (
     SPEAKER_NAME_EVENTS_SCHEMA,
     TIMELINE_NOTES_SCHEMA,
 )
+from backend.utils.capture_markers import capture_marker
 
 TEST_TIMESTAMP = datetime(2026, 6, 1, 12, 0, 0)
 
@@ -1744,6 +1745,25 @@ async def test_get_meeting_notes_lists_the_notes_in_timeline_order(
     assert result["timeline_notes"][1]["at_ms"] == 754_000
     assert result["timeline_notes"][1]["author"] == test_user.username
     assert "user_notes" not in result
+
+
+@pytest.mark.anyio
+async def test_get_meeting_notes_returns_a_captures_marker_as_it_is_stored(
+    session_maker, test_user: User, mcp_context, no_meeting_edge_dispatch
+):
+    """An assistant matches it to the timeline note that holds the image."""
+    bind_mcp_identity(test_user)
+    public_id = await seed_recording_with_speakers(session_maker, user_id=test_user.id)
+    note = (await append_meeting_notes(public_id, "Budget slide."))["note"]
+    notes = f"## Summary\n\nText.\n\n{capture_marker(note['id'])}"
+    async with session_maker() as session:
+        session.add(Transcript(recording_id=1, notes=notes))
+        await session.commit()
+
+    result = await get_meeting_notes(public_id)
+
+    assert result["notes"] == notes
+    assert result["timeline_notes"][0]["id"] == note["id"]
 
 
 @pytest.mark.anyio

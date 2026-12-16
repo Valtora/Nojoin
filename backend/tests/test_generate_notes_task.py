@@ -11,6 +11,8 @@ from sqlmodel import Session
 
 import backend.worker.tasks as tasks_module
 from backend.tests.sqlite_schemas import (
+    DOCUMENT_PAGES_SCHEMA,
+    DOCUMENTS_SCHEMA,
     RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
     SPEAKER_NAME_EVENTS_SCHEMA,
     TIMELINE_NOTES_SCHEMA,
@@ -194,6 +196,8 @@ def _create_notes_task_database(
     with engine.begin() as connection:
         for statement in BASE_SCHEMA.strip().split(";\n\n"):
             connection.execute(text(statement))
+        for schema in (DOCUMENTS_SCHEMA, DOCUMENT_PAGES_SCHEMA):
+            connection.execute(text(schema))
 
         connection.execute(
             text(

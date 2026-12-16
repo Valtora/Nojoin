@@ -124,11 +124,21 @@ describe("a note's file", () => {
     expect(preview?.tagName).toBe("DIV");
     expect(preview).toHaveAttribute("data-ui", "surface");
     expect(preview).toHaveAttribute("data-ui-surface", "inset");
-    expect(viewer).toHaveTextContent("Off: the AI notes, Meeting Chat and search leave it out.");
+    expect(viewer).toHaveTextContent("Off: the AI doesn't read this image. Meeting notes written from now on still show it.");
     fireEvent.click(within(viewer).getByRole("switch"));
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(setNoteFileUseInNotes).toHaveBeenCalledWith(RECORDING, "early", true);
+  });
+
+  it("says an image added while recording is read once the meeting stops", async () => {
+    const viewer = await openViewer(
+      note("still", 65_000, file({ use_in_notes: true, awaits_stop: true })),
+    );
+
+    expect(viewer).toHaveTextContent("On: Nojoin reads it once the meeting stops.");
+    expect(viewer).not.toHaveTextContent("Being read");
+    expect(viewer).toHaveTextContent("Images start on.");
   });
 
   it("names a note on the whole meeting as Your notes does, not by a time", async () => {
@@ -295,7 +305,7 @@ describe("a note's file", () => {
     fireEvent.click(within(viewer).getByRole("button", { name: "Remove" }));
 
     const question = within(viewer).getByRole("group", {
-      name: "Remove this file? Its note at 01:05 stays, with its text. This cannot be undone.",
+      name: "Remove this file? Its note at 01:05 stays, with its text. Meeting notes that show this image are marked to regenerate. This cannot be undone.",
     });
     expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(removeNoteFile).not.toHaveBeenCalled();
@@ -392,7 +402,7 @@ describe("a note's file", () => {
 
     expect(
       within(viewer).getByRole("group", {
-        name: "Remove this file and its note? The note at 01:05 has only the file's name as its text, so it goes too. This cannot be undone.",
+        name: "Remove this file and its note? The note at 01:05 has only the file's name as its text, so it goes too. Meeting notes that show this image are marked to regenerate. This cannot be undone.",
       }),
     ).toBeInTheDocument();
     fireEvent.click(within(viewer).getByRole("button", { name: "Remove file and note" }));
@@ -408,9 +418,21 @@ describe("a note's file", () => {
     ["Q3 Budget.XLSX, for Friday", "head", "Remove this file? Its note before the transcript stays, with its text."],
     ["Screen capture", "head", "Remove this file? Its note before the transcript stays, with its text."],
   ] as const)("asks about a note reading %j by the exact file name", (body, kind, question) => {
-    expect(removalQuestion({ kind, body }, { title: "Q3 Budget.XLSX", use_in_notes: false }, null)).toBe(
+    expect(removalQuestion({ kind, body }, { title: "Q3 Budget.XLSX", use_in_notes: false, is_image: false }, null)).toBe(
       `${question} This cannot be undone.`,
     );
+  });
+
+  it("says which notes already written go out of date: those that show the image or used the file", () => {
+    const ask = (is_image: boolean, use_in_notes: boolean) =>
+      removalQuestion({ kind: "point", body: "Budget" }, { title: "budget", is_image, use_in_notes }, 0);
+
+    // Older notes, and ones the image was taken out of, do not show it.
+    expect(ask(true, false)).toContain("Meeting notes that show this image are marked");
+    for (const image of [true, false]) {
+      expect(ask(image, true)).toContain("The file is used in notes, so notes already written");
+    }
+    expect(ask(false, false)).not.toContain("marked to regenerate");
   });
 
   it("counts a file already gone as removed, and keeps the viewer on any other failure", async () => {

@@ -3,6 +3,11 @@ import logging
 import re
 from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
 
+from backend.utils.capture_placement import (
+    capture_text_guard,
+    captures_prompt_section,
+    keep_known_captures,
+)
 from backend.utils.chat_prompt import (
     ChatTranscript,
     LiveChatTranscript,
@@ -661,27 +666,36 @@ class LLMBackend:
             return prompt_override
 
         context = notes_context or NotesPromptContext()
+        guard = capture_text_guard(context.captures)
         body = render_prompt_blocks(
             [
                 (None, LLMBackend.NOTES_INTRO),
                 (
                     "# Speaker Mapping",
-                    LLMBackend.mapping_to_markdown_table(speaker_mapping),
+                    guard(LLMBackend.mapping_to_markdown_table(speaker_mapping)),
                 ),
                 (
                     "# Recording Metadata",
-                    build_meeting_metadata_prompt_section(context.metadata),
+                    guard(build_meeting_metadata_prompt_section(context.metadata)),
                 ),
-                ("# Glossary", build_glossary_prompt_section(context.glossary)),
-                ("# User Notes Context", build_user_notes_prompt_section(user_notes)),
+                ("# Glossary", guard(build_glossary_prompt_section(context.glossary))),
+                (
+                    "# User Notes Context",
+                    guard(build_user_notes_prompt_section(user_notes)),
+                ),
                 (
                     "# Meeting Context",
-                    build_meeting_context_prompt_section(meeting_context),
+                    guard(build_meeting_context_prompt_section(meeting_context)),
                 ),
                 (
                     "# Attached Documents",
-                    build_documents_prompt_section(context.documents),
+                    guard(
+                        build_documents_prompt_section(
+                            context.documents, context.captures
+                        )
+                    ),
                 ),
+                ("# Screen Captures", captures_prompt_section(context.captures)),
                 # Carries its own heading.
                 (
                     None,
@@ -689,8 +703,11 @@ class LLMBackend:
                 ),
                 # Structure and fidelity rules come from the shared body spec, so
                 # this prompt and the unified one cannot drift.
-                ("# Notes Format", build_notes_body_spec(context.notes_sections)),
-                ("# Transcript to Analyze", transcript),
+                (
+                    "# Notes Format",
+                    guard(build_notes_body_spec(context.notes_sections)),
+                ),
+                ("# Transcript to Analyze", guard(transcript)),
                 (None, LLMBackend.NOTES_CLOSING),
             ]
         )
@@ -935,8 +952,9 @@ Preserve the same schema and do not invent facts not supported by the original t
                 saved = save_notes(
                     session,
                     recording_id,
-                    # The model's tool arguments: a NUL there cannot be stored.
-                    strip_nul(new_notes),
+                    # The model's tool arguments: a NUL there cannot be stored,
+                    # and a capture it made up is no capture of this meeting.
+                    keep_known_captures(strip_nul(new_notes), meeting_notes),
                     notes_revision(meeting_notes),
                 )
                 session.commit()

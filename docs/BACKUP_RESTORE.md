@@ -4,7 +4,7 @@
 
 ## What a Backup Contains
 
-- Recordings with their transcripts, notes, speakers, tags, chat history and attached documents (records, files and the text read from each page), the files on notes among them, each restored on its note with its **Use in notes** switch. Also who each meeting is shared with, any ask to unarchive or restore a shared meeting, and the record of how a browser recording was captured ([CAPTURE.md](CAPTURE.md#capture-settings)). An archive made before that record existed restores its recordings without one.
+- Recordings with their transcripts, notes, speakers, tags, chat history and attached documents (records, files and the text read from each page), the files on notes among them, each restored on its note with its **Use in notes** switch, and each image shown where the meeting notes place it. Also who each meeting is shared with, any ask to unarchive or restore a shared meeting, and the record of how a browser recording was captured ([CAPTURE.md](CAPTURE.md#capture-settings)). An archive made before that record existed restores its recordings without one.
 - The names you gave speakers and the suggested names you removed, each with the point in the meeting it was given at.
 - Tasks, with their tags and recording links.
 - People records, people tags and voiceprints, including which meeting speakers were kept out of a person's voiceprint because their voices did not match.

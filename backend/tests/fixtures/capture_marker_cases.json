@@ -1,0 +1,201 @@
+{
+  "description": "Golden cases for the marker that places an image capture in meeting notes, run by backend/tests/test_capture_markers.py and frontend/src/lib/notes/captureMarker.test.ts. 'lines' gives the note id a line marks, or null for ordinary text. 'notes' gives the ids marked in a whole document, in order, and the document as text alone.",
+  "lines": [
+    {
+      "name": "a marker alone on its line",
+      "line": "[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]",
+      "id": "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+    },
+    {
+      "name": "spaces around the marker",
+      "line": "  [[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]] \t",
+      "id": "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+    },
+    {
+      "name": "indented as far as a code block",
+      "line": "      [[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]",
+      "id": "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+    },
+    {
+      "name": "a carriage return at the end",
+      "line": "[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]\r",
+      "id": "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+    },
+    {
+      "name": "brackets an editor escaped",
+      "line": "\\[\\[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d\\]\\]",
+      "id": "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+    },
+    {
+      "name": "text before the marker",
+      "line": "See [[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]",
+      "id": null
+    },
+    {
+      "name": "text after the marker",
+      "line": "[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]] for the figures",
+      "id": null
+    },
+    {
+      "name": "a list item",
+      "line": "- [[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]",
+      "id": null
+    },
+    {
+      "name": "a line of the user's notes",
+      "line": "- [User] 12:34 [[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]",
+      "id": null
+    },
+    {
+      "name": "a table cell",
+      "line": "| [[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]] |",
+      "id": null
+    },
+    {
+      "name": "two markers on one line",
+      "line": "[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]] [[capture:c0a80101-0000-4000-8000-0123456789ab]]",
+      "id": null
+    },
+    {
+      "name": "a short number, which only the model's answer uses",
+      "line": "[[capture:1]]",
+      "id": null
+    },
+    {
+      "name": "an id that is not a UUID",
+      "line": "[[capture:quarterly-plan]]",
+      "id": null
+    },
+    {
+      "name": "an id in capitals",
+      "line": "[[capture:7B0F2C1E-4A53-4D6F-9D0B-2F6F5F6A1C3D]]",
+      "id": null
+    },
+    {
+      "name": "the word in capitals",
+      "line": "[[Capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]",
+      "id": null
+    },
+    {
+      "name": "single brackets",
+      "line": "[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]",
+      "id": null
+    },
+    {
+      "name": "a space inside the brackets",
+      "line": "[[capture: 7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]",
+      "id": null
+    },
+    {
+      "name": "no id",
+      "line": "[[capture:]]",
+      "id": null
+    },
+    {
+      "name": "an ordinary line",
+      "line": "The budget was approved.",
+      "id": null
+    },
+    {
+      "name": "an empty line",
+      "line": "",
+      "id": null
+    }
+  ],
+  "notes": [
+    {
+      "name": "no marker",
+      "notes": "## Summary\n\nAgreed the plan.\n",
+      "ids": [],
+      "without": "## Summary\n\nAgreed the plan.\n"
+    },
+    {
+      "name": "a marker between paragraphs",
+      "notes": "## Summary\n\nBefore.\n\n[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]\n\nAfter.",
+      "ids": [
+        "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+      ],
+      "without": "## Summary\n\nBefore.\n\nAfter."
+    },
+    {
+      "name": "a marker with no blank lines around it",
+      "notes": "Before.\n[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]\nAfter.",
+      "ids": [
+        "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+      ],
+      "without": "Before.\nAfter."
+    },
+    {
+      "name": "a marker after a list with none between",
+      "notes": "- One\n- Two\n[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]\n\nAfter.",
+      "ids": [
+        "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+      ],
+      "without": "- One\n- Two\n\nAfter."
+    },
+    {
+      "name": "two markers together",
+      "notes": "Before.\n\n[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]\n\n[[capture:c0a80101-0000-4000-8000-0123456789ab]]\n\nAfter.",
+      "ids": [
+        "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d",
+        "c0a80101-0000-4000-8000-0123456789ab"
+      ],
+      "without": "Before.\n\nAfter."
+    },
+    {
+      "name": "a closing section of markers alone goes with them",
+      "notes": "## Summary\n\nText.\n\n## Captures\n\n[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]\n\n[[capture:c0a80101-0000-4000-8000-0123456789ab]]",
+      "ids": [
+        "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d",
+        "c0a80101-0000-4000-8000-0123456789ab"
+      ],
+      "without": "## Summary\n\nText."
+    },
+    {
+      "name": "the user's notes after such a section stay",
+      "notes": "## Summary\n\nText.\n\n## Captures\n\n[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]\n\n## User Notes\n- [User] 12:34 Hello",
+      "ids": [
+        "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+      ],
+      "without": "## Summary\n\nText.\n\n## User Notes\n- [User] 12:34 Hello"
+    },
+    {
+      "name": "a topic of markers alone goes, its parent stays",
+      "notes": "## Detailed Notes\n\n### Budget\n\nText.\n\n### Slides\n\n[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]\n\n## Decisions\n\nNone.",
+      "ids": [
+        "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+      ],
+      "without": "## Detailed Notes\n\n### Budget\n\nText.\n\n## Decisions\n\nNone."
+    },
+    {
+      "name": "a section whose only topic held markers alone goes too",
+      "notes": "## Summary\n\nText.\n\n## Detailed Notes\n\n### Slides\n\n[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]",
+      "ids": [
+        "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+      ],
+      "without": "## Summary\n\nText."
+    },
+    {
+      "name": "a heading that was empty before stays",
+      "notes": "## Empty\n\n## Detailed Notes\n\nText.\n\n[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]",
+      "ids": [
+        "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d"
+      ],
+      "without": "## Empty\n\n## Detailed Notes\n\nText."
+    },
+    {
+      "name": "a look-alike inside a sentence is text",
+      "notes": "The team discussed [[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]] at length.",
+      "ids": [],
+      "without": "The team discussed [[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]] at length."
+    },
+    {
+      "name": "a marker for a capture that is gone is still a marker",
+      "notes": "Text.\n\n[[capture:c0a80101-0000-4000-8000-0123456789ab]]",
+      "ids": [
+        "c0a80101-0000-4000-8000-0123456789ab"
+      ],
+      "without": "Text."
+    }
+  ]
+}

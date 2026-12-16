@@ -7,6 +7,12 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Iterable, Mapping, Sequence
 
+from backend.utils.capture_placement import (
+    MeetingCapture,
+    capture_text_guard,
+    captures_prompt_section,
+    without_leading_markers,
+)
 from backend.utils.languages import build_output_language_prompt_section
 from backend.utils.meeting_notes import (
     AttachedDocument,
@@ -117,6 +123,8 @@ class AutomaticMeetingIntelligenceRequest:
     # Parsed text of the meeting's attached documents, rendered inside
     # untrusted-content delimiters. See build_documents_prompt_section.
     documents: Sequence["AttachedDocument"] | None = None
+    # The images on the user's notes, which the model places by number.
+    captures: Sequence[MeetingCapture] | None = None
 
     @property
     def uses_custom_notes_sections(self) -> bool:
@@ -299,6 +307,12 @@ def get_speakers_eligible_for_llm_renaming(
     return tuple(dict.fromkeys(labels))
 
 
+def format_transcript_clock(ms: int) -> str:
+    """``HH:MM:SS``, as the automatic pipeline's transcript lines write a time."""
+    minutes, seconds = divmod(max(int(ms), 0) // 1000, 60)
+    return f"{minutes // 60:02d}:{minutes % 60:02d}:{seconds:02d}"
+
+
 def build_automatic_meeting_intelligence_prompt(
     request: AutomaticMeetingIntelligenceRequest,
     prompt_override: str | None = None,
@@ -311,6 +325,7 @@ def build_automatic_meeting_intelligence_prompt(
     if prompt_override:
         return prompt_override
 
+    guard = capture_text_guard(request.captures)
     body = render_prompt_blocks(
         [
             (None, AUTOMATIC_MEETING_INTELLIGENCE_INTRO),
@@ -325,20 +340,27 @@ def build_automatic_meeting_intelligence_prompt(
             ),
             (
                 "# Recording Metadata",
-                build_meeting_metadata_prompt_section(request.meeting_metadata),
+                guard(build_meeting_metadata_prompt_section(request.meeting_metadata)),
             ),
-            ("# Glossary", build_glossary_prompt_section(request.glossary)),
+            ("# Glossary", guard(build_glossary_prompt_section(request.glossary))),
             (
                 "# User Notes Context",
-                build_user_notes_prompt_section(request.user_notes),
+                guard(build_user_notes_prompt_section(request.user_notes)),
             ),
             (
                 "# Meeting Context",
-                build_meeting_context_prompt_section(request.meeting_context),
+                guard(build_meeting_context_prompt_section(request.meeting_context)),
             ),
             (
                 "# Attached Documents",
-                build_documents_prompt_section(request.documents),
+                guard(
+                    build_documents_prompt_section(request.documents, request.captures)
+                ),
+            ),
+            # Left out of a prompt with no captures, which stays as it was.
+            (
+                "# Screen Captures",
+                captures_prompt_section(request.captures, format_transcript_clock),
             ),
             # Carries its own heading.
             (
@@ -350,9 +372,9 @@ def build_automatic_meeting_intelligence_prompt(
             ("# Required JSON Schema", build_json_schema(request)),
             (
                 "# Notes Markdown Requirements",
-                build_notes_body_spec(request.notes_sections),
+                guard(build_notes_body_spec(request.notes_sections)),
             ),
-            ("# Transcript", request.resolved_transcript),
+            ("# Transcript", guard(request.resolved_transcript)),
         ]
     )
     return f"{body}\n"
@@ -443,10 +465,13 @@ def parse_automatic_meeting_intelligence_response(
     speaker_mapping = _read_speaker_mapping(payload)
     if request is not None:
         speaker_mapping = keep_offered_speaker_labels(speaker_mapping, request)
+    notes = _read_required_string(payload, "notes_markdown")
     return AutomaticMeetingIntelligenceResult(
         speaker_mapping=speaker_mapping,
         title=_read_required_string(payload, "title"),
-        notes_markdown=_read_required_string(payload, "notes_markdown"),
+        # A capture above the first heading does not fail the answer: the
+        # worker places it again.
+        notes_markdown=without_leading_markers(notes, request and request.captures),
         gist=normalise_gist(payload.get("gist")),
         require_section_heading=not (
             request is not None and request.uses_custom_notes_sections

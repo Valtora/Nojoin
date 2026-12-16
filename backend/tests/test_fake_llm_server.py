@@ -22,6 +22,7 @@ from backend.processing.llm_backends import ollama_model_facts as ollama_facts_m
 from backend.processing.llm_backends.base import LLMBackend
 from backend.processing.llm_backends.failures import Failure, classify_failure
 from backend.processing.llm_backends.ollama import OllamaLLMBackend
+from backend.utils.capture_placement import MeetingCapture
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.meeting_analysis import (
     MeetingAnalysisRequest,
@@ -34,6 +35,7 @@ from backend.utils.meeting_brief import (
 )
 from backend.utils.meeting_edge import MeetingEdgeRequest, build_meeting_edge_prompt
 from backend.utils.meeting_intelligence import AutomaticMeetingIntelligenceRequest
+from backend.utils.meeting_notes import NotesPromptContext
 from backend.utils.notes_structure_generator import (
     build_notes_structure_generator_prompt,
     parse_generated_notes_structure,
@@ -140,6 +142,26 @@ def test_automatic_meeting_intelligence_completes(make_backend):
     assert result.gist == fake.GIST
     assert result.notes_markdown.startswith("## Summary")
     assert result.speaker_mapping == {}
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_only_notes_for_a_meeting_with_captures_hold_markers(make_backend, listed):
+    captures = [MeetingCapture(1, "id", 1_000, "The budget")] if listed else None
+    backend = make_backend()
+
+    automatic = backend.generate_meeting_intelligence(
+        AutomaticMeetingIntelligenceRequest(
+            resolved_transcript=TRANSCRIPT, unresolved_speakers=(), captures=captures
+        )
+    ).notes_markdown
+    regenerated = backend.generate_meeting_notes(
+        TRANSCRIPT, {}, notes_context=NotesPromptContext(captures=captures)
+    )
+
+    assert automatic == regenerated
+    assert automatic.count("[[capture:") == (3 if listed else 0)
+    if not listed:
+        assert automatic.endswith("view.\n- Check each screen capture appears once.")
 
 
 def test_live_meeting_brief_completes(make_backend):

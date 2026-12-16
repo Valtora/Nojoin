@@ -7,9 +7,8 @@ live recording.
 
 Two properties make an unbounded parse survivable:
 
-* Pages are persisted as they complete, so a worker restart resumes from the
-  first missing page rather than repeating vision calls that were already paid
-  for.
+* Pages are persisted as they complete, so progress is real and a document
+  whose worker died shows as stalled, for its user to have parsed again.
 * Vision calls fan out a few at a time, which cuts wall-clock on a long document
   without tripping provider rate limits or burning a subscription window.
 """
@@ -19,6 +18,7 @@ import logging
 import os
 from typing import List, Optional
 
+from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import select
@@ -324,6 +324,18 @@ def _clear_previous_parse(session, document: Document) -> None:
     session.commit()
 
 
+def _claim_read(session, document_id: int) -> bool:
+    """Whether this task is the one that takes the document from PENDING."""
+    claimed = session.execute(
+        update(Document)
+        .where(Document.id == document_id)
+        .where(Document.status == DocumentStatus.PENDING)
+        .values(status=DocumentStatus.PROCESSING)
+    )
+    session.commit()
+    return claimed.rowcount == 1
+
+
 @celery_app.task(  # noqa: F405
     name="backend.worker.tasks.process_document_task",
     base=DatabaseTask,  # noqa: F405
@@ -338,7 +350,9 @@ def process_document_task(
     """Parse an uploaded document into pages, then embed those pages.
 
     ``force_reparse`` discards any previous result first; without it the task
-    resumes, skipping pages already stored. Visual analysis runs on the AI
+    reads only a document still waiting for it. A second message for one file,
+    as from its switch turned off and on while it was queued, then does nothing:
+    two reads at once would each fail on the other's pages. Visual analysis runs on the AI
     settings of ``requested_by_user_id``, who uploaded or reparsed it.
     """
     session = self.session
@@ -352,6 +366,9 @@ def process_document_task(
         document.parse_stage = None
         session.add(document)
         session.commit()
+        return
+    if not force_reparse and not _claim_read(session, document_id):
+        logger.info("Document %s is already read or being read.", document_id)
         return
 
     try:
@@ -600,14 +617,19 @@ def _flag_notes_stale(session, document: Document) -> None:
     session.refresh(document)
     if not feeds_notes(document):
         return
+    # Locked, so notes being published now are waited for and flagged: those
+    # published after this saw the document as they were (``files_notes_read``).
     transcript = session.exec(
-        select(Transcript).where(  # noqa: F405
-            Transcript.recording_id == document.recording_id  # noqa: F405
-        )
+        select(Transcript)  # noqa: F405
+        .where(Transcript.recording_id == document.recording_id)  # noqa: F405
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).first()
     if transcript is None or transcript.notes_status != "completed":
+        session.rollback()
         return
     if not (transcript.notes or "").strip():
+        session.rollback()
         return
     transcript.notes_stale_documents = True
     session.add(transcript)
@@ -808,8 +830,11 @@ def rebuild_recording_index_task(self, recording_id: int):
         ).all()
 
         if not pages:
-            if not feeds_notes(document):
-                # A note's file switched off was never parsed: nothing to embed.
+            if not feeds_notes(document) or (
+                document.note_id and document.status == DocumentStatus.PENDING
+            ):
+                # A note's file switched off, or waiting for its recording to
+                # stop, was never parsed: nothing to embed.
                 continue
             # Parsed before pages were stored, so there is no text to re-embed.
             # Structural only: a silent re-run of visual parsing on upgrade

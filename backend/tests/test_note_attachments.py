@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,8 +32,10 @@ from backend.tests.sqlite_schemas import (
     TIMELINE_NOTES_SCHEMA,
 )
 from backend.utils import document_storage
+from backend.utils.capture_markers import capture_marker
 from backend.utils.meeting_notes import build_documents_prompt_section
 from backend.utils.notes_templates import load_attached_documents
+from backend.utils.time import utc_now
 from backend.worker.tasks import documents as document_tasks
 
 # The timeline notes API's app and SQLite database, shared as fixtures.
@@ -97,8 +100,91 @@ async def _attach(client: AsyncClient, note_id: str, name="capture.png", data=No
     )
 
 
+def _read_of(attachment: dict, *, reparse: bool = False) -> tuple:
+    return (
+        "backend.worker.tasks.process_document_task",
+        [attachment["id"], reparse, notes_api.OWNER_ID],
+    )
+
+
+async def _capture_is(session_maker, status: str, client_status: str) -> None:
+    async with session_maker() as session:
+        await session.execute(
+            text("UPDATE recordings SET status = :s, client_status = :c WHERE id = 10"),
+            {"s": status, "c": client_status},
+        )
+        await session.commit()
+
+
 @pytest.mark.anyio
-async def test_a_file_is_stored_on_its_note_unread_and_listed_with_it(
+@pytest.mark.parametrize(
+    ("status", "client_status"), [("UPLOADING", "RECORDING"), ("PAUSED", "PAUSED")]
+)
+async def test_an_image_added_during_the_meeting_is_not_read_until_it_stops(
+    client: AsyncClient, uploads: list[tuple], session_maker, status, client_status
+) -> None:
+    """So a private one can be switched off before the AI provider gets it."""
+    await _capture_is(session_maker, status, client_status)
+    note = await _note(client)
+
+    attachment = (await _attach(client, note["id"])).json()
+
+    assert (attachment["use_in_notes"], attachment["awaits_stop"]) == (True, True)
+    off = await client.patch(
+        f"{BASE}/{note['id']}/attachment", json={"use_in_notes": False}
+    )
+    assert (off.json()["use_in_notes"], off.json()["awaits_stop"]) == (False, False)
+    assert uploads == []
+
+
+@pytest.mark.anyio
+async def test_an_image_stored_as_the_meeting_stops_is_read_at_once(
+    client: AsyncClient, uploads: list[tuple], session_maker, monkeypatch
+) -> None:
+    await _capture_is(session_maker, "UPLOADING", "RECORDING")
+    note = await _note(client)
+    store = documents_ep.store_upload
+
+    async def stop_meanwhile(*args, **kwargs):
+        stored = await store(*args, **kwargs)
+        await _capture_is(session_maker, "QUEUED", "IDLE")
+        return stored
+
+    monkeypatch.setattr(documents_ep, "store_upload", stop_meanwhile)
+    attachment = (await _attach(client, note["id"])).json()
+
+    assert attachment["awaits_stop"] is False
+    assert uploads == [_read_of(attachment)]
+
+
+@pytest.mark.anyio
+async def test_turning_one_on_during_the_meeting_reads_it_at_once(
+    client: AsyncClient, uploads: list[tuple], session_maker
+) -> None:
+    await _capture_is(session_maker, "UPLOADING", "RECORDING")
+    note = await _note(client)
+    attachment = (await _attach(client, note["id"])).json()
+    path = f"{BASE}/{note['id']}/attachment"
+
+    await client.patch(path, json={"use_in_notes": False})
+    on = await client.patch(path, json={"use_in_notes": True})
+
+    assert on.json()["awaits_stop"] is False
+    assert uploads == [_read_of(attachment)]
+
+
+@pytest.mark.anyio
+async def test_a_file_that_is_no_image_starts_off(
+    client: AsyncClient, uploads: list[tuple]
+) -> None:
+    note = await _note(client)
+    attachment = (await _attach(client, note["id"], name="deck.pdf")).json()
+    assert (attachment["use_in_notes"], attachment["awaits_stop"]) == (False, False)
+    assert uploads == []
+
+
+@pytest.mark.anyio
+async def test_a_file_is_stored_on_its_note_and_listed_with_it(
     client: AsyncClient, uploads: list[tuple], session_maker
 ) -> None:
     note = await _note(client)
@@ -107,9 +193,10 @@ async def test_a_file_is_stored_on_its_note_unread_and_listed_with_it(
 
     assert response.status_code == 201, response.text
     attachment = response.json()
-    assert (attachment["status"], attachment["use_in_notes"]) == ("PENDING", False)
+    assert (attachment["status"], attachment["use_in_notes"]) == ("PENDING", True)
     assert attachment["is_image"] is True
-    assert uploads == []
+    assert attachment["awaits_stop"] is False
+    assert uploads == [_read_of(attachment)]
     listed = (await client.get(BASE)).json()
     assert listed[0]["attachment"]["id"] == attachment["id"]
     # A note's file is listed with its note, not among the meeting's documents.
@@ -221,6 +308,28 @@ async def test_switching_on_starts_the_parse_and_either_way_marks_notes_stale(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("minutes", "restarted"), [(1, False), (60, True)])
+async def test_turning_a_file_off_and_on_restarts_a_read_lost_with_its_worker(
+    client: AsyncClient, uploads: list[tuple], session_maker, minutes, restarted
+) -> None:
+    note = await _note(client)
+    attachment = (await _attach(client, note["id"])).json()
+    uploads.clear()
+    path = f"{BASE}/{note['id']}/attachment"
+    async with session_maker() as session:
+        await session.execute(
+            text("UPDATE documents SET status = 'PROCESSING', updated_at = :at"),
+            {"at": utc_now() - timedelta(minutes=minutes)},
+        )
+        await session.commit()
+
+    assert (await client.patch(path, json={"use_in_notes": False})).status_code == 200
+    assert (await client.patch(path, json={"use_in_notes": True})).status_code == 200
+
+    assert uploads == ([_read_of(attachment, reparse=True)] if restarted else [])
+
+
+@pytest.mark.anyio
 async def test_the_list_signature_moves_with_a_notes_file(
     client: AsyncClient, uploads: list[tuple], session_maker
 ) -> None:
@@ -234,11 +343,30 @@ async def test_the_list_signature_moves_with_a_notes_file(
     await _attach(client, note["id"])
     async with session_maker() as session:
         attached = await load_timeline_notes_list_signature_async(session, 10)
-    await client.patch(f"{BASE}/{note['id']}/attachment", json={"use_in_notes": True})
+    await client.patch(f"{BASE}/{note['id']}/attachment", json={"use_in_notes": False})
     async with session_maker() as session:
         switched = await load_timeline_notes_list_signature_async(session, 10)
 
     assert len({bare, attached, switched}) == 3
+
+
+@pytest.mark.anyio
+async def test_the_list_signature_moves_as_a_waiting_image_is_queued(
+    client: AsyncClient, uploads: list[tuple], session_maker
+) -> None:
+    from backend.services.timeline_note_service import (
+        load_timeline_notes_list_signature_async,
+    )
+
+    await _capture_is(session_maker, "UPLOADING", "RECORDING")
+    await _attach(client, (await _note(client))["id"])
+    async with session_maker() as session:
+        waiting = await load_timeline_notes_list_signature_async(session, 10)
+        await session.execute(text("UPDATE documents SET parse_stage = 'Queued'"))
+        await session.commit()
+        queued = await load_timeline_notes_list_signature_async(session, 10)
+
+    assert waiting != queued
 
 
 @pytest.mark.anyio
@@ -260,11 +388,9 @@ async def test_deleting_the_note_deletes_its_file(
 # --- Removing a note's file (#734) -------------------------------------------
 
 
-async def _written_notes(session_maker) -> None:
+async def _written_notes(session_maker, notes: str = "## Summary") -> None:
     async with session_maker() as session:
-        session.add(
-            Transcript(recording_id=10, notes="## Summary", notes_status="completed")
-        )
+        session.add(Transcript(recording_id=10, notes=notes, notes_status="completed"))
         await session.commit()
 
 
@@ -443,7 +569,7 @@ async def test_removing_a_file_used_in_notes_marks_them_stale(
 ) -> None:
     body, use_in_notes, stale = case
     note = await _note(client, body=body)
-    await _attach(client, note["id"])
+    await _attach(client, note["id"], name="plan.pdf", data=b"%PDF-1.4")
     await _written_notes(session_maker)
     if use_in_notes:
         await client.patch(
@@ -466,7 +592,7 @@ async def test_deleting_a_note_whose_file_is_in_notes_marks_them_stale(
     client: AsyncClient, uploads: list[tuple], session_maker
 ) -> None:
     note = await _note(client, body="Budget slide")
-    await _attach(client, note["id"])
+    await _attach(client, note["id"], name="plan.pdf", data=b"%PDF-1.4")
     await _written_notes(session_maker)
     await client.patch(f"{BASE}/{note['id']}/attachment", json={"use_in_notes": True})
     async with session_maker() as session:
@@ -477,6 +603,70 @@ async def test_deleting_a_note_whose_file_is_in_notes_marks_them_stale(
 
     assert response.status_code == 204
     assert await _notes_stale(session_maker) is True
+
+
+# New notes show every image, switched on or not (#1242), and no other file.
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("name", "stale"),
+    [("capture.png", True), ("photo.JPEG", True), ("plan.pdf", False)],
+)
+async def test_adding_an_image_marks_written_notes_stale(
+    client: AsyncClient, uploads: list[tuple], session_maker, name: str, stale: bool
+) -> None:
+    await _written_notes(session_maker)
+
+    note = await _note(client)
+    assert await _notes_stale(session_maker) is False
+    assert (await _attach(client, note["id"], name=name)).status_code == 201
+
+    assert await _notes_stale(session_maker) is stale
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("body", ["Budget slide", "Screen capture"])
+@pytest.mark.parametrize("path", ["", "/attachment"], ids=["note", "file"])
+@pytest.mark.parametrize("stale", [True, False], ids=["shown", "not-shown"])
+async def test_removing_an_image_marks_only_notes_that_show_it_stale(  # noqa: PLR0913 - fixtures and cases are parameters
+    client: AsyncClient,
+    uploads: list[tuple],
+    session_maker,
+    path: str,
+    body: str,
+    stale: bool,
+) -> None:
+    """One switched off, as those from before captures started on are."""
+    note, other = [await _note(client, body=body) for _ in range(2)]
+    for each in (note, other):
+        await _attach(client, each["id"])
+        await client.patch(
+            f"{BASE}/{each['id']}/attachment", json={"use_in_notes": False}
+        )
+    shown = capture_marker(note["id"] if stale else other["id"])
+    await _written_notes(session_maker, f"## Summary\n\nText.\n\n{shown}")
+
+    response = await client.delete(f"{BASE}/{note['id']}{path}")
+
+    assert response.status_code in (200, 204), response.text
+    assert await _notes_stale(session_maker) is stale
+
+
+@pytest.mark.anyio
+async def test_a_caption_or_a_move_leaves_written_notes_current(
+    client: AsyncClient, uploads: list[tuple], session_maker
+) -> None:
+    """The notes read both from the note, so neither needs them written again."""
+    note = await _note(client)
+    await _attach(client, note["id"])
+    await _written_notes(session_maker)
+
+    response = await client.patch(
+        f"{BASE}/{note['id']}",
+        json={"body": "Budget slide", "anchor_ms": 90_000, "expected_revision": 1},
+    )
+
+    assert response.status_code == 200, response.text
+    assert await _notes_stale(session_maker) is False
 
 
 @pytest.mark.anyio

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import time
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -2903,6 +2904,104 @@ async def test_timeline_notes_round_trip_and_a_colliding_or_deleted_id_is_remint
     assert {note.created_by_user_id for note in restored} == {101}
     assert untouched.public_id == "note-shared"
     assert untouched.body == "Belongs to the target."
+
+    await target_context.async_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_restored_notes_still_place_a_capture_whose_note_id_changed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A marker names its capture by the note's id (#1242), which may be reminted."""
+    kept, taken, deleted = (str(uuid.uuid4()) for _ in range(3))
+    source_context = build_test_context(tmp_path / "source")
+    patch_backup_manager(monkeypatch, source_context)
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", "source-encryption-key")
+    await seed_source_data(
+        source_context.async_session_maker, recording_meeting_uid="meeting-uid-captures"
+    )
+
+    def notes_of(*ids: str) -> str:
+        markers = "\n\n".join(f"[[capture:{note_id}]]" for note_id in ids)
+        return f"## Summary\n\nText.\n\n{markers}\n\nThe end of {taken}."
+
+    with Session(source_context.sync_engine) as session:
+        session.add(
+            TestTranscript(
+                id=90,
+                recording_id=40,
+                text="Text",
+                notes=notes_of(kept, taken, deleted),
+            )
+        )
+        for minute, note_id in enumerate((kept, taken, deleted)):
+            session.add(
+                TestTimelineNote(
+                    public_id=note_id,
+                    recording_id=40,
+                    created_by_user_id=1,
+                    kind="point",
+                    body=f"Capture {minute}",
+                    anchor_ms=minute * 60_000,
+                )
+            )
+        session.commit()
+    zip_path, _ = await BackupManager.create_backup(include_audio=False)
+    await source_context.async_engine.dispose()
+
+    target_context = build_test_context(tmp_path / "target")
+    patch_backup_manager(monkeypatch, target_context)
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", "target-encryption-key")
+    await seed_existing_target_recording(
+        target_context.async_session_maker,
+        meeting_uid="meeting-uid-unrelated",
+        audio_path="data/recordings/unrelated.wav",
+    )
+    with Session(target_context.sync_engine) as session:
+        session.add(
+            TestTranscript(id=91, recording_id=102, text="Text", notes=notes_of(taken))
+        )
+        session.add(
+            TestTimelineNote(
+                public_id=taken,
+                recording_id=102,
+                created_by_user_id=101,
+                kind="tail",
+                body="Belongs to the target.",
+            )
+        )
+        session.add(
+            TestTimelineNoteTombstone(
+                public_id=deleted,
+                recording_id=102,
+                deleted_at=datetime(2026, 3, 2, 10, 0),
+            )
+        )
+        session.commit()
+
+    _queue_restore_job("capture-markers")
+    await BackupManager.restore_backup("capture-markers", zip_path)
+    assert BackupManager.restore_jobs["capture-markers"]["status"] == "completed"
+
+    with Session(target_context.sync_engine) as session:
+        notes = {
+            transcript.recording_id: transcript.notes
+            for transcript in session.exec(select(TestTranscript)).all()
+        }
+        ids = [
+            note.public_id
+            for note in session.exec(
+                select(TestTimelineNote)
+                .where(TestTimelineNote.recording_id != 102)
+                .order_by(TestTimelineNote.anchor_ms)
+            ).all()
+        ]
+
+    assert ids[0] == kept and len({*ids, kept, taken, deleted}) == 5
+    # The target's own meeting keeps its marker, and a mention is not one.
+    assert notes.pop(102) == notes_of(taken)
+    assert list(notes.values()) == [notes_of(*ids)]
 
     await target_context.async_engine.dispose()
 

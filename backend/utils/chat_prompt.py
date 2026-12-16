@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional, Union
 
+from backend.utils.capture_markers import capture_marker_ids, without_capture_markers
+
 NO_TRANSCRIPT_SECTION = """# Transcript:
 This meeting has no transcript. If a question needs one, say that the transcript is not available.
 """
@@ -30,6 +32,11 @@ Answer from what is provided here: the meeting notes, the transcript and any rel
 
 CAPABILITIES_WITHOUT_TOOLS = """# WHAT YOU CAN DO
 Answer from what is provided here: the meeting notes, the transcript and any related context. You cannot change the meeting notes. You cannot watch the meeting, schedule follow-ups, send messages or do anything after this reply, so never offer to. If the question is about a part of the meeting not recorded yet, suggest asking again later."""
+
+# Sent with the notes tool when the notes show screen captures, since the tool
+# rewrites them whole. A chat that cannot change the notes never sees a marker.
+CAPTURE_LINES = """# SCREEN CAPTURES IN THE NOTES
+A line of the meeting notes that reads [[capture:...]] shows one of the user's screen captures there. When you update the notes, keep each of these lines exactly as it is, on a line of its own, with the section that discusses it, unless the user asks you to move or remove one. Never make one up, and never write one in a reply."""
 
 
 @dataclass(frozen=True)
@@ -112,12 +119,17 @@ def build_chat_context(
 
     ``notes_tool`` is True only when the request also sends the
     ``update_meeting_notes`` tool, so the prompt never claims an action the
-    provider was not given.
+    provider was not given. Only then are the markers that place captures in
+    the notes sent, for the tool to keep.
     """
     sources = _sources(diarized_transcript)
     capabilities = (
         CAPABILITIES_WITH_NOTES_TOOL if notes_tool else CAPABILITIES_WITHOUT_TOOLS
     )
+    if notes_tool and capture_marker_ids(meeting_notes):
+        capabilities = f"{capabilities}\n\n{CAPTURE_LINES}"
+    elif not notes_tool:
+        meeting_notes = without_capture_markers(meeting_notes)
     return f"""
 You are a helpful AI assistant. You have access to the following {sources} and potentially extracted context from related documents. Use this information to answer the user's question as accurately as possible. If the answer is not present, say so.
 

@@ -2,6 +2,8 @@ from uuid import UUID
 
 from backend.models.recording import is_side_run_hold
 from backend.models.transcript import TRANSCRIPTION_FAILED_NOTES_MESSAGE
+from backend.services.meeting_captures import place_generated_captures
+from backend.utils.capture_markers import without_capture_markers
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import (
@@ -21,6 +23,7 @@ from backend.utils.speaker_names.live import with_live_speaker_names
 from backend.utils.speaker_names.sources import inferred_name_may_be_replaced
 from backend.utils.transcript_change import change_sequence_bump
 
+from .capture_reading import files_notes_read, wait_for_captures
 from .constants import *
 from .notes_progress import notes_progress_writer
 from .side_runs import claim_heartbeat, hand_back_side_run_hold
@@ -115,6 +118,7 @@ def generate_notes_task(
             )
             return
 
+        files_read = wait_for_captures(session, recording_id, notes_run_id)
         speakers = session.exec(
             select(RecordingSpeaker).where(
                 RecordingSpeaker.recording_id == recording_id
@@ -155,9 +159,8 @@ def generate_notes_task(
         # Read now: the commit below expires the notes, and one deleted or
         # edited while the model answers must not fail or change the appendix.
         appendix = timeline_notes.appendix_lines()
-        # Only reads since the claim. Ending their transaction keeps it from
-        # staying open for the whole model call, under the steps and claim
-        # renewals written from sessions of their own meanwhile.
+        # Only reads since the claim: end their transaction rather than hold it
+        # open for the model call, under the steps and renewals written meanwhile.
         session.commit()
         with (
             claim_heartbeat(recording_id, NOTES_RUN, run_id=notes_run_id),
@@ -194,12 +197,15 @@ def generate_notes_task(
             session.rollback()
             return
         notes = name_speaker_labels(notes, speaker_map)
+        captures = notes_context.captures or ()
+        notes = place_generated_captures(session, recording_id, notes, captures)
         transcript.notes = append_user_notes_section(notes, appendix)
         transcript.notes_status = "completed"
         transcript.notes_run_id = None
         transcript.notes_progress = None
-        # Fresh notes reflect every READY document and background line (#1204).
-        transcript.notes_stale_documents = False
+        # Fresh, but for a file read, switched or deleted since (#1204 for the lines).
+        files_now = files_notes_read(session, recording_id)
+        transcript.notes_stale_documents = files_now != files_read
         transcript.notes_stale_background = False
         transcript.set_notes_error_message(None)
         # Provenance: which template produced these notes, and its text at the
@@ -227,20 +233,16 @@ def generate_notes_task(
 
             from backend.processing.text_embedding import get_text_embedding_service
 
-            note_chunks = []
             CHUNK_SIZE = 1000
             OVERLAP = 100
-
-            if notes:
-                start = 0
-                while start < len(notes):
-                    end = start + CHUNK_SIZE
-                    note_chunks.append(notes[start:end])
-                    start += CHUNK_SIZE - OVERLAP
+            words = without_capture_markers(notes)
+            note_chunks = [
+                words[start : start + CHUNK_SIZE]
+                for start in range(0, len(words), CHUNK_SIZE - OVERLAP)
+            ]
 
             if note_chunks:
-                embedding_service = get_text_embedding_service()
-                vectors = embedding_service.embed(note_chunks)
+                vectors = get_text_embedding_service().embed(note_chunks)
 
                 for i, (text_chunk, vector) in enumerate(zip(note_chunks, vectors)):
                     db_chunk = ContextChunk(
@@ -251,9 +253,7 @@ def generate_notes_task(
                     )
                     session.add(db_chunk)
                 session.commit()
-                logger.info(
-                    f"Indexed {len(note_chunks)} note chunks for recording {recording_id}"
-                )
+                logger.info("Indexed %s note chunks of %s", len(vectors), recording_id)
 
         except Exception as e:
             logger.error(f"Failed to index meeting notes for RAG: {e}", exc_info=True)

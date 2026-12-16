@@ -29,6 +29,14 @@ _LINE_PREFIX = re.compile(r"^\[[^\]\n]*\][^\n]*?:\s+")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
 
 
+def timestamp_seconds(timestamp: str) -> float:
+    """A time matching ``TIMESTAMP_PATTERN``, in seconds."""
+    seconds = 0.0
+    for field in timestamp.split(":"):
+        seconds = seconds * 60 + int(field)
+    return seconds
+
+
 @dataclass(frozen=True)
 class TranscriptPart:
     """Consecutive transcript lines, with the time the first starts and the last ends."""

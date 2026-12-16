@@ -625,7 +625,9 @@ async def get_meeting_notes(recording_id: str) -> dict[str, Any]:
     ``at_ms`` and ``at`` (MM:SS) give the moment in the recording for point
     and selection notes, and are null for the others. ``attachment`` is the
     file the note holds, such as a still of the shared screen, or null; its
-    ``document_id`` is the one get_documents lists it under.
+    ``document_id`` is the one get_documents lists it under. A line of
+    ``notes`` that reads ``[[capture:ID]]`` shows the image held by the
+    timeline note with that ``id``.
 
     Args:
         recording_id: The recording's string id from list_recordings.

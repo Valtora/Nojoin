@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import signal
 import sys
 import time
@@ -60,13 +61,23 @@ SLOW_MODEL = "fake-slow:latest"
 DEFAULT_RETRY_AFTER_SECONDS = 60
 DEFAULT_SLOW_SECONDS = 120.0
 
+# The capture markers exercise the worker's check of them, as no model places
+# every one well: the second sits inside a list item, the third names a capture
+# no meeting has, and any beyond two are left out. A prompt that lists no
+# captures gets the notes without them, as from a model.
 NOTES = (
     "## Summary\n\n"
     "These notes were written by the fake LLM server, which does not read the "
     "transcript.\n\n"
+    "[[capture:1]]\n\n"
     "## Action Items\n\n"
-    "- Check the notes appear in the meeting view."
+    "- Check the notes appear in the meeting view. [[capture:2]]\n"
+    "- Check each screen capture appears once.\n\n"
+    "[[capture:9999]]"
 )
+CAPTURES_HEADING = "# Screen Captures"
+# With the space or line breaks before it, plain or as JSON escapes them.
+CAPTURE_MARKER = re.compile(r"(?:\\n|\s)*\[\[capture:\d+\]\]")
 TITLE = "Fake LLM Meeting"
 GIST = "Canned meeting summary from the fake LLM server."
 CHAT_ANSWER = (
@@ -281,6 +292,8 @@ def chat_answer(body: dict[str, Any]) -> Answer:
     last = str(messages[-1].get("content") or "")
     task = "vision" if images else classify(last, body.get("format") is not None)
     content = answer_text(task, images)
+    if CAPTURES_HEADING not in last:
+        content = CAPTURE_MARKER.sub("", content)
     answer_tokens = estimate_tokens(content)
     done_reason = "stop"
     if prompt_tokens + answer_tokens > window and body.get("shift") is False:

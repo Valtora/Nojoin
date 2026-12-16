@@ -69,8 +69,10 @@ class NoteAttachmentRead(BaseModel):
     title: str
     file_type: str
     file_size_bytes: Optional[int] = None
-    # The document's parse status: PENDING until it is first switched on.
+    # The document's parse status: PENDING until it is first read.
     status: str
+    # On, and waiting for the recording to stop before it is read.
+    awaits_stop: bool = False
     error_message: Optional[str] = None
     parse_warning: Optional[str] = None
     use_in_notes: bool

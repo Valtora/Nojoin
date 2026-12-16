@@ -362,7 +362,6 @@ def _with_timeline_notes(engine: Any) -> None:
     """The two notes the Regenerate fixture has: a head note and a point."""
     now = utc_now()
     with engine.begin() as connection:
-        connection.execute(text(TIMELINE_NOTES_SCHEMA))
         for note_id, kind, body, anchor_ms in (
             (1, "head", "Remember the launch date", None),
             (2, "point", "Ask about QA", 1_000),

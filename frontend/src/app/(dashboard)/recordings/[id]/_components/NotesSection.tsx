@@ -40,7 +40,7 @@ interface NotesSectionProps {
 }
 
 const DOCUMENTS_CHANGED =
-  "A document was added, or a note's file turned on or off for the notes, after these notes were written, so they do not reflect it yet.";
+  "A document or capture was added, a capture was removed, or a note's file was turned on or off for the notes, after these notes were written, so they do not reflect it yet.";
 const BACKGROUND_CHANGED =
   "Speakers or lines were moved to or back from the background after these notes were written, so they do not reflect it yet.";
 const BOTH_CHANGED =

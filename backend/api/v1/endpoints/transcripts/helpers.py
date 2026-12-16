@@ -25,6 +25,7 @@ from backend.services.recording_identity_service import get_recording_by_public_
 from backend.utils.canonical_pipeline.live_compatibility import (
     prepare_live_compatibility_mutation,
 )
+from backend.utils.capture_markers import edit_around_capture_markers
 from backend.utils.live_speaker_labels import speaker_prompt_name
 from backend.utils.reprocess_publication import (
     REPROCESS_RUNNING_MESSAGE,
@@ -314,6 +315,7 @@ def _apply_find_replace(
     Returns the number of lines whose text changed. Each is marked as the
     person's own edit from the web app, which locks it against later passes;
     a match the replacement leaves as it was is neither counted nor marked.
+    A match inside the marker that places a capture in the notes is not one.
     """
     if len(find_text) > 1000:
         raise HTTPException(
@@ -333,7 +335,9 @@ def _apply_find_replace(
                     total_segment_replacements += 1
 
         if transcript.notes and find_text in transcript.notes:
-            transcript.notes = transcript.notes.replace(find_text, replace_text)
+            transcript.notes = edit_around_capture_markers(
+                transcript.notes, lambda text: text.replace(find_text, replace_text)
+            )
 
     else:
         # Path 2: Regex-based replacement (Case Insensitive OR Explicit Regex)
@@ -362,7 +366,9 @@ def _apply_find_replace(
                 total_segment_replacements += 1
 
         if transcript.notes:
-            transcript.notes = regex.sub(replace_text, transcript.notes)
+            transcript.notes = edit_around_capture_markers(
+                transcript.notes, lambda text: regex.sub(replace_text, text)
+            )
 
     if total_segment_replacements > 0:
         flag_modified(transcript, "segments")
