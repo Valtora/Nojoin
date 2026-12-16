@@ -30,6 +30,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
+- When transcription finishes but identifying the speakers fails, a meeting recorded without **Refine live words** now shows its final transcript instead of the live lines. Corrections and names from the meeting are kept (#1264).
+
 ### Meetings, tags and search
 
 ### Notes and AI providers
