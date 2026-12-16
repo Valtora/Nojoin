@@ -13,3 +13,9 @@ export const notesErrorDetail = (
   transcript && transcript.transcript_status !== "error"
     ? transcript.error_message || null
     : null;
+
+/**
+ * What someone the meeting is shared with to view reads when its notes failed.
+ * They cannot try again, and the server keeps the stored reason from them.
+ */
+export const NOTES_FAILED_FOR_VIEWERS = "Meeting notes could not be generated.";
