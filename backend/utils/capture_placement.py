@@ -7,6 +7,10 @@ writes that marker where the capture belongs. ``place_captures`` then puts each
 capture's own id in (``backend.utils.capture_markers``) and makes every capture
 the meeting has now appear exactly once, whatever the model did.
 
+Everything else the model wrote stays as it is. Only what is certain to be a
+marker is moved, changed or taken out (``_Reader``): notes may well say
+"[Capture 2]" or hold a TOML ``[[capture]]`` in a code block.
+
 A caption is the text of the user's note, so a prompt carries it as content
 between tags, as it does an attached document. Text that reads like a marker in
 a caption, a transcript line or any other text a prompt quotes is defused
@@ -28,6 +32,7 @@ from backend.utils.capture_markers import (
     remove_lines,
     replace_capture_ids,
 )
+from backend.utils.markdown_fences import FencedBlock, fenced_blocks
 from backend.utils.timeline_notes import format_timeline_ms
 
 # What a caption shows of a long note: enough to say what the image is about.
@@ -91,8 +96,8 @@ def captures_prompt_section(
 
 def _prompt_caption(caption: str) -> str:
     """A caption as one line that can neither close its tag nor hold a marker."""
-    line = without_lookalikes(" ".join(caption.split()))
-    line = line.replace("<", "").replace(">", "")
+    untagged = caption.replace("<", "").replace(">", "")
+    line = without_lookalikes(" ".join(untagged.split()))
     if len(line) > CAPTION_PROMPT_MAX_CHARS:
         line = line[: CAPTION_PROMPT_MAX_CHARS - 1].rstrip() + "…"
     return line
@@ -113,74 +118,114 @@ def capture_text_guard(
     return without_lookalikes if captures else lambda text: text
 
 
-# --- Reading what a model wrote ----------------------------------------------
-
-# A marker as a model may write it: ours, or a near miss such as other spacing,
-# capitals, escaped or single brackets. Bounded throughout, since it runs over
-# whole transcripts.
-_WRITTEN = re.compile(
+# Anything a model might copy as a marker: ours, or text close to it. Wider than
+# what ``_Reader`` finds, as only a prompt's own text is changed by it. Every
+# pattern here is bounded, since they run over whole transcripts.
+_LOOKALIKE = re.compile(
     r"(?:\\?\[){1,2}[ \t]{0,3}capture\b([^\[\]\n|]{0,80})(?:\\?\]){1,2}(?!\()",
     re.IGNORECASE,
 )
-_LIST_MARKER = re.compile(r"(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)")
-
-
-def _named(match: re.Match[str]) -> Optional[str]:
-    """What a written marker names, or None for brackets that are not a marker.
-
-    A number always counts. Anything else does only as ``[[capture:...]]``,
-    since prose may hold "[capture]" or "[[Capture the flag]]".
-    """
-    written = match.group(1).strip(" \t\\")
-    name = written.strip(" \t:：#").lower()
-    doubled = match.group(0).replace("\\", "").startswith("[[")
-    if name.isdecimal() or (doubled and written[:1] in {"", ":", "："}):
-        return name
-    return None
+_NUMBERS = re.compile(r"[\d ,;&\t]*\d[\d ,;&\t]*")
 
 
 def without_lookalikes(text: str) -> str:
     """``text`` with the brackets of anything that reads as a marker rounded."""
 
     def rounded(match: re.Match[str]) -> str:
-        if _named(match) is None:
+        written = match.group(1).strip(" \t\\")
+        doubled = match.group(0).replace("\\", "").startswith("[[")
+        if not _NUMBERS.fullmatch(written.strip(" \t:：#")) and not (
+            doubled and written[:1] in {"", ":", "："}
+        ):
             return match.group(0)
         return "(capture" + match.group(1).rstrip("\\") + ")"
 
-    return _WRITTEN.sub(rounded, text)
+    return _LOOKALIKE.sub(rounded, text)
 
 
-class _Markers:
-    """The markers of one answer, each name allowed once."""
+# --- Reading what a model wrote ----------------------------------------------
 
-    def __init__(self, names: Mapping[str, str]):
-        # What a marker may name, and the id written for it.
-        self._names = dict(names)
+# The marker, or a near miss: other spacing, capitals, single or escaped
+# brackets, or two numbers in one. Emphasis or backticks around it go with it.
+_WRITTEN = re.compile(
+    r"(?P<wrap>[`*_]{0,3})"
+    r"(?P<marker>(?P<open>(?:\\?\[){1,2})[ \t]{0,3}capture\b[ \t]{0,3}[:：#]?[ \t]{0,3}"
+    r"(?:(?P<id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+    r"|(?P<numbers>\d{1,9}(?:[ \t]{0,3}[,;&][ \t]{0,3}\d{1,9}){0,20}))"
+    r"[ \t]{0,3}(?:\\?\]){1,2})(?P=wrap)(?!\()",
+    re.IGNORECASE,
+)
+_EXACT = re.compile(r"\[\[capture:(?:[0-9a-f-]{36}|\d+)\]\]")
+_TITLE = re.compile(r"\s*#[ \t][^\n]*\n*")
+_LIST_MARKER = re.compile(r"(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)")
 
-    def take(self, name: str) -> Optional[str]:
-        key = str(int(name)) if name.isdecimal() else name
-        return self._names.pop(key, None)
 
-    def split(self, line: str) -> tuple[bool, list[str], str]:
-        """Whether the line held markers, the ids to keep, and its other text."""
-        text, last, ids, found = "", 0, [], False
-        for match in _WRITTEN.finditer(line):
-            name = _named(match)
-            if name is None:
-                continue
-            text = _joined(text, line[last : match.start()], first=not found)
-            last, found = match.end(), True
-            if (note_id := self.take(name)) is not None:
-                ids.append(note_id)
+@dataclass(frozen=True)
+class _Read:
+    """A line without its markers, and what those named."""
+
+    text: str
+    names: tuple[str, ...] = ()
+    # It held nothing else, so the line goes with them.
+    alone: bool = False
+
+
+class _Reader:
+    """Finds the markers in what a model wrote, and no other text.
+
+    ``[[capture:<id>]]`` always is one, where the id is a stored one or, if
+    ``by_number``, the short number a prompt uses. Prose can say "[Capture 2]"
+    too, so a near miss has to name numbers the prompt ``listed`` and stand in
+    double brackets or have its line to itself. In code only the first counts.
+    """
+
+    def __init__(self, listed: Iterable[int] = (), *, by_number: bool = False):
+        self._listed = set(listed)
+        self._by_number = by_number
+
+    def read(self, line: str, *, code: bool = False) -> _Read:
+        found = [
+            match
+            for match in _WRITTEN.finditer(line)
+            if self._is_exact(match) or (not code and self._is_near(match))
+        ]
+        if _without(line, found).strip():
+            found = [match for match in found if match["open"].count("[") == 2]
         if not found:
-            return False, [], line
-        return True, ids, _joined(text, line[last:], first=False).rstrip()
+            return _Read(line)
+        names = tuple(name for match in found for name in _names(match))
+        if code:
+            # Spaces count in code, so the rest of the line stays as it is.
+            text = _without(line, found, "marker")
+            return _Read(text, names, alone=not text.strip())
+        text = line[: found[0].start()]
+        for match, after in zip(found, [*found[1:], None], strict=True):
+            text = _joined(text, line[match.end() : after.start() if after else None])
+        return _Read(text.rstrip(), names, alone=_is_bare(text))
+
+    def _is_exact(self, match: re.Match[str]) -> bool:
+        exact = _EXACT.fullmatch(match["marker"].replace("\\", ""))
+        return bool(exact) and (self._by_number or match["id"] is not None)
+
+    def _is_near(self, match: re.Match[str]) -> bool:
+        return not match["id"] and self._listed.issuperset(map(int, _names(match)))
 
 
-def _joined(left: str, right: str, *, first: bool) -> str:
+def _names(match: re.Match[str]) -> list[str]:
+    """What a written marker names: a stored id, or one number or more."""
+    if match["id"]:
+        return [match["id"]]
+    return [str(int(number)) for number in re.findall(r"\d+", match["numbers"])]
+
+
+def _without(line: str, found: Sequence[re.Match[str]], group: str | int = 0) -> str:
+    for match in reversed(found):
+        line = line[: match.start(group)] + line[match.end(group) :]
+    return line
+
+
+def _joined(left: str, right: str) -> str:
     """The text either side of a marker that was taken out of a sentence."""
-    if first:
-        return right
     if not left.strip():
         return left + right.lstrip()
     left, right = left.rstrip(), right.lstrip()
@@ -191,61 +236,131 @@ def _joined(left: str, right: str, *, first: bool) -> str:
 
 
 def _is_bare(text: str) -> bool:
-    """Whether a line is blank but for list, quote or emphasis characters."""
-    text = text.strip(" \t>")
+    """Whether a line is blank but for list, quote, emphasis or code characters."""
+    text = text.strip(" \t\r>")
     match = _LIST_MARKER.match(text)
-    return not (text[match.end() :] if match else text).strip(" \t*_()")
+    return not (text[match.end() :] if match else text).strip(" \t*_()`")
+
+
+class _Answer:
+    """What a model wrote, line by line, with its markers found."""
+
+    def __init__(self, notes: str, reader: _Reader):
+        self.lines = notes.split("\n")
+        # A marker's own line will not be there to open a list or go on a text.
+        blocks = fenced_blocks(
+            ["" if reader.read(line).alone else line for line in self.lines]
+        )
+        # Fences round nothing but markers, which go with them.
+        around: set[int] = set()
+        for block in blocks:
+            if _holds_markers_alone(self.lines, block, reader):
+                around.update([block.first, *([block.last] if block.closed else [])])
+        blocks = [block for block in blocks if block.first not in around]
+        # The lines inside a code block, the fence that closes it included.
+        self.code = {
+            index
+            for block in blocks
+            for index in range(block.first + 1, block.last + 1)
+        }
+        self.reads = [
+            _Read("", alone=True)
+            if index in around
+            else reader.read(line, code=index in self.code)
+            for index, line in enumerate(self.lines)
+        ]
+
+    def placed(self, names: Mapping[str, str]) -> list[list[str]]:
+        """The captures each line places: each at one of the markers naming it.
+
+        That is the first with a line to itself, since one in a sentence may
+        only refer to the image. Failing that it is the first of any kind.
+        """
+        best: dict[str, tuple[bool, int, int]] = {}
+        for index, read in enumerate(self.reads):
+            shares = not read.alone or index in self.code
+            for at, name in enumerate(read.names):
+                place = (shares, index, at)
+                if (note_id := names.get(name)) is not None:
+                    best[note_id] = min(best.get(note_id, place), place)
+        lines: list[list[str]] = [[] for _ in self.reads]
+        for note_id, (_, index, _) in sorted(best.items(), key=lambda each: each[1][2]):
+            lines[index].append(note_id)
+        return lines
+
+
+def _holds_markers_alone(
+    lines: Sequence[str], block: FencedBlock, reader: _Reader
+) -> bool:
+    end = block.last if block.closed else block.last + 1
+    reads = [reader.read(line, code=True) for line in lines[block.first + 1 : end]]
+    return any(read.alone for read in reads) and not any(
+        read.text.strip() for read in reads
+    )
+
+
+def _closing_fence(lines: Sequence[str]) -> list[str]:
+    """The line that ends a code block these lines stop in, if they do.
+
+    What is added after them would be part of the block without it.
+    """
+    blocks = fenced_blocks(lines)
+    closing = blocks[-1].closing if blocks else None
+    return [closing] if closing else []
 
 
 class _Settling:
     """Rewrites notes so that each marker kept stands on a line of its own.
 
-    A marker inside a sentence, a list item or a table row moves below that
-    block. One already on its own line stays put, unless that line is in the
-    middle of a table or a nested list, which it would cut in two.
+    A marker inside a sentence, a list item, a table row or a code block moves
+    below that block. One already on its own line stays put, unless that line
+    is in the middle of a table or a nested list, which it would cut in two.
     """
 
-    def __init__(self, lines: Sequence[str], markers: _Markers):
-        self._lines = lines
-        self._markers = markers
+    def __init__(self, answer: _Answer, names: Mapping[str, str]):
+        self._answer = answer
+        self._lines = answer.lines
+        self._placed = answer.placed(names)
         self._out: list[str] = []
         self._pending: list[str] = []
         self._pending_alone = False
-        self._fenced = False
         # A marker's line was just written or taken away, so one blank line
         # after it is enough.
         self._gap = False
         # Lines that held nothing but markers the notes may not have.
-        self._dropped: list[int] = []
+        self._dropped: set[int] = set()
 
     def run(self) -> str:
-        for index, line in enumerate(self._lines):
-            found, ids, text = self._markers.split(line)
-            alone = found and _is_bare(text)
-            if self._pending and not alone and self._breaks_before(index):
+        for index, read in enumerate(self._answer.reads):
+            ids, code = self._placed[index], index in self._answer.code
+            if self._pending and not read.alone and self._breaks_before(index):
                 self._flush()
-            if alone:
+            if not read.alone:
+                self._write(read.text, code)
+            elif not code:
                 self._take_line(ids)
-            else:
-                self._write(text)
             if ids:
-                self._pending_alone = alone and (
-                    self._pending_alone or not self._pending
+                self._pending_alone = (
+                    read.alone
+                    and not code
+                    and (self._pending_alone or not self._pending)
                 )
                 self._pending.extend(ids)
-            if line.lstrip().startswith(("```", "~~~")):
-                self._fenced = not self._fenced
+        if self._pending:
+            # A dropped line is still here as a blank one.
+            kept = [x for at, x in enumerate(self._out) if at not in self._dropped]
+            self._out.extend(_closing_fence(kept))
         self._flush()
         return "\n".join(remove_lines(self._out, self._dropped)).rstrip()
 
     def _take_line(self, ids: list[str]) -> None:
         self._gap = True
         if not ids:
-            self._dropped.append(len(self._out))
+            self._dropped.add(len(self._out))
             self._out.append("")
 
-    def _write(self, text: str) -> None:
-        if text.strip():
+    def _write(self, text: str, code: bool) -> None:
+        if code or text.strip():
             self._gap = False
         elif self._gap and self._out and not self._out[-1].strip():
             return
@@ -267,7 +382,7 @@ class _Settling:
 
     def _breaks_before(self, index: int) -> bool:
         """Whether a marker can stand between what is written and this line."""
-        if self._fenced:
+        if index in self._answer.code:
             return False
         line, previous = self._lines[index], self._previous()
         if not line.strip():
@@ -289,32 +404,46 @@ def _continues(line: str) -> bool:
     return line.startswith(("  ", "\t")) and bool(line.strip())
 
 
-def _settle(notes: str, names: Mapping[str, str]) -> str:
+def _settle(notes: str, reader: _Reader, names: Mapping[str, str]) -> str:
     """The notes with their markers on lines of their own.
 
-    ``names`` says what a marker may name and the id written for it. Any other
-    marker goes, as does the second of two that name the same capture.
+    ``names`` gives the id to write for what a marker names. Any other marker
+    goes, as does every one but one of those that name the same capture.
     """
-    if not any(_named(match) is not None for match in _WRITTEN.finditer(notes)):
+    answer = _Answer(notes, reader)
+    if not any(read.names for read in answer.reads):
         return notes
-    return _Settling(notes.split("\n"), _Markers(names)).run()
+    return _Settling(answer, names).run()
 
 
-def without_leading_markers(notes: str) -> str:
-    """The notes without any marker above their first line of text.
+def without_leading_markers(
+    notes: str, captures: Optional[Sequence[MeetingCapture]]
+) -> str:
+    """An answer without the markers above its first line of text.
 
-    Notes open with a heading, and an image above it belongs to no section.
+    Notes open with a heading, and an image above it belongs to no section. A
+    title line is no text here: the caller takes it off, wherever it stood.
     """
-    lines = notes.split("\n")
-    start = 0
-    for line in lines:
-        found, _, text = _Markers({}).split(line)
-        if line.strip() and not (found and _is_bare(text)):
-            break
-        start += 1
-    if start == len(lines) or not any(map(str.strip, lines[:start])):
-        return notes
-    return "\n".join(lines[start:])
+    return _without_leading(notes, _reader(captures))
+
+
+def _reader(captures: Optional[Sequence[MeetingCapture]]) -> _Reader:
+    """For the answer to a prompt that listed these captures."""
+    return _Reader((each.number for each in captures or ()), by_number=bool(captures))
+
+
+def _without_leading(notes: str, reader: _Reader) -> str:
+    answer = _Answer(notes, reader)
+    kept: list[str] = []
+    for index, line in enumerate(answer.lines):
+        if answer.reads[index].alone:
+            continue
+        if line.strip() and (any(map(str.strip, kept)) or heading_level(line) != 1):
+            if len(kept) == index:
+                return notes
+            return "\n".join([*kept, *answer.lines[index:]]).lstrip("\n")
+        kept.append(line)
+    return notes
 
 
 # --- Captures the model left out ---------------------------------------------
@@ -343,7 +472,7 @@ class _Completion:
                 self._insert_beside(neighbour, note_id)
         if closing:
             self._close_with(closing)
-        return "\n".join(self._lines).strip()
+        return "\n".join(self._lines).rstrip().lstrip("\n")
 
     def _neighbour(self, note_id: str) -> Optional[str]:
         at = self._times[note_id]
@@ -376,24 +505,28 @@ class _Completion:
 
     def _close_with(self, note_ids: Iterable[str]) -> None:
         """Into the closing section the model wrote, or a new one at the end."""
-        level = min(filter(None, map(heading_level, self._lines)), default=2)
-        start = next(
-            (
-                index
-                for index in range(len(self._lines) - 1, -1, -1)
-                if heading_level(self._lines[index]) == level
-            ),
-            None,
-        )
+        blocks = fenced_blocks(self._lines)
+        code = {
+            index for block in blocks for index in range(block.first, block.last + 1)
+        }
+        headings = {
+            index: level
+            for index, line in enumerate(self._lines)
+            if index not in code and (level := heading_level(line))
+        }
+        level = min(headings.values(), default=2)
+        start = max((at for at in headings if headings[at] == level), default=None)
         ids = list(note_ids)
         if start is not None and self._holds_only_markers(start):
             ids += capture_marker_ids("\n".join(self._lines[start + 1 :]))
             ids.sort(key=lambda note_id: self._order.get(note_id, -1))
             del self._lines[start + 1 :]
-        elif start is None or not self._is_closing(self._lines[start]):
+        else:
             while self._lines and not self._lines[-1].strip():
                 self._lines.pop()
-            self._lines.extend(["", f"{'#' * level} {CLOSING_HEADING}"])
+            self._lines.extend(_closing_fence(self._lines))
+            if start is None or not self._is_closing(self._lines[start]):
+                self._lines.extend(["", f"{'#' * level} {CLOSING_HEADING}"])
         for note_id in ids:
             self._lines.extend(["", capture_marker(note_id)])
 
@@ -407,9 +540,16 @@ class _Completion:
 
 
 def _place(
-    notes: str, names: Mapping[str, str], captures: Sequence[tuple[str, Optional[int]]]
+    notes: str,
+    reader: _Reader,
+    names: Mapping[str, str],
+    captures: Sequence[tuple[str, Optional[int]]],
 ) -> str:
-    settled = _settle(without_leading_markers(notes), names)
+    opening = _without_leading(notes, reader)
+    if not _TITLE.match(notes) and (title := _TITLE.match(opening)):
+        # Nothing took this title off, as a marker stood above it.
+        opening = opening[title.end() :]
+    settled = _settle(opening, reader, names)
     placed = set(capture_marker_ids(settled))
     if all(note_id in placed for note_id, _ in captures):
         return settled
@@ -437,7 +577,10 @@ def place_captures(
         if capture.note_id in here
     }
     return _place(
-        notes, names, [(capture.note_id, capture.at_ms) for capture in current]
+        notes,
+        _reader(numbered),
+        names,
+        [(capture.note_id, capture.at_ms) for capture in current],
     )
 
 
@@ -454,6 +597,7 @@ def complete_part_notes(
     allowed = [each for each in captures if each.number in wanted or each.at_ms is None]
     placed = _place(
         notes,
+        _Reader((each.number for each in allowed), by_number=True),
         {str(each.number): each.note_id for each in allowed},
         [(each.note_id, each.at_ms) for each in allowed if each.number in wanted],
     )
@@ -464,17 +608,26 @@ def complete_part_notes(
 
 def part_capture_numbers(notes: str) -> list[int]:
     """The numbers of the captures that notes for part of a meeting hold."""
-    names = map(_named, _WRITTEN.finditer(notes))
-    return [int(name) for name in names if name and name.isdecimal()]
+    reads = _Answer(notes, _Reader(by_number=True)).reads
+    return [int(name) for read in reads for name in read.names if name.isdecimal()]
 
 
 def keep_known_captures(notes: str, before: str) -> str:
     """Notes a chat rewrote from ``before``, with no marker it did not hold.
 
     One the rewrite left out stays out: moving or dropping an image is a
-    choice there, as it is in the editor.
+    choice there, as it is in the editor. The chat read the stored markers, so
+    nothing else is one, and the user's own notes stay as the chat wrote them.
     """
-    return _settle(notes, {note_id: note_id for note_id in capture_marker_ids(before)})
+    # Imported here: that module's prompt sections read this one.
+    from backend.utils.meeting_notes import split_user_notes_section
+
+    written, user_notes = split_user_notes_section(notes)
+    known = {note_id: note_id for note_id in capture_marker_ids(before)}
+    settled = _settle(written, _Reader(), known)
+    if settled == written:
+        return notes
+    return "\n\n".join(filter(None, [settled, user_notes]))
 
 
 def vouched_captures(notes: str, numbered: Sequence[MeetingCapture]) -> str:
@@ -483,12 +636,11 @@ def vouched_captures(notes: str, numbered: Sequence[MeetingCapture]) -> str:
     For when ``place_captures`` fails: a marker alone on its line that names a
     listed capture is kept, and every other one is taken out of the text.
     """
-    markers = _Markers({str(each.number): each.note_id for each in numbered})
+    answer = _Answer(notes, _reader(numbered))
+    placed = answer.placed({str(each.number): each.note_id for each in numbered})
     lines = []
-    for line in notes.split("\n"):
-        found, _, text = _Markers({}).split(line)
-        if found and not text.strip():
-            _, ids, _ = markers.split(line)
-            text = "\n\n".join(map(capture_marker, ids))
-        lines.append(text)
+    for index, read in enumerate(answer.reads):
+        alone = read.alone and index not in answer.code
+        ids = placed[index] if alone else []
+        lines.append("\n\n".join(map(capture_marker, ids)) if ids else read.text)
     return "\n".join(lines)

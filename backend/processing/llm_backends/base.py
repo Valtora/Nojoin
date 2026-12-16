@@ -703,7 +703,10 @@ class LLMBackend:
                 ),
                 # Structure and fidelity rules come from the shared body spec, so
                 # this prompt and the unified one cannot drift.
-                ("# Notes Format", build_notes_body_spec(context.notes_sections)),
+                (
+                    "# Notes Format",
+                    guard(build_notes_body_spec(context.notes_sections)),
+                ),
                 ("# Transcript to Analyze", guard(transcript)),
                 (None, LLMBackend.NOTES_CLOSING),
             ]

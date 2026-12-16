@@ -64,9 +64,9 @@ from backend.services.timeline_note_service import (
     serialize_recording_timeline_notes,
     serialize_timeline_note,
 )
+from backend.utils.capture_markers import capture_marker_ids
 from backend.utils.config_manager import is_meeting_edge_enabled
 from backend.utils.document_storage import delete_document_files
-from backend.utils.note_attachments import is_image
 from backend.utils.time import utc_now
 
 from .helpers import _dispatch_meeting_edge_refresh, _get_owned_recording
@@ -387,13 +387,17 @@ async def _record_unused_id(
     return True
 
 
-async def _mark_written_notes_stale(db: AsyncSession, recording_pk: int) -> None:
+async def _mark_written_notes_stale(
+    db: AsyncSession, recording_pk: int, *, showing: str | None = None
+) -> None:
     """Flag notes already written as no longer reflecting what they would read.
 
     For a note's file that fed them and was switched, removed or deleted with
-    its note, and for any image added to a note or taken from it, since the
-    notes show every one (#1242). Only a prompt to regenerate, as for a
-    document parsed after the notes; the caller commits.
+    its note, and for an image added to a note, which new notes would show
+    (#1242). With ``showing``, the id of a note whose image has gone, only
+    notes that show that image are flagged: older ones may not, and a person
+    can take an image out. Only a prompt to regenerate, as for a document
+    parsed after the notes; the caller commits.
     """
     transcript = (
         await db.execute(
@@ -404,6 +408,7 @@ async def _mark_written_notes_stale(db: AsyncSession, recording_pk: int) -> None
         transcript is not None
         and transcript.notes_status == "completed"
         and (transcript.notes or "").strip()
+        and (showing is None or showing in capture_marker_ids(transcript.notes))
     ):
         transcript.notes_stale_documents = True
         db.add(transcript)
@@ -431,14 +436,20 @@ async def _delete_note_and_its_file(
         )
     )
     note_files = col(Document.note_id) == note.id
-    files = (await db.execute(select(Document).where(note_files))).scalars().all()
-    paths = [file.file_path for file in files]
-    if any(file.use_in_notes or is_image(file) for file in files):
-        await _mark_written_notes_stale(db, recording_pk)
+    files = (
+        await db.execute(
+            select(Document.file_path, Document.use_in_notes).where(note_files)
+        )
+    ).all()
+    if files:
+        fed_notes = any(use_in_notes for _path, use_in_notes in files)
+        await _mark_written_notes_stale(
+            db, recording_pk, showing=None if fed_notes else note.public_id
+        )
     await db.execute(delete(Document).where(note_files))
     await db.delete(note)
     await db.commit()
-    await delete_document_files(paths, logger=logger)
+    await delete_document_files([path for path, _on in files], logger=logger)
     await _dispatch_meeting_edge_refresh(recording_pk, enabled=edge_enabled)
 
 

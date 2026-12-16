@@ -201,12 +201,8 @@ class AutomaticMeetingIntelligenceResult:
         title = re.sub(r"\s+", " ", self.title.strip())
         # Notes must begin at the Summary section; the application shows the meeting
         # title separately. Strip a redundant title heading if the model emits one.
-        # A capture's marker above the first heading goes too, rather than
-        # failing the answer: the worker places that capture again.
-        notes_markdown = without_leading_markers(
-            strip_leading_title_heading(
-                self.notes_markdown.replace("\r\n", "\n").strip()
-            )
+        notes_markdown = strip_leading_title_heading(
+            self.notes_markdown.replace("\r\n", "\n").strip()
         )
 
         if not title:
@@ -376,7 +372,7 @@ def build_automatic_meeting_intelligence_prompt(
             ("# Required JSON Schema", build_json_schema(request)),
             (
                 "# Notes Markdown Requirements",
-                build_notes_body_spec(request.notes_sections),
+                guard(build_notes_body_spec(request.notes_sections)),
             ),
             ("# Transcript", guard(request.resolved_transcript)),
         ]
@@ -469,10 +465,13 @@ def parse_automatic_meeting_intelligence_response(
     speaker_mapping = _read_speaker_mapping(payload)
     if request is not None:
         speaker_mapping = keep_offered_speaker_labels(speaker_mapping, request)
+    notes = _read_required_string(payload, "notes_markdown")
     return AutomaticMeetingIntelligenceResult(
         speaker_mapping=speaker_mapping,
         title=_read_required_string(payload, "title"),
-        notes_markdown=_read_required_string(payload, "notes_markdown"),
+        # A capture above the first heading does not fail the answer: the
+        # worker places it again.
+        notes_markdown=without_leading_markers(notes, request and request.captures),
         gist=normalise_gist(payload.get("gist")),
         require_section_heading=not (
             request is not None and request.uses_custom_notes_sections

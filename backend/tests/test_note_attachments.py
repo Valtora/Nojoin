@@ -31,6 +31,7 @@ from backend.tests.sqlite_schemas import (
     TIMELINE_NOTES_SCHEMA,
 )
 from backend.utils import document_storage
+from backend.utils.capture_markers import capture_marker
 from backend.utils.meeting_notes import build_documents_prompt_section
 from backend.utils.notes_templates import load_attached_documents
 from backend.worker.tasks import documents as document_tasks
@@ -260,11 +261,9 @@ async def test_deleting_the_note_deletes_its_file(
 # --- Removing a note's file (#734) -------------------------------------------
 
 
-async def _written_notes(session_maker) -> None:
+async def _written_notes(session_maker, notes: str = "## Summary") -> None:
     async with session_maker() as session:
-        session.add(
-            Transcript(recording_id=10, notes="## Summary", notes_status="completed")
-        )
+        session.add(Transcript(recording_id=10, notes=notes, notes_status="completed"))
         await session.commit()
 
 
@@ -479,15 +478,12 @@ async def test_deleting_a_note_whose_file_is_in_notes_marks_them_stale(
     assert await _notes_stale(session_maker) is True
 
 
-# The notes show every image, switched on or not (#1242), and no other file.
-IMAGE_OR_NOT = pytest.mark.parametrize(
+# New notes show every image, switched on or not (#1242), and no other file.
+@pytest.mark.anyio
+@pytest.mark.parametrize(
     ("name", "stale"),
     [("capture.png", True), ("photo.JPEG", True), ("plan.pdf", False)],
 )
-
-
-@pytest.mark.anyio
-@IMAGE_OR_NOT
 async def test_adding_an_image_marks_written_notes_stale(
     client: AsyncClient, uploads: list[tuple], session_maker, name: str, stale: bool
 ) -> None:
@@ -501,19 +497,23 @@ async def test_adding_an_image_marks_written_notes_stale(
 
 
 @pytest.mark.anyio
-@IMAGE_OR_NOT
+@pytest.mark.parametrize("body", ["Budget slide", "Screen capture"])
 @pytest.mark.parametrize("path", ["", "/attachment"], ids=["note", "file"])
-async def test_removing_an_image_marks_written_notes_stale(  # noqa: PLR0913 - fixtures and cases are parameters
+@pytest.mark.parametrize("stale", [True, False], ids=["shown", "not-shown"])
+async def test_removing_an_image_marks_only_notes_that_show_it_stale(  # noqa: PLR0913 - fixtures and cases are parameters
     client: AsyncClient,
     uploads: list[tuple],
     session_maker,
     path: str,
-    name: str,
+    body: str,
     stale: bool,
 ) -> None:
-    note = await _note(client, body="Budget slide")
-    await _attach(client, note["id"], name=name)
-    await _written_notes(session_maker)
+    """Notes from before captures were placed, or without this one, stay current."""
+    note, other = [await _note(client, body=body) for _ in range(2)]
+    for each in (note, other):
+        await _attach(client, each["id"])
+    shown = capture_marker(note["id"] if stale else other["id"])
+    await _written_notes(session_maker, f"## Summary\n\nText.\n\n{shown}")
 
     response = await client.delete(f"{BASE}/{note['id']}{path}")
 

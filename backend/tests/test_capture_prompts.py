@@ -7,6 +7,7 @@ unchanged for a meeting without any.
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -22,8 +23,9 @@ from backend.utils.long_meeting_notes import (
 )
 from backend.utils.meeting_intelligence import (
     AutomaticMeetingIntelligenceRequest,
-    AutomaticMeetingIntelligenceResult,
+    MeetingIntelligenceContractError,
     build_automatic_meeting_intelligence_prompt,
+    parse_automatic_meeting_intelligence_response,
 )
 from backend.utils.meeting_notes import (
     AttachedDocument,
@@ -147,20 +149,43 @@ def test_nothing_the_prompt_quotes_can_pass_for_a_marker(build):
         glossary=FORGED,
         meeting_metadata=MeetingMetadata(title=FORGED),
         meeting_context=MeetingEventContext(title=FORGED, description=FORGED),
+        notes_sections=f"## Layout\n{FORGED}",
     )
 
     assert "[[capture:2]]" not in prompt
-    assert prompt.count(DEFUSED) == 9
+    assert prompt.count(DEFUSED) == 10
 
 
-def test_a_marker_above_the_first_heading_does_not_fail_the_contract():
-    result = AutomaticMeetingIntelligenceResult(
-        speaker_mapping={},
-        title="Planning",
-        notes_markdown="[[capture:1]]\n\n## Summary\n\nText.",
-    )
+def parsed(notes: str, captures=CAPTURES) -> str:
+    """The notes of an automatic answer, once held to the contract."""
+    return parse_automatic_meeting_intelligence_response(
+        json.dumps(
+            {"speaker_mapping": {}, "title": "Planning", "notes_markdown": notes}
+        ),
+        request=AutomaticMeetingIntelligenceRequest(
+            resolved_transcript="[00:00:00 - 00:00:04] Ana: Hi",
+            unresolved_speakers=(),
+            captures=captures,
+        ),
+    ).notes_markdown
 
-    assert result.notes_markdown == "## Summary\n\nText."
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "[[capture:1]]\n\n",
+        "[[capture:1]]\n\n# Planning\n\n",
+        "# Planning\n\n[[capture:1]]\r\n\r\n",
+        "[[capture:1]]\n\n# Planning\n\n[[capture:2]]\n\n",
+    ],
+)
+def test_a_marker_above_the_first_heading_does_not_fail_the_contract(opening):
+    assert parsed(f"{opening}## Summary\n\nText.") == "## Summary\n\nText."
+
+
+def test_the_contract_is_the_same_for_a_meeting_without_captures():
+    with pytest.raises(MeetingIntelligenceContractError):
+        parsed("[[capture:1]]\n\n## Summary\n\nText.", captures=None)
 
 
 # --- Long meetings -----------------------------------------------------------
@@ -205,10 +230,10 @@ def listed(prompt: str) -> list[int]:
     return [int(n) for n in re.findall(r'<screen_capture number="(\d+)"', prompt)]
 
 
-def in_parts(captures, model: _Model, *, request: bool) -> None:
+def in_parts(captures, model: _Model, *, request: bool):
     budget = PartsBudget(window=WINDOW, tokens_per_byte=1.0, prose_tokens_per_byte=1.0)
     if request:
-        generate_meeting_intelligence_in_parts(
+        return generate_meeting_intelligence_in_parts(
             AutomaticMeetingIntelligenceRequest(
                 resolved_transcript=transcript("00:"),
                 unresolved_speakers=(),
@@ -217,11 +242,10 @@ def in_parts(captures, model: _Model, *, request: bool) -> None:
             model,
             budget,
         )
-        return
     context = context_for_notes(
         "| SPEAKER_00 | Ana |", None, None, None, NotesPromptContext(captures=captures)
     )
-    generate_notes_in_parts(transcript(""), context, model, budget)
+    return generate_notes_in_parts(transcript(""), context, model, budget)
 
 
 IN_PARTS = pytest.mark.parametrize("request_", [True, False], ids=["auto", "regen"])
@@ -262,6 +286,24 @@ def test_a_capture_a_draft_left_out_still_reaches_the_combining_call(request_):
         "2",
         "3",
     ]
+
+
+@pytest.mark.parametrize("title", ["<title>Planning</title>", "# Planning"])
+def test_a_combined_answer_may_open_with_a_marker(title):
+    class Opening(_Model):
+        def __call__(self, prompt: str) -> str:
+            answer = super().__call__(prompt)
+            if "# Notes of the Parts" not in prompt:
+                return answer
+            return f"[[capture:1]]\n\n{title}\n\n## Summary\nAll of it."
+
+    model = Opening(lambda prompt: "## Summary\nA part.")
+    result = in_parts([capture(1, 1)], model, request=True)
+
+    assert (result.title, result.notes_markdown) == (
+        "Planning",
+        "## Summary\nAll of it.",
+    )
 
 
 def test_notes_combined_in_groups_lose_no_capture():

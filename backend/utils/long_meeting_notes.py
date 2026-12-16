@@ -35,6 +35,7 @@ from backend.utils.capture_placement import (
     MERGE_CAPTURES_RULE,
     MeetingCapture,
     capture_text_guard,
+    without_leading_markers,
 )
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.languages import build_output_language_prompt_section
@@ -551,15 +552,14 @@ def _title_and_notes_reader(
         text, names = _split_tagged(answer, request.unresolved_speakers)
         # The gist is optional: an answer without one keeps the previous gist.
         gist = None
-        gist_match = _TAGGED_GIST.search(text)
-        if gist_match:
+        if gist_match := _TAGGED_GIST.search(text):
             gist = gist_match.group(1)
             text = text[: gist_match.start()] + text[gist_match.end() :]
-        match = _TAGGED_TITLE.search(text)
-        if match:
+        if match := _TAGGED_TITLE.search(text):
             title = match.group(1)
             text = text[: match.start()] + text[match.end() :]
-        else:
+        text = without_leading_markers(text, request.captures)
+        if not match:
             # A model that drops the tags tends to open with a "# Title" line.
             lines = text.strip().splitlines()
             if not lines or not lines[0].startswith("# "):
