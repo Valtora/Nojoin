@@ -54,6 +54,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Notes and AI providers
 
 - AI meeting notes no longer keep a speaker's label, such as `N:L1` or `SPEAKER_02`, after you rename, link or merge that speaker. New notes show a speaker the AI could not name as the transcript does, such as **Speaker 1**, and the upgrade names the labels left in your existing notes (#1197).
+- Someone a meeting is shared with to view now sees a line at the top of **Meeting notes** while its AI notes generate, with the step a long meeting's notes are on (#1117).
 
 ### People, tasks and calendar
 
