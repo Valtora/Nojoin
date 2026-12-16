@@ -152,6 +152,12 @@ class _Styles:
         )
 
     @cached_property
+    def caption(self) -> ParagraphStyle:
+        return self._style(
+            "caption", fontSize=8.8, leading=12.5, textColor=_hex(theme.MUTED)
+        )
+
+    @cached_property
     def title(self) -> ParagraphStyle:
         return self._style(
             "title", fontName=theme.FONT_SEMIBOLD, fontSize=21, leading=26, spaceAfter=4
@@ -333,6 +339,8 @@ class _StoryBuilder:
         # Where the heading that introduces the next chart starts in the story,
         # while only paragraphs have followed it.
         lead_in: int | None = None
+        # Where the headings directly above the next block start, if any.
+        headings: int | None = None
         for block in blocks:
             rendered = self._renderers[type(block)](block)
             if isinstance(block, ChartBlock) and lead_in is not None:
@@ -340,6 +348,18 @@ class _StoryBuilder:
                 # so a heading never ends a page whose chart is on the next.
                 rendered = [KeepTogether(story[lead_in:] + rendered)]
                 del story[lead_in:]
+            elif isinstance(block, ImageBlock):
+                # A picture, its caption and the headings directly above it
+                # share a page. They are one group: ReportLab does not hold a
+                # heading to a group after it, and gives a group inside
+                # another a height that fits no page.
+                start = len(story) if headings is None else headings
+                rendered = [KeepTogether(story[start:] + rendered)]
+                del story[start:]
+            if not isinstance(block, Heading):
+                headings = None
+            elif headings is None:
+                headings = len(story)
             if isinstance(block, Heading):
                 lead_in = len(story)
             elif not isinstance(block, Paragraph):
@@ -363,13 +383,8 @@ class _StoryBuilder:
 
     def _list(self, block: ListBlock) -> list[Flowable]:
         flowables: list[Flowable] = []
-        counters: dict[int, int] = {}
-        for item in block.items:
-            counters = {
-                depth: count for depth, count in counters.items() if depth <= item.depth
-            }
-            counters[item.depth] = counters.get(item.depth, 0) + 1
-            bullet = f"{counters[item.depth]}." if item.ordered else "•"
+        for item, number in zip(block.items, block.numbers(), strict=True):
+            bullet = f"{number}." if item.ordered else "•"
             flowables.append(
                 RLParagraph(
                     markup(item.text, self.styles.accent),
@@ -503,11 +518,10 @@ class _StoryBuilder:
         return [Spacer(1, 2), ChartFlowable(block.chart), Spacer(1, 12)]
 
     def _image(self, block: ImageBlock) -> list[Flowable]:
-        # Under its caption's indent, in a hairline frame so a white slide
-        # keeps its edge on the page. The caption stays on the picture's page,
-        # so a note's picture never starts a page whose note is on the
-        # page before.
-        indent = self.styles.quote.leftIndent
+        # In a hairline frame, so a white slide keeps its edge on the page. A
+        # caption above the picture is a quoted note, and the picture takes its
+        # indent. ``flowables`` keeps all of it on one page.
+        indent = 0 if block.caption_below else self.styles.quote.leftIndent
         width, height = block.size_pt(FRAME_WIDTH - indent)
         framed = RLTable(
             [[RLImage(BytesIO(block.data), width=width, height=height)]],
@@ -526,16 +540,20 @@ class _StoryBuilder:
             )
         )
         framed.hAlign = "LEFT"
+        if block.caption_below:
+            return [
+                Spacer(1, 4),
+                framed,
+                Spacer(1, 4),
+                self._para(block.caption, self.styles.caption),
+                Spacer(1, 12),
+            ]
         return [
-            KeepTogether(
-                [
-                    self._para(block.caption, self.styles.quote),
-                    Indenter(left=indent),
-                    framed,
-                    Indenter(left=-indent),
-                    Spacer(1, 10),
-                ]
-            )
+            self._para(block.caption, self.styles.quote),
+            Indenter(left=indent),
+            framed,
+            Indenter(left=-indent),
+            Spacer(1, 10),
         ]
 
     def _transcript(self, block: TranscriptLine) -> list[Flowable]:

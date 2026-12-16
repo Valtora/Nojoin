@@ -305,17 +305,17 @@ class _BodyWriter:
         return paragraph
 
     def _list(self, container: Any, block: ListBlock) -> None:
-        numbering: dict[int, int | None] = {}
-        for item in block.items:
+        # For each depth, Word's numbering instance and the number it gave last.
+        numbering: dict[int, tuple[int | None, int]] = {}
+        for item, number in zip(block.items, block.numbers(), strict=True):
             styles = _NUMBER_STYLES if item.ordered else _BULLET_STYLES
             style = styles[min(item.depth, len(styles) - 1)]
             paragraph = container.add_paragraph(style=style)
             if item.ordered:
-                if item.depth not in numbering:
-                    numbering[item.depth] = docx_parts.restart_numbering(
-                        self.doc, style
-                    )
-                num_id = numbering[item.depth]
+                num_id, last = numbering.get(item.depth, (None, None))
+                if last is None or number != last + 1:
+                    num_id = docx_parts.restart_numbering(self.doc, style, number)
+                numbering[item.depth] = (num_id, number)
                 if num_id is not None:
                     docx_parts.apply_numbering(paragraph, num_id)
             add_spans(paragraph, item.text)
@@ -437,16 +437,23 @@ class _BodyWriter:
         paragraph.paragraph_format.space_after = Pt(10)
 
     def _image(self, container: Any, block: ImageBlock) -> None:
-        caption = container.add_paragraph(style="Quote")
-        add_spans(caption, block.caption, color=theme.MUTED)
-        # The caption stays on the picture's page.
-        caption.paragraph_format.keep_with_next = True
+        # The caption stays on the picture's page, above it or below.
+        if not block.caption_below:
+            caption = container.add_paragraph(style="Quote")
+            add_spans(caption, block.caption, color=theme.MUTED)
+            caption.paragraph_format.keep_with_next = True
         width, _height = block.size_pt(TEXT_WIDTH_PT)
         paragraph = container.add_paragraph()
         paragraph.add_run().add_picture(BytesIO(block.data), width=Pt(width))
         docx_parts.picture_alt_text(paragraph, block.alt_text)
         docx_parts.picture_outline(paragraph, theme.RULE)
         paragraph.paragraph_format.space_after = Pt(8)
+        if block.caption_below:
+            paragraph.paragraph_format.space_after = Pt(3)
+            paragraph.paragraph_format.keep_with_next = True
+            caption = container.add_paragraph()
+            add_spans(caption, block.caption, size=9, color=theme.MUTED)
+            caption.paragraph_format.space_after = Pt(12)
 
     def _transcript(self, container: Any, block: TranscriptLine) -> None:
         paragraph = container.add_paragraph()

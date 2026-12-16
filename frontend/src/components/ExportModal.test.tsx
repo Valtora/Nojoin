@@ -7,28 +7,31 @@ import ExportModal from "./ExportModal";
 const renderModal = ({
   hasNotes = true,
   hasTimelineNotes = true,
+  notesShowImages = false,
   hasAnalytics = true,
   hasAudio = true,
 }: {
   hasNotes?: boolean;
   hasTimelineNotes?: boolean;
+  notesShowImages?: boolean;
   hasAnalytics?: boolean;
   hasAudio?: boolean;
 } = {}) => {
   const onExport = vi.fn();
   const onClose = vi.fn();
-  renderWithProviders(
+  const { unmount } = renderWithProviders(
     <ExportModal
       isOpen
       onClose={onClose}
       onExport={onExport}
       hasNotes={hasNotes}
       hasTimelineNotes={hasTimelineNotes}
+      notesShowImages={notesShowImages}
       hasAnalytics={hasAnalytics}
       hasAudio={hasAudio}
     />,
   );
-  return { onExport, onClose };
+  return { onExport, onClose, unmount };
 };
 
 const section = (name: string) => screen.getByRole("checkbox", { name });
@@ -101,6 +104,23 @@ describe("ExportModal sections", () => {
     );
   });
 
+  it("says that images in the meeting notes stay, when the file has some", () => {
+    const warning = /Unticking this does not remove the images in the meeting notes or their captions\.$/;
+    const { unmount } = renderModal({ notesShowImages: true });
+
+    expect(screen.getByText(warning)).toBeInTheDocument();
+    fireEvent.click(section("Include your notes"));
+    expect(screen.getByText(warning)).toBeInTheDocument();
+    // A file of the transcript alone leaves its images out with the notes.
+    fireEvent.click(section("Transcript"));
+    fireEvent.click(section("Meeting notes"));
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
+
+    unmount();
+    renderModal();
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
+  });
+
   it("leaves the notes tick off a file of analytics alone, which has nowhere to put them", () => {
     renderModal();
 
@@ -143,6 +163,7 @@ describe("ExportModal sections", () => {
         onExport={onExport}
         hasNotes={false}
         hasTimelineNotes
+        notesShowImages={false}
         hasAnalytics
         hasAudio
       />
