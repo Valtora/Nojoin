@@ -14,15 +14,22 @@ and What's new at five bullets of at most 40 words each
 
 ## Nojoin {{VERSION}}
 
-Nojoin 4.0.1 fixes a handful of problems found after 4.0.0. There is nothing to do before upgrading.
+Nojoin 4.1.0 tells speakers apart better, lets you move background voices out of a meeting, and puts your screen captures in the notes.
 
-### What's fixed
+### Before you upgrade
 
-- A Gemini request for notes, a title or a chat answer now gives up after 10 minutes when Gemini stops answering, rather than waiting for ever.
-- Editing a line in a live transcript no longer lets the still-settling lines either side of it join into one.
-- A first-visit tour no longer covers a dialog such as **Choose what to record**.
-- The `api` and `frontend` containers exit 0 after `docker compose stop`, so a monitor no longer reports a clean stop as a failure.
-- The workers no longer log TorchCodec's `bits_per_sample` warning.
+- New images on your notes, such as screen captures, now go to your AI provider unless you turn **Use in notes** off. During a recording, nothing is sent until you stop. Images you already have keep their setting.
+- The Canary engine is removed. An installation set to Canary moves to Parakeet by itself, and the [full notes](https://github.com/Valtora/Nojoin/blob/v{{VERSION}}/docs/releases/{{VERSION}}.md#upgrade) give the command that frees up to 4 GB.
+- **Faster speaker separation** is removed. Where it was on, processing on a server without a GPU can take up to about a third longer.
+- The `live_speaker_labels_keep_nemotron` setting is removed. Meetings with more than eight voices get the default live labels.
+
+### What's new
+
+- Meeting notes show your screen captures beside the text about them and can use the text, tables and charts in them. PDF and Word exports include them.
+- Move speakers or single lines, such as a television, to the background, and they leave the transcript, notes, search and exports until you restore them.
+- Speech the speaker model missed now gets a speaker, and words spoken over each other go to the right person more often. Reprocess a meeting to apply it.
+- Live transcription catches up between the steps of another recording's processing, and keeps what was said while it was behind.
+- Backups restore more faithfully, and a restored meeting takes edits without being reprocessed first.
 
 ### Upgrade
 
