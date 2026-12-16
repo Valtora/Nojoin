@@ -21,6 +21,9 @@ from sqlmodel import col
 
 from backend.models.pipeline import TranscriptUtterance
 from backend.models.speaker_name_event import SpeakerNameEvent
+from backend.utils.canonical_pipeline.background_carry import (
+    speakers_ending_in_background,
+)
 from backend.utils.canonical_pipeline.constants import (
     SPEAKER_ASSIGNMENT_AUTHORITY_MANUAL,
     SPEAKER_ASSIGNMENT_SOURCE_MANUAL,
@@ -114,15 +117,39 @@ class _LabelWork:
     existing_speaker: RecordingSpeaker | None
 
 
-def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) -> dict:
-    """Extract a measured voiceprint per diarized speaker, if enabled."""
+def _voiceprints_wanted(ctx, diarization_result) -> bool:
+    if not ctx.merged_config.get("enable_auto_voiceprints", True):
+        logger.info("Skipping voiceprint extraction (enable_auto_voiceprints=False)")
+        return False
+    return bool(diarization_result)
+
+
+def extract_run_voiceprints(ctx, diarization_result) -> dict:
+    """Extract a measured voiceprint per diarized speaker, if enabled.
+
+    Writes no progress and commits nothing: before the merge
+    (``line_voices.py``), a first-time recording's text is not published yet,
+    and a failed write there would lose it.
+    """
     from backend.processing.embedding_core import extract_embeddings
 
-    merged_config = ctx.merged_config
-    if not merged_config.get("enable_auto_voiceprints", True):
-        logger.info("Skipping voiceprint extraction (enable_auto_voiceprints=False)")
+    if not _voiceprints_wanted(ctx, diarization_result):
         return {}
-    if not diarization_result:
+    logger.info("Extracting speaker voiceprints (enable_auto_voiceprints=True)")
+    return extract_embeddings(
+        ctx.diarization_audio_path,
+        diarization_result,
+        device_str=ctx.merged_config.get("processing_device", "cpu"),
+        config=ctx.merged_config,
+    )
+
+
+def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) -> dict:
+    """The run's voiceprints: the ones taken before the merge
+    (``line_voices.py``), or extracted now, showing the step as progress."""
+    if getattr(ctx, "speaker_voiceprints", None) is not None:
+        return ctx.speaker_voiceprints
+    if not _voiceprints_wanted(ctx, diarization_result):
         return {}
 
     session = ctx.session
@@ -133,14 +160,7 @@ def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) 
     recording.processing_progress = 90
     session.add(recording)
     session.commit()
-    logger.info("Extracting speaker voiceprints (enable_auto_voiceprints=True)")
-
-    return extract_embeddings(
-        ctx.diarization_audio_path,
-        diarization_result,
-        device_str=merged_config.get("processing_device", "cpu"),
-        config=merged_config,
-    )
+    return extract_run_voiceprints(ctx, diarization_result)
 
 
 def _identity_from_existing_row(
@@ -308,10 +328,6 @@ def _identity_from_voiceprint(
         return None
 
     logger.info(f"Identified {label} as {best_match.name} (Score: {best_score:.2f})")
-    # Nobody has confirmed the match, even when it is strong enough to show
-    # a plain name, so by default it teaches the person's voiceprint nothing.
-    if library_learns_automatically(owner_settings(session, recording.user_id)):
-        _learn_from_confident_match(session, best_match, embedding, best_score)
     return _ResolvedIdentity(
         name=best_match.name,
         global_speaker_id=best_match.id,
@@ -652,6 +668,39 @@ def _fold_live_merges(  # noqa: PLR0913 - the loop's state, handed over whole
         )
 
 
+def _learn_from_matches(
+    session,
+    recording: Recording,
+    matched: list[_LabelWork],
+    final_segments: list[dict],
+) -> None:
+    """Let each voiceprint match teach its person, where the owner allows it.
+
+    Nobody has confirmed a match, even when it is strong enough to show a
+    plain name, so by default it teaches the person's voiceprint nothing.
+    Nor does a speaker that ends the run in the background, known only once
+    the merges are done (#1254).
+    """
+    if not matched or not library_learns_automatically(
+        owner_settings(session, recording.user_id)
+    ):
+        return
+    background = speakers_ending_in_background(session, recording.id, final_segments)
+    for work in matched:
+        speaker = surviving_speaker(session, recording.id, work.label)
+        if speaker is not None and speaker.id in background:
+            logger.info(
+                "Not learning from %s: its speaker stays in the background",
+                work.label,
+            )
+            continue
+        person = session.get(GlobalSpeaker, work.identity.global_speaker_id)
+        if person is not None:
+            _learn_from_confident_match(
+                session, person, work.embedding, work.identity.confidence
+            )
+
+
 def assign_and_identify_speakers(
     ctx,
     recording: Recording,
@@ -687,6 +736,7 @@ def assign_and_identify_speakers(
     # Final speakers a live merge folds into another, made once the loop is
     # done, so they take no "Speaker N" of their own.
     folded: list[str] = []
+    matched: list[_LabelWork] = []
 
     for label in ordered_speakers:
         if label in carried.folds:
@@ -726,6 +776,8 @@ def assign_and_identify_speakers(
             ),
             existing_speaker=existing_speaker,
         )
+        if identity.name_source == SOURCE_VOICEPRINT:
+            matched.append(work)
 
         target = resolved_names_map.get(identity.name)
         if target and target["label"] != label:
@@ -752,6 +804,7 @@ def assign_and_identify_speakers(
     _run_duplicate_merge_pass(ctx, recording, final_segments, diarization_result)
     apply_pending_names(session, recording, carried.pending)
     _move_live_lines(session, recording, carried.live_lines)
+    _learn_from_matches(session, recording, matched, final_segments)
 
 
 __all__ = [

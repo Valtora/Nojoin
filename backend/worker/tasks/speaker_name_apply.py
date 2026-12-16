@@ -163,12 +163,14 @@ def apply_inferred_names(
         person = suggested if confirm else None
         source = SOURCE_AUTO if confirm else suggestion_source(suggestion)
         placeholder = speaker.name
+        # A background speaker's voice teaches nobody (#1254).
+        teaches = person is not None and not speaker.is_background
         apply_recording_speaker_identity_fields(
             session,
             speaker,
             new_speaker_name=name,
             target_global_speaker=person,
-            merge_global_embedding_alpha=fold_alpha if person is not None else None,
+            merge_global_embedding_alpha=fold_alpha if teaches else None,
             identity_confidence=_confidence(suggestion),
             name_source=source,
         )
