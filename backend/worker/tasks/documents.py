@@ -7,9 +7,8 @@ live recording.
 
 Two properties make an unbounded parse survivable:
 
-* Pages are persisted as they complete, so a worker restart resumes from the
-  first missing page rather than repeating vision calls that were already paid
-  for.
+* Pages are persisted as they complete, so progress is real and a document
+  whose worker died shows as stalled, for its user to have parsed again.
 * Vision calls fan out a few at a time, which cuts wall-clock on a long document
   without tripping provider rate limits or burning a subscription window.
 """

@@ -30,7 +30,12 @@ from sqlmodel import col, select
 
 from backend.api.deps import get_current_user, get_db
 from backend.core.task_dispatch import dispatch_task
-from backend.models.document import Document, DocumentParseMode, DocumentStatus
+from backend.models.document import (
+    Document,
+    DocumentParseMode,
+    DocumentStatus,
+    parse_looks_stalled,
+)
 from backend.models.recording import Recording, is_live_capture
 from backend.models.timeline_note import TimelineNote
 from backend.models.timeline_note_public import (
@@ -73,6 +78,7 @@ logger = logging.getLogger(__name__)
 ATTACHMENT_EXISTS_DETAIL = "This note already holds a file."
 FILE_REMOVED_DETAIL = "This note's file was removed, so it takes no other."
 NO_ATTACHMENT_DETAIL = "This note holds no file."
+READ_INTERRUPTED_DETAIL = "Reading this file was interrupted."
 UNREADABLE_DETAIL = "Nojoin can't read this kind of file, so it can't be used in notes."
 
 
@@ -188,10 +194,10 @@ async def attach_file_to_note(  # noqa: PLR0913 - FastAPI dependencies are param
     await db.refresh(document)
     attachment = serialize_attachment(document)
     # The recording may be deleted from here on, and the file with it.
-    if attachment.is_image:
-        await _mark_written_notes_stale(db, recording_pk)
     if read_now:
         await _queue_read(db, attachment.id, reparse=False, user_id=user_id)
+    if attachment.is_image:
+        await _mark_written_notes_stale(db, recording_pk)
     return attachment
 
 
@@ -210,7 +216,7 @@ async def set_note_file_use_in_notes(  # noqa: PLR0913 - FastAPI dependencies ar
     """Turn a note's file on or off for the AI.
 
     Turning it on starts its parse, unless it was read already or is being
-    read. Turning it either way marks notes already written as stale, as a
+    read; a read lost with its worker starts afresh. Turning it either way marks notes already written as stale, as a
     document parsed after them does; regenerating stays the user's choice.
     """
     user_id = current_user.id
@@ -224,6 +230,12 @@ async def set_note_file_use_in_notes(  # noqa: PLR0913 - FastAPI dependencies ar
         return serialize_attachment(document)
     if payload.use_in_notes and not is_readable(document):
         raise HTTPException(status_code=409, detail=UNREADABLE_DETAIL)
+    if parse_looks_stalled(document):
+        # Settled on either switch: turning it off writes the row, which then
+        # looks freshly read when it is turned on again.
+        document.status = DocumentStatus.ERROR
+        document.error_message = READ_INTERRUPTED_DETAIL
+        document.parse_stage = None
     document.use_in_notes = payload.use_in_notes
     reparse = document.status == DocumentStatus.ERROR
     parse = payload.use_in_notes and (
@@ -238,9 +250,9 @@ async def set_note_file_use_in_notes(  # noqa: PLR0913 - FastAPI dependencies ar
     await db.refresh(document)
     attachment = serialize_attachment(document)
     # The recording may be deleted from here on, and the file with it.
-    await _mark_written_notes_stale(db, recording_pk)
     if parse:
         await _queue_read(db, attachment.id, reparse=reparse, user_id=user_id)
+    await _mark_written_notes_stale(db, recording_pk)
     return attachment
 
 
