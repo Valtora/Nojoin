@@ -697,6 +697,10 @@ def test_segment_learning_stamps_the_current_version(
         def get(self, model, identifier):
             return rows.get((model, identifier))
 
+        def execute(self, statement):
+            """The task's one query: the segment is not in the background."""
+            return SimpleNamespace(scalar=lambda: False)
+
         def add(self, row) -> None:
             assert row in (speaker, person)
 

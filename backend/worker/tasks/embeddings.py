@@ -1,3 +1,6 @@
+from backend.models.pipeline import TranscriptUtterance
+from backend.utils.canonical_pipeline.background import background_line_clause
+from backend.utils.canonical_pipeline.constants import ACTIVE_UTTERANCE_STATES
 from backend.utils.embedding_audio import select_recording_audio_for_embedding
 
 from .constants import *
@@ -22,10 +25,15 @@ def update_speaker_embedding_task(  # noqa: PLR0913 - Celery task arguments
     ``teach_person`` is False when someone the meeting is shared with moved
     the line: the meeting's speaker learns from it, but the owner's person
     does not.
+
+    A segment in the background teaches neither (#1266). The user can move it
+    there while the task waits or the model runs, so the task asks before the
+    extraction and again after it.
     """
     from backend.processing.embedding_core import extract_embedding_for_segments
 
     session = self.session
+    segment = (recording_id, recording_speaker_id, start, end)
     try:
         recording = session.get(Recording, recording_id)
 
@@ -38,6 +46,8 @@ def update_speaker_embedding_task(  # noqa: PLR0913 - Celery task arguments
         if not target_recording_speaker:
             logger.warning(f"RecordingSpeaker {recording_speaker_id} not found.")
             return
+        if _segment_in_background(session, *segment):
+            return
 
         device = "cuda" if config_manager.get("use_gpu", True) else "cpu"
 
@@ -46,6 +56,8 @@ def update_speaker_embedding_task(  # noqa: PLR0913 - Celery task arguments
         )
 
         if voiceprint:
+            if _segment_in_background(session, *segment):
+                return
             gs = (
                 session.get(GlobalSpeaker, target_recording_speaker.global_speaker_id)
                 if target_recording_speaker.global_speaker_id
@@ -76,6 +88,41 @@ def update_speaker_embedding_task(  # noqa: PLR0913 - Celery task arguments
     except Exception as e:
         logger.error(f"Failed to update speaker embedding: {e}", exc_info=True)
         session.rollback()
+
+
+def _segment_in_background(
+    session, recording_id: int, speaker_id: int, start: float, end: float
+) -> bool:
+    """Whether a segment's voice is in the background now, so teaches nobody.
+
+    It is when its speaker is, even for a line restored on its own: that
+    speaker's voice teaches no voiceprint (``counted_speaker``). It is too
+    when a line inside the segment is: the line itself, moved there since it
+    was queued, on its own or with another speaker, or a part split off it.
+    The span finds the line, so a task an older API queued is checked as well.
+
+    It selects columns, so it sees what changed since the rows were loaded.
+    """
+    background_line = (
+        select(TranscriptUtterance.id)
+        .where(TranscriptUtterance.recording_id == recording_id)
+        .where(TranscriptUtterance.state.in_(ACTIVE_UTTERANCE_STATES))
+        .where(TranscriptUtterance.start_ms >= round(start * 1000))
+        .where(TranscriptUtterance.end_ms <= round(end * 1000))
+        .where(background_line_clause())
+        .exists()
+    )
+    in_background = session.execute(
+        select(RecordingSpeaker.is_background | background_line).where(
+            RecordingSpeaker.id == speaker_id
+        )
+    ).scalar()
+    if in_background:
+        logger.info(
+            "Not learning from a segment of speaker %s: it is in the background",
+            speaker_id,
+        )
+    return bool(in_background)
 
 
 def _segment_teaches_person(session, recording, speaker) -> bool:
