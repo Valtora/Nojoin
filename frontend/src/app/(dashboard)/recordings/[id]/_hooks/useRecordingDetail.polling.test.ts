@@ -18,7 +18,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   getRecording: (...args: unknown[]) => mocks.getRecording(...args),
   getRecordingIfChanged: (...args: unknown[]) => mocks.getRecordingIfChanged(...args),
   getTranscriptUtterances: (...args: unknown[]) => mocks.getTranscript(...args),
-  getGlobalSpeakers: async () => [], getSettings: async () => ({}),
+  getGlobalSpeakers: async () => [], getSpeakerCandidates: async () => [], getSettings: async () => ({}),
 }));
 vi.mock("@/lib/api/transcript", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/api/transcript")>(),
@@ -135,6 +135,22 @@ describe("recording detail polling", () => {
       expect(mocks.notify).not.toHaveBeenCalledWith({ type: "error", message: "Edge failed" });
     },
   );
+
+  it.each([
+    ["edit", "Example API error (notes): no credit left.", "Example API error (notes): no credit left."],
+    ["edit", undefined, "Meeting notes could not be generated. Configure an AI provider and model in Settings, then try again."],
+    ["view", undefined, "Meeting notes could not be generated."],
+  ] as const)("toasts failed notes to a sharee who can %s, given %s", async (access, error_message, message) => {
+    const seen = (notes_status: string) => recording({ access,
+      transcript: { notes_status, error_message, transcript_status: "completed" } as Recording["transcript"] });
+    mocks.getRecording.mockResolvedValue(seen("generating"));
+    mount();
+    await advance(0);
+    mocks.getRecording.mockResolvedValue(seen("error"));
+    await advance(3_000);
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
+    expect(mocks.notify).toHaveBeenLastCalledWith({ type: "error", message });
+  });
 
   it("toasts each live AI notice once, and not the stored Meeting Edge error", async () => {
     const notice = {

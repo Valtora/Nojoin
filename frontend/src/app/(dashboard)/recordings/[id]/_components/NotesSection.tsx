@@ -3,12 +3,13 @@
 import type { NotesSaveOutcome } from "@/lib/notesSave";
 import { ButtonBase } from "@/components/ui/nativeBases";
 import { memo, useState } from "react";
-import { FileText, Loader2, RefreshCw, X } from "lucide-react";
+import { AlertCircle, FileText, Loader2, RefreshCw, X } from "lucide-react";
 
 import NotesView from "@/components/NotesView";
 import RichTextEditor from "@/components/RichTextEditor";
 import NotesGenerationControl from "@/components/NotesGenerationControl";
 import { canEditRecording } from "@/lib/sharing/access";
+import { NOTES_FAILED_FOR_VIEWERS } from "@/lib/transcriptErrors";
 import type { Recording } from "@/types";
 
 const ReadOnlyNotes = memo(RichTextEditor);
@@ -55,6 +56,19 @@ function staleNotesReason(recording: Recording): string | null {
   return background ? BACKGROUND_CHANGED : null;
 }
 
+/** What the notes are doing, for someone viewing, or null when nothing needs saying. */
+function notesLineForViewer(
+  recording: Recording,
+  isGenerating: boolean,
+  inFlight: boolean,
+): string | null {
+  if (isGenerating) return recording.transcript?.notes_progress ?? "Generating notes...";
+  // While the meeting processes, its notes are still to come.
+  return !inFlight && recording.transcript?.notes_status === "error"
+    ? NOTES_FAILED_FOR_VIEWERS
+    : null;
+}
+
 export default function NotesSection({
   active,
   recording,
@@ -79,6 +93,7 @@ export default function NotesSection({
   const [dismissedReason, setDismissedReason] = useState<string | null>(null);
   // Editors generate notes too, on their own AI settings.
   const canGenerate = canEditRecording(recording);
+  const viewerLine = canGenerate ? null : notesLineForViewer(recording, isGenerating, inFlight);
   const showStaleBanner =
     canGenerate &&
     !inFlight &&
@@ -120,16 +135,18 @@ export default function NotesSection({
         </div>
       )}
       {/* Someone viewing has no Generate button to read the step from, so it is
-          a line here. The region stays mounted, so a screen reader hears the
-          line appear as well as change. */}
+          a line here, and so is a failure they cannot retry. The region stays
+          mounted, so a screen reader hears the line appear as well as change. */}
       {!canGenerate && (
         <div role="status">
-          {isGenerating && (
+          {viewerLine && (
             <p className="flex items-start gap-2 border-b border-control-border px-3 py-3 text-sm text-contrast-helper md:px-6">
-              <Loader2 aria-hidden="true" className="mt-0.5 h-4 w-4 flex-shrink-0 animate-spin" />
-              <span className="min-w-0 break-words">
-                {recording.transcript?.notes_progress ?? "Generating notes..."}
-              </span>
+              {isGenerating ? (
+                <Loader2 aria-hidden="true" className="mt-0.5 h-4 w-4 flex-shrink-0 animate-spin" />
+              ) : (
+                <AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 flex-shrink-0" />
+              )}
+              <span className="min-w-0 break-words">{viewerLine}</span>
             </p>
           )}
         </div>
