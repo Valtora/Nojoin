@@ -136,6 +136,26 @@ async def test_an_image_added_during_the_meeting_is_not_read_until_it_stops(
 
 
 @pytest.mark.anyio
+async def test_an_image_stored_as_the_meeting_stops_is_read_at_once(
+    client: AsyncClient, uploads: list[tuple], session_maker, monkeypatch
+) -> None:
+    await _capture_is(session_maker, "UPLOADING", "RECORDING")
+    note = await _note(client)
+    store = documents_ep.store_upload
+
+    async def stop_meanwhile(*args, **kwargs):
+        stored = await store(*args, **kwargs)
+        await _capture_is(session_maker, "QUEUED", "IDLE")
+        return stored
+
+    monkeypatch.setattr(documents_ep, "store_upload", stop_meanwhile)
+    attachment = (await _attach(client, note["id"])).json()
+
+    assert attachment["awaits_stop"] is False
+    assert uploads == [_read_of(attachment)]
+
+
+@pytest.mark.anyio
 async def test_turning_one_on_during_the_meeting_reads_it_at_once(
     client: AsyncClient, uploads: list[tuple], session_maker
 ) -> None:
@@ -304,6 +324,25 @@ async def test_the_list_signature_moves_with_a_notes_file(
         switched = await load_timeline_notes_list_signature_async(session, 10)
 
     assert len({bare, attached, switched}) == 3
+
+
+@pytest.mark.anyio
+async def test_the_list_signature_moves_as_a_waiting_image_is_queued(
+    client: AsyncClient, uploads: list[tuple], session_maker
+) -> None:
+    from backend.services.timeline_note_service import (
+        load_timeline_notes_list_signature_async,
+    )
+
+    await _capture_is(session_maker, "UPLOADING", "RECORDING")
+    await _attach(client, (await _note(client))["id"])
+    async with session_maker() as session:
+        waiting = await load_timeline_notes_list_signature_async(session, 10)
+        await session.execute(text("UPDATE documents SET parse_stage = 'Queued'"))
+        await session.commit()
+        queued = await load_timeline_notes_list_signature_async(session, 10)
+
+    assert waiting != queued
 
 
 @pytest.mark.anyio

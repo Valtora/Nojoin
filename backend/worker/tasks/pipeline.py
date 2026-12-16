@@ -767,9 +767,9 @@ def process_recording_task(
         final_record.end(record_token)
         for temp_file in temp_files:
             cleanup_temp_file(temp_file)
-
-        # --- VRAM Management ---
         _release_pipeline_vram()
+        # For an end without a notes step, where a local provider's are queued.
+        queue_waiting_captures(session, recording_id)
 
     # Processing has committed its terminal state. Optional work must never
     # enter the processing-failure handlers or retry the completed pipeline.

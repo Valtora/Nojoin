@@ -23,7 +23,7 @@ from backend.utils.speaker_names.live import with_live_speaker_names
 from backend.utils.speaker_names.sources import inferred_name_may_be_replaced
 from backend.utils.transcript_change import change_sequence_bump
 
-from .capture_reading import wait_for_captures
+from .capture_reading import files_notes_read, wait_for_captures
 from .constants import *
 from .notes_progress import notes_progress_writer
 from .side_runs import claim_heartbeat, hand_back_side_run_hold
@@ -118,8 +118,7 @@ def generate_notes_task(
             )
             return
 
-        if not wait_for_captures(session, recording_id, notes_run_id):
-            return
+        files_read = wait_for_captures(session, recording_id, notes_run_id)
         speakers = session.exec(
             select(RecordingSpeaker).where(
                 RecordingSpeaker.recording_id == recording_id
@@ -204,8 +203,9 @@ def generate_notes_task(
         transcript.notes_status = "completed"
         transcript.notes_run_id = None
         transcript.notes_progress = None
-        # Fresh notes reflect every READY document and background line (#1204).
-        transcript.notes_stale_documents = False
+        # Fresh, but for a file read, switched or deleted since (#1204 for the lines).
+        files_now = files_notes_read(session, recording_id)
+        transcript.notes_stale_documents = files_now != files_read
         transcript.notes_stale_background = False
         transcript.set_notes_error_message(None)
         # Provenance: which template produced these notes, and its text at the

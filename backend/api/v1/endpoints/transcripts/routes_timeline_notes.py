@@ -401,7 +401,10 @@ async def _mark_written_notes_stale(
     """
     transcript = (
         await db.execute(
-            select(Transcript).where(Transcript.recording_id == recording_pk)
+            select(Transcript)
+            .where(Transcript.recording_id == recording_pk)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if (
