@@ -215,6 +215,23 @@ describe("ReprocessDialog for a failed recording", () => {
     quiet.mockRestore();
   });
 
+  it("has nothing to warn about from the rail when the retry keeps the lines (#1274)", async () => {
+    vi.mocked(getRecording).mockResolvedValue({
+      id: "rec-1",
+      transcript: {
+        segments: [{ start: 0, end: 1, speaker: "A", text: "Hi" }],
+        text: "Hi",
+        retry_keeps_lines: true,
+      },
+    } as unknown as Recording);
+    renderWithProviders(<ReprocessDialog {...props} failed />);
+
+    await vi.waitFor(() => expect(getRecording).toHaveBeenCalledWith("rec-1"));
+    await act(async () => {});
+    expect(screen.queryByText(REPLACES)).toBeNull();
+    expect(screen.getByText(/Processing runs again on this recording's audio/)).toBeInTheDocument();
+  });
+
   it("keeps the warning for a finished recording", async () => {
     renderWithProviders(<ReprocessDialog {...props} />);
 

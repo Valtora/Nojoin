@@ -92,6 +92,32 @@ describe("transcript tab while a recording is in flight (#835)", () => {
     expect(getTranscriptUtterances).not.toHaveBeenCalled();
   });
 
+  it("keeps showing the live lines a failed first pass left while its retry runs (#1274)", async () => {
+    getTranscriptUtterances.mockResolvedValue({
+      ...emptyRead, revision: 2,
+      utterances: [
+        { id: "live-a", revision: 1, start: 1, end: 9, text: "kept first", speaker: "UNKNOWN" },
+        { id: "live-b", revision: 2, start: 10, end: 14, text: "kept correction", speaker: "UNKNOWN" },
+      ],
+    });
+    const retrying = (status: RecordingStatus) => recording({
+      status, client_status: ClientStatus.IDLE,
+      transcript: { ...transcriptRow("pending"), retry_keeps_lines: true },
+    });
+    const view = render(<TranscriptTab recording={retrying(RecordingStatus.QUEUED)} />);
+    await settle();
+    expect(screen.getByText("kept first")).toBeInTheDocument();
+    expect(screen.getByText("kept correction")).toBeInTheDocument();
+
+    view.rerender(<TranscriptTab recording={retrying(RecordingStatus.PROCESSING)} />);
+    await settle(3_000);
+    expect(screen.getByText("kept first")).toBeInTheDocument();
+    expect(screen.getByText("kept correction")).toBeInTheDocument();
+    expect(screen.queryByText("No transcript available yet.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Listening.")).not.toBeInTheDocument();
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
   it("listens while a capture records or pauses, and stops saying so at Stop", async () => {
     getTranscriptUtterances.mockResolvedValue(emptyRead);
     const view = render(<TranscriptTab recording={recording()} />);

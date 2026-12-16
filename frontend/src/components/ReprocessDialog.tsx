@@ -58,18 +58,24 @@ interface ReprocessDialogProps {
   /**
    * A failed recording still shows a transcript from an earlier run, such as
    * the one a failed reprocess kept, which a retry replaces. A finished
-   * recording always has one. Left out for a failed recording, as the rail
-   * does, the dialog reads the recording to find out, and warns until it
-   * knows there is none.
+   * recording always has one. The live lines of a first pass that failed
+   * before publishing are not one: the retry keeps them (the transcript's
+   * `retry_keeps_lines`). Left out for a failed recording, as the rail does,
+   * the dialog reads the recording to find out, and warns until it knows
+   * there is none.
    */
   hasTranscript?: boolean;
 }
 
-/** What a retry would replace: a retained publication, or lines and text left from a run. */
-const showsTranscript = (recording: Recording): boolean =>
-  recording.previous_publication_available === true ||
-  (recording.transcript?.segments?.length ?? 0) > 0 ||
-  Boolean(recording.transcript?.text?.trim());
+/**
+ * What a retry would replace: a retained publication, or lines and text left
+ * from a run, unless the server says the retry keeps them (#1274).
+ */
+const retryReplacesTranscript = (recording: Recording): boolean =>
+  recording.transcript?.retry_keeps_lines !== true &&
+  (recording.previous_publication_available === true ||
+    (recording.transcript?.segments?.length ?? 0) > 0 ||
+    Boolean(recording.transcript?.text?.trim()));
 
 const REPLACES_WARNING =
   "Reprocessing replaces the current transcript, speaker labels and meeting " +
@@ -134,7 +140,7 @@ export default function ReprocessDialog({
     let active = true;
     getRecording(recordingId)
       .then((recording) => {
-        if (active) setReadTranscript(showsTranscript(recording));
+        if (active) setReadTranscript(retryReplacesTranscript(recording));
       })
       .catch((error: unknown) => {
         console.error(error);

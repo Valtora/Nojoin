@@ -259,8 +259,22 @@ describe("which in-flight recordings have live lines to read (#835)", () => {
     expect(hasInFlightTranscriptFeed(withTranscript("error"))).toBe(false);
   });
 
+  // The retry resets the transcript to pending, and keeps the lines (#1274).
+  const retryKeepingLines = (status: RecordingStatus) => {
+    const recording = withTranscript("pending", { status });
+    return { ...recording, transcript: { ...recording.transcript!, retry_keeps_lines: true } };
+  };
+
+  it("is true while a retry keeps the live lines of a first pass that failed", () => {
+    expect(hasInFlightTranscriptFeed(retryKeepingLines(RecordingStatus.QUEUED))).toBe(true);
+    expect(hasInFlightTranscriptFeed(retryKeepingLines(RecordingStatus.PROCESSING))).toBe(true);
+  });
+
   it("notices the transcript's status move on a poll", () => {
     expect(hasPolledRecordingChanged(withTranscript("pending"), withTranscript("completed"))).toBe(true);
+    expect(hasPolledRecordingChanged(
+      withTranscript("pending"), retryKeepingLines(RecordingStatus.QUEUED),
+    )).toBe(true);
   });
 });
 
