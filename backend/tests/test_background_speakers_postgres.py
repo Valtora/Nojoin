@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -43,6 +44,7 @@ from backend.models.recording import (
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.processing.embedding_version import EMBEDDING_METHOD_VERSION
 from backend.services.meeting_analytics.query import compute_recording_analytics
 from backend.tests.postgres_setup import fresh_schema
 from backend.utils.canonical_pipeline import (
@@ -56,6 +58,7 @@ from backend.utils.canonical_pipeline.finalization import (
     finalize_utterances_from_segments,
 )
 from backend.utils.reprocess_publication import clear_previous_reprocess_state
+from backend.worker.tasks.speaker_assignment import assign_and_identify_speakers
 
 pytestmark = pytest.mark.anyio
 
@@ -567,12 +570,18 @@ def _reprocess(
     lines: list[tuple[float, float, str, str]],
     *,
     settled: bool,
+    voices: dict[str, list[float]] | None = None,
 ) -> None:
     """Publish a new run's lines as Retry Processing does (#1207).
 
     An ordinary reprocess deletes the old speakers and lines before the new
-    speakers are assigned; a settled one keeps them for the finaliser.
+    speakers are assigned; a settled one keeps them for the finaliser. With
+    ``voices``, each speaker's voiceprint, the run assigns its speakers too.
     """
+    segments = [
+        {"start": start, "end": end, "speaker": label, "text": words}
+        for start, end, label, words in lines
+    ]
     with Session(db.engine, expire_on_commit=False) as session:
         transcript = session.exec(
             select(Transcript).where(Transcript.recording_id == recording.id)
@@ -583,13 +592,23 @@ def _reprocess(
             session.flush()
         else:
             clear_previous_reprocess_state(session, recording.id)
+        if voices is not None:
+            run = SimpleNamespace(
+                session=session,
+                recording_id=recording.id,
+                merged_config={},
+                speaker_voiceprints={
+                    label: SimpleNamespace(embedding=voice, speech_seconds=30.0)
+                    for label, voice in voices.items()
+                },
+            )
+            current = session.get(Recording, recording.id)
+            assert current is not None
+            assign_and_identify_speakers(run, current, segments, None)
         finalize_utterances_from_segments(
             session,
             recording_id=recording.id,
-            segments=[
-                {"start": start, "end": end, "speaker": label, "text": words}
-                for start, end, label, words in lines
-            ],
+            segments=segments,
             trigger_source="worker",
         )
         session.commit()
@@ -685,3 +704,116 @@ async def test_retry_processing_drops_a_choice_no_new_row_holds(
 
     assert _background_labels(db, recording) == []
     assert _shown(db, recording) == [joined]
+
+
+BOB = [1.0, 0.0, 0.0]
+DANA = [0.0, 1.0, 0.0]
+# Each close enough to one of them to be recognised as them and teach them.
+LIKE_BOB = [0.95, 0.0, 0.3122]
+LIKE_DANA = [0.0, 0.95, 0.3122]
+
+
+def _learn_from_matches(db: Database, recording: Recording) -> None:
+    """Bob and Dana have voiceprints, which learn from unconfirmed matches.
+
+    The television loses the name the user gave it, so that a settled run,
+    which keeps its row, matches whoever takes its label by voice.
+    """
+    with Session(db.engine) as session:
+        owner = session.get(User, db.owner.id)
+        assert owner is not None
+        owner.settings = {"voiceprint_learning": "automatic"}
+        for name, voice in (("Bob Example", BOB), ("Dana Example", DANA)):
+            session.add(
+                GlobalSpeaker(
+                    name=name,
+                    user_id=owner.id,
+                    embedding=voice,
+                    embedding_version=EMBEDDING_METHOD_VERSION,
+                )
+            )
+        television = session.exec(
+            select(RecordingSpeaker)
+            .where(RecordingSpeaker.recording_id == recording.id)
+            .where(RecordingSpeaker.diarization_label == "SPEAKER_01")
+        ).one()
+        television.local_name, television.name = None, "Speaker 2"
+        session.commit()
+
+
+def _library(db: Database) -> dict[str, list[float]]:
+    with Session(db.engine) as session:
+        return {
+            person.name: person.embedding
+            for person in session.exec(
+                select(GlobalSpeaker).where(GlobalSpeaker.name != "Alice Example")
+            ).all()
+        }
+
+
+def _taught(voice: list[float], heard: list[float]) -> Any:
+    return pytest.approx([0.9 * v + 0.1 * h for v, h in zip(voice, heard)])
+
+
+@pytest.mark.parametrize("settled", [False, True], ids=["ordinary", "settled"])
+async def test_a_voice_kept_in_the_background_teaches_no_voiceprint(
+    db: Database, client: AsyncClient, settled: bool
+) -> None:
+    """The television sounds like Dana Example (#1254).
+
+    The new run splits it in two and joins the halves again by that name. Its
+    first half holds less than half of the television's old speech, so only
+    the joined speaker shows that both halves end in the background.
+    """
+    recording = _seed(db)
+    assert (await _speakers_to(client, recording, ["SPEAKER_01"], True)).is_success
+    _learn_from_matches(db, recording)
+
+    _reprocess(
+        db,
+        recording,
+        [
+            (0.0, 4.3, "SPEAKER_01", BUDGET),
+            (4.3, 6.0, "SPEAKER_00", WEATHER),
+            (6.0, 9.8, "SPEAKER_01", FIGURES),
+            (9.8, 12.0, "SPEAKER_02", NEWS),
+        ],
+        settled=settled,
+        voices={
+            "SPEAKER_00": LIKE_DANA,
+            "SPEAKER_01": LIKE_BOB,
+            "SPEAKER_02": LIKE_DANA,
+        },
+    )
+
+    assert _background_labels(db, recording) == ["SPEAKER_00"]
+    assert _shown(db, recording) == [BUDGET, FIGURES]
+    assert _library(db) == {
+        "Bob Example": _taught(BOB, LIKE_BOB),
+        "Dana Example": DANA,
+    }
+
+
+@pytest.mark.parametrize("settled", [False, True], ids=["ordinary", "settled"])
+async def test_a_voice_back_from_the_background_teaches_its_voiceprint(
+    db: Database, client: AsyncClient, settled: bool
+) -> None:
+    """A run that joins the television with Bob Example drops the choice."""
+    recording = _seed(db)
+    assert (await _speakers_to(client, recording, ["SPEAKER_01"], True)).is_success
+    _learn_from_matches(db, recording)
+
+    joined = f"{BUDGET} {WEATHER} {FIGURES} {NEWS}"
+    _reprocess(
+        db,
+        recording,
+        [(0.0, 12.0, "SPEAKER_00", joined)],
+        settled=settled,
+        voices={"SPEAKER_00": LIKE_BOB},
+    )
+
+    assert _background_labels(db, recording) == []
+    assert _library(db) == {
+        "Bob Example": _taught(BOB, LIKE_BOB),
+        "Dana Example": DANA,
+    }
