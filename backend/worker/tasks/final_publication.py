@@ -14,6 +14,7 @@ from backend.models.recording import Recording
 from backend.models.transcript import Transcript
 from backend.processing.engines.errors import TranscriptionError, is_task_interruption
 from backend.processing.final_run_record import final_run_row
+from backend.utils.canonical_pipeline.background_carry import hold_background_choices
 from backend.utils.generation_run import reset_notes_after_transcription
 from backend.utils.language_notice import language_detection_record
 from backend.utils.reprocess_publication import (
@@ -41,15 +42,25 @@ def prepare_reprocess_speakers(
     transcript: Transcript | None,
     diarization_result: Any,
 ) -> None:
-    """Finish extraction before retiring the previous run's local identity state."""
-    if not reprocess_publication_pending(transcript):
+    """Take the previous run's background choices before speaker assignment.
+
+    A staged pass extracts its voiceprints first, which commits its progress,
+    so the choices are held in the transaction that publishes (#1207). An
+    ordinary reprocess holds them as it retires the previous run's local
+    identity state. A settled pass keeps its rows, and assignment reuses,
+    relabels and merges them, so it holds the choices they carry now (#1265).
+    """
+    if not staged_publication_required(transcript):
         return
     from .speaker_assignment import _extract_speaker_voiceprints
 
     ctx.speaker_voiceprints = _extract_speaker_voiceprints(
         ctx, recording, diarization_result
     )
-    clear_previous_reprocess_state(ctx.session, recording.id)
+    if reprocess_publication_pending(transcript):
+        clear_previous_reprocess_state(ctx.session, recording.id)
+    else:
+        hold_background_choices(ctx.session, recording.id)
 
 
 def finish_reprocess_projection(transcript: Transcript) -> None:

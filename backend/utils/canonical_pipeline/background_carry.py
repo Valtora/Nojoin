@@ -13,10 +13,14 @@ in the transcript. A choice no row takes is dropped, as
 ``clear_background_choices`` drops every choice, and its speech comes back into
 the transcript.
 
-An ordinary reprocess deletes the old rows before the new speakers are assigned
-(``clear_previous_reprocess_state``), so it takes their choices first and holds
-them on the session for the finaliser, within that transaction. A settled
-reprocess keeps its rows, so the finaliser reads them itself.
+Speaker assignment changes the old rows: an ordinary reprocess deletes them
+(``clear_previous_reprocess_state``), and a settled one keeps them for
+assignment to reuse, relabel and merge. So both take the choices before
+assignment runs and hold them on the session for the finaliser, within the
+transaction that publishes (``prepare_reprocess_speakers``, #1265). A run that
+held them clears every choice, so an old row's mark goes even when it held no
+speech to carry. A run that held none reads the choices from the lines it
+replaces.
 
 Speaker assignment asks where the choices will land before the finaliser gives
 them (``speakers_ending_in_background``), since a background speaker's voice
@@ -102,7 +106,8 @@ def background_choices(
 
 
 def hold_background_choices(session, recording_id: int) -> None:
-    """Keep the choices for the finaliser before a reprocess deletes their rows."""
+    """Keep the choices for the finaliser before speaker assignment changes
+    their rows, or a reprocess deletes them."""
     choices = background_choices(
         session, recording_id, list_active_utterances(session, recording_id)
     )
@@ -126,12 +131,16 @@ def _held_choices(session) -> dict[int, BackgroundChoices]:
 
 def take_background_choices(
     session, recording_id: int, lines: Sequence[TranscriptUtterance]
-) -> BackgroundChoices:
-    """The choices this run carries: those held for it, or those on ``lines``."""
+) -> BackgroundChoices | None:
+    """The choices this run carries: those held for it, or those on ``lines``.
+
+    None means it has no choice to clear or carry. Choices held for it are
+    carried even when there are none, so the rows it reuses lose their marks.
+    """
     held = _held_choices(session).pop(recording_id, None)
     if held is not None:
         return held
-    return background_choices(session, recording_id, lines)
+    return background_choices(session, recording_id, lines) or None
 
 
 def _held_ms(speech: Iterable[Span], final_lines: Sequence[Line], label: str) -> int:
@@ -193,10 +202,13 @@ def speakers_ending_in_background(
     by_id = _speakers_by_id(session, recording_id)
     choices = _held_choices(session).get(recording_id)
     if choices is None:
-        choices = background_choices(
-            session, recording_id, list_active_utterances(session, recording_id)
+        choices = (
+            background_choices(
+                session, recording_id, list_active_utterances(session, recording_id)
+            )
+            or None
         )
-    if not choices:
+    if choices is None:
         # The finaliser clears nothing when it has no choice to carry.
         return {key for key, speaker in by_id.items() if speaker.is_background}
     return set(_landed_speakers(choices.speakers, final_segments, by_id))
