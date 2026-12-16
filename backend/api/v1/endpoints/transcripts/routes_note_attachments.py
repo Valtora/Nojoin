@@ -5,8 +5,9 @@ A note holds one file of any type, stored as a document with ``note_id`` set
 they do for any document, and the file takes its time from its note. The
 client uploads it once the note is saved. The file is not parsed until its
 switch is turned on, which only a readable format allows, and turning the
-switch either way marks notes already written as stale. Deleting the note
-deletes the file (``routes_timeline_notes``).
+switch either way marks notes already written as stale. So does adding or
+removing an image, which the notes show whatever its switch says (#1242).
+Deleting the note deletes the file (``routes_timeline_notes``).
 
 Removing the file (#734) is one request, so the file and what becomes of its
 note are decided in one transaction: a note whose text is still the one its
@@ -42,6 +43,7 @@ from backend.utils.config_manager import is_meeting_edge_enabled
 from backend.utils.document_storage import delete_document_files
 from backend.utils.note_attachments import (
     clean_title,
+    is_image,
     is_readable,
     media_type_for,
     note_goes_with_its_file,
@@ -159,6 +161,8 @@ async def attach_file_to_note(  # noqa: PLR0913 - FastAPI dependencies are param
     except IntegrityError:
         # Another upload for this note landed first; this one's file is gone.
         raise HTTPException(status_code=409, detail=ATTACHMENT_EXISTS_DETAIL) from None
+    if is_image(document):
+        await _mark_written_notes_stale(db, recording.id)
     await db.commit()
     await db.refresh(document)
     return serialize_attachment(document)
@@ -235,8 +239,8 @@ async def remove_file_from_note(
     own delete does, leaving its tombstone; the answer's ``note`` is then
     null. Any other note stays without its file and takes no other. A
     file switched into the notes marks notes already written as stale, as
-    switching it off does. A note that is gone is the 404 or 410 its delete
-    would give, and one with no file a 404.
+    switching it off does, and so does any image. A note that is gone is the
+    404 or 410 its delete would give, and one with no file a 404.
     """
     # Read before any rollback, which expires the request's user.
     edge_enabled = is_meeting_edge_enabled(getattr(current_user, "settings", None))
@@ -259,12 +263,13 @@ async def remove_file_from_note(
             db, note, write_token=None, edge_enabled=edge_enabled and grant.is_owner
         )
         return NoteFileRemovedRead(note=None)
-    file_path, fed_notes = document.file_path, bool(document.use_in_notes)
+    file_path = document.file_path
+    in_notes = bool(document.use_in_notes) or is_image(document)
     # Its pages and chunks cascade, so search and chat lose it with the row.
     await db.execute(delete(Document).where(col(Document.id) == document.id))
     note.file_removed = True
     db.add(note)
-    if fed_notes:
+    if in_notes:
         await _mark_written_notes_stale(db, recording_pk)
     await db.commit()
     await delete_document_files([file_path], logger=logger)

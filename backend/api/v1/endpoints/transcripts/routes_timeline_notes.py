@@ -66,6 +66,7 @@ from backend.services.timeline_note_service import (
 )
 from backend.utils.config_manager import is_meeting_edge_enabled
 from backend.utils.document_storage import delete_document_files
+from backend.utils.note_attachments import is_image
 from backend.utils.time import utc_now
 
 from .helpers import _dispatch_meeting_edge_refresh, _get_owned_recording
@@ -390,8 +391,9 @@ async def _mark_written_notes_stale(db: AsyncSession, recording_pk: int) -> None
     """Flag notes already written as no longer reflecting what they would read.
 
     For a note's file that fed them and was switched, removed or deleted with
-    its note. Only a prompt to regenerate, as for a document parsed after the
-    notes; the caller commits.
+    its note, and for any image added to a note or taken from it, since the
+    notes show every one (#1242). Only a prompt to regenerate, as for a
+    document parsed after the notes; the caller commits.
     """
     transcript = (
         await db.execute(
@@ -417,7 +419,8 @@ async def _delete_note_and_its_file(
     """Delete a note held locked, with its file, leaving its tombstone; commits.
 
     The file's row goes here (pages and chunks cascade), its file once
-    committed. A file that fed the notes marks them stale.
+    committed. A file that fed the notes, or an image they show, marks them
+    stale.
     """
     recording_pk = note.recording_id
     db.add(
@@ -428,17 +431,14 @@ async def _delete_note_and_its_file(
         )
     )
     note_files = col(Document.note_id) == note.id
-    files = (
-        await db.execute(
-            select(Document.file_path, Document.use_in_notes).where(note_files)
-        )
-    ).all()
-    if any(use_in_notes for _path, use_in_notes in files):
+    files = (await db.execute(select(Document).where(note_files))).scalars().all()
+    paths = [file.file_path for file in files]
+    if any(file.use_in_notes or is_image(file) for file in files):
         await _mark_written_notes_stale(db, recording_pk)
     await db.execute(delete(Document).where(note_files))
     await db.delete(note)
     await db.commit()
-    await delete_document_files([path for path, _on in files], logger=logger)
+    await delete_document_files(paths, logger=logger)
     await _dispatch_meeting_edge_refresh(recording_pk, enabled=edge_enabled)
 
 

@@ -49,6 +49,7 @@ from backend.services.exports.theme import (
     readable_on_white,
 )
 from backend.tests.export_fixtures import analytics_payload, meeting_parts
+from backend.utils.capture_markers import capture_marker
 
 ALL_SECTIONS = ["transcript", "analytics", "notes"]
 
@@ -99,6 +100,22 @@ def test_unrequested_sections_are_left_out() -> None:
     assert "MEETING NOTES" in text
     assert "ANALYTICS" not in text
     assert "TRANSCRIPT" not in text
+
+
+def test_the_marker_that_places_a_capture_is_not_printed() -> None:
+    marker = capture_marker("00000000-0000-4000-8000-000000000001")
+    plain = "## Summary\n\nText.\n\n## Fees\n\nThey rose."
+    notes = (
+        f"## Summary\n\nText.\n\n## Fees\n\n{marker}\n\nThey rose.\n\n"
+        f"## Captures\n\n{marker}"
+    )
+
+    for text in (_txt, _pdf_text):
+        assert text(meeting_parts(notes=notes), ["notes"]) == text(
+            meeting_parts(notes=plain), ["notes"]
+        )
+    # Notes that only show captures have nothing to export as text.
+    assert "No meeting notes" in _txt(meeting_parts(notes=marker), ["notes"])
 
 
 def test_the_meeting_time_is_in_the_readers_timezone() -> None:

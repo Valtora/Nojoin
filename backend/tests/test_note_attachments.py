@@ -443,7 +443,7 @@ async def test_removing_a_file_used_in_notes_marks_them_stale(
 ) -> None:
     body, use_in_notes, stale = case
     note = await _note(client, body=body)
-    await _attach(client, note["id"])
+    await _attach(client, note["id"], name="plan.pdf", data=b"%PDF-1.4")
     await _written_notes(session_maker)
     if use_in_notes:
         await client.patch(
@@ -466,7 +466,7 @@ async def test_deleting_a_note_whose_file_is_in_notes_marks_them_stale(
     client: AsyncClient, uploads: list[tuple], session_maker
 ) -> None:
     note = await _note(client, body="Budget slide")
-    await _attach(client, note["id"])
+    await _attach(client, note["id"], name="plan.pdf", data=b"%PDF-1.4")
     await _written_notes(session_maker)
     await client.patch(f"{BASE}/{note['id']}/attachment", json={"use_in_notes": True})
     async with session_maker() as session:
@@ -477,6 +477,66 @@ async def test_deleting_a_note_whose_file_is_in_notes_marks_them_stale(
 
     assert response.status_code == 204
     assert await _notes_stale(session_maker) is True
+
+
+# The notes show every image, switched on or not (#1242), and no other file.
+IMAGE_OR_NOT = pytest.mark.parametrize(
+    ("name", "stale"),
+    [("capture.png", True), ("photo.JPEG", True), ("plan.pdf", False)],
+)
+
+
+@pytest.mark.anyio
+@IMAGE_OR_NOT
+async def test_adding_an_image_marks_written_notes_stale(
+    client: AsyncClient, uploads: list[tuple], session_maker, name: str, stale: bool
+) -> None:
+    await _written_notes(session_maker)
+
+    note = await _note(client)
+    assert await _notes_stale(session_maker) is False
+    assert (await _attach(client, note["id"], name=name)).status_code == 201
+
+    assert await _notes_stale(session_maker) is stale
+
+
+@pytest.mark.anyio
+@IMAGE_OR_NOT
+@pytest.mark.parametrize("path", ["", "/attachment"], ids=["note", "file"])
+async def test_removing_an_image_marks_written_notes_stale(  # noqa: PLR0913 - fixtures and cases are parameters
+    client: AsyncClient,
+    uploads: list[tuple],
+    session_maker,
+    path: str,
+    name: str,
+    stale: bool,
+) -> None:
+    note = await _note(client, body="Budget slide")
+    await _attach(client, note["id"], name=name)
+    await _written_notes(session_maker)
+
+    response = await client.delete(f"{BASE}/{note['id']}{path}")
+
+    assert response.status_code in (200, 204), response.text
+    assert await _notes_stale(session_maker) is stale
+
+
+@pytest.mark.anyio
+async def test_a_caption_or_a_move_leaves_written_notes_current(
+    client: AsyncClient, uploads: list[tuple], session_maker
+) -> None:
+    """The notes read both from the note, so neither needs them written again."""
+    note = await _note(client)
+    await _attach(client, note["id"])
+    await _written_notes(session_maker)
+
+    response = await client.patch(
+        f"{BASE}/{note['id']}",
+        json={"body": "Budget slide", "anchor_ms": 90_000, "expected_revision": 1},
+    )
+
+    assert response.status_code == 200, response.text
+    assert await _notes_stale(session_maker) is False
 
 
 @pytest.mark.anyio

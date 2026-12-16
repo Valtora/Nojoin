@@ -6,6 +6,7 @@ from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
 from backend.utils.capture_placement import (
     capture_text_guard,
     captures_prompt_section,
+    keep_known_captures,
 )
 from backend.utils.chat_prompt import (
     ChatTranscript,
@@ -948,8 +949,9 @@ Preserve the same schema and do not invent facts not supported by the original t
                 saved = save_notes(
                     session,
                     recording_id,
-                    # The model's tool arguments: a NUL there cannot be stored.
-                    strip_nul(new_notes),
+                    # The model's tool arguments: a NUL there cannot be stored,
+                    # and a capture it made up is no capture of this meeting.
+                    keep_known_captures(strip_nul(new_notes), meeting_notes),
                     notes_revision(meeting_notes),
                 )
                 session.commit()

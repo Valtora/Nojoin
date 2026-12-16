@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from backend.models.timeline_note import TimelineNoteKind
+from backend.utils.capture_markers import without_capture_markers
 from backend.utils.live_speaker_labels import speaker_display_name
 from backend.utils.meeting_notes import split_user_notes_section
 from backend.utils.note_attachments import RenderedImage
@@ -107,6 +108,9 @@ def _notes_section(parts: MeetingParts) -> Section:
     notes = parts.notes or ""
     if not parts.include_user_notes:
         notes = split_user_notes_section(notes)[0].rstrip()
+    # The generated notes are exported as text: a capture is not drawn where
+    # they place it, so its marker goes rather than print as it is written.
+    notes = without_capture_markers(notes)
     if not notes.strip():
         return Section(
             "notes",

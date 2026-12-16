@@ -351,6 +351,7 @@ class TestTranscript(TestBase, table=True):
         foreign_key="backup_test_recordings.id", ondelete="CASCADE"
     )
     text: Optional[str] = None
+    notes: Optional[str] = None
     settling_state: Optional[dict[str, Any]] = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )
