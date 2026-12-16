@@ -130,6 +130,33 @@ describe("notes lifecycle mutations through the recording page", () => {
     } finally { await counter.stop(); }
   }, 20_000);
 
+  it("shows a view-only sharee another person's run from its start to its new notes", async () => {
+    const seen = (token: string | null, changes: Partial<Transcript> = {}): Recording => ({
+      ...recording(token), access: "view", transcript: { ...recording(token).transcript!, ...changes },
+    });
+    server = seen(null);
+    render(<Providers><NotesPage /></Providers>);
+    await flush();
+    const status = screen.getByRole("status");
+    expect(status).toBeEmptyDOMElement();
+    expect(screen.getByText("Earlier notes")).toBeInTheDocument();
+
+    // The owner starts a run: the idle check finds it, then the page polls.
+    server = seen(RUN_A, { notes_progress: "Drafting notes, part 1 of 2" });
+    await act(async () => vi.advanceTimersByTimeAsync(IDLE_RECORDING_POLL_INTERVAL_MS));
+    expect(status).toHaveTextContent("Drafting notes, part 1 of 2");
+    server = seen(RUN_A, { notes_progress: "Combining notes" });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(status).toHaveTextContent("Combining notes");
+    expect(screen.getByText("Earlier notes")).toBeInTheDocument();
+
+    server = seen(null, { notes: "## Summary\n\nRewritten notes" });
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(status).toBeEmptyDOMElement();
+    expect(screen.getByText("Rewritten notes")).toBeInTheDocument();
+    expect(screen.queryByText("Earlier notes")).not.toBeInTheDocument();
+  });
+
   it.each([NOTES, ""])("restores immediate Generate during inline processing with notes %j", async (notes) => {
     server = { ...recording(), status: RecordingStatus.PROCESSING,
       transcript: { ...recording().transcript!, notes } };
