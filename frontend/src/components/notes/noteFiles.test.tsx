@@ -131,6 +131,16 @@ describe("a note's file", () => {
     expect(setNoteFileUseInNotes).toHaveBeenCalledWith(RECORDING, "early", true);
   });
 
+  it("says an image added while recording is read once the meeting stops", async () => {
+    const viewer = await openViewer(
+      note("still", 65_000, file({ use_in_notes: true, awaits_stop: true })),
+    );
+
+    expect(viewer).toHaveTextContent("On: Nojoin reads it once the meeting stops.");
+    expect(viewer).not.toHaveTextContent("Being read");
+    expect(viewer).toHaveTextContent("Images start on.");
+  });
+
   it("names a note on the whole meeting as Your notes does, not by a time", async () => {
     const head: TimelineNote = { ...note("head", 0, file({ title: "agenda.png" })), kind: "head", anchor_ms: null };
     const tail: TimelineNote = {

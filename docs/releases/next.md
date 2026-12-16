@@ -47,6 +47,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - On a processed meeting, a line you give a person from **People** now goes to the speaker already suggested as that person, such as **Alex** marked **Suggested**, and confirms it. Before, the line got a new speaker and the meeting showed Alex twice (#1222).
 - A line corrected through the API or MCP during a meeting without **Refine live words** now keeps the correction when processing finishes, with **Review final wording** showing the final wording beside it. Before, processing replaced it unless its final line started and ended at the same millisecond, so the correction was lost (#1218).
 - A meeting recorded without **Refine live words** in which processing finds no speech now says no speech was detected. Before, its transcript kept the live lines, which notes, chat, exports and MCP read too. A live line corrected through the API or MCP is kept. A meeting already processed this way loses its live lines when you reprocess it, along with any correction made to them (#1255).
+- When processing fails before transcription finishes on a meeting recorded without **Refine live words**, **Retry Processing** now keeps the lines corrected through the API or MCP during the meeting, and the names given to its speakers. Before, the retry deleted them (#1263).
 
 ### Meetings, tags and search
 
@@ -54,6 +55,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - AI meeting notes no longer keep a speaker's label, such as `N:L1` or `SPEAKER_02`, after you rename, link or merge that speaker. New notes show a speaker the AI could not name as the transcript does, such as **Speaker 1**, and the upgrade names the labels left in your existing notes (#1197).
 - Generated meeting notes now show the images on your notes, such as stills of the shared screen, in the section each belongs to, with its caption and time, whether **Use in notes** is on or off; you can move or remove them in the editor. Notes already written show them once you regenerate them (#1242).
+- Images on your notes, such as stills of the shared screen, now go to your AI provider by default, so the meeting notes, Meeting Chat and search can use the text, tables and charts in them. An image you add while recording waits until you stop: turn **Use in notes** off for it before then and it is never sent. Images you already have keep their setting, and other files still start off (#1242).
 - PDF and Word exports of the meeting notes now show those images where the notes place them, with their time and text, and text exports name each one there. They belong to the meeting notes, so unticking **Include your notes** does not leave them out (#1243).
 
 ### People, tasks and calendar

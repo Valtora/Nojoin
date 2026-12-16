@@ -21,7 +21,7 @@ from backend.models.timeline_note_public import (
     TimelineNoteRead,
 )
 from backend.models.user import User
-from backend.utils.note_attachments import is_image, is_readable
+from backend.utils.note_attachments import awaits_stop, is_image, is_readable
 from backend.utils.timeline_notes import (
     NotePlacement,
     place_timeline_notes,
@@ -144,13 +144,14 @@ async def load_timeline_notes_list_signature_async(
             Document.id,
             Document.status,
             Document.use_in_notes,
+            col(Document.parse_stage).is_(None),
         )
         .outerjoin(Document, col(Document.note_id) == col(TimelineNote.id))
         .where(TimelineNote.recording_id == recording_id)
     )
     return timeline_notes_list_signature(
-        (note_id, revision, *([] if file_id is None else [file_id, status, on]))
-        for note_id, revision, file_id, status, on in rows.all()
+        (note_id, revision, *([] if file_id is None else [file_id, *state]))
+        for note_id, revision, file_id, *state in rows.all()
     )
 
 
@@ -161,6 +162,7 @@ def serialize_attachment(document: Document) -> NoteAttachmentRead:
         file_type=document.file_type,
         file_size_bytes=document.file_size_bytes,
         status=getattr(document.status, "value", str(document.status)),
+        awaits_stop=awaits_stop(document),
         error_message=document.error_message,
         parse_warning=document.parse_warning,
         use_in_notes=bool(document.use_in_notes),

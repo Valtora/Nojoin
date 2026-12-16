@@ -8,6 +8,7 @@ the ``backend.worker.tasks`` package namespace with no call-site changes.
 
 import dataclasses
 import logging
+from typing import Any
 from uuid import UUID
 
 from sqlmodel import Session
@@ -30,6 +31,10 @@ from backend.utils.notes_cancellation import NotesRunCancelled, checking_notes_r
 from backend.utils.notes_progress import reporting_notes_progress
 from backend.utils.timeline_notes import render_timeline_for_llm
 from backend.utils.transcript_change import change_sequence_bump
+from backend.worker.tasks.capture_reading import (
+    files_notes_read,
+    wait_for_captures,
+)
 from backend.worker.tasks.constants import *  # noqa: F401,F403 -- shared task surface
 from backend.worker.tasks.notes_progress import notes_progress_writer
 from backend.worker.tasks.side_runs import claim_heartbeat
@@ -114,6 +119,7 @@ def _apply_automatic_meeting_intelligence_result(
     resolved_template: ResolvedNotesTemplate | None = None,
     notes_run_id: str | UUID | None = None,
     captures: Sequence[MeetingCapture] | None = None,
+    files_read: set[int] | None = None,
 ) -> bool:
     with session.no_autoflush:
         transcript = lock_owned_run(session, recording.id, notes_run_id, NOTES_RUN)
@@ -170,8 +176,10 @@ def _apply_automatic_meeting_intelligence_result(
     transcript.notes_status = "completed"
     transcript.notes_run_id = None
     transcript.notes_progress = None
-    # Freshly generated notes reflect every READY document by definition.
-    transcript.notes_stale_documents = False
+    # Fresh, but for a file read, switched or deleted while the model wrote.
+    transcript.notes_stale_documents = (
+        files_read is not None and files_notes_read(session, recording.id) != files_read
+    )
     transcript.set_notes_error_message(None)
     if resolved_template is not None:
         # Provenance: the template and its text at generation time (issue #137).
@@ -223,6 +231,49 @@ def _start_automatic_notes_run(
     return transcript
 
 
+def _skip_automatic_notes(
+    session: Session,
+    recording: Recording,
+    transcript: Transcript,
+    speakers: Sequence[RecordingSpeaker],
+    deterministic_result: Any,
+    *,
+    reason: str,
+) -> None:
+    """End a run that has nothing to ask a model, keeping the rules' suggestions."""
+    logger.info(
+        "Skipping automatic meeting intelligence for recording %s: %s",
+        recording.id,
+        reason,
+    )
+    suggestion_count = _persist_generated_speaker_name_suggestions(
+        session,
+        recording=recording,
+        transcript=transcript,
+        speakers=speakers,
+        inference_result=deterministic_result,
+        origin="automatic_meeting_intelligence",
+        provider=None,
+        replaced_reason="automatic_meeting_intelligence_refresh",
+    )
+    retire_run(transcript, NOTES_RUN)
+    session.add(transcript)
+    session.execute(change_sequence_bump(recording.id))
+    session.commit()
+    if suggestion_count:
+        record_pipeline_metric(
+            stage="speaker_name_suggestions_generated",
+            recording_id=recording.id,
+            payload={
+                "origin": "automatic_meeting_intelligence",
+                "suggestion_count": suggestion_count,
+                "rule_based_count": len(deterministic_result.suggestions),
+                "llm_count": 0,
+            },
+            log=logger,
+        )
+
+
 def _run_automatic_meeting_intelligence_stage_impl(
     *,
     session,
@@ -266,37 +317,14 @@ def _run_automatic_meeting_intelligence_stage_impl(
     )
     missing_llm_config = llm_config.missing_configuration_message()
     if not cleaned_transcript or missing_llm_config:
-        logger.info(
-            "Skipping automatic meeting intelligence for recording %s: %s",
-            recording.id,
-            missing_llm_config or "transcript is empty",
-        )
-        suggestion_count = _persist_generated_speaker_name_suggestions(
+        _skip_automatic_notes(
             session,
-            recording=recording,
-            transcript=transcript,
-            speakers=speakers,
-            inference_result=deterministic_result,
-            origin="automatic_meeting_intelligence",
-            provider=None,
-            replaced_reason="automatic_meeting_intelligence_refresh",
+            recording,
+            transcript,
+            speakers,
+            deterministic_result,
+            reason=missing_llm_config or "transcript is empty",
         )
-        retire_run(transcript, NOTES_RUN)
-        session.add(transcript)
-        session.execute(change_sequence_bump(recording.id))
-        session.commit()
-        if suggestion_count:
-            record_pipeline_metric(
-                stage="speaker_name_suggestions_generated",
-                recording_id=recording.id,
-                payload={
-                    "origin": "automatic_meeting_intelligence",
-                    "suggestion_count": suggestion_count,
-                    "rule_based_count": len(deterministic_result.suggestions),
-                    "llm_count": 0,
-                },
-                log=logger,
-            )
         return None
 
     language_preferences = resolve_language_preferences(
@@ -304,26 +332,11 @@ def _run_automatic_meeting_intelligence_stage_impl(
         transcription_backend=llm_config.merged_config.get("transcription_backend"),
         detected_transcription_language=detected_transcription_language,
     )
-    notes_context, resolved_template = build_notes_prompt_context(
-        session,
-        recording=recording,
-        speakers=speakers,
-        settings=llm_config.merged_config,
-        user_id=recording.user_id,
-    )
-    request = AutomaticMeetingIntelligenceRequest(
-        resolved_transcript=cleaned_transcript,
-        unresolved_speakers=tuple(unresolved_speakers),
-        user_notes=timeline_notes.user_notes_context(),
-        prefer_short_titles=prefer_short_titles,
-        meeting_context=meeting_context,
-        output_language_instruction=language_preferences.notes_language_instruction,
-        notes_sections=notes_context.notes_sections,
-        glossary=notes_context.glossary,
-        meeting_metadata=notes_context.metadata,
-        documents=notes_context.documents,
-        captures=notes_context.captures,
-    )
+    # Read now: the commits from here on expire the notes, and one deleted or
+    # edited while the run waits or the model answers must not fail it or change
+    # the appendix.
+    user_notes = timeline_notes.user_notes_context()
+    appendix = timeline_notes.appendix_lines()
 
     if update_processing_status:
         if task is not None:
@@ -343,14 +356,39 @@ def _run_automatic_meeting_intelligence_stage_impl(
     # The notes claim is the stage's own. The recording's status belongs to the
     # pipeline when this runs inline, and to nothing once it is deferred: the
     # pipeline has already finished it (issue #828).
-    # Read now: the commit below expires the notes, and one deleted or edited
-    # while the model answers must not fail or change the appendix.
-    appendix = timeline_notes.appendix_lines()
     session.commit()
 
     try:
-        llm = _llm_backend_from_config(llm_config)
         assert recording.id is not None
+        files_read = wait_for_captures(session, recording.id, notes_run_id)
+        speakers = session.exec(
+            select(RecordingSpeaker).where(
+                RecordingSpeaker.recording_id == recording.id
+            )
+        ).all()
+        notes_context, resolved_template = build_notes_prompt_context(
+            session,
+            recording=recording,
+            speakers=speakers,
+            settings=llm_config.merged_config,
+            user_id=recording.user_id,
+        )
+        request = AutomaticMeetingIntelligenceRequest(
+            resolved_transcript=cleaned_transcript,
+            unresolved_speakers=tuple(unresolved_speakers),
+            user_notes=user_notes,
+            prefer_short_titles=prefer_short_titles,
+            meeting_context=meeting_context,
+            output_language_instruction=language_preferences.notes_language_instruction,
+            notes_sections=notes_context.notes_sections,
+            glossary=notes_context.glossary,
+            meeting_metadata=notes_context.metadata,
+            documents=notes_context.documents,
+            captures=notes_context.captures,
+        )
+        # Only reads since the wait: not held open for the model call.
+        session.commit()
+        llm = _llm_backend_from_config(llm_config)
         progress = notes_progress_writer(
             session,
             recording.id,
@@ -398,6 +436,7 @@ def _run_automatic_meeting_intelligence_stage_impl(
             resolved_template=resolved_template,
             notes_run_id=notes_run_id,
             captures=request.captures,
+            files_read=files_read,
         )
         if not published:
             return None

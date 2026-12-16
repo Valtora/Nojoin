@@ -9,6 +9,7 @@ from backend.processing.engines.errors import (
 from backend.utils.import_batch import IMPORT_PREPARATION_STEPS
 from backend.utils.reprocess_publication import restore_retained_publication
 
+from .capture_reading import queue_waiting_captures
 from .constants import *
 from .final_asr import (
     ENDPOINT_PROCESSING_STEP,
@@ -582,9 +583,7 @@ def process_recording_task(
         device_suffix = ctx.device_suffix
 
         recording.status = RecordingStatus.PROCESSING
-        # Stamp the task actually doing the work, not just the one the API dispatched.
-        # The startup sweep uses this to tell a live run from one whose worker died,
-        # and the worker's own re-queue path does not set it.
+        # The startup sweep tells a live run from a dead worker's by its task.
         recording.celery_task_id = self.request.id
         recording.processing_progress = 20
         if (
@@ -595,6 +594,8 @@ def process_recording_task(
         recording.processing_completed_at = None
         session.add(recording)
         session.commit()
+        if llm_config.provider not in _LOCAL_LLM_PROVIDERS:
+            queue_waiting_captures(session, recording_id)
         session.refresh(recording)
 
         # --- Stage: resolve/restore/validate source audio ---
@@ -766,9 +767,9 @@ def process_recording_task(
         final_record.end(record_token)
         for temp_file in temp_files:
             cleanup_temp_file(temp_file)
-
-        # --- VRAM Management ---
         _release_pipeline_vram()
+        # For an end without a notes step, where a local provider's are queued.
+        queue_waiting_captures(session, recording_id)
 
     # Processing has committed its terminal state. Optional work must never
     # enter the processing-failure handlers or retry the completed pipeline.

@@ -458,7 +458,7 @@ def test_retry_processing_without_audio_ends_in_error(
             temp_files=temp_files,
             merged_config={},
         )
-        return ctx, types.SimpleNamespace(merged_config={})
+        return ctx, types.SimpleNamespace(merged_config={}, provider=None)
 
     monkeypatch.setattr(pipeline, "_prepare_pipeline_run", prepare)
     monkeypatch.setattr(pipeline, "_release_pipeline_vram", lambda: None)

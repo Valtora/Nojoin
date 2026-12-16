@@ -289,6 +289,7 @@ def test_a_document_outside_its_directory_is_not_parsed(
         get=lambda model, row_id: document, add=lambda row: None, commit=lambda: None
     )
     errors: list[Exception] = []
+    monkeypatch.setattr(document_tasks, "_claim_read", lambda session, row_id: True)
     monkeypatch.setattr(
         document_tasks,
         "_parse_document",

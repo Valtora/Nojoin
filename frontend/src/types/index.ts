@@ -518,11 +518,13 @@ export interface NoteAttachment {
   title: string;
   file_type: string;
   file_size_bytes?: number | null;
-  /** PENDING until it is first switched on and read. */
+  /** PENDING until it is first read. */
   status: "PENDING" | "PROCESSING" | "READY" | "ERROR";
+  /** On, and not read until the recording stops. */
+  awaits_stop?: boolean;
   error_message?: string | null;
   parse_warning?: string | null;
-  /** Off by default: only while it is on do notes, chat and search read it. */
+  /** On from the start for an image alone: only while it is on do notes, chat and search read it. */
   use_in_notes: boolean;
   /** Whether Nojoin reads its format; any other file is kept to download only. */
   readable: boolean;

@@ -397,11 +397,19 @@ async def _mark_written_notes_stale(
     (#1242). With ``showing``, the id of a note whose image has gone, only
     notes that show that image are flagged: older ones may not, and a person
     can take an image out. Only a prompt to regenerate, as for a document
-    parsed after the notes; the caller commits.
+    parsed after the notes.
+
+    Call it once the change is committed; it commits too. It waits for notes
+    being published, and those published later read the change themselves
+    (``files_notes_read``). Publishing and a recording's delete lock the
+    transcript first, so waiting for it with a note or file locked could deadlock.
     """
     transcript = (
         await db.execute(
-            select(Transcript).where(Transcript.recording_id == recording_pk)
+            select(Transcript)
+            .where(Transcript.recording_id == recording_pk)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if (
@@ -412,6 +420,7 @@ async def _mark_written_notes_stale(
     ):
         transcript.notes_stale_documents = True
         db.add(transcript)
+    await db.commit()
 
 
 async def _delete_note_and_its_file(
@@ -427,10 +436,10 @@ async def _delete_note_and_its_file(
     committed. A file that fed the notes, or an image they show, marks them
     stale.
     """
-    recording_pk = note.recording_id
+    recording_pk, public_id = note.recording_id, note.public_id
     db.add(
         TimelineNoteTombstone(
-            public_id=note.public_id,
+            public_id=public_id,
             recording_id=recording_pk,
             deleted_write_token=write_token,
         )
@@ -441,15 +450,15 @@ async def _delete_note_and_its_file(
             select(Document.file_path, Document.use_in_notes).where(note_files)
         )
     ).all()
-    if files:
-        fed_notes = any(use_in_notes for _path, use_in_notes in files)
-        await _mark_written_notes_stale(
-            db, recording_pk, showing=None if fed_notes else note.public_id
-        )
     await db.execute(delete(Document).where(note_files))
     await db.delete(note)
     await db.commit()
     await delete_document_files([path for path, _on in files], logger=logger)
+    if files:
+        fed_notes = any(use_in_notes for _path, use_in_notes in files)
+        await _mark_written_notes_stale(
+            db, recording_pk, showing=None if fed_notes else public_id
+        )
     await _dispatch_meeting_edge_refresh(recording_pk, enabled=edge_enabled)
 
 

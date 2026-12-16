@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import pytest
-from sqlalchemy import delete, text
+from sqlalchemy import delete
 from sqlmodel import Session, col, select
 
 import backend.worker.tasks as tasks_module
@@ -28,16 +28,12 @@ from backend.services.meeting_captures import load_meeting_captures
 from backend.services.timeline_note_service import load_recording_timeline_notes
 from backend.tests import test_automatic_meeting_intelligence_worker as automatic
 from backend.tests import test_generate_notes_task as regenerated
-from backend.tests.sqlite_schemas import (
-    DOCUMENT_PAGES_SCHEMA,
-    DOCUMENTS_SCHEMA,
-    TIMELINE_NOTES_SCHEMA,
-)
 from backend.utils.capture_markers import capture_marker
 from backend.utils.meeting_intelligence import (
     AutomaticMeetingIntelligenceResult,
     build_automatic_meeting_intelligence_prompt,
 )
+from backend.worker.tasks import capture_reading
 
 # Generated notes are indexed for search, which embeds them (#689).
 pytestmark = pytest.mark.usefixtures("stub_text_embedding")
@@ -185,27 +181,16 @@ class _Automatic(_Run):
 
 
 def _regenerate_database(tmp_path: Path) -> Any:
-    engine = regenerated._create_notes_task_database(
+    return regenerated._create_notes_task_database(
         tmp_path,
         owner_settings={"llm_provider": "anthropic", "anthropic_model": "claude-test"},
     )
-    with engine.begin() as connection:
-        for schema in (DOCUMENTS_SCHEMA, DOCUMENT_PAGES_SCHEMA):
-            connection.execute(text(schema))
-    return engine
 
 
 @pytest.fixture(params=["automatic", "regenerated"])
 def run(request, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     if request.param == "automatic":
         engine = automatic._create_worker_ai_database(tmp_path)
-        with engine.begin() as connection:
-            for schema in (
-                TIMELINE_NOTES_SCHEMA,
-                DOCUMENTS_SCHEMA,
-                DOCUMENT_PAGES_SCHEMA,
-            ):
-                connection.execute(text(schema))
         harness: _Run = _Automatic(engine, monkeypatch)
     else:
         engine = _regenerate_database(tmp_path)
@@ -254,6 +239,79 @@ def test_a_capture_switched_off_reaches_the_model_as_time_and_caption_alone(
         "between the <attached_document "
     )
     assert 'note_at="40:00" capture="2">' in prompt
+
+
+def _unread_capture(session: Session) -> None:
+    _capture(session, 1, 10)
+    _capture(session, 2, 40, on=True)
+    session.execute(delete(DocumentPage))
+    for document in session.exec(select(Document)).all():
+        document.status = DocumentStatus.PENDING
+
+
+def _read_capture(session: Session) -> None:
+    session.get(Document, 102).status = DocumentStatus.READY
+    session.add(DocumentPage(document_id=102, page_number=1, content="Margin 41%"))
+
+
+def _remove_capture(session: Session) -> None:
+    session.execute(delete(DocumentPage).where(DocumentPage.document_id == 102))
+    session.execute(delete(Document).where(Document.id == 102))
+    session.execute(delete(TimelineNote).where(TimelineNote.id == 102))
+
+
+def _while_waiting(run: _Run, act: Callable[[Session], None]) -> None:
+    run.monkeypatch.setattr(capture_reading.time, "sleep", lambda _s: run.seed(act))
+
+
+def _stale(run: _Run) -> bool:
+    with Session(run.engine) as session:
+        return session.exec(select(Transcript)).one().notes_stale_documents
+
+
+def test_a_capture_left_unread_by_the_meeting_is_read_before_its_notes(
+    run: _Run, stub_celery_dispatch: list
+) -> None:
+    run.seed(_unread_capture)
+    _while_waiting(run, _read_capture)
+    run.notes("## Summary\n\nText.")
+
+    assert [args[0] for _, args, _ in stub_celery_dispatch][:1] == [102]
+    assert "Margin 41%" in run.prompts[0]
+    assert _stale(run) is False
+
+
+def test_a_capture_removed_while_the_notes_wait_for_it_does_not_fail_them(
+    run: _Run, stub_celery_dispatch: list
+) -> None:
+    run.seed(_unread_capture)
+    _while_waiting(run, _remove_capture)
+
+    assert run.notes("## Summary\n\nText.").startswith("## Summary\n\nText.")
+
+
+@pytest.mark.parametrize("change", ["read", "switched off", "unrelated"])
+def test_notes_are_out_of_date_if_a_file_changed_while_the_model_wrote(
+    run: _Run, stub_celery_dispatch: list, change: str
+) -> None:
+    def meanwhile(session: Session) -> None:
+        if change == "read":
+            _read_capture(session)
+        elif change == "switched off":
+            session.get(Document, 101).use_in_notes = False
+
+    def seed(session: Session) -> None:
+        _unread_capture(session)
+        _capture(session, 3, 20)
+        session.get(Document, 101).status = DocumentStatus.READY
+        session.get(Document, 101).use_in_notes = True
+
+    run.monkeypatch.setattr(capture_reading, "WAIT_SECONDS", 0)
+    run.seed(seed)
+    run.notes("## Summary\n\nText.", meanwhile)
+
+    assert "Margin 41%" not in run.prompts[0]
+    assert _stale(run) is (change != "unrelated")
 
 
 def test_a_marker_typed_into_a_note_or_spoken_is_not_one(run: _Run) -> None:

@@ -366,3 +366,58 @@ async def test_an_overwrite_restore_waits_for_a_writer_holding_transcript(
     assert [Path(audio).name for audio, _ in state.replaced_recording_files] == [
         "replaced.wav"
     ]
+
+
+_NOTES = "/transcripts/{recording}/timeline-notes"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("other", ["title", "delete"])
+@pytest.mark.parametrize("change", ["attach", "switch", "remove", "delete note"])
+async def test_a_change_to_a_notes_file_waits_for_transcript_holding_nothing(
+    pg, change: str, other: str
+) -> None:
+    """A title write locks the row after Transcript, and a recording's delete
+    then reaches its notes and files. A change that waited for Transcript, to
+    mark the written notes out of date, with either locked would deadlock."""
+    recording_id, public_id = pg.add("noted", is_deleted=False)
+    with Session(pg.engine) as session:
+        session.execute(
+            update(Transcript)
+            .where(Transcript.recording_id == recording_id)
+            .values(notes="## Summary", notes_status="completed")
+        )
+        session.commit()
+    notes = _NOTES.format(recording=public_id)
+    note = (
+        await pg.request(
+            "POST", notes, json={"kind": "point", "body": "Fees", "anchor_ms": 5_000}
+        )
+    ).json()["id"]
+    attachment = f"{notes}/{note}/attachment"
+    image = {"file": ("capture.png", b"\x89PNG\r\n\x1a\n", "image/png")}
+    if change != "attach":
+        added = await pg.request("POST", attachment, files=image)
+        assert added.status_code == 201, added.text
+
+    def finish(session: Session, rid: int) -> None:
+        if other == "delete":
+            session.execute(delete(Recording).where(Recording.id == rid))
+        else:
+            session.get(Recording, rid, with_for_update=True)
+
+    response = await _race(
+        pg,
+        _Writer(pg.engine, recording_id, finish=finish),
+        {
+            "attach": lambda: pg.request("POST", attachment, files=image),
+            "switch": lambda: pg.request(
+                "PATCH", attachment, json={"use_in_notes": False}
+            ),
+            "remove": lambda: pg.request("DELETE", attachment),
+            "delete note": lambda: pg.request("DELETE", f"{notes}/{note}"),
+        }[change](),
+    )
+
+    assert response.status_code in (200, 201, 204), response.text
+    assert pg.exists(recording_id) is (other == "title")

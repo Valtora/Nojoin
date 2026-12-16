@@ -221,6 +221,13 @@ describe("polling while a note's file is read", () => {
     expect(noteFilesBeingRead(null)).toBe(false);
     expect(recordingPollIntervalMs(processed, 0, true)).toBe(3000);
   });
+
+  it("does not wait for an image that is read only once the recording stops", () => {
+    const [waiting] = withFile("PENDING", true);
+    expect(noteFilesBeingRead([waiting])).toBe(true);
+    waiting.attachment!.awaits_stop = true;
+    expect(noteFilesBeingRead([waiting])).toBe(false);
+  });
 });
 
 describe("which in-flight recordings have live lines to read (#835)", () => {
