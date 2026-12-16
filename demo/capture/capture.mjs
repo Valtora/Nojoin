@@ -7,9 +7,13 @@
 // ranges of it.
 //
 //   SEED_URL=https://localhost:16443 SEED_PASSWORD=... node capture.mjs
+//
+// The seed only accepts a browser at its own address, so where that address is
+// not reachable as it stands, SEED_FORWARD=host:port says where its traffic goes.
 
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { chromium } from "playwright";
 
@@ -43,6 +47,24 @@ if (!PASSWORD) {
 rmSync(join(OUT, "bodies"), { recursive: true, force: true });
 rmSync(join(OUT, "index.json"), { force: true });
 mkdirSync(join(OUT, "bodies"), { recursive: true });
+
+if (process.env.SEED_FORWARD) {
+  const [host, port] = process.env.SEED_FORWARD.split(":");
+  const server = createServer((client) => {
+    const upstream = connect(Number(port), host);
+    client.on("error", () => upstream.destroy());
+    upstream.on("error", () => client.destroy());
+    client.pipe(upstream).pipe(client);
+    // Idle connections must not hold the script open once the capture is done.
+    client.unref();
+    upstream.unref();
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(Number(new URL(BASE).port), "127.0.0.1", resolve);
+  });
+  server.unref();
+}
 
 const entries = new Map();
 

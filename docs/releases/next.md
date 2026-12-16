@@ -30,6 +30,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
+- When transcription finishes but identifying the speakers fails, a meeting recorded without **Refine live words** now shows its final transcript instead of the live lines. Corrections and names from the meeting are kept (#1264).
+
 ### Meetings, tags and search
 
 ### Notes and AI providers
@@ -37,6 +39,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - When the notes, the AI analysis or Meeting Edge fails on a shared meeting, someone who can only view it now reads that it failed, without the AI provider's error. The owner and people who can edit still see the reason (#1272).
 
 ### People, tasks and calendar
+
+- Giving a transcript line to a speaker in the background no longer changes that speaker's voiceprint, or that of the person they are linked to. Nor does a line that is itself in the background, or one you move there before the voiceprint has been updated (#1266).
 
 ### Settings and administration
 

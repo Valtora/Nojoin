@@ -99,13 +99,49 @@ upgrade_seed() {
     git -C "$DEMO_REPO" checkout -q --detach "v$version" || fail "could not check out v$version"
 }
 
+# Starts the seed from nothing but its volumes. `up` reuses a stopped container
+# whose configuration has not changed, and that container keeps the ID of the
+# network it was created on: once a network prune has removed it, the container
+# can never start again. Whatever an earlier run left is therefore removed first.
+start_seed() {
+    local output
+    seed down >/dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    if ! output=$(seed up -d $SEED_SERVICES 2>&1); then
+        printf '%s\n' "$output" | tail -n 20
+        return 1
+    fi
+}
+
+# Down rather than stop, so no stopped seed containers sit between refreshes.
+# Never -v: the seed's database lives in its named volumes.
+stop_seed() { seed down >/dev/null 2>&1 || log "WARN: could not take the seed instance down"; }
+
+# The container that publishes the seed's port, and the port inside it.
+seed_endpoint() {
+    local port id inner
+    port=${SEED_URL##*:}
+    port=${port%%/*}
+    id=$(docker ps -q --filter "publish=$port" | head -n 1)
+    [ -n "$id" ] || return 1
+    inner=$(docker port "$id" | sed -n "s|^\([0-9]*\)/tcp -> .*:$port\$|\1|p" | head -n 1)
+    [ -n "$inner" ] || return 1
+    printf '%s %s\n' "$id" "$inner"
+}
+
+# The browser shares the seed nginx's network rather than the host's. Chromium
+# drops the connections it is opening when an interface appears or goes, which
+# on the host happens whenever any container starts or stops.
 capture() {
-    local out=$1
+    local out=$1 endpoint
     rm -rf "$out"
     mkdir -p "$out"
-    docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    endpoint=$(seed_endpoint) || { log "no running container publishes $SEED_URL"; return 1; }
+    docker run --rm --name nojoin-demo-capture --network "container:${endpoint% *}" \
+        --user "$(id -u):$(id -g)" -e HOME=/tmp \
         -v "$DEMO_REPO/demo/capture:/capture:ro" -v "$out:/fixtures" \
         -e SEED_URL="$SEED_URL" -e SEED_PASSWORD="$SEED_PASSWORD" -e FIXTURES_DIR=/fixtures \
+        -e SEED_FORWARD="127.0.0.1:${endpoint#* }" \
         "mcr.microsoft.com/playwright:v$PLAYWRIGHT_VERSION-noble" \
         sh -c "cd /tmp && npm i -s playwright@$PLAYWRIGHT_VERSION >/dev/null 2>&1 && cp /capture/capture.mjs . && node capture.mjs" \
         || return 1
@@ -136,17 +172,20 @@ main() {
     fi
 
     own_seed_data || fail "could not give the seed's data directory to uid 10001"
-    # shellcheck disable=SC2086
-    seed up -d $SEED_SERVICES >/dev/null 2>&1 || fail "the seed instance did not start"
-    wait_for "$SEED_URL/login" || fail "the seed instance did not answer"
+    if ! start_seed; then
+        stop_seed
+        fail "the seed instance did not start; the demo is unchanged"
+    fi
+    if ! wait_for "$SEED_URL/login"; then
+        stop_seed
+        fail "the seed instance did not answer; the demo is unchanged"
+    fi
 
-    # Down rather than stop, so no stopped seed containers sit between refreshes.
-    # Never -v: the seed's database lives in its named volumes.
     if ! capture "$FIXTURES_DIR.next"; then
-        seed down >/dev/null 2>&1 || true
+        stop_seed
         fail "the capture failed or came back short; the demo is unchanged"
     fi
-    seed down >/dev/null 2>&1 || true
+    stop_seed
 
     rm -rf "$FIXTURES_DIR.prev"
     [ -d "$FIXTURES_DIR" ] && mv "$FIXTURES_DIR" "$FIXTURES_DIR.prev"
