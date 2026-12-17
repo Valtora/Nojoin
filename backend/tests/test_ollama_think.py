@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncGenerator
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -373,5 +374,14 @@ async def test_the_fallback_is_asked_at_its_own_address(ollama, monkeypatch):
     await _thinking_support("think-model")
     await _thinking_support("think-model", secondary="true")
 
-    assert asked[0].startswith("http://host.docker.internal:11434")
-    assert asked[-1].startswith("http://host.docker.internal:22434")
+    primary, fallback = urlsplit(asked[0]), urlsplit(asked[-1])
+    assert (primary.scheme, primary.hostname, primary.port) == (
+        "http",
+        "host.docker.internal",
+        11434,
+    )
+    assert (fallback.scheme, fallback.hostname, fallback.port) == (
+        "http",
+        "host.docker.internal",
+        22434,
+    )
