@@ -16,5 +16,8 @@
     "@tailwindcss/vite": "^4.0.0",
     "tailwindcss": "^4.0.0",
     "wrangler": "^4.153.0"
+  },
+  "overrides": {
+    "css-what@7": "^8.1.0"
   }
 }
