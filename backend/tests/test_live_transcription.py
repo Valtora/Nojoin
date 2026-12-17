@@ -1820,9 +1820,16 @@ def test_a_stop_in_a_live_run_ends_the_task_without_failing_the_run(
     assert "0" not in state.get("sequence_outcomes", {})
 
 
-def _label_a_live_run(monkeypatch, tmp_path, error: Exception) -> dict:
-    """Run one live sequence with speaker labels on and raising ``error``;
-    returns the lane's state."""
+def _labels_raising(error: Exception):
+    def labels(run):
+        raise error
+
+    return labels
+
+
+def _label_a_live_run(monkeypatch, tmp_path, labels) -> dict:
+    """Run one live sequence with speaker labels on, ``labels`` standing in for
+    the label pass; returns the lane's state."""
     from backend.models.recording import RecordingStatus
     from backend.processing import live_transcribe as lt
     from backend.processing.live_diarization import step as live_labels
@@ -1836,10 +1843,6 @@ def _label_a_live_run(monkeypatch, tmp_path, error: Exception) -> dict:
         monkeypatch, speech_map=lambda audio: [{"start": 0.0, "end": 1.0}]
     )
     monkeypatch.setattr(lt, "live_speaker_labels_requested", lambda: True)
-
-    def labels(run):
-        raise error
-
     monkeypatch.setattr(live_labels, "run_live_speaker_labels", labels)
     _make_segment_wav(temp_dir, 0, 2.0, audio_store)
     session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, _FakeTranscript()))
@@ -1851,16 +1854,51 @@ def _label_a_live_run(monkeypatch, tmp_path, error: Exception) -> dict:
 @STOPS
 def test_a_stop_in_live_speaker_labels_ends_the_task(monkeypatch, tmp_path, stop):
     with pytest.raises(stop):
-        _label_a_live_run(monkeypatch, tmp_path, stop())
+        _label_a_live_run(monkeypatch, tmp_path, _labels_raising(stop()))
 
 
 def test_failed_live_speaker_labels_leave_the_run_published(
     monkeypatch, tmp_path, caplog
 ):
-    state = _label_a_live_run(monkeypatch, tmp_path, ValueError("no model"))
+    labels = _labels_raising(ValueError("no model"))
+    state = _label_a_live_run(monkeypatch, tmp_path, labels)
 
     assert state["next_expected"] == 1
     assert "Live speaker labels failed for 42" in caplog.text
+
+
+def _fail_once_published(monkeypatch, error: Exception) -> list:
+    """Make ``error`` land once the run is published, where the label pass
+    would run next. Returns a list to keep the label passes in."""
+    from backend.processing import live_transcribe as lt
+
+    record_outcome = lt._record_live_sequence_outcome_metric
+
+    def fail(**metric):
+        if metric.get("outcome") == "consumed":
+            raise error
+        return record_outcome(**metric)
+
+    monkeypatch.setattr(lt, "_record_live_sequence_outcome_metric", fail)
+    return []
+
+
+@STOPS
+def test_a_stopped_live_run_does_no_label_pass(monkeypatch, tmp_path, stop):
+    """A stopped task does no further model work (#1288)."""
+    passes = _fail_once_published(monkeypatch, stop())
+
+    with pytest.raises(stop):
+        _label_a_live_run(monkeypatch, tmp_path, passes.append)
+    assert passes == []
+
+
+def test_a_live_run_failing_once_published_still_runs_its_labels(monkeypatch, tmp_path):
+    passes = _fail_once_published(monkeypatch, ValueError("lost row"))
+
+    _label_a_live_run(monkeypatch, tmp_path, passes.append)
+
+    assert len(passes) == 1
 
 
 def test_live_engine_failure_loses_only_that_region(monkeypatch, tmp_path):

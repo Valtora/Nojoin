@@ -531,3 +531,64 @@ def test_a_stop_while_text_is_embedded_ends_the_task(monkeypatch, stop):
 
 def test_a_failed_text_embedding_returns_no_vectors(monkeypatch):
     assert _embed_text(monkeypatch, ValueError("no model")) == []
+
+
+def _text_embedding_service(monkeypatch, text_embedding_model):
+    """Build the text embedding service over a stub fastembed whose
+    ``TextEmbedding`` is ``text_embedding_model``, as its own tests do, so no
+    real model loads."""
+    from backend.processing import text_embedding
+
+    fastembed = ModuleType("fastembed")
+    fastembed.TextEmbedding = text_embedding_model
+    monkeypatch.setitem(sys.modules, "fastembed", fastembed)
+    monkeypatch.setattr(text_embedding, "gpu_is_present", lambda: False)
+    monkeypatch.setattr(text_embedding, "verify_gpu_providers", lambda *a, **k: None)
+    return text_embedding.TextEmbeddingService()
+
+
+def _load_text_model(monkeypatch, error: Exception, loads: list[dict]) -> None:
+    """Load the text model with the first attempt raising ``error``, keeping
+    each attempt's arguments in ``loads``."""
+
+    def text_embedding_model(**kwargs):
+        loads.append(kwargs)
+        if len(loads) == 1:
+            raise error
+        return SimpleNamespace()
+
+    _text_embedding_service(monkeypatch, text_embedding_model)
+
+
+@STOPS
+def test_a_stop_while_the_text_model_loads_is_not_retried_on_the_cpu(monkeypatch, stop):
+    loads: list[dict] = []
+    with pytest.raises(stop):
+        _load_text_model(monkeypatch, stop(), loads)
+
+    assert len(loads) == 1
+
+
+def test_a_text_model_that_will_not_load_falls_back_to_the_cpu(monkeypatch):
+    loads: list[dict] = []
+    _load_text_model(monkeypatch, ValueError("no CUDA"), loads)
+    first, fallback = loads
+
+    assert "providers" in first
+    assert "providers" not in fallback
+
+
+def _embed_with_the_service(monkeypatch, error: Exception):
+    model = SimpleNamespace(embed=_raising(error))
+    service = _text_embedding_service(monkeypatch, lambda **kwargs: model)
+    return service.embed(["standup notes"])
+
+
+@STOPS
+def test_a_stop_inside_the_text_model_reaches_the_caller(monkeypatch, stop):
+    with pytest.raises(stop):
+        _embed_with_the_service(monkeypatch, stop())
+
+
+def test_a_failed_text_model_call_returns_no_vectors(monkeypatch):
+    assert _embed_with_the_service(monkeypatch, ValueError("bad input")) == []

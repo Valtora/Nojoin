@@ -733,6 +733,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
     paused_tail = False
     combined = None
     label_retention_s = 0.0
+    stopped = False
     try:
         record_pipeline_metric(
             stage="live_run_started",
@@ -927,6 +928,8 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         # A time limit or a termination is not a failed run, so it is not
         # recorded as one: the lane is left as a lost worker leaves it.
         if is_task_interruption(exc):
+            # A stopped task does no further model work, the labels included.
+            stopped = True
             raise
         # Non-fatal: log and move on. Finalize transcribes the whole recording,
         # so the failed run's audio still reaches the final transcript.
@@ -936,6 +939,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         try:  # labels remain independent of failed/skipped settling ASR
             if (
                 labels_ready
+                and not stopped
                 and combined is not None
                 and live_speaker_labels_requested()
             ):
