@@ -39,6 +39,7 @@ from backend.processing.documents.vision import (
     merge_page_content,
     transcribe_page,
 )
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.text_embedding_version import TEXT_EMBEDDING_VERSION
 from backend.utils.note_attachments import feeds_notes
 from backend.utils.nul_chars import strip_nul, without_nul
@@ -157,6 +158,8 @@ def _resolve_backend_for_document(
             None,
         )
     except Exception as e:  # noqa: BLE001 -- boundary: a bad config must not fail the parse
+        if is_task_interruption(e):
+            raise
         logger.warning(
             "Could not build an LLM backend for document parsing: %s", e, exc_info=True
         )
@@ -205,41 +208,64 @@ def _transcribe_batch(  # noqa: PLR0913 - one callback per thing the writer coun
         return results
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=VISION_FAN_OUT) as pool:
-        futures = {
-            pool.submit(
-                transcribe_page, backend, page, is_rendered_page=is_rendered
-            ): page
-            for page in pages
-        }
-        unsupported: Optional[VisionUnsupportedError] = None
-        for future in concurrent.futures.as_completed(futures):
-            page = futures[future]
-            try:
-                transcription = future.result()
-            except VisionUnsupportedError as exc:
-                unsupported = exc
-                continue
-            except Exception as e:  # noqa: BLE001 -- boundary: one page failing is survivable
-                logger.warning(
-                    "Vision transcription failed for page %s: %s", page.page_number, e
-                )
-                if on_page_failed is not None:
-                    on_page_failed(page.page_number)
-                continue
-            finally:
-                if on_page_done is not None:
-                    on_page_done(page.page_number)
-            _record_transcription(
-                page.page_number,
-                transcription,
-                results,
-                on_page_failed,
-                on_pictures_missed,
+        try:
+            futures = {
+                pool.submit(
+                    transcribe_page, backend, page, is_rendered_page=is_rendered
+                ): page
+                for page in pages
+            }
+            unsupported = _settle_pages(
+                futures, results, on_page_done, on_page_failed, on_pictures_missed
             )
+        except Exception as e:
+            if is_task_interruption(e):
+                # Leaving the pool would still run every page queued: drop
+                # them. Calls already running may finish; nothing new starts.
+                pool.shutdown(wait=False, cancel_futures=True)
+            raise
 
     if unsupported is not None:
         raise unsupported
     return results
+
+
+def _settle_pages(
+    futures, results, on_page_done, on_page_failed, on_pictures_missed
+) -> Optional[VisionUnsupportedError]:
+    """File each page of ``_transcribe_batch`` as its call settles.
+
+    Returns a ``VisionUnsupportedError`` a page raised, if any, for the caller
+    to raise once every call has settled.
+    """
+    unsupported: Optional[VisionUnsupportedError] = None
+    for future in concurrent.futures.as_completed(futures):
+        page = futures[future]
+        try:
+            transcription = future.result()
+        except VisionUnsupportedError as exc:
+            unsupported = exc
+            continue
+        except Exception as e:  # noqa: BLE001 -- boundary: one page failing is survivable
+            if is_task_interruption(e):
+                raise
+            logger.warning(
+                "Vision transcription failed for page %s: %s", page.page_number, e
+            )
+            if on_page_failed is not None:
+                on_page_failed(page.page_number)
+            continue
+        finally:
+            if on_page_done is not None:
+                on_page_done(page.page_number)
+        _record_transcription(
+            page.page_number,
+            transcription,
+            results,
+            on_page_failed,
+            on_pictures_missed,
+        )
+    return unsupported
 
 
 def _record_transcription(
@@ -388,6 +414,9 @@ def process_document_task(
         _parse_document(session, document, file_path, requested_by_user_id)
 
     except Exception as e:  # noqa: BLE001 -- boundary: any parse failure marks the document
+        if is_task_interruption(e):
+            # Not a parse failure: left PROCESSING, as a lost worker leaves it.
+            raise
         _record_parse_failure(session, document, document_id, e)
 
 
