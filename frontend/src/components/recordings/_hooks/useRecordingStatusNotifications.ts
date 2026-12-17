@@ -32,9 +32,9 @@ const failedRunMessage = (rec: Recording): string => {
  * toast notifications (processing complete, processed with a problem or
  * failed), for {@link Sidebar}.
  *
- * The list carries no transcript, so a failed run is reported from the
- * recording's status. The notes and "Transcript ready" notifications read the
- * transcript, and fire only for a row that carries one.
+ * The list carries no transcript: a failed run is reported from the
+ * recording's status, and the notes and "Transcript ready" notifications read
+ * the two statuses the list's rows carry in its place.
  */
 export function useRecordingStatusNotifications(
   recordings: Recording[],
@@ -81,9 +81,11 @@ export function useRecordingStatusNotifications(
       prevRecordingsRef.current.set(rec.id, rec.status);
 
       // Check Notes Status (Specific)
-      if (rec.transcript) {
+      const currentNotesStatus = rec.transcript?.notes_status ?? rec.notes_status;
+      const currentTranscriptStatus =
+        rec.transcript?.transcript_status ?? rec.transcript_status;
+      if (rec.transcript || rec.transcript_status !== undefined) {
         const prevNotesStatus = prevNotesStatusRef.current.get(rec.id);
-        const currentNotesStatus = rec.transcript.notes_status;
 
         if (
           prevNotesStatus &&
@@ -100,6 +102,7 @@ export function useRecordingStatusNotifications(
           prevNotesStatus !== "error" &&
           currentNotesStatus === "error"
         ) {
+          // Why is the detail read's to say; a list row carries no transcript.
           const detail = notesErrorDetail(rec.transcript);
           addNotification({
             type: "error",
@@ -112,7 +115,6 @@ export function useRecordingStatusNotifications(
 
         // Check Transcript Status (Specific)
         const prevTranscriptStatus = prevTranscriptStatusRef.current.get(rec.id);
-        const currentTranscriptStatus = rec.transcript.transcript_status;
 
         if (
           prevTranscriptStatus &&

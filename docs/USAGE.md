@@ -614,7 +614,7 @@ An administrator can set a fallback provider. When the primary provider fails wi
 
 ## Notifications
 
-Notifications appear at the bottom right, or across the bottom of a phone's screen. They rise above the recordings list's batch bar rather than cover it, and a recording's **⋯** or right-click menu opens over them. Most close after five seconds, or sooner from their close button. Persistent ones report something that needs attention, such as a server that cannot be reached, and stay until you dismiss them; some carry buttons for the choices they ask you to make. When processing a recording fails, a notification says so, with the reason for its owner and anyone it is shared with to edit; someone it is shared with to view reads only that it could not be processed. **Notifications** in the navigation lists the last 100 shown in this browser.
+Notifications appear at the bottom right, or across the bottom of a phone's screen. They rise above the recordings list's batch bar rather than cover it, and a recording's **⋯** or right-click menu opens over them. Most close after five seconds, or sooner from their close button. Persistent ones report something that needs attention, such as a server that cannot be reached, and stay until you dismiss them; some carry buttons for the choices they ask you to make. When processing a recording fails, a notification says so, with the reason for its owner and anyone it is shared with to edit; someone it is shared with to view reads only that it could not be processed. Others say when a recording's transcript is ready and when its meeting notes are written or fail. **Notifications** in the navigation lists the last 100 shown in this browser.
 
 ## Updates
 

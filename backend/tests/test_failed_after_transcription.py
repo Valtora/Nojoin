@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
@@ -19,10 +20,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import Engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from backend.api.v1.endpoints.recordings import routes_actions
 from backend.core.exceptions import AudioProcessingError
+from backend.models.notes_public import PROCESSING_FAILED_LINE
 from backend.models.recording import (
     SPEAKER_INFERENCE_STEP,
     Recording,
@@ -30,6 +32,7 @@ from backend.models.recording import (
 )
 from backend.models.recording_public import serialize_recording
 from backend.models.recording_share import RecordingShare
+from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.tests.sso_sharing_support import build_harness
 from backend.tests.test_canonical_publication_fence import SCHEMA, Database
@@ -42,6 +45,7 @@ from backend.tests.test_speaker_stage_failure_postgres import (
     _process,
 )
 from backend.utils.canonical_pipeline.constants import _load_transcript
+from backend.utils.generation_claim import GENERATION_CLAIM_EXPIRY
 from backend.utils.held_processing_step import HELD_STEP_KEY
 from backend.utils.time import utc_now
 from backend.worker.tasks import final_publication, intelligence, pipeline, side_runs
@@ -157,13 +161,24 @@ async def people(harness):
     }
 
 
-async def _shared_meeting(harness, people, *, step: str, completed: bool):
+async def _shared_meeting(
+    harness, people, *, step: str, completed: bool, **transcript_fields: Any
+):
     """A processed meeting shared to edit and to view."""
-    recording = await harness.add_recording(people["owner"])
+    recording = await harness.add_recording(
+        people["owner"], name=transcript_fields.pop("name", "Weekly sync")
+    )
     async with harness.session_maker() as session:
         stored = await session.get(Recording, recording.id)
         stored.processing_step = step
         stored.processing_completed_at = utc_now() if completed else None
+        transcript = (
+            await session.execute(
+                select(Transcript).where(Transcript.recording_id == recording.id)
+            )
+        ).scalar_one()
+        for name, value in transcript_fields.items():
+            setattr(transcript, name, value)
         for level in ("edit", "view"):
             session.add(
                 RecordingShare(
@@ -199,6 +214,52 @@ async def test_everyone_who_can_open_the_meeting_learns_the_run_failed(
     assert detail["status"] == row["status"] == RecordingStatus.PROCESSED.value
     assert detail["failed_after_transcription"] == "speakers"
     assert row["failed_after_transcription"] == "speakers"
+    # The stored step can carry an exception's text: a viewer reads a fixed
+    # line in its place, as for a recording in error.
+    step = (
+        PROCESSING_FAILED_LINE
+        if level == "view"
+        else "Speaker identification failed: voiceprints failed"
+    )
+    assert detail["processing_step"] == row["processing_step"] == step
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("level", ["owner", "edit", "view"])
+async def test_the_list_carries_the_transcript_and_notes_status(
+    harness, people, level: str
+) -> None:
+    """Its notifications read them, since its rows carry no transcript."""
+    written = await _shared_meeting(
+        harness,
+        people,
+        step="Completed",
+        completed=True,
+        transcript_status="completed",
+        notes_status="completed",
+    )
+    lost = await _shared_meeting(
+        harness,
+        people,
+        step="Completed",
+        completed=True,
+        name="Planning call",
+        transcript_status="completed",
+        notes_status="generating",
+        updated_at=utc_now() - GENERATION_CLAIM_EXPIRY - timedelta(minutes=1),
+    )
+
+    reads = [
+        await _reads(harness, people[level], meeting) for meeting in (written, lost)
+    ]
+
+    assert [
+        (row.get("transcript_status"), row.get("notes_status")) for _, row in reads
+    ] == [("completed", "completed"), ("completed", "error")]
+    assert all(
+        "transcript_status" not in detail and "notes_status" not in detail
+        for detail, _ in reads
+    )
 
 
 @pytest.mark.anyio

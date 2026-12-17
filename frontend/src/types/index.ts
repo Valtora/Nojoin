@@ -790,6 +790,14 @@ export interface Recording extends Omit<BaseDBModel, "id"> {
    * included (#1281).
    */
   failed_after_transcription?: "speakers" | "other";
+  /**
+   * The transcript's and its notes' status, on the recordings list's rows only,
+   * which carry no `transcript`, so the list's notifications can say when a
+   * transcript is ready and when notes are written or fail (#1281). Every other
+   * read has them on its transcript.
+   */
+  transcript_status?: string;
+  notes_status?: string;
   processing_eta_seconds?: number | null;
   processing_eta_learning?: boolean;
   processing_eta_sample_size?: number;

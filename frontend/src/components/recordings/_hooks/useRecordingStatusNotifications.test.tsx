@@ -236,3 +236,52 @@ describe("useRecordingStatusNotifications for a failed run on the recordings lis
     expect(errorToasts()).toEqual([]);
   });
 });
+
+describe("useRecordingStatusNotifications for the statuses on the recordings list", () => {
+  beforeEach(() => {
+    useNotificationStore.setState({ activeNotifications: [], history: [] });
+  });
+
+  // A list row: the two statuses in place of a transcript.
+  const row = (status: RecordingStatus, transcript_status: string, notes_status: string) =>
+    ({
+      id: "rec-1",
+      name: "Weekly sync",
+      status,
+      access: "view",
+      transcript: null,
+      transcript_status,
+      notes_status,
+    }) as unknown as Recording;
+
+  const toasts = () =>
+    useNotificationStore
+      .getState()
+      .activeNotifications.map(({ type, message }) => ({ type, message }));
+
+  it("says the transcript is ready", () => {
+    const { rerender } = watch(row(RecordingStatus.PROCESSING, "processing", "pending"));
+
+    rerender({ recordings: [row(RecordingStatus.PROCESSING, "completed", "pending")] });
+
+    expect(toasts()).toEqual([{ type: "success", message: 'Transcript ready for "Weekly sync"' }]);
+  });
+
+  it("says the notes were written", () => {
+    const { rerender } = watch(row(RecordingStatus.PROCESSED, "completed", "generating"));
+
+    rerender({ recordings: [row(RecordingStatus.PROCESSED, "completed", "completed")] });
+
+    expect(toasts()).toEqual([
+      { type: "success", message: 'Meeting notes generated for "Weekly sync"' },
+    ]);
+  });
+
+  it("says the notes failed, leaving why to the meeting's page", () => {
+    const { rerender } = watch(row(RecordingStatus.PROCESSED, "completed", "generating"));
+
+    rerender({ recordings: [row(RecordingStatus.PROCESSED, "completed", "error")] });
+
+    expect(toasts()).toEqual([{ type: "error", message: 'Meeting notes failed for "Weekly sync"' }]);
+  });
+});

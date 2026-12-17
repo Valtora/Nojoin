@@ -336,6 +336,17 @@ class RecordingPublicRead(PublicModel):
     failed_after_transcription: Optional[Literal["speakers", "other"]] = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # The transcript's status and its notes' status, on the recordings list's
+    # rows only (routes_query.list_recordings), which carry no transcript: the
+    # list's notifications say when a transcript is ready and when notes are
+    # written or fail (#1281). The notes' error text stays with the detail
+    # read. Left out of every other read, whose transcript holds both.
+    transcript_status: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    notes_status: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     processing_eta_seconds: Optional[int] = None
     processing_eta_learning: bool = False
     processing_eta_sample_size: int = 0
@@ -573,12 +584,16 @@ def reported_processing_step(recording: Recording) -> Optional[str]:
 
     The step of a recording in error says why its run failed, which can quote
     the transcription endpoint's reply or carry an exception's text, so
-    :func:`ai_failure_for_caller` keeps it from a viewer. Progress before that
-    is Nojoin's own wording, read by everyone.
+    :func:`ai_failure_for_caller` keeps it from a viewer. So does the step of a
+    processed meeting whose run failed after transcription (#1281). Progress
+    before that is Nojoin's own wording, read by everyone.
     """
     from backend.services.recording_access import ai_failure_for_caller
 
-    if recording.status != RecordingStatus.ERROR:
+    if (
+        recording.status != RecordingStatus.ERROR
+        and failed_after_transcription(recording) is None
+    ):
         return recording.processing_step
     return ai_failure_for_caller(
         "error", recording.processing_step, PROCESSING_FAILED_LINE
