@@ -60,7 +60,8 @@ from backend.tests.test_meeting_edge_toggle import (
     _live_edge_session,
     _run_live_edge_refresh,
 )
-from backend.utils import long_meeting_captures
+from backend.utils import long_meeting_captures, notes_templates
+from backend.utils.canonical_pipeline import core as canonical_core
 from backend.utils.capture_placement import MeetingCapture
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import acquire_run
@@ -351,6 +352,40 @@ def test_a_stop_while_unsent_files_are_put_back_is_raised(monkeypatch, stop):
         capture_reading.queue_waiting_captures(session, 10)
 
     assert session.rolled_back == 1
+
+
+@STOPS
+@pytest.mark.parametrize("read", ["load_attached_documents", "load_meeting_captures"])
+def test_a_stop_while_the_notes_prompt_is_built_is_raised(monkeypatch, read, stop):
+    """Taken for a file that could not be read, it would let the model be asked."""
+    for module, name in (
+        (notes_templates, "load_attached_documents"),
+        (meeting_captures, "load_meeting_captures"),
+    ):
+        fake = _raising(stop()) if name == read else lambda session, recording_id: []
+        monkeypatch.setattr(module, name, fake)
+
+    with pytest.raises(stop):
+        notes_templates.build_notes_prompt_context(
+            None,
+            recording=SimpleNamespace(id=10),
+            speakers=[],
+            settings=None,
+            user_id=None,
+        )
+
+
+@STOPS
+def test_a_stop_in_the_transcript_read_does_not_fall_back(monkeypatch, stop):
+    monkeypatch.setattr(
+        canonical_core, "serialize_canonical_utterances", _raising(stop())
+    )
+    session = SimpleNamespace(begin_nested=contextlib.nullcontext, execute=None)
+
+    with pytest.raises(stop):
+        canonical_core.build_transcript_segments_for_read(
+            session, 10, transcript=Transcript(recording_id=10, segments=[])
+        )
 
 
 @STOPS

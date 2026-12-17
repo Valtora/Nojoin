@@ -494,19 +494,119 @@ def test_a_stop_while_codex_auth_is_kept_is_raised_once_it_is_wiped(
     assert not auth.exists()
 
 
-def test_a_stop_while_a_sign_in_code_is_published_ends_the_sign_in(
-    monkeypatch, tmp_path
-):
+SIGN_IN_CODE = "echo https://auth.openai.com/codex/device\necho ABCD-EFGHJ\n"
+
+
+@pytest.fixture
+def sign_in(monkeypatch, tmp_path):
+    """Run the ChatGPT sign-in with a shell script for the Codex CLI. Its pid is
+    in ``run.pid()`` once the script has started."""
+    pid_file = tmp_path / "codex.pid"
     codex = tmp_path / "codex"
-    codex.write_text(
-        "#!/bin/sh\necho https://auth.openai.com/codex/device\necho ABCD-EFGHJ\n"
-    )
-    codex.chmod(0o755)
     monkeypatch.setattr(codex_login, "CODEX_PATH", str(codex))
     monkeypatch.setattr(codex_login, "codex_home_for", lambda user_id: tmp_path)
 
+    def run(script: str, on_code=lambda url, code: None, timeout: int = 30) -> str:
+        # Ignoring the hang-up keeps the script alive once its terminal closes.
+        codex.write_text(f"#!/bin/sh\ntrap '' HUP\necho $$ > {pid_file}\n{script}\n")
+        codex.chmod(0o755)
+        return codex_login.run_device_login(1, on_code, timeout)
+
+    run.pid = lambda: int(pid_file.read_text().strip() or 0) if pid_file.exists() else 0
+    return run
+
+
+def _assert_ended_and_reaped(pid: int) -> None:
+    assert pid
+    with pytest.raises(ProcessLookupError):  # a zombie would still be found
+        os.kill(pid, 0)
+
+
+def _stop_in_on_code(monkeypatch, run) -> None:
+    run(SIGN_IN_CODE + "exec sleep 60", _raising(SoftTimeLimitExceeded()))
+
+
+def _stop_while_waiting_for_approval(monkeypatch, run) -> None:
+    """As Celery sends it: a signal to the main thread, once the code is out."""
+
+    def deliver(signum, frame):
+        raise SoftTimeLimitExceeded()
+
+    def published(url: str, code: str) -> None:
+        signal.setitimer(signal.ITIMER_REAL, 0.2)
+
+    previous = signal.signal(signal.SIGALRM, deliver)
+    try:
+        run(SIGN_IN_CODE + "exec sleep 60", published)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def _stop_in_the_closing_wait(monkeypatch, run) -> None:
+    """The CLI has let go of its terminal and has yet to exit."""
+    waitpid = os.waitpid
+
+    def stop_the_blocking_wait(pid: int, options: int):
+        if options == 0:
+            raise SoftTimeLimitExceeded()
+        return waitpid(pid, options)
+
+    monkeypatch.setattr(os, "waitpid", stop_the_blocking_wait)
+    run("exec sleep 60 < /dev/null > /dev/null 2>&1")
+
+
+@pytest.mark.parametrize(
+    "stopped",
+    [_stop_in_on_code, _stop_while_waiting_for_approval, _stop_in_the_closing_wait],
+)
+def test_a_stopped_sign_in_ends_and_reaps_the_codex_cli(monkeypatch, sign_in, stopped):
+    """Left running, it could still write the credentials its caller wipes."""
     with pytest.raises(SoftTimeLimitExceeded):
-        codex_login.run_device_login(1, _raising(SoftTimeLimitExceeded()), timeout=10)
+        stopped(monkeypatch, sign_in)
+
+    _assert_ended_and_reaped(sign_in.pid())
+
+
+def test_ending_the_codex_cli_never_signals_a_pid_already_reaped(monkeypatch):
+    """A stop can land just after the child was reaped, when its pid is free."""
+    pid = os.posix_spawn("/bin/true", ["true"], {})
+    os.waitpid(pid, 0)
+    signalled: list[int] = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: signalled.append(pid))
+
+    codex_login._terminate(pid)
+
+    assert signalled == []
+
+
+def test_an_approved_sign_in_returns_its_credentials(sign_in):
+    published: list[tuple[str, str]] = []
+
+    credentials = sign_in(
+        SIGN_IN_CODE + "printf made-up > $CODEX_HOME/auth.json",
+        lambda url, code: published.append((url, code)),
+    )
+
+    assert credentials == "made-up"
+    assert published == [("https://auth.openai.com/codex/device", "ABCD-EFGHJ")]
+    _assert_ended_and_reaped(sign_in.pid())
+
+
+def test_a_declined_sign_in_reports_the_exit_code(sign_in):
+    with pytest.raises(codex_login.CodexLoginError, match=r"\(exit 3\)"):
+        sign_in(SIGN_IN_CODE + "exit 3")
+
+    _assert_ended_and_reaped(sign_in.pid())
+
+
+def test_a_sign_in_that_times_out_ends_the_codex_cli(monkeypatch, sign_in):
+    monkeypatch.setattr(codex_login, "_SELECT_TIMEOUT", 0.1)
+
+    with pytest.raises(codex_login.CodexLoginError, match="timed out"):
+        sign_in(SIGN_IN_CODE + "exec sleep 60", timeout=1)
+
+    _assert_ended_and_reaped(sign_in.pid())
 
 
 def test_a_stop_ends_the_codex_process_with_its_task(monkeypatch, tmp_path):
