@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 
 import { Recording, RecordingId, RecordingStatus } from "@/types";
 import { useNotificationStore } from "@/lib/notificationStore";
+import { canEditRecording } from "@/lib/sharing/access";
 import { notesErrorDetail } from "@/lib/transcriptErrors";
 
 /** What went wrong in a run that failed after transcription, by the stage it names (#1281). */
@@ -13,9 +14,27 @@ const FAILED_AFTER_TRANSCRIPTION: Record<string, string> = {
 };
 
 /**
+ * Why a run failed, as the caller may read it. The stored reason can carry an
+ * exception's text or the transcription service's reply, so someone who can
+ * only view the meeting reads that it failed and nothing stored.
+ */
+const failedRunMessage = (rec: Recording): string => {
+  if (!canEditRecording(rec)) return `"${rec.name}" could not be processed.`;
+  // A failed transcription's message already reads "Transcription failed: ...".
+  const reason = rec.transcript?.transcript_status === "error"
+    ? rec.transcript.error_message
+    : rec.processing_step;
+  return reason ? `"${rec.name}": ${reason}` : `Processing failed for "${rec.name}"`;
+};
+
+/**
  * Watches a recordings list for status transitions and raises the matching
- * toast notifications (processing complete or processed with a problem, notes
- * generated/failed, transcript ready), for {@link Sidebar}.
+ * toast notifications (processing complete, processed with a problem or
+ * failed), for {@link Sidebar}.
+ *
+ * The list carries no transcript, so a failed run is reported from the
+ * recording's status. The notes and "Transcript ready" notifications read the
+ * transcript, and fire only for a row that carries one.
  */
 export function useRecordingStatusNotifications(
   recordings: Recording[],
@@ -50,6 +69,14 @@ export function useRecordingStatusNotifications(
                 message: `Processing completed for "${rec.name}"`,
               },
         );
+      }
+      // A failed transcription and every other failed run end in ERROR (#1281).
+      if (
+        prevStatus &&
+        prevStatus !== RecordingStatus.ERROR &&
+        rec.status === RecordingStatus.ERROR
+      ) {
+        addNotification({ type: "error", message: failedRunMessage(rec) });
       }
       prevRecordingsRef.current.set(rec.id, rec.status);
 
@@ -95,24 +122,6 @@ export function useRecordingStatusNotifications(
           addNotification({
             type: "success",
             message: `Transcript ready for "${rec.name}"`,
-          });
-        }
-        // A run first seen without a transcript has no previous transcript
-        // status, only an in-flight recording.
-        const sawTranscriptionRun =
-          prevTranscriptStatus !== undefined ||
-          (prevStatus !== undefined && prevStatus !== RecordingStatus.ERROR);
-        if (
-          sawTranscriptionRun &&
-          prevTranscriptStatus !== "error" &&
-          currentTranscriptStatus === "error"
-        ) {
-          // The message already reads "Transcription failed: ...".
-          addNotification({
-            type: "error",
-            message: rec.transcript.error_message
-              ? `"${rec.name}": ${rec.transcript.error_message}`
-              : `Transcription failed for "${rec.name}"`,
           });
         }
         prevTranscriptStatusRef.current.set(

@@ -130,6 +130,7 @@ describe("useRecordingStatusNotifications for a run that failed past transcripti
     status: RecordingStatus,
     access: Recording["access"],
     failed_after_transcription?: Recording["failed_after_transcription"],
+    processing_step?: string,
   ) =>
     ({
       id: "rec-1",
@@ -138,6 +139,7 @@ describe("useRecordingStatusNotifications for a run that failed past transcripti
       access,
       transcript: null,
       ...(failed_after_transcription ? { failed_after_transcription } : {}),
+      ...(processing_step ? { processing_step } : {}),
     }) as unknown as Recording;
 
   const toasts = () =>
@@ -162,12 +164,15 @@ describe("useRecordingStatusNotifications for a run that failed past transcripti
   );
 
   it("says so when the list saw the run in error first", () => {
+    const step = "System Error: calendar link failed";
     const { rerender } = watch(listed(RecordingStatus.PROCESSING, "owner"));
-    rerender({ recordings: [listed(RecordingStatus.ERROR, "owner")] });
+    rerender({ recordings: [listed(RecordingStatus.ERROR, "owner", undefined, step)] });
 
-    rerender({ recordings: [listed(RecordingStatus.PROCESSED, "owner", "other")] });
+    rerender({ recordings: [listed(RecordingStatus.PROCESSED, "owner", "other", step)] });
 
+    // The run is in error for a moment before its transcript moves it on.
     expect(toasts()).toEqual([
+      { type: "error", message: `"Weekly sync": ${step}` },
       {
         type: "warning",
         message: '"Weekly sync" was processed with a problem: a step after transcription failed.',
@@ -183,5 +188,51 @@ describe("useRecordingStatusNotifications for a run that failed past transcripti
     expect(toasts()).toEqual([
       { type: "success", message: 'Processing completed for "Weekly sync"' },
     ]);
+  });
+});
+
+describe("useRecordingStatusNotifications for a failed run on the recordings list", () => {
+  beforeEach(() => {
+    useNotificationStore.setState({ activeNotifications: [], history: [] });
+  });
+
+  // The list carries no transcript: only the status and the step.
+  const listed = (status: RecordingStatus, access: Recording["access"], step?: string) =>
+    ({
+      id: "rec-1",
+      name: "Weekly sync",
+      status,
+      access,
+      transcript: null,
+      ...(step ? { processing_step: step } : {}),
+    }) as unknown as Recording;
+
+  it.each([
+    ["owner", `"Weekly sync": ${OOM_MESSAGE}`],
+    ["edit", `"Weekly sync": ${OOM_MESSAGE}`],
+    ["view", '"Weekly sync" could not be processed.'],
+  ] as const)("tells someone with %s access", (access, message) => {
+    const { rerender } = watch(listed(RecordingStatus.PROCESSING, access));
+
+    rerender({ recordings: [listed(RecordingStatus.ERROR, access, OOM_MESSAGE)] });
+
+    expect(errorToasts()).toEqual([message]);
+  });
+
+  it("says a run failed when it stored no step", () => {
+    const { rerender } = watch(listed(RecordingStatus.QUEUED, "owner"));
+
+    rerender({ recordings: [listed(RecordingStatus.ERROR, "owner")] });
+
+    expect(errorToasts()).toEqual(['Processing failed for "Weekly sync"']);
+  });
+
+  it("stays quiet about a recording that was in error on load", () => {
+    const failed = listed(RecordingStatus.ERROR, "owner", OOM_MESSAGE);
+    const { rerender } = watch(failed);
+
+    rerender({ recordings: [{ ...failed }] });
+
+    expect(errorToasts()).toEqual([]);
   });
 });

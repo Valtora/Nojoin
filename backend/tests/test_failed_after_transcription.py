@@ -3,17 +3,25 @@
 The pipeline then reads it as PROCESSED, since its transcript is complete, and
 nothing but its step says that the run failed. Every recording read reports the
 failed stage as ``failed_after_transcription``, so the page and the recordings
-list's notifications can say so to everyone who can open the meeting.
+list's notifications can say so to everyone who can open the meeting. Retry
+Speaker Inference holds the meeting under a step of its own and hands back the
+one that says so, since only a full run that finishes ends the failure.
 """
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
+from uuid import uuid4
 
 import pytest
+from sqlalchemy import Engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlmodel import Session
 
+from backend.api.v1.endpoints.recordings import routes_actions
 from backend.core.exceptions import AudioProcessingError
 from backend.models.recording import (
     SPEAKER_INFERENCE_STEP,
@@ -22,8 +30,9 @@ from backend.models.recording import (
 )
 from backend.models.recording_public import serialize_recording
 from backend.models.recording_share import RecordingShare
+from backend.models.user import User
 from backend.tests.sso_sharing_support import build_harness
-from backend.tests.test_canonical_publication_fence import Database
+from backend.tests.test_canonical_publication_fence import SCHEMA, Database
 from backend.tests.test_canonical_publication_fence import (
     publication_database as publication_database,
 )
@@ -32,8 +41,10 @@ from backend.tests.test_speaker_stage_failure_postgres import (
     _failing_after_merging,
     _process,
 )
+from backend.utils.canonical_pipeline.constants import _load_transcript
+from backend.utils.held_processing_step import HELD_STEP_KEY
 from backend.utils.time import utc_now
-from backend.worker.tasks import final_publication, pipeline
+from backend.worker.tasks import final_publication, intelligence, pipeline, side_runs
 
 
 def _speaker_stage_step(monkeypatch: pytest.MonkeyPatch) -> str:
@@ -234,4 +245,92 @@ def test_the_pipeline_s_own_ends_read_as_they_should(
         succeeded: (RecordingStatus.PROCESSED, None),
         speakers: (RecordingStatus.PROCESSED, "speakers"),
         later: (RecordingStatus.PROCESSED, "other"),
+    }
+
+
+async def _infer_speakers(engine: Engine, recording_id: int) -> None:
+    """Retry Speaker Inference, as the route starts it, up to the queued task."""
+    async_engine = create_async_engine(
+        engine.url.set(drivername="postgresql+asyncpg"),
+        connect_args={"server_settings": {"search_path": SCHEMA}},
+    )
+    try:
+        async with AsyncSession(async_engine, expire_on_commit=False) as session:
+            recording = await session.get(Recording, recording_id)
+            owner = User(
+                id=recording.user_id, username="fence-owner", hashed_password="x"
+            )
+            await routes_actions.infer_speakers_for_recording(
+                recording.public_id, db=session, current_user=owner
+            )
+    finally:
+        await async_engine.dispose()
+
+
+def _hand_back_when_the_run_ends(session: Session, recording_id: int) -> None:
+    intelligence._complete_speaker_inference_task(
+        session, session.get(Recording, recording_id)
+    )
+
+
+def _hand_back_when_the_run_was_lost(session: Session, recording_id: int) -> None:
+    side_runs.release_stranded_holds(
+        session, side_runs.side_run_holds(session), live_task_ids=set()
+    )
+
+
+@pytest.mark.parametrize(
+    "hand_back",
+    [_hand_back_when_the_run_ends, _hand_back_when_the_run_was_lost],
+    ids=["run-ends", "run-lost"],
+)
+def test_retry_speaker_inference_leaves_the_failure_until_a_full_run(
+    publication_database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    hand_back: Callable[[Session, int], None],
+) -> None:
+    """Its hold shows its own step, and hands back the one that said the run failed."""
+    engine, _, _ = publication_database
+
+    async def queued(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(id=f"inference-{uuid4()}")
+
+    monkeypatch.setattr(routes_actions, "dispatch_task", queued)
+    with Session(engine) as session:
+        succeeded, failed = _capture(session), _capture(session)
+        session.commit()
+        assert _process(monkeypatch, session, succeeded) is not None
+        stage = _failing_after_merging(RuntimeError("voiceprints failed"))
+        assert _process(monkeypatch, session, failed, stage) is None
+    held = {}
+    for recording_id in (succeeded, failed):
+        asyncio.run(_infer_speakers(engine, recording_id))
+        with Session(engine) as reader:
+            recording = reader.get(Recording, recording_id)
+            held[recording_id] = (recording.processing_step, _reported(recording))
+        with Session(engine) as session:
+            hand_back(session, recording_id)
+            session.commit()
+
+    with Session(engine) as reader:
+        ended = {
+            recording_id: (
+                reader.get(Recording, recording_id).processing_step,
+                _reported(reader.get(Recording, recording_id)),
+                HELD_STEP_KEY
+                in (_load_transcript(reader, recording_id).settling_state or {}),
+            )
+            for recording_id in (succeeded, failed)
+        }
+    assert held == {
+        succeeded: (SPEAKER_INFERENCE_STEP, None),
+        failed: (SPEAKER_INFERENCE_STEP, None),
+    }
+    assert ended == {
+        succeeded: ("Completed", None, False),
+        failed: (
+            "Speaker identification failed: voiceprints failed",
+            "speakers",
+            False,
+        ),
     }
