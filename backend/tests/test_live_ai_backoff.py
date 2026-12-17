@@ -409,16 +409,57 @@ class Subscription(Provider):
         return "Claude subscription"
 
 
-def test_a_stopped_subscription_is_the_users_own_to_fix(clock):
+@pytest.mark.parametrize(
+    ("owner", "admin", "expected"),
+    [
+        (
+            True,
+            False,
+            (
+                "you",
+                "your-ai",
+                "Meeting Edge: your Claude subscription needs reconnecting. "
+                "Nojoin has stopped using it until you reconnect it.",
+            ),
+        ),
+        # An editor, an administrator too, cannot reconnect it (#1289).
+        (
+            False,
+            True,
+            (
+                "owner",
+                None,
+                "Meeting Edge: the owner's Claude subscription needs "
+                "reconnecting. Nojoin has stopped using it until the owner "
+                "reconnects it.",
+            ),
+        ),
+    ],
+)
+def test_a_stopped_subscription_is_the_owners_own_to_fix(clock, owner, admin, expected):
     _fail(Subscription("cli", "sonnet", CliCredentialUnavailableError("reconnect")))
 
-    (notice,) = live_ai_notices(RECORDING, viewer_is_admin=False)
+    (notice,) = live_ai_notices(RECORDING, viewer_is_admin=admin, viewer_is_owner=owner)
 
-    assert notice["fixable_by"] == "you" and notice["settings"] == "your-ai"
-    assert notice["message"] == (
-        "Meeting Edge: your Claude subscription needs reconnecting. Nojoin has "
-        "stopped using it until you reconnect it."
+    assert (notice["fixable_by"], notice["settings"], notice["message"]) == expected
+
+
+def test_the_paused_line_calls_the_subscription_nobodys_own(clock):
+    """The owner and editors read the one stored line alike (#1289)."""
+    subscription = Subscription(
+        "cli", "sonnet", CliCredentialUnavailableError("reconnect")
     )
+
+    with pytest.raises(LiveAIUnavailable) as raised:
+        _call(subscription)
+
+    assert str(raised.value) == (
+        "Meeting Edge is paused: the Claude subscription needs reconnecting. "
+        "It stays off until the AI settings change."
+    )
+    # The owner's own notice still says it is theirs.
+    (notice,) = live_ai_notices(RECORDING, viewer_is_admin=False, viewer_is_owner=True)
+    assert notice["message"].startswith("Meeting Edge: your Claude subscription")
 
 
 def test_a_notice_keeps_its_id_and_leaves_when_its_provider_answers(clock):

@@ -35,6 +35,7 @@ from backend.processing.embedding import (
     lift_drift_refusal,
     refuse_drift,
 )
+from backend.services.recording_access import Access, note_caller_access
 from backend.services.recording_identity_service import get_recording_by_public_id
 from backend.utils.canonical_pipeline import (
     apply_compatibility_segment_replace,
@@ -132,6 +133,8 @@ async def _get_owned_recording(
     )
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")
+    # Its owner reads every field a sharee's read leaves out (#1289).
+    note_caller_access(Access.OWNER)
     return recording
 
 

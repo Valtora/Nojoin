@@ -3,6 +3,7 @@ import { useRouter } from "next/navigation";
 
 import { settingsCategoryHref } from "@/components/settings/settingsCategories";
 import { isLiveCaptureInProgress } from "@/lib/liveCapture";
+import { canEditRecording } from "@/lib/sharing/access";
 import { useNotificationStore, type NewNotification } from "@/lib/notificationStore";
 import type { LiveAiNotice, Recording } from "@/types";
 
@@ -63,13 +64,17 @@ export function liveAiNotification(
  * provider answered again, or the settings changed) takes its toast with it,
  * and once the capture has ended every one of them goes: a stopped
  * provider's toast is no longer news, and the notification history keeps it.
+ *
+ * Someone the meeting is shared with to view gets none: a notice names the
+ * owner's provider and who can fix it, which they cannot (#1289). The server
+ * sends them none either.
  */
 export function useLiveAiNotices(recording: Recording | null | undefined) {
   const router = useRouter();
   const { addNotification, removeActiveNotification } = useNotificationStore();
   const live = isLiveCaptureInProgress(recording);
   const recordingId = recording?.id ?? null;
-  const notices = recording?.live_ai_notices;
+  const notices = recording && canEditRecording(recording) ? recording.live_ai_notices : undefined;
 
   useEffect(() => {
     if (!recordingId) return;

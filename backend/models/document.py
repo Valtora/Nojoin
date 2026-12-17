@@ -131,3 +131,41 @@ def parse_looks_stalled(document: Document) -> bool:
     if last_write is None:
         return True
     return (utc_now() - last_write) > STALLED_PARSE_AFTER
+
+
+# What someone viewing a shared meeting reads in place of a parse warning,
+# which can name the model of whoever uploaded or parsed the file (#1289).
+PARSE_WARNING_LINE = "Visual analysis did not read all of this file."
+
+
+def reported_parse_warning(document: Document) -> Optional[str]:
+    """``parse_warning`` as the caller may read it, for every document read.
+
+    A warning is visual analysis that did not run, or failed in part, so it
+    counts as a failure for ``ai_failure_for_caller``.
+    """
+    from backend.services.caller_level import ai_failure_for_caller
+
+    warning = document.parse_warning
+    return ai_failure_for_caller(
+        "error" if warning else None, warning, PARSE_WARNING_LINE
+    )
+
+
+# And in place of a failed parse's message, which is an exception's own text
+# and can be anything (#1289).
+DOCUMENT_FAILED_LINE = "This file could not be read."
+
+
+def reported_document_error(document: Document) -> Optional[str]:
+    """``error_message`` as the caller may read it, for every document read.
+
+    The status decides, never the text: Nojoin's own messages for a lost read
+    or a database failure go the same way as an exception's.
+    """
+    from backend.services.caller_level import ai_failure_for_caller
+
+    failed = document.status == DocumentStatus.ERROR
+    return ai_failure_for_caller(
+        "error" if failed else None, document.error_message, DOCUMENT_FAILED_LINE
+    )
