@@ -50,7 +50,6 @@ from .speaker_name_carryover import (
     CarriedNames,
     apply_pending_names,
     carry_names_to_final_speakers,
-    follow_merge_chain,
     surviving_speaker,
 )
 
@@ -343,10 +342,33 @@ def _rewrite_segment_labels(
 def _merge_survivor(session, row: RecordingSpeaker) -> RecordingSpeaker | None:
     """The unmerged speaker a row's merges end on, the row itself if it has none.
 
-    None where they loop or break off, as rows a run made before #1293 can.
+    None where they loop, break off or leave the recording, as rows a run
+    made before #1293 can.
     """
-    survivor = follow_merge_chain(session, row, row.diarization_label)
-    return None if survivor.merged_into_id is not None else survivor
+    current, seen = row, {row.id}
+    while current.merged_into_id is not None:
+        nxt = session.get(RecordingSpeaker, current.merged_into_id)
+        if nxt is None or nxt.id in seen or nxt.recording_id != row.recording_id:
+            return None
+        seen.add(nxt.id)
+        current = nxt
+    return current
+
+
+def _identifying_name(session, speaker: RecordingSpeaker) -> str | None:
+    """The name a later label would resolve to for this speaker, if any.
+
+    Its own name, else its person's. A sequential "Speaker N" identifies no
+    one: this run numbers its unnamed speakers afresh.
+    """
+    names = [speaker.local_name]
+    if speaker.global_speaker_id is not None:
+        person = session.get(GlobalSpeaker, speaker.global_speaker_id)
+        names.append(person.name if person is not None else None)
+    return next(
+        (name for name in names if name and not is_placeholder_speaker_name(name)),
+        None,
+    )
 
 
 def _keep_merge(
@@ -386,7 +408,9 @@ def _keep_merge(
     )
     _rewrite_segment_labels(final_segments, label, survivor.diarization_label)
     entry = {"id": survivor.id, "label": survivor.diarization_label}
-    resolved_names_map.setdefault(name, entry)
+    identifying = _identifying_name(session, survivor)
+    if identifying is not None:
+        resolved_names_map.setdefault(identifying, entry)
     return {**entry, "name": name}
 
 
@@ -848,7 +872,12 @@ def assign_and_identify_speakers(
         if identity.name_source == SOURCE_VOICEPRINT:
             matched.append(work)
 
-        target = resolved_names_map.get(identity.name)
+        # A placeholder names nobody, so two that match are not one speaker.
+        target = (
+            None
+            if is_placeholder_speaker_name(identity.name)
+            else resolved_names_map.get(identity.name)
+        )
         survivor = (
             _absorb_into_existing_name(
                 session,

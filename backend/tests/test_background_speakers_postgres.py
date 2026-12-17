@@ -932,16 +932,39 @@ def _survivors(db: Database, recording: Recording) -> dict[str, str | None]:
         }
     survivors: dict[str, str | None] = {}
     for row in rows.values():
-        current, seen = row, {row.id}
-        while current.merged_into_id is not None:
-            current = rows[current.merged_into_id]
-            if current.id in seen:
+        current: RecordingSpeaker | None = row
+        seen = {row.id}
+        while current is not None and current.merged_into_id is not None:
+            current = rows.get(current.merged_into_id)
+            if current is None or current.id in seen:
+                current = None
                 break
             seen.add(current.id)
         survivors[row.diarization_label] = (
-            None if current.merged_into_id is not None else current.diarization_label
+            None if current is None else current.diarization_label
         )
     return survivors
+
+
+def _merged_into(db: Database, recording: Recording) -> dict[str, str | None]:
+    """Each speaker's label, and the label of the speaker it is merged into."""
+    with Session(db.engine) as session:
+        rows = {
+            row.id: row
+            for row in session.exec(
+                select(RecordingSpeaker).where(
+                    RecordingSpeaker.recording_id == recording.id
+                )
+            ).all()
+        }
+    return {
+        row.diarization_label: (
+            None
+            if row.merged_into_id is None
+            else rows[row.merged_into_id].diarization_label
+        )
+        for row in rows.values()
+    }
 
 
 def _line_speakers(db: Database, recording: Recording) -> dict[str, str | None]:
@@ -1127,6 +1150,149 @@ async def test_a_retry_keeps_a_merge_made_by_hand(
 
 
 SPORT = "And now the sport."
+
+
+def _speakers_of(session: Session, recording: Recording) -> list[RecordingSpeaker]:
+    return list(
+        session.exec(
+            select(RecordingSpeaker)
+            .where(RecordingSpeaker.recording_id == recording.id)
+            .order_by(RecordingSpeaker.diarization_label)
+        ).all()
+    )
+
+
+async def test_a_kept_merge_lends_no_placeholder_to_merge_by_name(
+    db: Database, client: AsyncClient
+) -> None:
+    """The user merges the first of three unnamed speakers into the second.
+
+    The settled retry numbers its unnamed speakers afresh: the second becomes
+    Speaker 1, and the third Speaker 2, the second's old number. A number
+    names nobody, so the third stays a speaker of its own (#1293).
+    """
+    recording = _seed(db)
+    with Session(db.engine) as session:
+        first = _speakers_of(session, recording)[0]
+        first.global_speaker_id, first.name = None, "Speaker 1"
+        session.commit()
+    _unname_television(db, recording)
+    merged = await client.post(
+        f"/api/v1/speakers/recordings/{recording.public_id}/merge",
+        json={
+            "source_speaker_label": "SPEAKER_00",
+            "target_speaker_label": "SPEAKER_01",
+        },
+    )
+    assert merged.status_code == 200, merged.text
+
+    _reprocess(
+        db,
+        recording,
+        [*LINES, (12.0, 13.5, "SPEAKER_02", SPORT)],
+        settled=True,
+        voices={
+            "SPEAKER_00": STRANGER,
+            "SPEAKER_01": LIKE_BOB,
+            "SPEAKER_02": LIKE_DANA,
+        },
+    )
+
+    assert _survivors(db, recording) == {
+        "SPEAKER_00": "SPEAKER_01",
+        "SPEAKER_01": "SPEAKER_01",
+        "SPEAKER_02": "SPEAKER_02",
+    }
+    assert _line_speakers(db, recording)[SPORT] == "SPEAKER_02"
+
+
+async def test_a_retry_follows_a_chain_of_merges_to_its_end(
+    db: Database, client: AsyncClient
+) -> None:
+    """Earlier passes merged the first speaker into the second, and the second
+    into Dana Example's speaker, which has no speech in the retry (#1293).
+
+    The first's speech goes to the end of that chain, and a new speaker who
+    sounds like Dana joins her speaker there by name, never one merged away.
+    """
+    recording = _seed(db)
+    _add_voices(db)
+    with Session(db.engine) as session:
+        dana = session.exec(
+            select(GlobalSpeaker).where(GlobalSpeaker.name == "Dana Example")
+        ).one()
+        first, second = _speakers_of(session, recording)
+        third = RecordingSpeaker(
+            recording_id=recording.id,
+            diarization_label="SPEAKER_02",
+            global_speaker_id=dana.id,
+            name=dana.name,
+        )
+        session.add(third)
+        session.flush()
+        first.global_speaker_id, first.name = None, "Speaker 1"
+        first.merged_into_id = second.id
+        second.local_name, second.name = None, "Speaker 2"
+        second.merged_into_id = third.id
+        session.commit()
+
+    _reprocess(
+        db,
+        recording,
+        [
+            (0.0, 4.0, "SPEAKER_00", BUDGET),
+            (4.0, 6.0, "SPEAKER_03", WEATHER),
+            (6.0, 10.0, "SPEAKER_00", FIGURES),
+            (10.0, 12.0, "SPEAKER_03", NEWS),
+        ],
+        settled=True,
+        voices={"SPEAKER_00": STRANGER, "SPEAKER_03": LIKE_DANA},
+    )
+
+    assert _merged_into(db, recording) == {
+        "SPEAKER_00": "SPEAKER_01",
+        "SPEAKER_01": "SPEAKER_02",
+        "SPEAKER_02": None,
+        "SPEAKER_03": "SPEAKER_02",
+    }
+    assert set(_line_speakers(db, recording).values()) == {"SPEAKER_02"}
+
+
+@pytest.mark.parametrize("broken", ["loop", "other-recording"])
+async def test_a_retry_unmerges_a_speaker_whose_merges_end_nowhere(
+    db: Database, client: AsyncClient, broken: str
+) -> None:
+    """An earlier run left the first speaker's merges in a loop, or ending in
+    another recording, so they have no survivor here (#1293).
+
+    The retry unmerges that speaker alone, and its label's speech is its own.
+    """
+    recording = _seed(db)
+    other = _seed(db) if broken == "other-recording" else None
+    with Session(db.engine) as session:
+        first, second = _speakers_of(session, recording)
+        if other is None:
+            first.merged_into_id, second.merged_into_id = second.id, first.id
+        else:
+            first.merged_into_id = _speakers_of(session, other)[1].id
+        session.commit()
+
+    _reprocess(
+        db,
+        recording,
+        [
+            (float(start), float(end), label, words)
+            for start, end, label, words in LINES
+        ],
+        settled=True,
+        voices={"SPEAKER_00": LIKE_BOB, "SPEAKER_01": LIKE_DANA},
+    )
+
+    assert _survivors(db, recording) == {
+        "SPEAKER_00": "SPEAKER_00",
+        "SPEAKER_01": "SPEAKER_00" if other is None else "SPEAKER_01",
+    }
+    assert _line_speakers(db, recording)[BUDGET] == "SPEAKER_00"
 
 
 @pytest.mark.parametrize(
