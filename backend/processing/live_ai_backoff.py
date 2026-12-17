@@ -408,8 +408,10 @@ _REASONS = {
     "error": "{provider} failed for {model}",
 }
 # A user's own subscription, which has no API key and no model to fix.
-# ``whose`` names it for the reader: "your" for the meeting's owner, whose
-# subscription it is, and "the owner's" for anyone else (#1289).
+# ``whose`` names it for the reader of a notice: "your" for the meeting's
+# owner, whose subscription it is, and "the owner's" for anyone else. The
+# panel line, stored once and read by everyone who can edit, says "the"
+# (#1289).
 _SUBSCRIPTION_REASONS = {
     "auth": "{whose} {provider} needs reconnecting",
     "rate_limit": "{whose} {provider} has reached its usage limit",
@@ -447,15 +449,15 @@ def paused_message(purpose: str, states: list[TierState]) -> str:
     """The Meeting Edge panel's line while no tier answers.
 
     It is stored as the panel's error, so the owner and editors read it as
-    written. Someone who can only view reads a fixed line instead
-    (``ai_failure_for_caller``).
+    written, and it names nobody's subscription as theirs. Someone who can
+    only view reads a fixed line instead (``ai_failure_for_caller``).
 
     The name ask has no panel; its message is only the exception's.
     """
     feature = _features((purpose,))
     if not states:
         return f"{feature} could not be updated."
-    reasons = "; ".join(failure_reason(state) for state in states)
+    reasons = "; ".join(failure_reason(state, whose="the") for state in states)
     if all(state.stopped for state in states):
         action = "It stays off until the AI settings change."
     else:

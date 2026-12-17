@@ -444,6 +444,24 @@ def test_a_stopped_subscription_is_the_owners_own_to_fix(clock, owner, admin, ex
     assert (notice["fixable_by"], notice["settings"], notice["message"]) == expected
 
 
+def test_the_paused_line_calls_the_subscription_nobodys_own(clock):
+    """The owner and editors read the one stored line alike (#1289)."""
+    subscription = Subscription(
+        "cli", "sonnet", CliCredentialUnavailableError("reconnect")
+    )
+
+    with pytest.raises(LiveAIUnavailable) as raised:
+        _call(subscription)
+
+    assert str(raised.value) == (
+        "Meeting Edge is paused: the Claude subscription needs reconnecting. "
+        "It stays off until the AI settings change."
+    )
+    # The owner's own notice still says it is theirs.
+    (notice,) = live_ai_notices(RECORDING, viewer_is_admin=False, viewer_is_owner=True)
+    assert notice["message"].startswith("Meeting Edge: your Claude subscription")
+
+
 def test_a_notice_keeps_its_id_and_leaves_when_its_provider_answers(clock):
     errors = [None, _http_error(500), _http_error(500)]
     provider = Provider("ollama", "flaky", lambda: errors.pop())
