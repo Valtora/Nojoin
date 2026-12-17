@@ -1,6 +1,9 @@
 package ops
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -9,6 +12,7 @@ import (
 	"github.com/Valtora/Nojoin/proton/internal/calendar"
 	"github.com/Valtora/Nojoin/proton/internal/fakeproton"
 	"github.com/Valtora/Nojoin/proton/internal/ical"
+	"github.com/Valtora/Nojoin/proton/internal/papi"
 	"github.com/Valtora/Nojoin/proton/internal/protocol"
 )
 
@@ -56,7 +60,23 @@ func TestListCalendars(t *testing.T) {
 	if team.Writable || team.Name != "Team (view only)" {
 		t.Fatalf("a member without the write bit cannot write: %+v", team)
 	}
-	h.noCalls("/calendar/v2/", "/core/v4/keys/salts")
+	h.noCalls("/calendar/v2/", "/core/v4/keys/salts", "/settings/")
+	if h.countCalls("GET", "/calendar/v1/user-settings") != 1 {
+		t.Fatal("the calendar settings come from GET /calendar/v1/user-settings")
+	}
+}
+
+// Proton stopped serving GET /settings/calendar in December 2026 (#1322). The fake
+// answers it as Proton does now, so a helper still reading it fails here.
+func TestTheOldCalendarSettingsRouteIsGone(t *testing.T) {
+	h := newHarness(t)
+	c := papi.New(h.s.URL, "")
+	c.UID, c.AccessToken = h.sess.UID, h.sess.AccessToken
+	err := c.Get(context.Background(), "/settings/calendar", nil, nil)
+	var ae *papi.APIError
+	if !errors.As(err, &ae) || ae.Status != 404 || ae.Code != 404 || ae.Message != "Path not found" {
+		t.Fatalf("GET /settings/calendar gave %v", err)
+	}
 }
 
 func TestListEventsReadsEveryBucketChunkAndPage(t *testing.T) {
@@ -260,4 +280,26 @@ func TestValidate(t *testing.T) {
 		t.Fatalf("%+v", out.Problems)
 	}
 	h.noCalls("/")
+}
+
+// A refused request is named by its method and route template, never by the
+// IDs in its path (#1322).
+func TestARefusalNamesTheRequestWithoutItsIDs(t *testing.T) {
+	h := newHarness(t)
+	h.s.Fail("GET", "/calendar/v1/user-settings", 404, 404, "Path not found")
+	e := h.fail("list_calendars", map[string]any{})
+	if e.Code != protocol.CodeNotFound || e.ProviderRequest == nil || *e.ProviderRequest != "GET /calendar/v1/user-settings" ||
+		e.HTTPStatus == nil || *e.HTTPStatus != 404 || e.ProviderCode == nil || *e.ProviderCode != 404 {
+		t.Fatalf("list_calendars on a removed route gave %+v", e)
+	}
+
+	h.s.Fail("GET", "/calendar/v1/"+h.cal+"/events", 404, 404, "Path not found")
+	e = h.fail("list_events", map[string]any{"calendar_id": h.cal, "window": window("2026-12-01T00:00:00Z", "2026-12-31T00:00:00Z")})
+	if e.ProviderRequest == nil || *e.ProviderRequest != "GET /calendar/v1/{id}/events" {
+		t.Fatalf("list_events named %v", e.ProviderRequest)
+	}
+	raw, _ := json.Marshal(e)
+	if strings.Contains(string(raw), h.cal) {
+		t.Fatalf("the error carries the calendar ID: %s", raw)
+	}
 }

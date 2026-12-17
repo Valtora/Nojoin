@@ -72,7 +72,7 @@ func fromAPIError(ae *APIError) *protocol.Error {
 	default:
 		e = protocol.Errorf(protocol.CodeProviderRejected, "Proton refused the request: %s", msg)
 	}
-	return e.WithProvider(ae.Code, ae.Status)
+	return ae.Annotate(e)
 }
 
 // WasSent reports whether a failed request had been written to the wire, so a

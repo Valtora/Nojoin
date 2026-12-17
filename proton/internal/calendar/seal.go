@@ -132,7 +132,7 @@ func putSync(ctx context.Context, c *papi.Client, calendarID string, req SyncReq
 	if err := c.Put(ctx, "/calendar/v1/"+calendarID+"/events/sync", req, &resp); err != nil {
 		var ae *papi.APIError
 		if errors.As(err, &ae) {
-			return nil, syncEntryError(ae.Code, ae.Message, ae.Status)
+			return nil, syncEntryError(ae.Code, ae.Message, ae.Status).WithRequest(ae.Method, ae.Route)
 		}
 		if errors.Is(err, papi.ErrAccessTokenExpired) {
 			return nil, papi.ToProtocol(err, false)
