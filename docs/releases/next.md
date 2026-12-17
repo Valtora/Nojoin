@@ -40,6 +40,10 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Settings and administration
 
+- **Retry processing** on a meeting restored from a backup now keeps its previous transcript and speakers until the new ones are ready, if a reprocess of it had failed. Before, it deleted them first. For a meeting restored by 4.1.1 or earlier, restore the archive again with **Overwrite** before retrying (#1317).
+- A meeting that was being reprocessed when the backup was taken is restored with its previous transcript, ready to read, edit or reprocess. Before, retrying it deleted that transcript (#1317).
+- A restored meeting whose processing had failed, or had failed after its transcript was saved, now says so and why. Before, one that was processed with a problem read as completed (#1311).
+
 ### API and MCP
 
 ### Deployment and dependencies
