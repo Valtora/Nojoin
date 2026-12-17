@@ -256,6 +256,10 @@ async def _rename(
     return await client.put(f"/api/v1/speakers/{person}", json={"name": name, **also})
 
 
+async def _delete(client: AsyncClient, person: int) -> Any:
+    return await client.delete(f"/api/v1/speakers/{person}")
+
+
 async def _merge(client: AsyncClient, source: int, target: int) -> Any:
     return await client.post(
         "/api/v1/speakers/merge",
@@ -263,17 +267,19 @@ async def _merge(client: AsyncClient, source: int, target: int) -> Any:
     )
 
 
-async def _until_blocked(db: Database, task: asyncio.Task[Any]) -> None:
-    """Wait until the request behind ``task`` waits for a lock held by the test."""
+async def _until_blocked(db: Database, *tasks: asyncio.Task[Any]) -> None:
+    """Wait until every request behind ``tasks`` waits for a lock."""
     for _ in range(200):
-        assert not task.done(), task.result()
+        for task in tasks:
+            assert not task.done(), task.result()
         with db.engine.connect() as connection:
-            if connection.execute(
-                text("SELECT count(*) FROM pg_locks WHERE NOT granted")
-            ).scalar_one():
-                return
+            waiting = connection.execute(
+                text("SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted")
+            ).scalar_one()
+        if waiting >= len(tasks):
+            return
         await asyncio.sleep(0.02)
-    raise AssertionError("the request never waited for the lock")
+    raise AssertionError("a request never waited for a lock")
 
 
 # --- renames ------------------------------------------------------------------
@@ -447,6 +453,51 @@ async def test_a_rename_waits_its_turn_and_locks_meetings_in_order(
         "Alice Example spoke.",
         "Alice Example left.",
     ]
+
+
+@pytest.mark.parametrize("first", ["rename", "delete"])
+async def test_a_rename_and_a_delete_of_one_person_wait_for_each_other(
+    db: Database, client: AsyncClient, first: str
+) -> None:
+    """Neither fails, and the second starts from what the first left.
+
+    The test holds a row the first request reaches part way through, starts the
+    second, and lets go once both wait.
+    """
+    alice = _person(db, OLD)
+    meetings = [_meeting(db, [Speaker("SPEAKER_00", alice)]) for _ in range(2)]
+    hold, requests = {
+        "rename": (
+            f"SELECT id FROM recording_speakers WHERE recording_id = {meetings[1]}"
+            " FOR UPDATE",
+            [lambda: _rename(client, alice), lambda: _delete(client, alice)],
+        ),
+        # Refused to a delete, and not to the lock a rename takes.
+        "delete": (
+            "SELECT id FROM global_speakers FOR KEY SHARE",
+            [lambda: _delete(client, alice), lambda: _rename(client, alice)],
+        ),
+    }[first]
+
+    tasks: list[asyncio.Task[Any]] = []
+    with db.engine.connect() as holder:
+        holder.execute(text(hold))
+        for request in requests:
+            tasks.append(asyncio.create_task(request()))
+            await _until_blocked(db, *tasks)
+        holder.commit()
+    responses = await asyncio.wait_for(asyncio.gather(*tasks), 10)
+
+    renamed = first == "rename"
+    assert [response.status_code for response in responses] == [
+        200,
+        200 if renamed else 404,
+    ]
+    assert _people(db) == {}
+    name = NEW if renamed else OLD
+    for meeting in meetings:
+        assert _links(db, meeting)["SPEAKER_00"] == (None, name, None)
+        assert f"{name} opened" in _notes(db, meeting)
 
 
 # --- merges -------------------------------------------------------------------

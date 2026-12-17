@@ -6,10 +6,11 @@ meeting moves lines, which the canonical pipeline does for a meeting from an
 older version as for any other. Splitting a person, and speaker edits made
 inside one older meeting, stay refused (``helpers``).
 
-Locks are taken in one order, the one a rename inside a meeting takes: the
-transcripts first, by recording id, then the people. Two requests that share
-meetings then wait for each other instead of deadlocking, and what is read
-after the locks is what the request before them left.
+A rename, a merge and a deletion take their locks in one order, the one a
+rename inside a meeting takes: the transcripts first, by recording id, then the
+people. Two requests that share meetings or a person then wait for each other
+instead of deadlocking, and what is read after the locks is what the request
+before them left.
 
 Nothing here commits: the caller commits the whole change or none of it.
 """
@@ -81,6 +82,14 @@ async def _lock_person(
     return person
 
 
+async def lock_person_and_meetings(
+    db: AsyncSession, person_id: int, *, deleting: bool = False
+) -> GlobalSpeaker:
+    """Hold a person with their linked meetings, and read them as of the lock."""
+    await _lock_linked_transcripts(db, person_id)
+    return await _lock_person(db, person_id, deleting=deleting)
+
+
 def _shows_its_own_name(session: Session, link: RecordingSpeaker) -> bool:
     """Whether the meeting, and so its notes, use this speaker's own name.
 
@@ -134,8 +143,7 @@ def _rename_links(session: Session, person: GlobalSpeaker, new_name: str) -> Non
 
 async def rename_person(db: AsyncSession, person_id: int, new_name: str) -> None:
     """Rename a person, with their speakers and AI notes in every linked meeting."""
-    await _lock_linked_transcripts(db, person_id)
-    person = await _lock_person(db, person_id)
+    person = await lock_person_and_meetings(db, person_id)
     if person.name != new_name:
         await db.run_sync(lambda session: _rename_links(session, person, new_name))
 

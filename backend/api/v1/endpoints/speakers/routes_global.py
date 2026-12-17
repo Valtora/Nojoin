@@ -70,7 +70,11 @@ from .helpers import (
     _require_recordings_support_speaker_mutations,
     _spans_to_learn_from,
 )
-from .people_changes import move_links_to_person, rename_person
+from .people_changes import (
+    lock_person_and_meetings,
+    move_links_to_person,
+    rename_person,
+)
 from .router import router
 from .split_voiceprints import (
     apply_split_to_new_person,
@@ -365,6 +369,8 @@ async def delete_global_speaker(
     if not speaker or speaker.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Speaker not found")
 
+    # A rename that finished while this waited leaves its name to the meetings.
+    speaker = await lock_person_and_meetings(db, speaker_id, deleting=True)
     linked_result = await db.execute(
         select(RecordingSpeaker).where(RecordingSpeaker.global_speaker_id == speaker_id)
     )
