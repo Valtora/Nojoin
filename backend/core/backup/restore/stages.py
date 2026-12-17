@@ -606,6 +606,9 @@ def _normalise_restored_recording_state(session: Any, state: "_RestoreState") ->
     A recording captured mid-flight carries a status this installation can never
     advance. Recordings whose transcript came across completed are marked processed;
     the rest are marked errored so the operator can reprocess them deliberately.
+    Two of them keep more of their last run (``run_state``): a reprocess in
+    progress hands back the transcript it retained and ends in error, and a
+    meeting Retry Speaker Inference held gets its last run's failure back.
 
     Every restored recording also counts as a finished meeting, so Discard never
     deletes one outright (issue #833). An archive written before
@@ -613,6 +616,8 @@ def _normalise_restored_recording_state(session: Any, state: "_RestoreState") ->
     restored failure may hold a finished meeting whose reprocess failed. A
     restored first pass that never finished can still go to the bin.
     """
+    from backend.core.backup.restore.run_state import settle_restored_run
+
     for recording_id in sorted(state.restored_recording_ids):
         recording = session.get(runtime.Recording, recording_id)
         if recording is None:
@@ -620,6 +625,16 @@ def _normalise_restored_recording_state(session: Any, state: "_RestoreState") ->
 
         if getattr(recording, "first_processed_at", None) is None:
             recording.first_processed_at = utc_now()
+            session.add(recording)
+
+        if recording_id in state.recordings_with_run_state:
+            carried = session.exec(
+                select(runtime.Transcript).where(
+                    runtime.Transcript.recording_id == recording_id
+                )
+            ).one()
+            settle_restored_run(recording, carried)
+            session.add(carried)
             session.add(recording)
 
         status = getattr(recording, "status", None)
@@ -640,7 +655,8 @@ def _normalise_restored_recording_state(session: Any, state: "_RestoreState") ->
             recording.status = RESTORED_RECORDING_TERMINAL_STATUS
         else:
             recording.status = RESTORED_RECORDING_INTERRUPTED_STATUS
-            if transcript is not None:
+            # A transcription that had failed already says why.
+            if transcript is not None and not transcript.transcription_failed():
                 transcript.fail_transcription(RESTORED_RECORDING_INTERRUPTED_MESSAGE)
                 session.add(transcript)
 

@@ -616,7 +616,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       addNotification({
         type: accepted ? "warning" : "error",
         message: accepted ? "Speaker renamed, but the recording could not be refreshed."
-          : "Failed to rename speaker. Please try again.",
+          : getErrorDetail(error) ?? "Failed to rename speaker. Please try again.",
       });
       return accepted;
     }

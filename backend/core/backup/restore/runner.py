@@ -157,14 +157,16 @@ def _remap_overlap_speaker_ids(segments: Any, speaker_ids: Dict[int, int]) -> An
 def _prepare_transcript_row(
     item_data: Dict[str, Any], id_map: Dict[str, Dict[int, int]]
 ) -> Dict[str, Any]:
-    from backend.utils.transcript_settling import durable_settling_state
+    # Imported here: it reaches the config manager, whose import creates the data
+    # directories, and the storage scan's command must run without writing any.
+    from backend.core.backup.restore.run_state import kept_run_state
 
     # Runtime publication state belongs to this installation. Retain only
     # recording-level provenance alongside the archived text and segments.
     prepared = {
         **item_data,
         "change_sequence": 0,
-        "settling_state": durable_settling_state(item_data.get("settling_state")),
+        "settling_state": kept_run_state(item_data),
     }
     # Speakers, people and users are restored before transcripts, so their
     # maps are complete here.
@@ -361,6 +363,8 @@ def _record_inserted_row(ctx: _RowContext, instance) -> None:
     elif ctx.table_name == "recordings" and getattr(instance, "audio_path", None):
         _record_restored_recording(ctx, instance)
     elif ctx.table_name == "transcripts":
+        from backend.core.backup.restore.run_state import holds_run_state
+
         settling_state = ctx.item_data.get("settling_state") or {}
         if settling_state.get("name_anchors"):
             state.recordings_with_name_anchors.add(instance.recording_id)
@@ -368,6 +372,8 @@ def _record_inserted_row(ctx: _RowContext, instance) -> None:
             state.archived_name_anchors[instance.recording_id] = (
                 ctx.archived_name_anchors
             )
+        if holds_run_state(settling_state):
+            state.recordings_with_run_state.add(instance.recording_id)
 
 
 def _restore_table(

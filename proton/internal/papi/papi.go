@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Valtora/Nojoin/proton/internal/protocol"
 )
 
 // AppVersion is the client identity sent as x-pm-appversion on every request.
@@ -62,6 +64,16 @@ type APIError struct {
 	Message    string
 	Details    json.RawMessage
 	RetryAfter time.Duration
+	// Method and Route name the refused request; Route is RouteTemplate of
+	// its path, so it is safe to log.
+	Method string
+	Route  string
+}
+
+// Annotate records Proton's code, the HTTP status and the refused request on
+// a protocol error.
+func (e *APIError) Annotate(pe *protocol.Error) *protocol.Error {
+	return pe.WithProvider(e.Code, e.Status).WithRequest(e.Method, e.Route)
 }
 
 func (e *APIError) Error() string {
@@ -253,7 +265,8 @@ func (c *Client) send(ctx context.Context, method, path string, query url.Values
 		return ErrAccessTokenExpired
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 || (envelope.Code != 0 && envelope.Code != CodeSuccess && envelope.Code != CodeSuccessMulti) {
-		apiErr := &APIError{Status: res.StatusCode, Code: envelope.Code, Message: envelope.Error, Details: envelope.Details}
+		apiErr := &APIError{Status: res.StatusCode, Code: envelope.Code, Message: envelope.Error, Details: envelope.Details,
+			Method: method, Route: RouteTemplate(path)}
 		if res.StatusCode == http.StatusTooManyRequests {
 			apiErr.RetryAfter = parseRetryAfter(res.Header.Get("Retry-After"))
 		}
@@ -298,4 +311,33 @@ func MaskAddresses(s string) string {
 func IsCode(err error, code int) bool {
 	var ae *APIError
 	return errors.As(err, &ae) && ae.Code == code
+}
+
+// routeWords are the fixed segments of the paths the helper calls. Every other
+// segment is an ID, a cursor or an address and RouteTemplate masks it, so a
+// route added later cannot leak one into a log: at worst its own words show as
+// {id} until they are listed here.
+var routeWords = map[string]bool{
+	"auth": true, "core": true, "calendar": true, "mail": true,
+	"v1": true, "v2": true, "v4": true,
+	"sessions": true, "info": true, "2fa": true, "refresh": true,
+	"users": true, "unlock": true, "lock": true, "addresses": true, "keys": true, "salts": true,
+	"user-settings": true, "bootstrap": true, "events": true, "sync": true, "attendees": true,
+	"personal": true, "modelevents": true, "latest": true,
+	"messages": true, "attachments": true,
+}
+
+// RouteTemplate is a request path safe to log: its fixed words kept, every
+// other segment replaced by {id}, and any query or fragment dropped.
+func RouteTemplate(path string) string {
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		if part != "" && !routeWords[part] {
+			parts[i] = "{id}"
+		}
+	}
+	return strings.Join(parts, "/")
 }

@@ -55,8 +55,7 @@ def generate_notes_task(
     tokenless queued tasks exit without claiming.
     """
     session = self.session
-    recording = None
-    transcript = None
+    recording = transcript = None
     try:
         recording = session.get(Recording, recording_id)
         if not recording:
@@ -125,6 +124,7 @@ def generate_notes_task(
         speaker_map = with_live_speaker_names(
             session, recording_id, build_recording_speaker_map(speakers)
         )
+        names_read = shown_names(speakers, speaker_map)
         timeline_notes = load_recording_timeline_notes(session, recording_id)
         transcript_text = render_timeline_for_llm(
             segments,
@@ -194,7 +194,7 @@ def generate_notes_task(
         if transcript is None:
             session.rollback()
             return
-        notes = name_speaker_labels(notes, speaker_map)
+        notes = names_since_prompt(session, recording_id, names_read).in_notes(notes)
         captures = notes_context.captures or ()
         notes = place_generated_captures(session, recording_id, notes, captures)
         transcript.notes = append_user_notes_section(notes, appendix)

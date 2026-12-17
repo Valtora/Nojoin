@@ -65,6 +65,7 @@ from backend.utils.reprocess_publication import (
     NOTES_KEPT_ON_REQUEUE,
     holds_unpublished_live_lines,
     mark_reprocess_pending,
+    rebuild_retained_lines,
     reprocess_publication_pending,
 )
 from backend.utils.stored_paths import confined_recording_path
@@ -754,6 +755,7 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
             or reprocess_publication_pending(existing_transcript)
         )
     ):
+        await db.run_sync(lambda session: rebuild_retained_lines(session, recording_id))
         mark_reprocess_pending(existing_transcript)
         if existing_transcript.transcription_failed():
             existing_transcript.error_message = None

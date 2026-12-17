@@ -30,21 +30,32 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
+- In a meeting's **Speakers** panel, or when you rename a speaker from the transcript, a refused change now shows the reason instead of only that it failed (#1318).
+- A live speaker you named as someone in **People** keeps up when you rename that person or merge them into someone else before processing finishes. Before, the old name could come back on the processed transcript (#1318).
+
 ### Meetings, tags and search
 
+- A meeting whose processing fails after its transcript is saved now gives one notification, that it was processed with a problem. Before, an error notification could come first (#1311).
 - Search from a connected assistant (`search_context`) and Meeting Chat across tagged meetings now find the AI notes of every finished meeting, as they are now. Before, they found only notes made with **Regenerate Notes**, in their wording from then (#1316).
 
 ### Notes and AI providers
 
 - **Retry processing** on a failed meeting now always keeps its meeting notes until new ones are written. Before, it cleared them on a meeting restored from a backup after a reprocess had failed (#1309).
+- Renaming or merging speakers or people while a meeting's notes are being generated now reaches those notes, and the title written with them. Before, they were saved with the old names (#1318).
 
 ### People, tasks and calendar
 
 - Renaming a person in **People** works when they are linked to meetings made by an older version, and also updates their name in the AI notes of those meetings and every other one they are in. Your own notes stay as you wrote them (#1307).
 - Two people can be merged whatever version made their meetings, and an older meeting with both of them ends with one speaker (#1307).
 - When adding, saving or merging a person is refused, a notification gives the reason and the dialog stays open with what you typed (#1307).
+- Connecting a Proton account works again, and so does syncing one, after Proton moved a request Nojoin relies on. An account that was already connected syncs again by itself at its next sync after the upgrade, with no need to reconnect (#1322).
+- If Proton changes its service again in a way Nojoin cannot follow, connecting or syncing says so and to check for a Nojoin update, rather than to try again later (#1322).
 
 ### Settings and administration
+
+- **Retry processing** on a meeting restored from a backup now keeps its previous transcript and speakers until the new ones are ready, if a reprocess of it had failed. Before, it deleted them first. For a meeting restored by 4.1.1 or earlier, restore the archive again with **Overwrite** before retrying (#1317).
+- A meeting that was being reprocessed when the backup was taken is restored with its previous transcript, ready to read, edit or reprocess. Before, retrying it deleted that transcript (#1317).
+- A restored meeting whose processing had failed, or had failed after its transcript was saved, now says so and why. Before, one that was processed with a problem read as completed (#1311).
 
 ### API and MCP
 

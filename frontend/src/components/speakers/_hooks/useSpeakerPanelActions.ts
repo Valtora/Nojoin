@@ -17,8 +17,8 @@ import {
   updateSpeaker,
 } from "@/lib/api";
 import { useNotificationStore } from "@/lib/notificationStore";
-import { getErrorMessage } from "@/lib/errors";
 import { libraryVoiceprintNotices } from "@/lib/libraryVoiceprint";
+import { notifyRequestError } from "@/lib/notifyRequestError";
 import type { SpeakerNameDecision } from "@/lib/speakerNameReview";
 import { useSpeakerNameReview } from "@/lib/useSpeakerNameReview";
 
@@ -181,8 +181,7 @@ export function useSpeakerPanelActions(
       }
       return true;
     } catch (e: unknown) {
-      console.error("Failed to rename speaker", e);
-      addNotification({ type: "error", message: "Failed to rename speaker." });
+      notifyRequestError(e, "Failed to rename speaker.");
       return false;
     } finally {
       setIsSubmitting(false);
@@ -219,8 +218,7 @@ export function useSpeakerPanelActions(
       onRefresh();
       return true;
     } catch (e: unknown) {
-      console.error("Failed to merge speakers", e);
-      addNotification({ type: "error", message: "Failed to merge speakers." });
+      notifyRequestError(e, "Failed to merge speakers.");
       return false;
     } finally {
       setIsSubmitting(false);
@@ -249,8 +247,7 @@ export function useSpeakerPanelActions(
       setDeletingSpeaker(null);
       onRefresh();
     } catch (e: unknown) {
-      console.error("Failed to delete speaker", e);
-      addNotification({ type: "error", message: "Failed to delete speaker." });
+      notifyRequestError(e, "Failed to delete speaker.");
     } finally {
       setIsSubmitting(false);
     }
@@ -269,11 +266,7 @@ export function useSpeakerPanelActions(
       setBatchVoiceprintResults(null);
       setVoiceprintModalOpen(true);
     } catch (e: unknown) {
-      console.error("Failed to extract voiceprint", e);
-      addNotification({
-        type: "error",
-        message: getErrorMessage(e, "Failed to extract voiceprint."),
-      });
+      notifyRequestError(e, "Failed to extract voiceprint.");
     } finally {
       setExtractingVoiceprint(null);
     }
@@ -297,11 +290,7 @@ export function useSpeakerPanelActions(
         addNotification({ type: "info", message });
       }
     } catch (e: unknown) {
-      console.error("Failed to promote speaker", e);
-      addNotification({
-        type: "error",
-        message: getErrorMessage(e, "Failed to add the speaker to People."),
-      });
+      notifyRequestError(e, "Failed to add the speaker to People.");
     } finally {
       setIsSubmitting(false);
     }
@@ -322,11 +311,7 @@ export function useSpeakerPanelActions(
         message: `Gave ${describeLineCount(cluster.restorable_utterance_count)} back to ${cluster.diarization_label}.`,
       });
     } catch (e: unknown) {
-      console.error("Failed to undo the speaker merge", e);
-      addNotification({
-        type: "error",
-        message: getErrorMessage(e, "Failed to undo the speaker merge."),
-      });
+      notifyRequestError(e, "Failed to undo the speaker merge.");
     } finally {
       setIsSubmitting(false);
     }

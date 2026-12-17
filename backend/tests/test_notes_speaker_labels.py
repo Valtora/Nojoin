@@ -23,7 +23,7 @@ from backend.tests.test_library_voiceprint_api import (
 )
 from backend.utils.notes_speaker_labels import (
     is_machine_speaker_label,
-    name_speaker_labels,
+    replace_in_generated_notes,
     replace_speaker_terms,
     transcript_names_by_label,
 )
@@ -245,6 +245,8 @@ def test_the_transcript_names_follow_its_own_resolution() -> None:
 
 def test_naming_labels_leaves_the_user_notes_alone() -> None:
     notes = "## Summary\nSPEAKER_02 agreed.\n\n## User Notes\n- [User] SPEAKER_02"
-    assert name_speaker_labels(notes, {"SPEAKER_02": "Speaker 3"}) == (
-        "## Summary\nSpeaker 3 agreed.\n\n## User Notes\n- [User] SPEAKER_02"
+    names = {"SPEAKER_02": "Speaker 3"}
+    assert replace_in_generated_notes(notes, names, labels=names) == (
+        "## Summary\nSpeaker 3 agreed.\n\n## User Notes\n- [User] SPEAKER_02",
+        1,
     )

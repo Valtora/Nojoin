@@ -199,7 +199,8 @@ def _retain_publication(engine: Engine, recording_id: int) -> None:
             False,
             id="retained-reprocess",
         ),
-        # A restore drops a failed reprocess's marker and keeps its error.
+        # A restore by 4.1.1 or earlier dropped a failed reprocess's marker
+        # and kept its error.
         pytest.param(
             (RecordingStatus.ERROR, "error"),
             _publish_lines,

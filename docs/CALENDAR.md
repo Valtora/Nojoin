@@ -154,6 +154,7 @@ An account shows **Reconnect required** when Proton refuses the stored session: 
 - **Proton asked Nojoin to slow down.** Proton rate-limited the account. The next sync tries again; nothing needs doing.
 - **Proton asked for a check Nojoin cannot show.** Sign in to Proton's web app from the same network once, then connect again.
 - **Proton did not accept that username or password** after several tries. Wait ten minutes: Nojoin limits attempts, since repeated wrong passwords can lock a Proton account.
+- **Proton has changed something Nojoin relies on.** Proton stopped answering a request Nojoin makes, so connecting or syncing cannot work until Nojoin is updated, and trying again will not help. Check for a Nojoin update. A connected account keeps its session: it shows **Needs attention** until the update, then syncs again at its next sync with no need to reconnect. The server log names the refused request, such as `GET /calendar/v1/user-settings`, which is what a bug report needs.
 
 ## Assistants and Your Calendars
 

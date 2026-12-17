@@ -28,6 +28,7 @@ from backend.tests.sqlite_schemas import (
     RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
     RECORDING_SPEAKERS_SCHEMA,
     RECORDINGS_SCHEMA,
+    SPEAKER_NAME_EVENTS_SCHEMA,
     TRANSCRIPTS_SCHEMA,
 )
 
@@ -62,6 +63,7 @@ async def test_session_maker() -> sessionmaker:
             RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
             PEOPLE_TAGS_SCHEMA,
             P_TAGS_SCHEMA,
+            SPEAKER_NAME_EVENTS_SCHEMA,
         ):
             await connection.execute(text(schema))
 
