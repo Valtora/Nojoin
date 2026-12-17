@@ -8,6 +8,7 @@ with no call-site changes.
 
 import logging
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.live_ai_backoff import (
     live_ai_chain,
     live_ai_error_message,
@@ -556,6 +557,8 @@ def _refresh_meeting_edge(self, recording_id: int):
             return None
         return payload
     except Exception as exc:  # noqa: BLE001 -- boundary: a failed refresh is logged and stored as the panel's state
+        if is_task_interruption(exc):
+            raise
         log_failed_run(logger, "Meeting Edge refresh", recording_id, exc)
 
         transcript = session.exec(

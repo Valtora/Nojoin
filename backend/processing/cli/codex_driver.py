@@ -372,11 +372,14 @@ class CodexExecDriver:
                 proc.communicate(input=stdin_text.encode()), timeout=timeout
             )
         except (asyncio.TimeoutError, TimeoutError) as exc:
-            proc.kill()
-            await proc.wait()
             raise CliOAuthUnavailableError(
                 f"Codex inference timed out after {timeout}s."
             ) from exc
+        finally:
+            # A turn that ran out of time, or whose task Celery stopped.
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
         return (
             proc.returncode or 0,
             stdout.decode(errors="replace"),

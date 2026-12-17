@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from typing import Iterator, List, Optional
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.vision import VisionImage
 
 from .markdown_tables import iter_non_empty, rows_to_markdown_table
@@ -65,6 +66,8 @@ def _chart_to_markdown(chart) -> Optional[str]:
                 row.append(values[row_index] if row_index < len(values) else "")
             rows.append(row)
     except Exception as e:  # noqa: BLE001 -- boundary: chart shapes vary widely
+        if is_task_interruption(e):
+            raise
         logger.debug("Chart data extraction failed: %s", e)
         return None
 
@@ -75,7 +78,9 @@ def _chart_to_markdown(chart) -> Optional[str]:
     try:
         if chart.has_title:
             title = chart.chart_title.text_frame.text.strip()
-    except Exception:  # noqa: BLE001 -- boundary: python-pptx raises assorted errors on charts without a title
+    except Exception as e:  # noqa: BLE001 -- boundary: python-pptx raises assorted errors on charts without a title
+        if is_task_interruption(e):
+            raise
         title = ""
     heading = f"Chart: {title}" if title else "Chart"
     return f"**{heading}**\n\n{table}"
@@ -87,6 +92,8 @@ def _picture_image(shape) -> Optional[VisionImage]:
         media_type = _PICTURE_MEDIA_TYPES.get((image.ext or "").lower(), "image/png")
         return VisionImage(data=image.blob, media_type=media_type)
     except Exception as e:  # noqa: BLE001 -- boundary: linked or corrupt pictures
+        if is_task_interruption(e):
+            raise
         logger.debug("Picture extraction failed: %s", e)
         return None
 
@@ -107,7 +114,9 @@ def _iter_shapes(shapes):
                 getattr(shape, "left", None) or 0,
             ),
         )
-    except Exception:  # noqa: BLE001 -- boundary: placeholders may lack geometry
+    except Exception as e:  # noqa: BLE001 -- boundary: placeholders may lack geometry
+        if is_task_interruption(e):
+            raise
         ordered = list(shapes)
 
     for shape in ordered:
@@ -129,6 +138,8 @@ def _slide_notes(slide) -> Optional[str]:
             return None
         notes = slide.notes_slide.notes_text_frame.text.strip()
     except Exception as e:  # noqa: BLE001 -- boundary: python-pptx raises assorted errors on malformed notes; the slide is still parsed
+        if is_task_interruption(e):
+            raise
         logger.debug("Notes extraction failed: %s", e)
         return None
     return notes or None
@@ -138,8 +149,9 @@ def _slide_title(slide) -> Optional[str]:
     try:
         if slide.shapes.title is not None:
             return (slide.shapes.title.text or "").strip() or None
-    except Exception:  # noqa: BLE001 -- boundary: layouts without a title placeholder
-        pass
+    except Exception as e:  # noqa: BLE001 -- boundary: layouts without a title placeholder
+        if is_task_interruption(e):
+            raise
     return None
 
 
@@ -255,6 +267,8 @@ def _docx_images(document, *, want_images: bool) -> List[VisionImage]:
                 continue
             images.append(VisionImage(data=part.blob, media_type=content_type))
     except Exception as e:  # noqa: BLE001 -- boundary: python-docx raises assorted errors on broken image parts; the text is still parsed
+        if is_task_interruption(e):
+            raise
         logger.debug("DOCX image extraction failed: %s", e)
     return images
 

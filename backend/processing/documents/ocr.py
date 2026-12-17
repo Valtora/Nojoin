@@ -23,6 +23,7 @@ import logging
 import shutil
 from typing import List, Optional, Sequence
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.vision import VisionImage
 
 logger = logging.getLogger(__name__)
@@ -83,6 +84,8 @@ def ocr_images(images: Sequence[VisionImage]) -> Optional[str]:
         try:
             text = _ocr_one(image)
         except Exception as e:  # noqa: BLE001 -- boundary: one unreadable image is survivable
+            if is_task_interruption(e):
+                raise
             logger.warning("OCR failed on image %s: %s", index, e)
             continue
         cleaned = (text or "").strip()

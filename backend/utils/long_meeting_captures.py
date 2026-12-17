@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 from typing import Callable, Iterable, Optional, Sequence
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.capture_placement import (
     MeetingCapture,
     capture_text_guard,
@@ -82,6 +83,8 @@ class PartCaptures:
             return notes
         try:
             return complete_part_notes(notes, numbers, self._captures)
-        except Exception:  # noqa: BLE001 -- boundary: the worker checks the final notes, so a part's are never lost over a marker
+        except Exception as error:  # noqa: BLE001 -- boundary: the worker checks the final notes, so a part's are never lost over a marker
+            if is_task_interruption(error):
+                raise
             logger.exception("Could not check the captures in notes for a part")
             return notes
