@@ -9,6 +9,8 @@ import wave
 from pathlib import Path
 
 import pytest
+from billiard.exceptions import Terminated
+from celery.exceptions import SoftTimeLimitExceeded
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
@@ -1779,6 +1781,223 @@ def test_live_failure_path_records_recoverable_outcome(monkeypatch, tmp_path):
     assert state["sequence_outcomes"]["0"]["outcome"] == "failed"
     assert state["sequence_outcomes"]["0"]["reason"] == "live_run_failed"
     assert state["sequence_outcomes"]["0"]["run"] == [0]
+
+
+STOPS = pytest.mark.parametrize("stop", [SoftTimeLimitExceeded, Terminated])
+
+
+@STOPS
+def test_a_stop_in_a_live_run_ends_the_task_without_failing_the_run(
+    monkeypatch, tmp_path, stop
+):
+    """A time limit or a termination reaches Celery (#1288). It is not a failed
+    run, so the sequence is neither marked failed nor passed over."""
+    from backend.models.recording import RecordingStatus
+    from backend.processing import live_transcribe as lt
+    from backend.processing import transcribe as transcribe_module
+
+    temp_dir = tmp_path / "15"
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        lt, "recording_upload_temp_dir", lambda rid, create=False: temp_dir
+    )
+    audio_store = _patch_live_deps(
+        monkeypatch, speech_map=lambda audio: [{"start": 0.0, "end": 1.0}]
+    )
+    _make_segment_wav(temp_dir, 0, 2.0, audio_store)
+
+    def stopped(path, config=None):
+        raise stop()
+
+    monkeypatch.setattr(transcribe_module, "transcribe_audio", stopped)
+    session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, _FakeTranscript()))
+
+    with pytest.raises(stop):
+        _run_live_task(monkeypatch, 15, 0, session)
+
+    state = lt.read_live_state(temp_dir / "live")
+    assert state["next_expected"] == 0
+    assert "0" not in state.get("sequence_outcomes", {})
+
+
+def _labels_raising(error: Exception):
+    def labels(run):
+        raise error
+
+    return labels
+
+
+def _label_a_live_run(monkeypatch, tmp_path, labels) -> dict:
+    """Run one live sequence with speaker labels on, ``labels`` standing in for
+    the label pass; returns the lane's state."""
+    from backend.models.recording import RecordingStatus
+    from backend.processing import live_transcribe as lt
+    from backend.processing.live_diarization import step as live_labels
+
+    temp_dir = tmp_path / "42"
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        lt, "recording_upload_temp_dir", lambda rid, create=False: temp_dir
+    )
+    audio_store = _patch_live_deps(
+        monkeypatch, speech_map=lambda audio: [{"start": 0.0, "end": 1.0}]
+    )
+    monkeypatch.setattr(lt, "live_speaker_labels_requested", lambda: True)
+    monkeypatch.setattr(live_labels, "run_live_speaker_labels", labels)
+    _make_segment_wav(temp_dir, 0, 2.0, audio_store)
+    session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, _FakeTranscript()))
+
+    _run_live_task(monkeypatch, 42, 0, session)
+    return lt.read_live_state(temp_dir / "live")
+
+
+@STOPS
+def test_a_stop_in_live_speaker_labels_ends_the_task(monkeypatch, tmp_path, stop):
+    with pytest.raises(stop):
+        _label_a_live_run(monkeypatch, tmp_path, _labels_raising(stop()))
+
+
+def test_failed_live_speaker_labels_leave_the_run_published(
+    monkeypatch, tmp_path, caplog
+):
+    labels = _labels_raising(ValueError("no model"))
+    state = _label_a_live_run(monkeypatch, tmp_path, labels)
+
+    assert state["next_expected"] == 1
+    assert "Live speaker labels failed for 42" in caplog.text
+
+
+def _fail_once_published(monkeypatch, error: Exception) -> list:
+    """Make ``error`` land once the run is published, where the label pass
+    would run next. Returns a list to keep the label passes in."""
+    from backend.processing import live_transcribe as lt
+
+    record_outcome = lt._record_live_sequence_outcome_metric
+
+    def fail(**metric):
+        if metric.get("outcome") == "consumed":
+            raise error
+        return record_outcome(**metric)
+
+    monkeypatch.setattr(lt, "_record_live_sequence_outcome_metric", fail)
+    return []
+
+
+@STOPS
+def test_a_stopped_live_run_does_no_label_pass(monkeypatch, tmp_path, stop):
+    """A stopped task does no further model work (#1288)."""
+    passes = _fail_once_published(monkeypatch, stop())
+
+    with pytest.raises(stop):
+        _label_a_live_run(monkeypatch, tmp_path, passes.append)
+    assert passes == []
+
+
+def test_a_live_run_failing_once_published_still_runs_its_labels(monkeypatch, tmp_path):
+    passes = _fail_once_published(monkeypatch, ValueError("lost row"))
+
+    _label_a_live_run(monkeypatch, tmp_path, passes.append)
+
+    assert len(passes) == 1
+
+
+class _PausedTail:
+    """A live run into a paused episode. Each error given is raised at its
+    step: ``run`` once the run is published, ``labels`` in the label pass and
+    ``look_ahead`` in the tail's look-ahead. ``calls`` keeps the model calls
+    made, in order, and ``locks`` the look-ahead decision each lock of the
+    tail took (None for a lock without one)."""
+
+    LOOK_AHEAD = object()
+
+    def __init__(self, *, run=None, labels=None, look_ahead=None) -> None:
+        self.run, self.labels, self.look_ahead = run, labels, look_ahead
+        self.calls: list[str] = []
+        self.locks: list = []
+
+
+def _run_into_a_paused_episode(monkeypatch, tmp_path, tail: _PausedTail) -> None:
+    """Run one live sequence into a paused episode, speaker labels on."""
+    from types import SimpleNamespace
+
+    from backend.processing import live_settling
+    from backend.processing import live_transcribe as lt
+    from backend.processing.live_diarization import setting
+    from backend.processing.live_diarization import step as live_labels
+    from backend.utils.canonical_pipeline import live_settling as canonical_settling
+
+    def label_pass(label_run):
+        tail.calls.append("labels")
+        if tail.labels is not None:
+            raise tail.labels
+
+    def seal_decisions(recording_id, live_dir):
+        tail.calls.append("look-ahead")
+        if tail.look_ahead is not None:
+            raise tail.look_ahead
+        return _PausedTail.LOOK_AHEAD
+
+    def lock(session, *, recording_id, decide):
+        tail.locks.append(decide)
+
+    monkeypatch.setattr(
+        lt,
+        "run_settling_step",
+        lambda step, config: live_settling.SettlingStepResult(
+            handled=True, paused=True
+        ),
+    )
+    monkeypatch.setattr(setting, "live_speaker_labels_requested", lambda: True)
+    monkeypatch.setattr(live_labels, "seal_decisions", seal_decisions)
+    monkeypatch.setattr(
+        live_settling,
+        "load_capture_publication",
+        lambda session, recording_id: (
+            SimpleNamespace(settling_state={"phase": "paused"}),
+            SimpleNamespace(),
+        ),
+    )
+    monkeypatch.setattr(live_settling, "publication_is_current", lambda *a: True)
+    monkeypatch.setattr(canonical_settling, "close_live_settling", lock)
+    if tail.run is not None:
+        _fail_once_published(monkeypatch, tail.run)
+
+    _label_a_live_run(monkeypatch, tmp_path, label_pass)
+
+
+@STOPS
+@pytest.mark.parametrize(
+    ("step", "calls"),
+    [
+        ("run", []),
+        ("labels", ["labels"]),
+        ("look_ahead", ["labels", "look-ahead"]),
+    ],
+)
+def test_a_stopped_live_run_still_locks_its_paused_tail(
+    monkeypatch, tmp_path, stop, step, calls
+):
+    """A stop reaches Celery once the paused tail is locked, as an ordinary
+    failure leaves it locked. No model call follows the stop, so the tail
+    locks without the labels' look-ahead (#1288)."""
+    tail = _PausedTail(**{step: stop()})
+
+    with pytest.raises(stop):
+        _run_into_a_paused_episode(monkeypatch, tmp_path, tail)
+
+    assert tail.calls == calls
+    assert tail.locks == [None]
+
+
+def test_a_failed_label_pass_still_locks_the_paused_tail_with_the_look_ahead(
+    monkeypatch, tmp_path
+):
+    tail = _PausedTail(labels=ValueError("no model"))
+
+    _run_into_a_paused_episode(monkeypatch, tmp_path, tail)
+
+    assert tail.calls == ["labels", "look-ahead"]
+    assert tail.locks == [_PausedTail.LOOK_AHEAD]
 
 
 def test_live_engine_failure_loses_only_that_region(monkeypatch, tmp_path):

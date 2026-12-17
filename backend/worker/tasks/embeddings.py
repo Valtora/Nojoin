@@ -1,4 +1,5 @@
 from backend.models.pipeline import TranscriptUtterance
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.canonical_pipeline.background import background_line_clause
 from backend.utils.canonical_pipeline.constants import ACTIVE_UTTERANCE_STATES
 from backend.utils.embedding_audio import select_recording_audio_for_embedding
@@ -86,6 +87,8 @@ def update_speaker_embedding_task(  # noqa: PLR0913 - Celery task arguments
             logger.warning("Failed to extract embedding for update.")
 
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error(f"Failed to update speaker embedding: {e}", exc_info=True)
         session.rollback()
 
@@ -197,6 +200,8 @@ def _extract_segments_voiceprint(audio_path, segments, device_str, hf_token):
             audio_path, segments, device_str, hf_token
         )
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error(f"Failed to extract embedding task: {e}", exc_info=True)
         return None
 
@@ -250,6 +255,8 @@ def get_text_embedding_task(texts):
         embedding_service = get_text_embedding_service()
         return embedding_service.embed(texts)
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error(f"Failed to generate text embedding on worker: {e}", exc_info=True)
         return []
 

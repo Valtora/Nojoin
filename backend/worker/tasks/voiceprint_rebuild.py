@@ -32,6 +32,8 @@ from enum import Enum
 
 import numpy as np
 
+from backend.processing.engines.errors import is_task_interruption
+
 from .constants import *  # noqa: F403
 
 
@@ -313,6 +315,9 @@ def _rebuild_recording_speakers(
                 audio_path, segments, device_str=device
             )
         except Exception as e:  # noqa: BLE001 -- boundary: per-speaker best effort
+            # A time limit or a termination is not a failed speaker: it ends the run.
+            if is_task_interruption(e):
+                raise
             # Left stale on purpose. An exception here can be transient (a
             # decode hiccup, a busy device), so a later run must be able to
             # retry rather than find the voiceprint already discarded.
