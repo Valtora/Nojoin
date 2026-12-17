@@ -75,14 +75,19 @@ from .helpers import (
     _persist_segments_for_speaker_work,
     _require_recordings_support_speaker_mutations,
     _settling_recordings,
+    _spans_to_learn_from,
 )
 from .router import router
 from .split_voiceprints import (
     apply_split_to_new_person,
     apply_split_to_original,
     apply_split_to_original_speaker,
+    background_speaker_ids,
+    line_teaches,
     original_links_elsewhere,
     other_recording_voiceprints,
+    span_selects,
+    spans_that_teach,
     speakers_uncounted_before_split,
     split_extraction_failed,
 )
@@ -537,7 +542,7 @@ async def recalibrate_voiceprint(
 
     recording_segments = defaultdict(list)
     for s in segments:
-        recording_segments[s.recording_id].append((s.start, s.end))
+        recording_segments[s.recording_id].append(s)
 
     recordings = await get_recordings_by_public_ids(
         db,
@@ -552,9 +557,12 @@ async def recalibrate_voiceprint(
     used: list[tuple[Recording, list[tuple[float, float]]]] = []
     device_str = speakers_module.config_manager.get("processing_device", "cpu")
 
-    for recording_public_id, segs in recording_segments.items():
+    for recording_public_id, selections in recording_segments.items():
         rec = recordings_by_public_id.get(recording_public_id)
         if rec is None:
+            continue
+        segs = await _spans_to_learn_from(db, rec, selections)
+        if not segs:
             continue
 
         user_settings = current_user.settings or {}
@@ -735,22 +743,8 @@ async def split_speaker(
             segments_modified = False
 
             for t_seg in transcript_segments:
-                is_selected = False
-                t_start = t_seg["start"]
-                t_end = t_seg["end"]
-
-                for sel in segments:
-                    overlap_start = max(t_start, sel.start)
-                    overlap_end = min(t_end, sel.end)
-                    overlap = max(0, overlap_end - overlap_start)
-                    duration = t_end - t_start
-
-                    if duration > 0 and (overlap / duration) > 0.5:
-                        is_selected = True
-                        break
-
                 seg_copy = dict(t_seg)
-                if is_selected:
+                if any(span_selects(sel, t_seg) for sel in segments):
                     seg_copy["speaker"] = split_label
                     segments_modified = True
                 new_trans_segments.append(seg_copy)
@@ -766,24 +760,31 @@ async def split_speaker(
         existing_rs = result.scalar_one_or_none()
 
         if not existing_rs:
-            seg_tuples = [(s.start, s.end) for s in segments]
+            # Only the spans that take no line in the background (#1283).
+            seg_tuples = spans_that_teach(
+                segments,
+                transcript_segments,
+                await background_speaker_ids(db, rec_id),
+            )
             target_audio = select_recording_audio_for_embedding(rec)
 
-            task = await dispatch_task(
-                MEASURED_EXTRACTION_TASK,
-                args=[target_audio, seg_tuples, device_str, hf_token],
-            )
-            try:
-                voiceprint = RecordingVoiceprint.from_task_result(
-                    await run_in_threadpool(task.get, timeout=60)
+            voiceprint = None
+            if seg_tuples:
+                task = await dispatch_task(
+                    MEASURED_EXTRACTION_TASK,
+                    args=[target_audio, seg_tuples, device_str, hf_token],
                 )
-                if voiceprint:
-                    new_speaker_voiceprints.append(voiceprint)
-            except Exception as e:  # noqa: BLE001 -- boundary: task.get re-raises whatever the worker raised; all of it refuses the split
-                logger.error(
-                    f"Failed embedding extract during split (Rec {rec_id}): {e}"
-                )
-                raise split_extraction_failed() from e
+                try:
+                    voiceprint = RecordingVoiceprint.from_task_result(
+                        await run_in_threadpool(task.get, timeout=60)
+                    )
+                except Exception as e:  # noqa: BLE001 -- boundary: task.get re-raises whatever the worker raised; all of it refuses the split
+                    logger.error(
+                        f"Failed embedding extract during split (Rec {rec_id}): {e}"
+                    )
+                    raise split_extraction_failed() from e
+            if voiceprint:
+                new_speaker_voiceprints.append(voiceprint)
 
             rs = RecordingSpeaker(
                 recording_id=rec_id,
@@ -852,8 +853,9 @@ async def split_speaker(
             recording=rec,
             transcript=transcript,
         )
+        background = await background_speaker_ids(db, rec_id)
         for t_seg in transcript_segments:
-            if t_seg.get("speaker") in valid_labels:
+            if t_seg.get("speaker") in valid_labels and line_teaches(t_seg, background):
                 remaining_seg_tuples.append((t_seg["start"], t_seg["end"]))
 
         voiceprint = None
