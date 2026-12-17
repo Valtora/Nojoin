@@ -3,15 +3,20 @@ in, and the notes conflict that keeps two editors from overwriting each other.""
 
 from __future__ import annotations
 
+import contextvars
+
 import pytest
 from sqlmodel import select
 
 from backend.models.recording import Recording
+from backend.models.recording_public import serialize_recording_speaker
 from backend.models.recording_share import RecordingShare
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.timeline_note import TimelineNote
+from backend.services.recording_access import Access, note_caller_access
 from backend.tests.sso_sharing_support import build_harness
 from backend.utils.notes_revision import notes_revision
+from backend.utils.time import utc_now
 
 
 @pytest.fixture
@@ -237,6 +242,42 @@ async def test_shared_reads_leave_out_the_owners_contact_details(
     assert alice(shared)["email"] is None
     assert alice(shared)["phone_number"] is None
     assert alice(shared)["notes"] is None
+
+
+def _alice_as_read(*, owner: bool):
+    """A linked speaker as a read serialises it, in a fresh context."""
+    if owner:
+        note_caller_access(Access.OWNER)
+    stamps = {"created_at": utc_now(), "updated_at": utc_now()}
+    speaker = RecordingSpeaker(
+        id=1,
+        recording_id=1,
+        diarization_label="SPEAKER_00",
+        global_speaker_id=1,
+        **stamps,
+    )
+    speaker.global_speaker = GlobalSpeaker(
+        id=1,
+        name="Alice",
+        user_id=1,
+        email="alice@example.org",
+        phone_number="+31 6 1234 5678",
+        notes="Prefers mornings",
+        **stamps,
+    )
+    person = serialize_recording_speaker(speaker, recording_public_id="rec-1")
+    assert person.global_speaker is not None
+    return person.global_speaker
+
+
+def test_a_read_that_resolved_no_access_leaves_out_contact_details() -> None:
+    """A read that never resolved the caller's level fails closed (#1289)."""
+    unresolved = contextvars.Context().run(_alice_as_read, owner=False)
+    assert (unresolved.name, unresolved.email) == ("Alice", None)
+    assert (unresolved.phone_number, unresolved.notes) == (None, None)
+
+    owned = contextvars.Context().run(_alice_as_read, owner=True)
+    assert (owned.email, owned.notes) == ("alice@example.org", "Prefers mornings")
 
 
 async def _speaker(harness, recording, label: str) -> RecordingSpeaker:

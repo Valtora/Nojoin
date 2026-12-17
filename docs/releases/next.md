@@ -43,6 +43,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Notes and AI providers
 
 - When the notes, the AI analysis or Meeting Edge fails on a shared meeting, someone who can only view it now reads that it failed, without the AI provider's error. The owner and people who can edit still see the reason (#1272).
+- Someone who can only view a shared meeting now reads that it could not be processed, that a file could not be read, or that visual analysis did not read all of it, without the transcription service's or the parser's error, or the model's name, and no longer gets the notifications naming the owner's failing AI provider during a recording. The owner and people who can edit see what they did before, except that someone who can edit is now told when the owner's subscription needs reconnecting, rather than sent to reconnect it themselves (#1289).
 
 ### People, tasks and calendar
 
