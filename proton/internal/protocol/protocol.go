@@ -72,15 +72,18 @@ const (
 )
 
 // Error is the protocol's error object. It implements error so operations can
-// return it directly.
+// return it directly. ProviderRequest names the request Proton refused, as its
+// method and route template ("GET /calendar/v1/{id}/events"): never an ID, a
+// query or anything from a body.
 type Error struct {
-	Code         string         `json:"code"`
-	Message      string         `json:"message"`
-	Retryable    bool           `json:"retryable"`
-	ProviderCode *int           `json:"provider_code"`
-	HTTPStatus   *int           `json:"http_status"`
-	Field        *string        `json:"field"`
-	Details      map[string]any `json:"details"`
+	Code            string         `json:"code"`
+	Message         string         `json:"message"`
+	Retryable       bool           `json:"retryable"`
+	ProviderCode    *int           `json:"provider_code"`
+	HTTPStatus      *int           `json:"http_status"`
+	ProviderRequest *string        `json:"provider_request"`
+	Field           *string        `json:"field"`
+	Details         map[string]any `json:"details"`
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
@@ -124,6 +127,15 @@ func (e *Error) WithProvider(code, status int) *Error {
 	if status != 0 {
 		s := status
 		e.HTTPStatus = &s
+	}
+	return e
+}
+
+// WithRequest records the refused request's method and route template.
+func (e *Error) WithRequest(method, route string) *Error {
+	if method != "" && route != "" {
+		r := method + " " + route
+		e.ProviderRequest = &r
 	}
 	return e
 }

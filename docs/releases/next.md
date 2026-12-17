@@ -41,6 +41,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Renaming a person in **People** works when they are linked to meetings made by an older version, and also updates their name in the AI notes of those meetings and every other one they are in. Your own notes stay as you wrote them (#1307).
 - Two people can be merged whatever version made their meetings, and an older meeting with both of them ends with one speaker (#1307).
 - When adding, saving or merging a person is refused, a notification gives the reason and the dialog stays open with what you typed (#1307).
+- Connecting a Proton account works again, and so does syncing one, after Proton moved a request Nojoin relies on. An account that was already connected syncs again by itself at its next sync after the upgrade, with no need to reconnect (#1322).
+- If Proton changes its service again in a way Nojoin cannot follow, connecting or syncing says so and to check for a Nojoin update, rather than to try again later (#1322).
 
 ### Settings and administration
 

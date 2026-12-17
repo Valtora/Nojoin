@@ -399,8 +399,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/core/v4/keys" && r.Method == http.MethodGet:
 		s.handleKeys(w, r)
 	case path == "/calendar/v1/user-settings" && r.Method == http.MethodGet:
-		// Proton moved this from GET /settings/calendar on 7 Dec 2026; the
-		// old route now falls through to "Path not found", as it does at Proton.
+		// Proton moved this from GET /settings/calendar in December 2026; the
+		// old route falls through to "Path not found", as it does at Proton.
 		writeJSON(w, 200, map[string]any{"Code": 1000, "CalendarUserSettings": map[string]any{"DefaultCalendarID": s.order[0], "PrimaryTimezone": s.TimeZone}})
 	case path == "/calendar/v1" && r.Method == http.MethodGet:
 		s.handleCalendars(w)

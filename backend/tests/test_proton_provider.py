@@ -748,7 +748,7 @@ async def test_a_second_sync_of_the_same_account_stands_aside(
 # --- a route Proton removed (#1322) -------------------------------------------
 
 # What the helper answers when Proton no longer serves a route it calls, as
-# Proton answered GET /settings/calendar from 7 Dec 2026.
+# Proton answered GET /settings/calendar from December 2026.
 ROUTE_GONE = {
     "message": "Proton has no such item.",
     "provider_code": 404,
@@ -794,20 +794,21 @@ def test_a_route_proton_removed_is_not_worth_retrying_at_sign_in() -> None:
 async def test_connect_logs_which_request_proton_refused(
     session_maker, helper, flows, caplog
 ) -> None:
-    helper.ok(
-        "login_start", {"session": SESSION, "password_mode": 1, "next": "unlock"}
-    )
+    helper.ok("login_start", {"session": SESSION, "password_mode": 1, "next": "unlock"})
     helper.fail("login_unlock", "not_found", **ROUTE_GONE)
 
     async with session_maker() as session:
         alice = await session.get(User, ALICE)
-        with caplog.at_level("INFO"), pytest.raises(
-            proton_connect.ProtonConnectError
-        ) as refused:
+        with (
+            caplog.at_level("INFO"),
+            pytest.raises(proton_connect.ProtonConnectError) as refused,
+        ):
             await proton_connect.start(session, alice, username="alice", password="pw")
 
     assert refused.value.message.startswith("Proton has changed something")
-    (line,) = [r.getMessage() for r in caplog.records if "login_unlock" in r.getMessage()]
+    (line,) = [
+        r.getMessage() for r in caplog.records if "login_unlock" in r.getMessage()
+    ]
     assert "GET /calendar/v1/user-settings" in line
     assert "(Proton code 404, HTTP 404" in line
 
@@ -841,7 +842,9 @@ async def test_a_sync_on_a_removed_route_says_so_and_recovers_by_itself(
         "Proton has changed something Nojoin relies on, so this account could not "
         "sync. Trying again will not help: check for a Nojoin update."
     )
-    (line,) = [r.getMessage() for r in caplog.records if "sync failed" in r.getMessage()]
+    (line,) = [
+        r.getMessage() for r in caplog.records if "sync failed" in r.getMessage()
+    ]
     assert "GET /calendar/v1/user-settings" in line
 
     # A route with an ID in it is logged as its template.
@@ -854,7 +857,9 @@ async def test_a_sync_on_a_removed_route_says_so_and_recovers_by_itself(
     )
     with caplog.at_level("WARNING"):
         await calendar_sync.sync_all_connections()
-    (line,) = [r.getMessage() for r in caplog.records if "sync failed" in r.getMessage()]
+    (line,) = [
+        r.getMessage() for r in caplog.records if "sync failed" in r.getMessage()
+    ]
     assert "GET /calendar/v1/{id}/events" in line
     assert "cal-proton" not in line
 
@@ -862,7 +867,9 @@ async def test_a_sync_on_a_removed_route_says_so_and_recovers_by_itself(
     helper.fail("list_calendars", "provider_unavailable", message="Proton is down.")
     await calendar_sync.sync_all_connections()
     async with session_maker() as session:
-        assert (await session.get(CalendarConnection, 7)).sync_error == "Proton is down."
+        assert (
+            await session.get(CalendarConnection, 7)
+        ).sync_error == "Proton is down."
 
     # The fixed helper: the next scheduled run syncs the account again.
     helper.ok("list_calendars", calendars_result())
@@ -872,7 +879,10 @@ async def test_a_sync_on_a_removed_route_says_so_and_recovers_by_itself(
     assert await calendar_sync.sync_all_connections() == 1
     async with session_maker() as session:
         recovered = await session.get(CalendarConnection, 7)
-        titles = [row.title for row in (await session.execute(select(CalendarEvent))).scalars()]
+        titles = [
+            row.title
+            for row in (await session.execute(select(CalendarEvent))).scalars()
+        ]
     assert recovered.sync_status == "success"
     assert recovered.sync_error is None
     assert titles == ["Design review"]

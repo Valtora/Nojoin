@@ -270,7 +270,7 @@ type Bootstrap struct {
 	CalendarSettings json.RawMessage  `json:"CalendarSettings"`
 }
 
-// UserSettings is the calendar part of GET /settings/calendar.
+// UserSettings is the calendar part of GET /calendar/v1/user-settings.
 type UserSettings struct {
 	DefaultCalendarID string `json:"DefaultCalendarID"`
 	PrimaryTimezone   string `json:"PrimaryTimezone"`

@@ -64,12 +64,21 @@ Protocol version: **1**.
 ```json
 {"v": 1, "ok": true, "result": {}}
 {"v": 1, "ok": false, "error": {"code": "conflict", "message": "...", "retryable": false,
-  "provider_code": null, "http_status": null, "field": null, "details": {}}}
+  "provider_code": null, "http_status": null, "provider_request": null, "field": null, "details": {}}}
 ```
 
 - `message` is safe to log and to show: it holds no secret, and provider text in it has addresses
-  masked. `details` may hold addresses (attendees, the account), so log only `code`.
+  masked. `details` may hold addresses (attendees, the account), so log only `code` and the provider
+  fields below.
 - `provider_code` is Proton's numeric `Code` when Proton gave one; `http_status` its HTTP status.
+- `provider_request` names the request Proton refused, as its method and route template:
+  `"GET /calendar/v1/{id}/events"`. Every path segment that is not one of the routes' fixed words
+  (an ID, a cursor, an address) is `{id}`, and the query is dropped, so it is safe to log. It is null
+  when the error names no refused request (a refused access token, no answer at all, a check of the
+  helper's own), and absent from helpers older than Nojoin 4.1.2, so read it as optional.
+- A `not_found` with `http_status` 404 and a `provider_code` other than 2061 or 2501 means Proton no
+  longer serves the route itself, as happened to `GET /settings/calendar` in December 2026. Retrying
+  cannot mend it; the helper needs an update.
 - `field` names the argument at fault for `invalid_argument` and `invalid_time`, using the names in
   this file (for example `event.recurrence_rule`).
 
@@ -99,7 +108,7 @@ an assistant: the caller handles it.
 | `output_too_large` | no | `provider_unavailable`; narrow the window |
 | `login_failed` | no | connect flow: wrong username or password (Proton 8002) |
 | `human_verification_required` | after the check | connect flow: `details` has `methods`, `token`, `verify_url` |
-| `two_factor_failed` | yes | connect flow: wrong code |
+| `two_factor_failed` | yes | connect flow: wrong code (a 404 is `not_found` instead) |
 | `two_factor_unsupported` | no | connect flow: security-key-only account |
 | `wrong_mailbox_password` | yes | connect flow: the password did not open the account's keys |
 | `invalid_argument` | no | `invalid_argument` (`field`) |
@@ -397,7 +406,7 @@ already considered the session over (401).
 
 ### `list_calendars`
 
-Args: `{}`. Reads `GET /calendar/v1` and `GET /settings/calendar`. Result:
+Args: `{}`. Reads `GET /calendar/v1/user-settings` and `GET /calendar/v1`. Result:
 
 ```json
 {

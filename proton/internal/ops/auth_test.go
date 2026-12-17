@@ -165,6 +165,25 @@ func TestLoginTwoFactorAndMailboxPassword(t *testing.T) {
 	}
 }
 
+// A sign-in step whose route Proton no longer serves says so, with the
+// request named, rather than passing for a wrong code (#1322).
+func TestASignInRouteProtonRemoved(t *testing.T) {
+	h := newHarness(t, func(s *fakeproton.Server) { s.TOTP = "123456" })
+	var start loginStartJSON
+	h.okAs("login_start", nil, map[string]any{"username": "alice", "password": "correct horse"}, &start)
+	h.s.Fail("POST", "/auth/v4/2fa", 404, 404, "Path not found")
+	e := h.failAs("login_2fa", start.sess(), map[string]any{"code": "123456"})
+	if e.Code != protocol.CodeNotFound || e.ProviderRequest == nil || *e.ProviderRequest != "POST /auth/v4/2fa" {
+		t.Fatalf("login_2fa on a removed route gave %+v", e)
+	}
+	h.okAs("login_2fa", start.sess(), map[string]any{"code": "123456"}, nil)
+	h.s.Fail("GET", "/calendar/v1/user-settings", 404, 404, "Path not found")
+	e = h.failAs("login_unlock", start.sess(), map[string]any{"username": "alice", "password": "correct horse"})
+	if e.Code != protocol.CodeNotFound || e.ProviderRequest == nil || *e.ProviderRequest != "GET /calendar/v1/user-settings" {
+		t.Fatalf("login_unlock on a removed route gave %+v", e)
+	}
+}
+
 func TestRefreshRotatesAndOldTokenDies(t *testing.T) {
 	h := newHarness(t)
 	var first struct {

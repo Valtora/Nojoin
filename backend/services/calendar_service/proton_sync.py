@@ -69,6 +69,10 @@ class _Progress:
 
 
 _SLOW_DOWN = "Proton asked Nojoin to slow down. The next sync will try again."
+_PROTON_CHANGED = (
+    "Proton has changed something Nojoin relies on, so this account could not "
+    "sync. Trying again will not help: check for a Nojoin update."
+)
 
 
 async def _call(
@@ -321,6 +325,10 @@ def _failure(error: Exception) -> tuple[str, str]:
         )
     if code == "rate_limited":
         return CalendarSyncStatus.ERROR.value, _SLOW_DOWN
+    if isinstance(error, HelperError) and error.route_gone:
+        # Still an error, not a reconnect: the session is fine, and the next
+        # scheduled sync after an update succeeds with nothing to do.
+        return CalendarSyncStatus.ERROR.value, _PROTON_CHANGED
     message = getattr(error, "message", None) or "Proton Calendar sync failed."
     # Stored as the connection's sync_error, which cannot hold a NUL (#1142).
     return CalendarSyncStatus.ERROR.value, strip_nul(str(message))[:500]
@@ -374,9 +382,13 @@ async def _sync_connection(db: AsyncSession, connection: CalendarConnection) -> 
             )
     except (HelperError, CalendarToolError) as error:
         logger.warning(
-            "Proton sync failed for connection %s: %s",
+            "Proton sync failed for connection %s: %s (Proton code %s, HTTP %s, "
+            "request %s)",
             connection.id,
             getattr(error, "code", ""),
+            getattr(error, "provider_code", None),
+            getattr(error, "http_status", None),
+            getattr(error, "provider_request", None) or "not named",
         )
         status, message = _failure(error)
         await db.rollback()
