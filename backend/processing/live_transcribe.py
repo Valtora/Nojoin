@@ -936,6 +936,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         record_live_run_failure(live_run, exc, state)
         _report_gap_skip(recording_id, gap)
     finally:
+        label_stop: Exception | None = None
         try:  # labels remain independent of failed/skipped settling ASR
             if (
                 labels_ready
@@ -962,11 +963,19 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                     queue_live_naming(recording_id)
         except Exception as exc:  # noqa: BLE001 -- boundary: labels are best-effort
             if is_task_interruption(exc):
-                raise
-            logger.exception("Live speaker labels failed for %s", recording_id)
+                # Raised once the paused tail is locked, below.
+                label_stop = exc
+                stopped = True
+            else:
+                logger.exception("Live speaker labels failed for %s", recording_id)
         if paused_tail:
             # After the labels, so the tail locks with the speaker they decided.
+            # A stopped task still locks it, without the labels' look-ahead.
             try:
-                close_paused_tail(recording_id, expected_token, live_dir)
+                close_paused_tail(
+                    recording_id, expected_token, None if stopped else live_dir
+                )
             except SQLAlchemyError:
                 logger.exception("Locking the paused tail failed for %s", recording_id)
+        if label_stop is not None:
+            raise label_stop

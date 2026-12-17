@@ -1901,6 +1901,105 @@ def test_a_live_run_failing_once_published_still_runs_its_labels(monkeypatch, tm
     assert len(passes) == 1
 
 
+class _PausedTail:
+    """A live run into a paused episode. Each error given is raised at its
+    step: ``run`` once the run is published, ``labels`` in the label pass and
+    ``look_ahead`` in the tail's look-ahead. ``calls`` keeps the model calls
+    made, in order, and ``locks`` the look-ahead decision each lock of the
+    tail took (None for a lock without one)."""
+
+    LOOK_AHEAD = object()
+
+    def __init__(self, *, run=None, labels=None, look_ahead=None) -> None:
+        self.run, self.labels, self.look_ahead = run, labels, look_ahead
+        self.calls: list[str] = []
+        self.locks: list = []
+
+
+def _run_into_a_paused_episode(monkeypatch, tmp_path, tail: _PausedTail) -> None:
+    """Run one live sequence into a paused episode, speaker labels on."""
+    from types import SimpleNamespace
+
+    from backend.processing import live_settling
+    from backend.processing import live_transcribe as lt
+    from backend.processing.live_diarization import setting
+    from backend.processing.live_diarization import step as live_labels
+    from backend.utils.canonical_pipeline import live_settling as canonical_settling
+
+    def label_pass(label_run):
+        tail.calls.append("labels")
+        if tail.labels is not None:
+            raise tail.labels
+
+    def seal_decisions(recording_id, live_dir):
+        tail.calls.append("look-ahead")
+        if tail.look_ahead is not None:
+            raise tail.look_ahead
+        return _PausedTail.LOOK_AHEAD
+
+    def lock(session, *, recording_id, decide):
+        tail.locks.append(decide)
+
+    monkeypatch.setattr(
+        lt,
+        "run_settling_step",
+        lambda step, config: live_settling.SettlingStepResult(
+            handled=True, paused=True
+        ),
+    )
+    monkeypatch.setattr(setting, "live_speaker_labels_requested", lambda: True)
+    monkeypatch.setattr(live_labels, "seal_decisions", seal_decisions)
+    monkeypatch.setattr(
+        live_settling,
+        "load_capture_publication",
+        lambda session, recording_id: (
+            SimpleNamespace(settling_state={"phase": "paused"}),
+            SimpleNamespace(),
+        ),
+    )
+    monkeypatch.setattr(live_settling, "publication_is_current", lambda *a: True)
+    monkeypatch.setattr(canonical_settling, "close_live_settling", lock)
+    if tail.run is not None:
+        _fail_once_published(monkeypatch, tail.run)
+
+    _label_a_live_run(monkeypatch, tmp_path, label_pass)
+
+
+@STOPS
+@pytest.mark.parametrize(
+    ("step", "calls"),
+    [
+        ("run", []),
+        ("labels", ["labels"]),
+        ("look_ahead", ["labels", "look-ahead"]),
+    ],
+)
+def test_a_stopped_live_run_still_locks_its_paused_tail(
+    monkeypatch, tmp_path, stop, step, calls
+):
+    """A stop reaches Celery once the paused tail is locked, as an ordinary
+    failure leaves it locked. No model call follows the stop, so the tail
+    locks without the labels' look-ahead (#1288)."""
+    tail = _PausedTail(**{step: stop()})
+
+    with pytest.raises(stop):
+        _run_into_a_paused_episode(monkeypatch, tmp_path, tail)
+
+    assert tail.calls == calls
+    assert tail.locks == [None]
+
+
+def test_a_failed_label_pass_still_locks_the_paused_tail_with_the_look_ahead(
+    monkeypatch, tmp_path
+):
+    tail = _PausedTail(labels=ValueError("no model"))
+
+    _run_into_a_paused_episode(monkeypatch, tmp_path, tail)
+
+    assert tail.calls == ["labels", "look-ahead"]
+    assert tail.locks == [_PausedTail.LOOK_AHEAD]
+
+
 def test_live_engine_failure_loses_only_that_region(monkeypatch, tmp_path):
     """A TranscriptionError on one chunk drops that chunk's text only: the lane
     keeps draining in order and later chunks keep their real timestamps."""

@@ -161,12 +161,21 @@ def close_paused_tail(
     Words the labels have not reached yet, which Pause left pending, first
     take the label step's look-ahead decision (``seal_decisions``), so a reply
     just before Pause keeps its own speaker rather than the one before it.
+    Without ``live_dir`` they seal with no look-ahead, as a stopped task does.
+    A time limit or a termination raised in the look-ahead seals them that way
+    too, and reaches Celery once the tail is locked.
     """
     from backend.core.db import get_sync_session
     from backend.utils.canonical_pipeline.live_settling import close_live_settling
 
-    # Inference, so before the publication fence.
-    decide = _seal_decisions(recording_id, live_dir) if live_dir else None
+    stop: Exception | None = None
+    try:
+        # Inference, so before the publication fence.
+        decide = _seal_decisions(recording_id, live_dir) if live_dir else None
+    except Exception as exc:  # noqa: BLE001 -- boundary: a stop still locks the tail; anything else is raised as before
+        if not is_task_interruption(exc):
+            raise
+        stop, decide = exc, None
     session = get_sync_session()
     try:
         transcript, recording = load_capture_publication(session, recording_id)
@@ -180,6 +189,8 @@ def close_paused_tail(
             session.commit()
     finally:
         session.close()
+    if stop is not None:
+        raise stop
 
 
 def _seal_decisions(
