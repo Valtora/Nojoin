@@ -72,7 +72,7 @@ function NotesPage() {
   if (!detail.recording) return null;
   return <NotesSection active recording={detail.recording} isGenerating={detail.isGeneratingNotes ||
     detail.recording.transcript?.notes_status === "generating"}
-    inFlight={detail.recording.status === RecordingStatus.PROCESSING} hasRetainedPublication
+    inFlight={detail.recording.status === RecordingStatus.PROCESSING}
     canUndo={false} canRedo={false} onNotesChange={detail.handleNotesChange}
     onGenerateNotes={detail.handleGenerateNotes} onCancelNotes={detail.handleCancelNotes}
     onFindAndReplace={noop} onUndo={noop} onRedo={noop} onExport={noop} />;

@@ -34,7 +34,13 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Notes and AI providers
 
+- **Retry processing** on a failed meeting now always keeps its meeting notes until new ones are written. Before, it cleared them on a meeting restored from a backup after a reprocess had failed (#1309).
+
 ### People, tasks and calendar
+
+- Renaming a person in **People** works when they are linked to meetings made by an older version, and also updates their name in the AI notes of those meetings and every other one they are in. Your own notes stay as you wrote them (#1307).
+- Two people can be merged whatever version made their meetings, and an older meeting with both of them ends with one speaker (#1307).
+- When adding, saving or merging a person is refused, a notification gives the reason and the dialog stays open with what you typed (#1307).
 
 ### Settings and administration
 
