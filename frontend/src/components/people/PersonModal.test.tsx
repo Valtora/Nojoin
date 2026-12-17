@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ComponentPropsWithoutRef } from "react";
@@ -7,7 +7,12 @@ import { LEAVE_WITH_UNSAVED_PERSON, PersonModal } from "./PersonModal";
 import { pressWhileComposing } from "@/test/composition";
 import { httpError } from "@/test/httpErrors";
 import type { GlobalSpeaker, PeopleTag } from "@/types";
-import { getPeopleTags, getPersonMeetings } from "@/lib/api";
+import {
+  getGlobalSpeakers,
+  getPeopleTags,
+  getPersonMeetings,
+  mergeSpeakers,
+} from "@/lib/api";
 
 const addNotification = vi.fn();
 const updateGlobalSpeaker = vi.fn();
@@ -293,6 +298,72 @@ describe("PersonModal voiceprint lock", () => {
     );
     expect(screen.getByRole("button", { name: "Unlock voiceprint" })).toBeTruthy();
     expect(onVoiceprintLockChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe("PersonModal refused changes", () => {
+  const onClose = vi.fn();
+
+  beforeEach(() => {
+    addNotification.mockReset();
+    onClose.mockReset();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const taken = "A person with the name 'Alice Example' already exists in your library.";
+
+  it.each([
+    { action: "adding", shown: null, error: httpError(400, taken), message: taken },
+    { action: "adding", shown: null, error: httpError(500), message: "Failed to add person." },
+    { action: "renaming", shown: dana(false, false), error: httpError(400, taken), message: taken },
+    { action: "renaming", shown: dana(false, false), error: httpError(500), message: "Failed to save person." },
+  ])("keeps the dialog and its text when $action fails, and says: $message", async ({ shown, error, message }) => {
+    const onSave = vi.fn().mockRejectedValue(error);
+    render(<PersonModal person={shown} isOpen onClose={onClose} onSave={onSave} />);
+    fireEvent.change(screen.getByLabelText(/Full Name/), {
+      target: { value: "Alice Example" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Person" }));
+
+    await waitFor(() =>
+      expect(addNotification).toHaveBeenCalledExactlyOnceWith({ type: "error", message }),
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/Full Name/)).toHaveValue("Alice Example");
+    // It can be tried again at once.
+    expect(await screen.findByRole("button", { name: "Save Person" })).toBeEnabled();
+  });
+
+  it("says why a merge was refused and keeps the person to merge into", async () => {
+    vi.mocked(getGlobalSpeakers).mockResolvedValueOnce([person(8, "Eli", false, false)]);
+    vi.mocked(mergeSpeakers).mockRejectedValueOnce(httpError(404, "Speaker not found"));
+    const onDelete = vi.fn();
+    render(
+      <PersonModal person={dana(false, false)} isOpen onClose={onClose} onSave={vi.fn()} onDelete={onDelete} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Merge into another person..." }));
+    fireEvent.change(screen.getByPlaceholderText("Search person..."), { target: { value: "Eli" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Eli" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Merge" }));
+    const confirm = await screen.findByRole("dialog", { name: "Merge Speakers" });
+
+    fireEvent.click(within(confirm).getByRole("button", { name: "Confirm Merge" }));
+
+    await waitFor(() =>
+      expect(addNotification).toHaveBeenCalledExactlyOnceWith({
+        type: "error",
+        message: "Speaker not found",
+      }),
+    );
+    expect(mergeSpeakers).toHaveBeenCalledExactlyOnceWith(7, 8);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(screen.getByText("Eli")).toBeInTheDocument();
   });
 });
 
