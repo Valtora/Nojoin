@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
@@ -62,6 +62,8 @@ from backend.utils.reprocess_publication import (
 from backend.utils.speaker_name_suggestions import (
     supersede_pending_transcript_speaker_suggestions,
 )
+
+from .split_voiceprints import background_speaker_ids, spans_that_teach
 
 logger = logging.getLogger(__name__)
 
@@ -491,6 +493,27 @@ async def _carry_drift_refusals(
         lift_drift_refusal(link, source_id)
         refuse_drift(link, target_id)
         db.add(link)
+
+
+async def _spans_to_learn_from(
+    db: AsyncSession, recording: Recording, selections: List[Any]
+) -> List[tuple[float, float]]:
+    """A recording's selected spans that take no line in the background.
+
+    A voiceprint never learns from the background (#1283), however a span was
+    chosen; the sample lists offer none, so this guards the server.
+    """
+    transcript = (
+        await db.execute(
+            select(Transcript).where(Transcript.recording_id == recording.id)
+        )
+    ).scalar_one_or_none()
+    lines = await _load_segments_for_speaker_work(
+        db, recording=recording, transcript=transcript
+    )
+    return spans_that_teach(
+        selections, lines, await background_speaker_ids(db, recording.id)
+    )
 
 
 async def _sampled_speakers(

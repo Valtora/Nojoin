@@ -17,6 +17,8 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   getSettings: vi.fn().mockResolvedValue({}),
   getLanguageOptions: vi.fn().mockReturnValue(new Promise(() => {})),
+  // Whether the recording used word settling, unanswered: the general warning.
+  getRecording: vi.fn().mockReturnValue(new Promise(() => {})),
   reprocessRecording: vi.fn(),
 }));
 

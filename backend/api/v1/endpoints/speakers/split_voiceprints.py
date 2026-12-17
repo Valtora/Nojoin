@@ -7,7 +7,8 @@ through ``pool_recording_voiceprints``, so only recordings that meet the
 evidence floor on their own are used, and a link the drift guard refused for
 its person is left out (``is_drift_refused``). Which of the original's
 speakers stand for them is the rule their People entry and the voiceprint
-rebuild share (``counted_speaker()``).
+rebuild share (``counted_speaker()``). Neither side learns from a line in the
+background (``line_teaches``).
 """
 
 from typing import Any, List
@@ -15,7 +16,7 @@ from typing import Any, List
 from fastapi import HTTPException
 from sqlalchemy import not_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
+from sqlmodel import col, select
 
 from backend.models.speaker import RecordingSpeaker
 from backend.processing.embedding import (
@@ -35,6 +36,55 @@ from backend.utils.speaker_names.sources import link_teaches_library
 
 # The weight the moved clips fold into an existing person's voiceprint with.
 SPLIT_FOLD_ALPHA = 0.1
+
+
+def span_selects(span: Any, line: dict) -> bool:
+    """Whether a selected span takes a transcript line: it covers over half of it."""
+    duration = line["end"] - line["start"]
+    overlap = min(line["end"], span.end) - max(line["start"], span.start)
+    return duration > 0 and max(0, overlap) / duration > 0.5
+
+
+async def background_speaker_ids(db: AsyncSession, recording_id: int) -> set[int]:
+    """The recording's speakers in the background."""
+    rows = await db.execute(
+        select(RecordingSpeaker.id).where(
+            RecordingSpeaker.recording_id == recording_id,
+            col(RecordingSpeaker.is_background).is_(True),
+        )
+    )
+    return set(rows.scalars().all())
+
+
+def line_teaches(line: dict, background_speakers: set[int]) -> bool:
+    """Whether a transcript line's voice may teach a voiceprint (#1283).
+
+    Not a line in the background (``line_is_background``, which the read gives
+    as ``background``), nor any line of a background speaker, one restored on
+    its own included: that speaker's voice teaches nothing, as
+    ``counted_speaker()`` and ``update_speaker_embedding_task`` have it.
+    """
+    return (
+        line.get("background") is not True
+        and line.get("recording_speaker_id") not in background_speakers
+    )
+
+
+def spans_that_teach(
+    selections: List[Any], lines: List[dict], background_speakers: set[int]
+) -> List[tuple[float, float]]:
+    """The selected spans the new person's voiceprint is extracted from.
+
+    A span that takes a line whose voice teaches nothing is left out whole, as
+    the worker leaves out a segment holding such a line. The split still moves
+    that line with the rest.
+    """
+    silent = [line for line in lines if not line_teaches(line, background_speakers)]
+    return [
+        (span.start, span.end)
+        for span in selections
+        if not any(span_selects(span, line) for line in silent)
+    ]
 
 
 def apply_split_to_new_person(

@@ -10,10 +10,13 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
+from sqlalchemy import update
 
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.recording_public import serialize_recording
+from backend.models.recording_share import RecordingShare
 from backend.models.transcript import Transcript
+from backend.tests.sso_sharing_support import build_harness
 from backend.tests.test_pipeline_stages import (
     _FakeRecording,
     _FakeSession,
@@ -164,6 +167,46 @@ def test_the_read_carries_no_notice_once_answered_or_while_processing(status, la
     )
 
     assert read.language_notice is None
+
+
+@pytest.fixture
+async def harness():
+    async for built in build_harness():
+        yield built
+
+
+@pytest.mark.anyio
+async def test_only_the_owner_is_asked(harness):
+    """Both answers are the owner's: reprocessing and setting the recording's
+    language. Someone the meeting is shared with gets no notice (#1286)."""
+    owner = await harness.add_user("owner")
+    viewer = await harness.add_user("viewer")
+    editor = await harness.add_user("editor")
+    recording = await harness.add_recording(owner)
+    async with harness.session_maker() as session:
+        await session.execute(
+            update(Transcript)
+            .where(Transcript.recording_id == recording.id)
+            .values(language_detection=HEARD_GERMAN)
+        )
+        session.add(
+            RecordingShare(recording_id=recording.id, user_id=viewer.id, level="view")
+        )
+        session.add(
+            RecordingShare(recording_id=recording.id, user_id=editor.id, level="edit")
+        )
+        await session.commit()
+
+    notices = {}
+    for caller in (owner, viewer, editor):
+        async with harness.client(caller) as client:
+            response = await client.get(f"/api/v1/recordings/{recording.public_id}")
+        assert response.status_code == 200, response.text
+        notices[caller.username] = response.json()["language_notice"]
+
+    assert notices["owner"]["reprocess_language"] == "de"
+    assert notices["viewer"] is None
+    assert notices["editor"] is None
 
 
 def _persisted_detection(monkeypatch, asr_result: dict, *, existing: bool = True):
