@@ -451,8 +451,10 @@ def _persist_speaker(session, work: _LabelWork) -> int | None:
 
         # This run's voiceprint was offered to no one, so the guard judges it
         # against the person the speaker ends up linked to. Only a speaker
-        # already there reaches this (named during capture, or a requeued
-        # run): reprocessing deletes the recording's speakers first.
+        # already there reaches this (named during capture, a requeued run, or
+        # a retry on a recording made with Refine live words, which reuses its
+        # speaker rows): an ordinary reprocess deletes the recording's
+        # speakers first.
         person_id = work.existing_speaker.global_speaker_id
         judge_drift(
             work.existing_speaker,

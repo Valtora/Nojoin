@@ -442,7 +442,11 @@ def _wait_phrase(seconds: float) -> str:
 
 
 def paused_message(purpose: str, states: list[TierState]) -> str:
-    """The Meeting Edge panel's line while no tier answers. The same for anyone.
+    """The Meeting Edge panel's line while no tier answers.
+
+    It is stored as the panel's error, so the owner and editors read it as
+    written. Someone who can only view reads a fixed line instead
+    (``ai_failure_for_caller``).
 
     The name ask has no panel; its message is only the exception's.
     """
