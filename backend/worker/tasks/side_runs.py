@@ -31,6 +31,7 @@ from backend.models.recording import (
 from backend.models.transcript import Transcript
 from backend.utils.generation_claim import GENERATING, GENERATION_CLAIM_EXPIRY, RunKind
 from backend.utils.generation_run import run_predicate
+from backend.utils.held_processing_step import take_held_processing_step
 from backend.utils.time import utc_now
 
 logger = logging.getLogger(__name__)
@@ -103,17 +104,26 @@ def hand_back_side_run_hold(session: Session, recording: Recording) -> None:
     """Return a held meeting to the state its transcript describes, uncommitted.
 
     A side run never repairs a failed transcription, so a recording whose ASR
-    failed goes back to ERROR rather than reading as finished.
+    failed goes back to ERROR rather than reading as finished. Nor does it
+    finish a full run: a meeting whose last one failed after transcription
+    gets back the step the hold kept, which says so (#1281).
     """
     transcript = session.exec(
         select(Transcript).where(Transcript.recording_id == recording.id)
     ).first()
+    held_step = take_held_processing_step(transcript)
+    if transcript is not None:
+        session.add(transcript)
     if transcript is not None and transcript.transcription_failed():
         recording.status = RecordingStatus.ERROR
         recording.processing_step = transcript.error_message or "Transcription failed"
     else:
         recording.status = RecordingStatus.PROCESSED
-        recording.processing_step = "Completed"
+        recording.processing_step = (
+            held_step
+            if held_step and recording.processing_completed_at is None
+            else "Completed"
+        )
     recording.client_status = ClientStatus.IDLE
     session.add(recording)
 

@@ -36,6 +36,7 @@ from backend.utils.document_storage import (
     recording_document_paths,
 )
 from backend.utils.generation_claim import generation_active
+from backend.utils.held_processing_step import hold_processing_step
 from backend.utils.languages import validate_transcription_language
 from backend.utils.recording_storage import delete_recording_artifacts_after_commit
 from backend.utils.reprocess_publication import (
@@ -461,8 +462,12 @@ async def infer_speakers_for_recording(
         )
 
     recording.status = RecordingStatus.PROCESSING
+    # The hand-back puts back a step that says the last run failed (#1281).
+    hold_processing_step(transcript, recording)
     recording.processing_step = SPEAKER_INFERENCE_STEP
     db.add(recording)
+    if transcript is not None:
+        db.add(transcript)
     await db.commit()
     await db.refresh(recording)
 

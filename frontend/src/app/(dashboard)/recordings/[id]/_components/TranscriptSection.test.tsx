@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
-import { fireEvent, renderWithProviders, screen } from "@/test/renderWithProviders";
+import { fireEvent, renderWithProviders, screen, within } from "@/test/renderWithProviders";
 import {
   RecordingStatus,
   type Recording,
+  type RecordingAccess,
   type TranscriptSegment,
 } from "@/types";
 
@@ -175,6 +176,103 @@ describe("TranscriptSection transcription failure", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
+
+// A meeting shared with the caller names its owner (RecordingPublicRead.owner).
+const sharedAs = (recording: Recording, access: RecordingAccess): Recording => ({
+  ...recording,
+  access,
+  owner: access === "owner" ? null : { username: "alice", display_name: "Alice Example" },
+});
+const OWNER_RETRIES = "Only the owner, Alice Example, can retry processing.";
+
+describe("Retry processing on a failed recording", () => {
+  it.each(["edit", "view"] as const)(
+    "is the owner's alone: someone who can %s reads who can retry",
+    (access) => {
+      renderSection(sharedAs(failedRecording(), access));
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(OOM_MESSAGE);
+      expect(alert).toHaveTextContent(OWNER_RETRIES);
+      expect(screen.queryByRole("button", { name: "Retry processing" })).not.toBeInTheDocument();
+    },
+  );
+});
+
+describe("TranscriptSection after a run failed past transcription (#1281)", () => {
+  const SPEAKER_STEP = "Speaker identification failed: voiceprints failed";
+  const LATER_STEP = "System Error: calendar link failed";
+  const published = [
+    { start: 0, end: 4, speaker: "SPEAKER_00", text: "Good morning." },
+  ] as TranscriptSegment[];
+  const processedWithProblem = (
+    access: RecordingAccess,
+    stage: Recording["failed_after_transcription"] = "speakers",
+    step = SPEAKER_STEP,
+  ) =>
+    sharedAs(
+      {
+        ...recordingWith({ transcript_status: "completed", text: "Good morning." }),
+        processing_step: step,
+        failed_after_transcription: stage,
+      } as Recording,
+      access,
+    );
+  const notice = () =>
+    screen.getByText(/could not be identified|failed after transcription/).closest<HTMLElement>("[role]")!;
+
+  it("tells the owner what failed and why, above the transcript, with a retry", async () => {
+    renderSection(processedWithProblem("owner"), published);
+
+    expect(notice()).toHaveAttribute("role", "status");
+    expect(notice()).toHaveTextContent("Speakers could not be identified.");
+    expect(notice()).toHaveTextContent(SPEAKER_STEP);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByTestId("transcript-view")).toBeInTheDocument();
+
+    fireEvent.click(within(notice()).getByRole("button", { name: "Retry processing" }));
+
+    expect(await screen.findByRole("dialog", { name: "Retry processing" })).toBeInTheDocument();
+    // The retry makes a new transcript in place of the one the run published.
+    expect(screen.getByText(/replaces the current transcript/)).toBeInTheDocument();
+  });
+
+  it("tells someone who can edit what failed and why, and who can retry", () => {
+    renderSection(processedWithProblem("edit"), published);
+
+    expect(notice()).toHaveTextContent("Speakers could not be identified.");
+    expect(notice()).toHaveTextContent(SPEAKER_STEP);
+    expect(notice()).toHaveTextContent(OWNER_RETRIES);
+    expect(screen.queryByRole("button", { name: "Retry processing" })).not.toBeInTheDocument();
+  });
+
+  it("tells someone who can view what failed and who can retry, without the stored reason", () => {
+    renderSection(processedWithProblem("view"), published);
+
+    expect(notice()).toHaveTextContent("Speakers could not be identified.");
+    expect(notice()).toHaveTextContent(OWNER_RETRIES);
+    expect(notice()).not.toHaveTextContent("voiceprints failed");
+    expect(screen.queryByRole("button", { name: "Retry processing" })).not.toBeInTheDocument();
+  });
+
+  it("names a later step in plain words", () => {
+    renderSection(processedWithProblem("owner", "other", LATER_STEP), published);
+
+    expect(notice()).toHaveTextContent("Processing failed after transcription.");
+    expect(notice()).toHaveTextContent(LATER_STEP);
+  });
+
+  it("says nothing on a meeting whose run finished", () => {
+    renderSection(
+      { ...recordingWith({ transcript_status: "completed" }), processing_step: "Completed" } as Recording,
+      published,
+    );
+
+    expect(screen.queryByText(/could not be identified|failed after transcription/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry processing" })).not.toBeInTheDocument();
+  });
+});
+
 describe("TranscriptSection empty states", () => {
   it("does not revive stale metadata text after an authoritative empty handoff", () => {
     renderSection(recordingWith({ transcript_status: "completed", text: "Stale live words" }), [], true);
