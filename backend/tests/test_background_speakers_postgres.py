@@ -919,6 +919,165 @@ async def test_retry_processing_keeps_a_background_speaker_the_run_merges_away(
     }
 
 
+def _survivors(db: Database, recording: Recording) -> dict[str, str | None]:
+    """Each speaker's label, and the label its merges end on, None in a cycle."""
+    with Session(db.engine) as session:
+        rows = {
+            row.id: row
+            for row in session.exec(
+                select(RecordingSpeaker).where(
+                    RecordingSpeaker.recording_id == recording.id
+                )
+            ).all()
+        }
+    survivors: dict[str, str | None] = {}
+    for row in rows.values():
+        current, seen = row, {row.id}
+        while current.merged_into_id is not None:
+            current = rows[current.merged_into_id]
+            if current.id in seen:
+                break
+            seen.add(current.id)
+        survivors[row.diarization_label] = (
+            None if current.merged_into_id is not None else current.diarization_label
+        )
+    return survivors
+
+
+def _line_speakers(db: Database, recording: Recording) -> dict[str, str | None]:
+    """Each current line's speaker, by its words; None for one merged away."""
+    with Session(db.engine) as session:
+        return {
+            line.text: (
+                speaker.diarization_label
+                if (speaker := session.get(RecordingSpeaker, line.recording_speaker_id))
+                and speaker.merged_into_id is None
+                else None
+            )
+            for line in list_active_utterances(session, recording.id)
+        }
+
+
+# A voice like nobody's.
+STRANGER = [0.0, 0.0, 1.0]
+# The second retry hears the television's halves the other way round, so the
+# speaker the first merged away comes first; or hears someone new under that
+# speaker's label. Each with where every speaker's merges end.
+SECOND_RETRIES = {
+    "halves-swapped": (
+        [
+            (0.0, 4.3, "SPEAKER_00", BUDGET),
+            (4.3, 6.0, "SPEAKER_01", WEATHER),
+            (6.0, 9.8, "SPEAKER_00", FIGURES),
+            (9.8, 12.0, "SPEAKER_02", NEWS),
+        ],
+        TELEVISION_IN_TWO_VOICES,
+        {
+            "SPEAKER_00": "SPEAKER_00",
+            "SPEAKER_01": "SPEAKER_01",
+            "SPEAKER_02": "SPEAKER_01",
+        },
+    ),
+    "heard-anew": (
+        [
+            (0.0, 4.3, "SPEAKER_00", BUDGET),
+            (4.3, 6.0, "SPEAKER_01", WEATHER),
+            (6.0, 9.8, "SPEAKER_00", FIGURES),
+            (9.8, 12.0, "SPEAKER_01", NEWS),
+        ],
+        {"SPEAKER_00": LIKE_BOB, "SPEAKER_01": STRANGER},
+        {
+            "SPEAKER_00": "SPEAKER_00",
+            "SPEAKER_01": "SPEAKER_01",
+            "SPEAKER_02": "SPEAKER_02",
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("second", SECOND_RETRIES)
+async def test_a_second_retry_reuses_the_speaker_the_first_merged_away(
+    db: Database, client: AsyncClient, second: str
+) -> None:
+    """A settled retry reuses its speakers by label (#1293).
+
+    The first retry merges the television's old speaker into its other half.
+    The second gives that speaker the television again: it starts unmerged, so
+    it keeps the lines and the background, and no two speakers end up merged
+    into each other.
+    """
+    lines, voices, survivors = SECOND_RETRIES[second]
+    recording = _seed(db)
+    assert (await _speakers_to(client, recording, ["SPEAKER_01"], True)).is_success
+    _learn_from_matches(db, recording)
+    _reprocess(
+        db, recording, TELEVISION_IN_TWO, settled=True, voices=TELEVISION_IN_TWO_VOICES
+    )
+    assert _survivors(db, recording)["SPEAKER_01"] == "SPEAKER_02"
+
+    _reprocess(db, recording, lines, settled=True, voices=voices)
+
+    assert _survivors(db, recording) == survivors
+    assert _line_speakers(db, recording) == {
+        BUDGET: "SPEAKER_00",
+        WEATHER: "SPEAKER_01",
+        FIGURES: "SPEAKER_00",
+        NEWS: "SPEAKER_01",
+    }
+    assert _background_labels(db, recording) == ["SPEAKER_01"]
+    assert _shown(db, recording) == [BUDGET, FIGURES]
+    assert _library(db)["Dana Example"] == DANA
+
+
+async def test_a_retry_gives_a_speaker_merged_by_hand_its_label_back(
+    db: Database, client: AsyncClient
+) -> None:
+    """Alice Example merges the television into herself, then retries (#1293).
+
+    The settled run hears her under the television's old label, and the
+    television, now like Bob Example, under hers. The merged speaker comes
+    first and takes her name from the merge. It starts unmerged, and the
+    label the merge gave her old speaker no longer takes its lines, so her
+    lines, those she chose by hand included, stay together with her.
+    """
+    recording = _seed(db)
+    _add_voices(db)
+    merged = await client.post(
+        f"/api/v1/speakers/recordings/{recording.public_id}/merge",
+        json={
+            "source_speaker_label": "SPEAKER_01",
+            "target_speaker_label": "SPEAKER_00",
+        },
+    )
+    assert merged.status_code == 200, merged.text
+
+    _reprocess(
+        db,
+        recording,
+        [
+            (0.0, 4.3, "SPEAKER_01", BUDGET),
+            (4.3, 6.0, "SPEAKER_00", WEATHER),
+            (6.0, 9.8, "SPEAKER_01", FIGURES),
+            (9.8, 12.0, "SPEAKER_00", NEWS),
+        ],
+        settled=True,
+        voices={"SPEAKER_01": STRANGER, "SPEAKER_00": LIKE_BOB},
+    )
+
+    assert _survivors(db, recording) == {
+        "SPEAKER_00": "SPEAKER_00",
+        "SPEAKER_01": "SPEAKER_01",
+    }
+    assert set(_line_speakers(db, recording).values()) == {"SPEAKER_01"}
+    with Session(db.engine) as session:
+        alice = session.exec(
+            select(RecordingSpeaker)
+            .where(RecordingSpeaker.recording_id == recording.id)
+            .where(RecordingSpeaker.diarization_label == "SPEAKER_01")
+        ).one()
+        assert (alice.local_name, alice.global_speaker_id) == (None, db.person.id)
+
+
 @pytest.mark.usefixtures("stub_celery_dispatch")
 @pytest.mark.parametrize("settled", [False, True], ids=["ordinary", "settled"])
 async def test_retry_processing_drops_a_background_speaker_left_without_lines(

@@ -25,6 +25,11 @@ from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.tests.postgres_setup import fresh_schema
 from backend.utils.canonical_pipeline import append_utterances_from_segments
+from backend.utils.canonical_pipeline.background import (
+    LineChoice,
+    set_speakers_background,
+    set_utterance_background,
+)
 
 SCHEMA = "people_split_test"
 
@@ -155,3 +160,131 @@ async def test_split_lines_belong_to_the_new_persons_speaker(
             speaker.diarization_label.startswith("MANUAL_")
             for speaker in speakers.values()
         )
+
+
+@pytest.mark.anyio
+async def test_a_split_learns_no_voiceprint_from_the_background(
+    split_database: tuple[Engine, async_sessionmaker[AsyncSession], dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither voiceprint learns from a line in the background (#1283).
+
+    Dana has a second speaker in the meeting, a television in the background.
+    The user selects one of her lines, one of hers in the background and the
+    television's line restored on its own. The new person learns from the
+    first alone, and Dana from her remaining line not in the background. The
+    split still moves every selected line and leaves the rest where they were.
+    """
+    engine, sessions, ids = split_database
+    with Session(engine) as session:
+        session.add(
+            RecordingSpeaker(
+                recording_id=ids["recording"],
+                diarization_label="SPEAKER_01",
+                global_speaker_id=ids["person"],
+                name="Dana",
+            )
+        )
+        rows = append_utterances_from_segments(
+            session,
+            recording_id=ids["recording"],
+            segments=[
+                {
+                    "start": float(index * 5),
+                    "end": float((index + 1) * 5),
+                    "text": f"line {index}",
+                    "speaker": label,
+                    "confidence_payload": {
+                        "asr_segments": [{"words": [{"word": f"word {index}"}]}]
+                    },
+                }
+                for index, label in (
+                    (2, "SPEAKER_00"),
+                    (3, "SPEAKER_00"),
+                    (4, "SPEAKER_01"),
+                    (5, "SPEAKER_01"),
+                )
+            ],
+            run_kind=ProcessingRunKind.FINALIZE,
+            source="finalize",
+            state_override=TranscriptUtteranceState.FINALIZED,
+        )
+        session.commit()
+        line = {row.text: row.public_id for row in rows}
+        line["line 1"] = session.exec(
+            select(TranscriptUtterance.public_id).where(
+                TranscriptUtterance.text == "line 1"
+            )
+        ).one()
+        set_speakers_background(
+            session,
+            recording_id=ids["recording"],
+            diarization_labels=["SPEAKER_01"],
+            background=True,
+        )
+        for text_, background in (
+            ("line 1", True),
+            ("line 3", True),
+            ("line 5", False),
+        ):
+            set_utterance_background(
+                session,
+                recording_id=ids["recording"],
+                choice=LineChoice(line[text_], background),
+            )
+        session.commit()
+
+    extracted: list[list[tuple[float, float]]] = []
+
+    class Result:
+        def get(self, timeout: int) -> dict[str, Any]:
+            return {"embedding": [1.0, 0.0], "speech_seconds": 25.0}
+
+    async def dispatch(*args: Any, **kwargs: Any) -> Result:
+        extracted.append([tuple(span) for span in kwargs["args"][1]])
+        return Result()
+
+    monkeypatch.setattr(routes_global, "dispatch_task", dispatch)
+    async with sessions() as session:
+        owner = await session.get(User, ids["owner"])
+        await routes_global.split_speaker(
+            ids["person"],
+            SpeakerSplitRequest(
+                new_speaker_name="Robin",
+                segments=[
+                    SegmentSelection(recording_id=ids["public_id"], start=0.0, end=5.0),
+                    SegmentSelection(
+                        recording_id=ids["public_id"], start=5.0, end=10.0
+                    ),
+                    SegmentSelection(
+                        recording_id=ids["public_id"], start=25.0, end=30.0
+                    ),
+                ],
+            ),
+            session,
+            owner,
+        )
+
+    # Robin's from the selections, then Dana's from what remains.
+    assert extracted == [[(0.0, 5.0)], [(10.0, 15.0)]]
+    with Session(engine) as session:
+        speakers = {
+            speaker.id: speaker.diarization_label
+            for speaker in session.exec(select(RecordingSpeaker)).all()
+        }
+        lines = {
+            row.text: (
+                speakers[row.recording_speaker_id].split("_")[0],
+                row.background_override,
+            )
+            for row in session.exec(select(TranscriptUtterance)).all()
+            if row.state in (TranscriptUtteranceState.FINALIZED,)
+        }
+    assert lines == {
+        "line 0": ("SPLIT", None),
+        "line 1": ("SPLIT", True),
+        "line 2": ("SPEAKER", None),
+        "line 3": ("SPEAKER", True),
+        "line 4": ("SPEAKER", None),
+        "line 5": ("SPLIT", False),
+    }

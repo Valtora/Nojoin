@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 from sqlmodel import col
 
-from backend.models.pipeline import TranscriptUtterance
+from backend.models.pipeline import RecordingSpeakerAlias, TranscriptUtterance
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.utils.canonical_pipeline.background_carry import (
     speakers_ending_in_background,
@@ -407,6 +407,52 @@ def _apply_name_provenance(row: RecordingSpeaker, identity: _ResolvedIdentity) -
         row.identity_confidence = 1.0
 
 
+def _take_back_label(session, row: RecordingSpeaker) -> None:
+    """Retire other speakers' aliases of this row's diarisation label.
+
+    A merge by hand gives the survivor the merged row's label as an alias, and
+    finalisation resolves a label through its aliases before the label itself,
+    so this run's lines for the label would still go to the old survivor.
+    """
+    aliases = session.exec(
+        select(RecordingSpeakerAlias)
+        .join(
+            RecordingSpeaker,
+            col(RecordingSpeaker.id) == col(RecordingSpeakerAlias.recording_speaker_id),
+        )
+        .where(RecordingSpeaker.recording_id == row.recording_id)
+        .where(RecordingSpeaker.id != row.id)
+        .where(RecordingSpeakerAlias.alias_value == row.diarization_label)
+        .where(col(RecordingSpeakerAlias.active).is_(True))
+    ).all()
+    for alias in aliases:
+        alias.active = False
+        session.add(alias)
+
+
+def _unmerge_reused_row(session, row: RecordingSpeaker) -> None:
+    """Free a row this run reuses from the merge an earlier pass left on it.
+
+    A run that keeps its rows (a settled reprocess, a requeued run) reuses one
+    by diarisation label, for whichever voice this run gave that label. Its
+    old merge, by processing or by hand, spoke for the voice the label had
+    then. It still names this one (``_identity_from_existing_row``), but left
+    in place it would hide this run's speaker, and when its old survivor
+    joins it by name, leave the two merged into each other (#1293). Merges
+    this run makes come after, and stand.
+    """
+    if row.merged_into_id is None:
+        return
+    row.merged_into_id = None
+    # The merge gave it the survivor's name, which its own would outrank.
+    row.local_name = None
+    if not row.embedding:
+        # A merge by hand folds the voiceprint and keeps here the speech it
+        # added to the survivor's; the row has no voiceprint of its own now.
+        row.embedding_speech_seconds = None
+    _take_back_label(session, row)
+
+
 def _persist_speaker(session, work: _LabelWork) -> int | None:
     """Create or update the RecordingSpeaker row for one label."""
     from backend.processing.embedding_core import EMBEDDING_METHOD_VERSION
@@ -428,6 +474,7 @@ def _persist_speaker(session, work: _LabelWork) -> int | None:
         session.flush()
         return rec_speaker.id
 
+    _unmerge_reused_row(session, work.existing_speaker)
     if work.embedding is not None:
         work.existing_speaker.embedding = work.embedding
         work.existing_speaker.embedding_version = EMBEDDING_METHOD_VERSION
