@@ -14,9 +14,10 @@ from typing import Optional
 # Whether the caller of the current request owns the recording it resolved.
 # Speaker reads consult it to leave out the contact details the owner keeps on
 # the people in their library (email, phone, notes): people a meeting is
-# shared with see who spoke, not the owner's address book. True outside a
-# request (workers, MCP), which only ever act for the owner.
-viewer_owns_library: ContextVar[bool] = ContextVar("viewer_owns_library", default=True)
+# shared with see who spoke, not the owner's address book. False until
+# something resolves the caller's level, so a read that never did leaves the
+# details out (#1289). The MCP tools resolve it as the web app's routes do.
+viewer_owns_library: ContextVar[bool] = ContextVar("viewer_owns_library", default=False)
 # Whether the caller of the current request may change the recording it
 # resolved, set beside the one above. :func:`ai_failure_for_caller` reads it.
 # False until something resolves the caller's level, so a read that never did

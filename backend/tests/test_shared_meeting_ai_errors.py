@@ -403,13 +403,27 @@ async def test_a_viewer_is_told_nothing_of_the_owners_live_ai(
 
     viewed = await _ok(harness, people["view"], recording, DETAIL)
     assert "live_ai_notices" not in viewed.json()
+    subscriptions = {}
     for caller in ("owner", "edit"):
         read = (await _ok(harness, people[caller], recording, DETAIL)).json()
         notices = read["live_ai_notices"]
         assert sorted(notice["model"] for notice in notices) == sorted(
             [MODEL, MODEL, f"@cf/{ACCOUNT}"]
         )
-        assert {notice["fixable_by"] for notice in notices} == {"you", "admin"}
+        (subscriptions[caller],) = [
+            notice for notice in notices if notice["provider"] == "Example cli"
+        ]
+    # Only the owner can reconnect their own subscription.
+    owned, edited = subscriptions["owner"], subscriptions["edit"]
+    assert (owned["fixable_by"], owned["settings"]) == ("you", "your-ai")
+    assert owned["message"].startswith(
+        "Meeting Edge and speaker name suggestions: your Example cli needs"
+    )
+    assert (edited["fixable_by"], edited["settings"]) == ("owner", None)
+    assert edited["message"] == (
+        "Meeting Edge and speaker name suggestions: the owner's Example cli needs "
+        "reconnecting. Nojoin has stopped using it until the owner reconnects it."
+    )
 
 
 @pytest.mark.anyio

@@ -690,6 +690,7 @@ async def get_recording(
             live_ai_notices,
             recording.id,
             viewer_is_admin=is_admin_role(current_user),
+            viewer_is_owner=grant.is_owner,
         )
         notices += await run_in_threadpool(
             live_caption_notices,

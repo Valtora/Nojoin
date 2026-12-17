@@ -271,9 +271,10 @@ class LiveAINoticeRead(BaseModel):
     # transcription endpoint settings) change.
     action: Literal["retrying", "stopped"]
     retry_at: Optional[datetime] = None
-    # Who can fix it: "you" (an administrator, or a user's own subscription)
-    # or "admin".
-    fixable_by: Literal["you", "admin"]
+    # Who can fix it: "you" (an administrator, or the owner for their own
+    # subscription), "owner" (the owner's subscription, for anyone else who
+    # can edit the meeting) or "admin".
+    fixable_by: Literal["you", "owner", "admin"]
     # The Settings page that fixes it, when the viewer can open it.
     settings: Optional[Literal["ai-providers", "your-ai", "transcription"]] = None
     message: str

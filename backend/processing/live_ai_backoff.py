@@ -408,9 +408,11 @@ _REASONS = {
     "error": "{provider} failed for {model}",
 }
 # A user's own subscription, which has no API key and no model to fix.
+# ``whose`` names it for the reader: "your" for the meeting's owner, whose
+# subscription it is, and "the owner's" for anyone else (#1289).
 _SUBSCRIPTION_REASONS = {
-    "auth": "your {provider} needs reconnecting",
-    "rate_limit": "your {provider} has reached its usage limit",
+    "auth": "{whose} {provider} needs reconnecting",
+    "rate_limit": "{whose} {provider} has reached its usage limit",
 }
 
 
@@ -421,7 +423,7 @@ _OLLAMA_REASONS = {
 }
 
 
-def failure_reason(state: TierState) -> str:
+def failure_reason(state: TierState, *, whose: str = "your") -> str:
     """Why the tier failed, in plain words, from its classified kind only."""
     if state.role == ROLE_SUBSCRIPTION and state.kind in _SUBSCRIPTION_REASONS:
         template = _SUBSCRIPTION_REASONS[state.kind]
@@ -429,7 +431,7 @@ def failure_reason(state: TierState) -> str:
         template = _OLLAMA_REASONS[state.kind]
     else:
         template = _REASONS.get(state.kind, _REASONS["error"])
-    return template.format(provider=state.label, model=state.model)
+    return template.format(provider=state.label, model=state.model, whose=whose)
 
 
 def _wait_phrase(seconds: float) -> str:
@@ -464,7 +466,8 @@ def paused_message(purpose: str, states: list[TierState]) -> str:
 
 def notice_message(state: TierState, *, fixable_by: str, now: float) -> str:
     """A tier's notice for the person viewing the capture."""
-    lead = f"{_features(state.purposes)}: {failure_reason(state)}."
+    whose = "the owner's" if fixable_by == "owner" else "your"
+    lead = f"{_features(state.purposes)}: {failure_reason(state, whose=whose)}."
     if not state.stopped:
         wait = max((state.until or now) - now, 0.0)
         return f"{lead} Nojoin will try it again {_wait_phrase(wait)}."
@@ -473,6 +476,8 @@ def notice_message(state: TierState, *, fixable_by: str, now: float) -> str:
             f"{lead} Nojoin has stopped using it. Ask your administrator to "
             "check the AI provider settings."
         )
+    if fixable_by == "owner":
+        return f"{lead} Nojoin has stopped using it until the owner reconnects it."
     if state.role == ROLE_SUBSCRIPTION:
         return f"{lead} Nojoin has stopped using it until you reconnect it."
     return f"{lead} Nojoin has stopped using it until the AI settings change."
@@ -749,13 +754,17 @@ def notice_id(secret: str, recording_id: int, key: str, state: TierState) -> str
     return digest.hexdigest()[:16]
 
 
-def live_ai_notices(recording_id: int, *, viewer_is_admin: bool) -> list[dict]:
+def live_ai_notices(
+    recording_id: int, *, viewer_is_admin: bool, viewer_is_owner: bool = False
+) -> list[dict]:
     """One notice per tier that is waiting or stopped, worded for the viewer.
 
     Fails open to no notices. A tier that answers again has no state, so its
     notice is gone from the next read. The recording read asks only for a
     caller who can edit the recording: someone who can only view can fix
-    none of what a notice names (#1289).
+    none of what a notice names (#1289). A subscription tier is the owner's
+    own, so only the owner is sent to reconnect it; anyone else is told it is
+    the owner's to fix, administrators included.
     """
     store = BackoffStore(recording_id)
     states = store.load()
@@ -766,7 +775,10 @@ def live_ai_notices(recording_id: int, *, viewer_is_admin: bool) -> list[dict]:
     notices = []
     for key, state in sorted(states.items()):
         own = state.role == ROLE_SUBSCRIPTION
-        fixable_by = "you" if own or viewer_is_admin else "admin"
+        if own:
+            fixable_by = "you" if viewer_is_owner else "owner"
+        else:
+            fixable_by = "you" if viewer_is_admin else "admin"
         notices.append(
             {
                 "id": notice_id(secret, recording_id, key, state),

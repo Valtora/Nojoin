@@ -76,9 +76,9 @@ describe("live AI notices", () => {
     expect(router.push).toHaveBeenCalledWith("/settings/transcription");
   });
 
-  it("offers no Settings page to someone who cannot fix it", () => {
+  it.each(["admin", "owner"] as const)("offers no Settings page when %s must fix it", (fixableBy) => {
     const notification = liveAiNotification(
-      { ...stopped, fixable_by: "admin", settings: null }, router.push,
+      { ...stopped, fixable_by: fixableBy, settings: null }, router.push,
     );
 
     expect(notification.actions).toBeUndefined();
