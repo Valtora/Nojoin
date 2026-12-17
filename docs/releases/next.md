@@ -32,6 +32,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Meetings, tags and search
 
+- A meeting whose processing fails after its transcript is saved now gives one notification, that it was processed with a problem. Before, an error notification could come first (#1311).
+
 ### Notes and AI providers
 
 - **Retry processing** on a failed meeting now always keeps its meeting notes until new ones are written. Before, it cleared them on a meeting restored from a backup after a reprocess had failed (#1309).

@@ -1,7 +1,8 @@
 """Publish first-time ASR immediately; stage settled and retained reprocess results."""
 
 import logging
-from collections.abc import Iterator
+import sys
+from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from copy import deepcopy
@@ -10,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from sqlmodel import select
 
 from backend.core.exceptions import AudioProcessingError
-from backend.models.recording import Recording
+from backend.models.recording import Recording, RecordingStatus
 from backend.models.transcript import Transcript
 from backend.processing.engines.errors import TranscriptionError, is_task_interruption
 from backend.processing.final_run_record import final_run_row
@@ -21,12 +22,18 @@ from backend.utils.reprocess_publication import (
     clear_previous_reprocess_state,
     clear_reprocess_pending,
     reprocess_publication_pending,
+    restore_retained_publication,
 )
 
 if TYPE_CHECKING:
     from .pipeline import _PipelineRunContext
 
 logger = logging.getLogger(__name__)
+
+
+def stops_the_task(exc: BaseException) -> bool:
+    """Whether ``exc`` ends the run from outside, so it must reach Celery."""
+    return is_task_interruption(exc) or isinstance(exc, CancelledError)
 
 
 def staged_publication_required(transcript: Transcript | None) -> bool:
@@ -194,7 +201,7 @@ def _publish_without_identification(
             )
             return
         except Exception as exc:  # noqa: BLE001 -- boundary: the stage's own failure is the one to report
-            if is_task_interruption(exc) or isinstance(exc, CancelledError):
+            if stops_the_task(exc):
                 raise
             logger.error(
                 "Could not publish the final words of recording %s (%s): %s",
@@ -228,3 +235,62 @@ def failure_step(ctx: "_PipelineRunContext | None", failure: Exception) -> str:
     if isinstance(failure, AudioProcessingError):
         return f"Error: {failure}"
     return f"System Error: {failure}"
+
+
+def record_failed_run(
+    session: Any,
+    recording_id: int,
+    ctx: "_PipelineRunContext | None",
+    failure: Exception,
+    *,
+    staged: bool,
+) -> None:
+    """End a failed run in the status its transcript calls for, in one commit.
+
+    A run that had published its transcript ends PROCESSED, with the failure as
+    its step (#1281). ERROR is only ever the starting point there: committed on
+    its own, a recordings list read between the two notified the user of a
+    failure first, and then of a meeting processed with a problem (#1311).
+    """
+    from .constants import update_recording_status
+
+    roll_back_failed_run(session, recording_id)
+    # After an interrupted pass too: nothing retries it, and a Retry retains
+    # the completed transcript again.
+    restore_retained_publication(session, recording_id)
+    recording = session.get(Recording, recording_id)
+    if recording is None:
+        return
+    recording.status = RecordingStatus.ERROR
+    recording.processing_step = failure_step(ctx, failure)
+    recording.processing_completed_at = None
+    session.add(recording)
+    published = not staged or (ctx is not None and ctx.final_transcript_published)
+    # An interrupted run ends in ERROR whatever it had published: its transcript
+    # can still be pending, processing or completed, and none of those may
+    # overwrite the stop (#725).
+    if published and not stops_the_task(failure):
+        update_recording_status(session, recording_id)
+    session.commit()
+
+
+def clean_up_run(*steps: Callable[[], None]) -> None:
+    """Run every clean-up step of a run that is ending, from its ``finally``.
+
+    A time limit or a stop can land in any of them. The steps after it still
+    run, and it is raised once they have, unless the run is already ending in
+    an exception of its own, which a raise here would hide.
+    """
+    underway = sys.exception()
+    failure: Exception | None = None
+    for step in steps:
+        try:
+            step()
+        except Exception as exc:  # noqa: BLE001 -- boundary: held until every step has run, then raised or logged
+            if failure is None or (stops_the_task(exc) and not stops_the_task(failure)):
+                failure = exc
+    if failure is None:
+        return
+    if underway is None:
+        raise failure
+    logger.error("Clean-up after a failed run failed too", exc_info=failure)
