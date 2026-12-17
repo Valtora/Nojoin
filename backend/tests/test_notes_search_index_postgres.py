@@ -22,7 +22,10 @@ from sqlmodel import Session, col, select
 
 import backend.worker.tasks as tasks_module
 from backend.api.v1.endpoints.transcripts import routes_chat
+from backend.celery_app import celery_app
 from backend.models.context_chunk import ContextChunk
+from backend.models.document import Document, DocumentStatus
+from backend.models.document_page import DocumentPage
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.transcript import Transcript
 from backend.processing.text_embedding_version import (
@@ -491,3 +494,76 @@ async def test_the_notes_reach_the_index_as_one_meetings(
         (one, "transcript"),
         (other, "notes"),
     ]
+
+
+# --- documents after a model change -------------------------------------------
+
+
+def _document(db: Database, recording_id: int, *pages: str, **fields: Any) -> int:
+    with Session(db.engine) as session:
+        document = Document(
+            recording_id=recording_id,
+            title="Budget deck",
+            file_path=f"/tmp/budget-{recording_id}-{len(pages)}-{len(fields)}.pdf",
+            **{"status": DocumentStatus.READY, **fields},
+        )
+        session.add(document)
+        session.flush()
+        for number, content in enumerate(pages, start=1):
+            session.add(
+                DocumentPage(
+                    document_id=document.id, page_number=number, content=content
+                )
+            )
+        session.commit()
+        return int(document.id or 0)
+
+
+def _rebuild_queue(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
+    queued: list[tuple[str, Any]] = []
+    monkeypatch.setattr(
+        celery_app,
+        "send_task",
+        lambda name, args=None, **kwargs: queued.append((name.rsplit(".", 1)[1], args)),
+    )
+    return queued
+
+
+async def test_documents_are_rebuilt_after_the_notes_were_indexed_first(
+    db: Database, stub_text_embedding, monkeypatch
+) -> None:
+    """A model change empties the index, and the notes sweep is quicker (#1316)."""
+    recording_id = _meeting(db, [])
+    _document(db, recording_id, "Q3 budget: 40,000.")
+    _sweep()
+    assert _indexed(db, recording_id)
+    queued = _rebuild_queue(monkeypatch)
+
+    _run(tasks_module.rebuild_text_embeddings_task)
+
+    assert queued == [("rebuild_recording_index_task", [recording_id])]
+    _run(tasks_module.rebuild_recording_index_task, recording_id)
+    with Session(db.engine) as session:
+        held = session.exec(
+            select(ContextChunk.content).where(
+                col(ContextChunk.document_id).is_not(None)
+            )
+        ).all()
+    assert held == ["Q3 budget: 40,000."]
+    queued.clear()
+    _run(tasks_module.rebuild_text_embeddings_task)
+    assert queued == []
+
+
+async def test_documents_with_nothing_to_embed_are_not_rebuilt(
+    db: Database, monkeypatch
+) -> None:
+    recording_id = _meeting(db, [])
+    _document(db, recording_id, " ", "")
+    _document(db, recording_id, "Unread text.", status=DocumentStatus.ERROR)
+    _document(db, recording_id, status=DocumentStatus.PENDING)
+    queued = _rebuild_queue(monkeypatch)
+
+    _run(tasks_module.rebuild_text_embeddings_task)
+
+    assert queued == []

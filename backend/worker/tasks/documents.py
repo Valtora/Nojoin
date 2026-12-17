@@ -18,7 +18,7 @@ import logging
 import os
 from typing import List, Optional
 
-from sqlalchemy import update
+from sqlalchemy import func, or_, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import select
@@ -41,7 +41,7 @@ from backend.processing.documents.vision import (
 )
 from backend.processing.engines.errors import is_task_interruption
 from backend.processing.text_embedding_version import TEXT_EMBEDDING_VERSION
-from backend.utils.note_attachments import feeds_notes
+from backend.utils.note_attachments import feeds_notes, feeds_notes_clause
 from backend.utils.nul_chars import strip_nul, without_nul
 from backend.utils.vision import VisionUnsupportedError
 
@@ -892,26 +892,54 @@ def rebuild_recording_index_task(self, recording_id: int):
     logger.info("Rebuilt RAG index for recording %s", recording_id)
 
 
+def recordings_with_outdated_documents():
+    """Recordings with a parsed document that search holds no current vectors of."""
+    current = (
+        select(ContextChunk.id)
+        .where(ContextChunk.document_id == Document.id)
+        .where(ContextChunk.embedding_version == TEXT_EMBEDDING_VERSION)
+        .exists()
+    )
+    pages = select(DocumentPage.id).where(DocumentPage.document_id == Document.id)
+    with_text = pages.where(
+        func.length(func.btrim(func.coalesce(DocumentPage.content, ""))) > 0
+    )
+    return (
+        select(Document.recording_id)
+        .where(Document.status == DocumentStatus.READY)
+        .where(
+            or_(
+                with_text.exists() & ~current,
+                # Parsed before pages were stored: parsed again structurally.
+                ~pages.exists() & feeds_notes_clause(),
+            )
+        )
+    )
+
+
 @celery_app.task(  # noqa: F405
     name="backend.worker.tasks.rebuild_text_embeddings_task",
     base=DatabaseTask,  # noqa: F405
     bind=True,
 )
 def rebuild_text_embeddings_task(self):
-    """Find recordings with no current-version vectors and re-index them.
+    """Re-index the documents left without current-version vectors.
 
-    Idempotent and re-entrant: it selects only recordings that still lack
-    chunks at ``TEXT_EMBEDDING_VERSION``, so repeated ticks converge and a
-    partially-completed sweep resumes where it left off.
+    Each corpus is judged on its own (#1316). A recording counts while one of
+    its parsed documents has text but no chunk at ``TEXT_EMBEDDING_VERSION``,
+    or was parsed before pages were stored, whatever its transcript and notes
+    already hold: their own sweeps (``index_missing_transcripts_task``,
+    ``index_outdated_notes_task``) can index those first after a model change.
+    Only parsed documents count, and one whose rebuild finds no text leaves the
+    list, so repeated ticks converge and a partial sweep resumes where it left
+    off. ``rebuild_recording_index_task`` queues the transcript too.
     """
     session = self.session
 
-    indexed = select(ContextChunk.recording_id).where(  # noqa: F405
-        ContextChunk.embedding_version == TEXT_EMBEDDING_VERSION
-    )
     pending = session.exec(
         select(Recording.id)  # noqa: F405
-        .where(Recording.id.not_in(indexed))  # noqa: F405
+        .where(Recording.id.in_(recordings_with_outdated_documents()))  # noqa: F405
+        .order_by(Recording.id)  # noqa: F405
         .limit(REBUILD_BATCH_LIMIT)
     ).all()
 

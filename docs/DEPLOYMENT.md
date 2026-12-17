@@ -835,7 +835,7 @@ These run on the first start after the upgrade and need no action unless a note 
 
 - **Search index rebuilt (destructive).** The search and meeting chat embedding model changed from `all-MiniLM-L6-v2` to `jina-embeddings-v2-small-en`. The migration widens `context_chunks.embedding` from 384 to 512 dimensions and deletes every row, so search and meeting chat return nothing until the index is rebuilt. Take a database backup first. Downgrading is equally destructive.
 
-  A periodic task re-indexes transcripts a few at a time. To rebuild transcripts and documents sooner, run this until it reports zero. Each call queues up to 50 recordings and skips any already current:
+  Periodic tasks re-index transcripts and AI notes a few at a time. Documents wait for this command, which also re-indexes the transcripts of the recordings it picks. Run it until it reports zero. Each call queues up to 50 recordings with a document search holds no current vectors of, whatever their transcript and notes already hold:
 
   ```bash
   docker compose exec worker-parse \
