@@ -14,19 +14,20 @@ and What's new at five bullets of at most 40 words each
 
 ## Nojoin {{VERSION}}
 
-Nojoin 4.1.1 fixes speaker and retry problems found after 4.1.0, keeps the owner's AI errors from people a meeting is shared with to view, and tells you when processing fails after transcription.
+Nojoin 4.1.2 gets Proton Calendar working again, lets you rename and merge people linked to older meetings, puts every meeting's AI notes in search, and keeps notes and transcripts safe through retries and restores.
 
 ### Before you upgrade
 
-- Nothing to change. This release has no database migration, and 4.1.0's images run against the same database if you need to go back.
+- Nothing to change. This release has no database migration, and 4.1.1's images run against the same database if you need to go back.
+- A Proton account that shows **Reconnect required** after the upgrade needs **Connect** once more. One that shows an error syncs again by itself.
 
 ### What's new
 
-- When identifying speakers fails, the meeting shows its final transcript, keeps your corrections and names, and says what failed on its Transcript tab, with Retry processing for the owner.
-- Retrying a meeting recorded with Refine live words keeps background choices, hand merges and moved lines, and no longer leaves two speakers merged into each other.
-- Lines and speakers in the background no longer teach any voiceprint, including when you give a line to a background speaker or split a person.
-- People a meeting is shared with to view see a short line instead of the AI provider's or transcription service's errors, and only see the controls they can use.
-- Failed processing, ready transcripts and meeting notes raise their notifications again, and an open page during a long recording puts far less load on the server.
+- Proton Calendar connects and syncs again after Proton moved a request Nojoin relies on. If Proton changes something again, Nojoin says to check for an update instead of to try later.
+- Renaming or merging people works for meetings made by older versions, and a rename also updates the AI notes of every meeting they are in.
+- Renaming a speaker no longer changes the transcript or your own notes, and renames made while notes are being written reach those notes.
+- Search and Meeting Chat across tagged meetings now find every meeting's AI notes as they are now. Existing meetings are added in the background.
+- Retrying a failed meeting keeps its notes, and after a restore keeps its previous transcript until the new one is ready.
 
 ### Upgrade
 
