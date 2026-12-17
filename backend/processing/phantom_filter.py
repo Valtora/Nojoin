@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 from pyannote.core import Annotation, Segment
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.processing_tuning import (
     PHANTOM_EMBEDDING_FLOOR_KEY,
     PHANTOM_MAX_DURATION_KEY,
@@ -239,6 +240,8 @@ def filter_phantom_speakers(
                 emb = np.mean(emb, axis=0)
             established_embeddings[label] = emb
         except Exception as e:  # noqa: BLE001 -- boundary: one speaker failing to embed must not abort the filter
+            if is_task_interruption(e):
+                raise
             logger.warning(
                 f"[PhantomFilter] Could not extract embedding for established speaker {label}: {e}"
             )
@@ -263,6 +266,8 @@ def filter_phantom_speakers(
             if len(emb.shape) == 2:
                 emb = np.mean(emb, axis=0)
         except Exception as e:  # noqa: BLE001 -- boundary: a candidate that cannot be embedded is left as it is
+            if is_task_interruption(e):
+                raise
             logger.warning(
                 f"[PhantomFilter] Could not extract embedding for candidate {label}: {e}"
             )
