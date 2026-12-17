@@ -255,6 +255,8 @@ def get_text_embedding_task(texts):
         embedding_service = get_text_embedding_service()
         return embedding_service.embed(texts)
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error(f"Failed to generate text embedding on worker: {e}", exc_info=True)
         return []
 

@@ -9,6 +9,8 @@ import wave
 from pathlib import Path
 
 import pytest
+from billiard.exceptions import Terminated
+from celery.exceptions import SoftTimeLimitExceeded
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
@@ -1779,6 +1781,86 @@ def test_live_failure_path_records_recoverable_outcome(monkeypatch, tmp_path):
     assert state["sequence_outcomes"]["0"]["outcome"] == "failed"
     assert state["sequence_outcomes"]["0"]["reason"] == "live_run_failed"
     assert state["sequence_outcomes"]["0"]["run"] == [0]
+
+
+STOPS = pytest.mark.parametrize("stop", [SoftTimeLimitExceeded, Terminated])
+
+
+@STOPS
+def test_a_stop_in_a_live_run_ends_the_task_without_failing_the_run(
+    monkeypatch, tmp_path, stop
+):
+    """A time limit or a termination reaches Celery (#1288). It is not a failed
+    run, so the sequence is neither marked failed nor passed over."""
+    from backend.models.recording import RecordingStatus
+    from backend.processing import live_transcribe as lt
+    from backend.processing import transcribe as transcribe_module
+
+    temp_dir = tmp_path / "15"
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        lt, "recording_upload_temp_dir", lambda rid, create=False: temp_dir
+    )
+    audio_store = _patch_live_deps(
+        monkeypatch, speech_map=lambda audio: [{"start": 0.0, "end": 1.0}]
+    )
+    _make_segment_wav(temp_dir, 0, 2.0, audio_store)
+
+    def stopped(path, config=None):
+        raise stop()
+
+    monkeypatch.setattr(transcribe_module, "transcribe_audio", stopped)
+    session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, _FakeTranscript()))
+
+    with pytest.raises(stop):
+        _run_live_task(monkeypatch, 15, 0, session)
+
+    state = lt.read_live_state(temp_dir / "live")
+    assert state["next_expected"] == 0
+    assert "0" not in state.get("sequence_outcomes", {})
+
+
+def _label_a_live_run(monkeypatch, tmp_path, error: Exception) -> dict:
+    """Run one live sequence with speaker labels on and raising ``error``;
+    returns the lane's state."""
+    from backend.models.recording import RecordingStatus
+    from backend.processing import live_transcribe as lt
+    from backend.processing.live_diarization import step as live_labels
+
+    temp_dir = tmp_path / "42"
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        lt, "recording_upload_temp_dir", lambda rid, create=False: temp_dir
+    )
+    audio_store = _patch_live_deps(
+        monkeypatch, speech_map=lambda audio: [{"start": 0.0, "end": 1.0}]
+    )
+    monkeypatch.setattr(lt, "live_speaker_labels_requested", lambda: True)
+
+    def labels(run):
+        raise error
+
+    monkeypatch.setattr(live_labels, "run_live_speaker_labels", labels)
+    _make_segment_wav(temp_dir, 0, 2.0, audio_store)
+    session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, _FakeTranscript()))
+
+    _run_live_task(monkeypatch, 42, 0, session)
+    return lt.read_live_state(temp_dir / "live")
+
+
+@STOPS
+def test_a_stop_in_live_speaker_labels_ends_the_task(monkeypatch, tmp_path, stop):
+    with pytest.raises(stop):
+        _label_a_live_run(monkeypatch, tmp_path, stop())
+
+
+def test_failed_live_speaker_labels_leave_the_run_published(
+    monkeypatch, tmp_path, caplog
+):
+    state = _label_a_live_run(monkeypatch, tmp_path, ValueError("no model"))
+
+    assert state["next_expected"] == 1
+    assert "Live speaker labels failed for 42" in caplog.text
 
 
 def test_live_engine_failure_loses_only_that_region(monkeypatch, tmp_path):

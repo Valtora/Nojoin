@@ -1,12 +1,14 @@
-"""Celery stopping a task must get out of voiceprint extraction (#1269) and out
-of the code that calls it or the phantom filter (#1288).
+"""Celery stopping a task must get out of voiceprint extraction (#1269), out of
+the code that calls it or the phantom filter, and out of diarisation, the live
+look-ahead and text embedding (#1288).
 
 A time limit or a termination is raised wherever the task happens to be, and
 extraction catches every exception in several places so that one bad crop, or a
-model that will not load, does not cost the recording. Its callers catch
-everything too, so that a failed voiceprint does not cost the run. These tests
-raise one in each of those places, and check that any other error is still
-survived there.
+model that will not load, does not cost the recording. Its callers and the
+other model steps catch everything too, so that a failed step does not cost the
+run. These tests raise one in each of those places, and check that any other
+error is still survived there. The live task's own handlers are tested in
+``test_live_transcription.py``, beside its other failure tests.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from billiard.exceptions import Terminated
 from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
 from pyannote.core import Annotation, Segment, Timeline
 
+import backend.processing.diarize as diarize
 import backend.processing.embedding as embedding
 import backend.processing.embedding_core as embedding_core
 import backend.processing.phantom_filter as phantom_filter
@@ -385,3 +388,124 @@ def test_a_failed_phantom_filter_keeps_the_unfiltered_diarisation(monkeypatch):
     filtered = _run_phantom_stage(monkeypatch, ValueError("no model"), diarization)
 
     assert filtered is diarization
+
+
+# --- Diarisation --------------------------------------------------------------
+
+
+def _load_diarisation_model(monkeypatch, error: Exception):
+    monkeypatch.setattr(diarize, "resolve_local_pyannote_model", _raising(error))
+    return diarize.load_diarization_pipeline("cpu", "token")
+
+
+@STOPS
+def test_a_stop_while_the_diarisation_model_loads_is_not_wrapped(monkeypatch, stop):
+    with pytest.raises(stop):
+        _load_diarisation_model(monkeypatch, stop())
+
+
+def test_a_diarisation_model_that_will_not_load_is_reported(monkeypatch):
+    with pytest.raises(RuntimeError, match="Could not load diarization pipeline"):
+        _load_diarisation_model(monkeypatch, ValueError("no model"))
+
+
+class _Pipeline:
+    """Stands in for the loaded pyannote pipeline: raises ``error``, or hears
+    one speaker."""
+
+    def __init__(self, error: Exception | None) -> None:
+        self._error = error
+
+    def __call__(self, audio_path, **kwargs):
+        if self._error is not None:
+            raise self._error
+        annotation = Annotation(uri="meeting")
+        annotation[Segment(0.0, 10.0)] = "A"
+        return annotation
+
+
+def _diarise(monkeypatch, tmp_path, *, inference=None, file_info=None):
+    """Diarise a file with the pipeline raising ``inference`` and the read of
+    the file's details raising ``file_info``."""
+    import soundfile
+
+    audio = tmp_path / "meeting.wav"
+    audio.write_bytes(b"RIFF")
+    cache_key = f"{diarize.DEFAULT_PIPELINE}_cpu"
+    monkeypatch.setattr(diarize, "_pipeline_cache", {cache_key: _Pipeline(inference)})
+    if file_info is not None:
+        monkeypatch.setattr(soundfile, "SoundFile", _raising(file_info))
+    return diarize.diarize_audio(str(audio), config={"processing_device": "cpu"})
+
+
+@pytest.mark.parametrize("step", ["inference", "file_info"])
+@STOPS
+def test_a_stop_in_diarisation_ends_it(monkeypatch, tmp_path, step, stop):
+    with pytest.raises(stop):
+        _diarise(monkeypatch, tmp_path, **{step: stop()})
+
+
+def test_a_failed_diarisation_gives_no_result(monkeypatch, tmp_path):
+    assert _diarise(monkeypatch, tmp_path, inference=ValueError("bad audio")) is None
+
+
+def test_unreadable_file_details_leave_diarisation_to_run(
+    monkeypatch, tmp_path, caplog
+):
+    result = _diarise(monkeypatch, tmp_path, file_info=ValueError("bad header"))
+
+    assert set(result.labels()) == {"A"}
+    assert "Could not read audio file info for logging: bad header" in caplog.text
+
+
+# --- Live look-ahead and text embedding ----------------------------------------
+
+
+def _look_ahead(monkeypatch, live_dir, error: Exception):
+    """Seal a paused tail's words, with the label step's look-ahead raising."""
+    from backend.processing import live_settling
+    from backend.processing.live_diarization import setting, step
+
+    monkeypatch.setattr(setting, "live_speaker_labels_requested", lambda: True)
+    monkeypatch.setattr(step, "seal_decisions", _raising(error))
+    return live_settling._seal_decisions(1, live_dir)
+
+
+@STOPS
+def test_a_stop_in_the_live_look_ahead_ends_the_task(monkeypatch, tmp_path, stop):
+    with pytest.raises(stop):
+        _look_ahead(monkeypatch, tmp_path, stop())
+
+
+def test_a_failed_live_look_ahead_seals_as_before(monkeypatch, tmp_path, caplog):
+    assert _look_ahead(monkeypatch, tmp_path, ValueError("no model")) is None
+    assert "Live speaker look-ahead failed for 1" in caplog.text
+
+
+class _Embedder:
+    """Stands in for the text embedding service: every call raises ``error``."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def embed(self, texts):
+        raise self._error
+
+
+def _embed_text(monkeypatch, error: Exception):
+    from backend.processing import text_embedding
+
+    monkeypatch.setattr(
+        text_embedding, "get_text_embedding_service", lambda: _Embedder(error)
+    )
+    return embedding_tasks.get_text_embedding_task.run(["standup notes"])
+
+
+@STOPS
+def test_a_stop_while_text_is_embedded_ends_the_task(monkeypatch, stop):
+    with pytest.raises(stop):
+        _embed_text(monkeypatch, stop())
+
+
+def test_a_failed_text_embedding_returns_no_vectors(monkeypatch):
+    assert _embed_text(monkeypatch, ValueError("no model")) == []

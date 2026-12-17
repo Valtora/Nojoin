@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.celery_app import celery_app
-from backend.processing.engines.errors import TranscriptionError
+from backend.processing.engines.errors import TranscriptionError, is_task_interruption
 from backend.processing.live_asr_payload import (
     _build_live_confidence_payload,
     _build_live_utterance_public_id,
@@ -924,6 +924,10 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         )
 
     except Exception as exc:  # noqa: BLE001 -- boundary: live failures are non-fatal
+        # A time limit or a termination is not a failed run, so it is not
+        # recorded as one: the lane is left as a lost worker leaves it.
+        if is_task_interruption(exc):
+            raise
         # Non-fatal: log and move on. Finalize transcribes the whole recording,
         # so the failed run's audio still reaches the final transcript.
         record_live_run_failure(live_run, exc, state)
@@ -952,7 +956,9 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                 )
                 if labels_changed and live_naming_wanted_after_labels(recording_id):
                     queue_live_naming(recording_id)
-        except Exception:  # noqa: BLE001 -- boundary: labels are best-effort
+        except Exception as exc:  # noqa: BLE001 -- boundary: labels are best-effort
+            if is_task_interruption(exc):
+                raise
             logger.exception("Live speaker labels failed for %s", recording_id)
         if paused_tail:
             # After the labels, so the tail locks with the speaker they decided.

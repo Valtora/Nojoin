@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
-from backend.processing.engines.errors import TranscriptionError
+from backend.processing.engines.errors import TranscriptionError, is_task_interruption
 from backend.processing.live_asr_payload import (
     _build_live_confidence_payload,
     _prepare_live_region,
@@ -197,7 +197,9 @@ def _seal_decisions(
         from backend.processing.live_diarization.step import seal_decisions
 
         return seal_decisions(recording_id, live_dir)
-    except Exception:  # noqa: BLE001 -- boundary: labels are best-effort; the tail still locks
+    except Exception as exc:  # noqa: BLE001 -- boundary: labels are best-effort; the tail still locks
+        if is_task_interruption(exc):
+            raise
         logger.exception("Live speaker look-ahead failed for %s", recording_id)
         return None
 
