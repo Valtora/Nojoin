@@ -22,6 +22,22 @@ describe("generated notes eligibility", () => {
     expect(onGenerateNotes).not.toHaveBeenCalled();
   });
 
+  it("keeps the notes readable while a recording that used word settling is reprocessed", async () => {
+    // Its reprocess keeps the notes until it writes new ones, and has no
+    // retained publication to read them from.
+    const recording = { id: "rec-1", status: RecordingStatus.PROCESSING,
+      transcript: { notes: "Old generated notes", settling_required: true,
+        transcript_status: "pending" } } as Recording;
+    render(<NotesSection active recording={recording} inFlight
+      isGenerating={false} canUndo={false} canRedo={false} onNotesChange={vi.fn()}
+      onGenerateNotes={vi.fn()} onFindAndReplace={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExport={vi.fn()} />);
+
+    await waitFor(() => expect(screen.getByText("Old generated notes")).toBeInTheDocument());
+    expect(screen.getByText("Old generated notes").closest("[contenteditable]")).toHaveAttribute("contenteditable", "false");
+    expect(screen.queryByText(/Meeting notes will be available once processing finishes/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Generate|Regenerate/ })).not.toBeInTheDocument();
+  });
+
   it.each([
     RecordingStatus.PAUSED,
     RecordingStatus.UPLOADING,
