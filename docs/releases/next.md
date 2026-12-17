@@ -30,6 +30,9 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
+- In a meeting's **Speakers** panel, or when you rename a speaker from the transcript, a refused change now shows the reason instead of only that it failed (#1318).
+- A live speaker you named as someone in **People** keeps up when you rename that person or merge them into someone else before processing finishes. Before, the old name could come back on the processed transcript (#1318).
+
 ### Meetings, tags and search
 
 - A meeting whose processing fails after its transcript is saved now gives one notification, that it was processed with a problem. Before, an error notification could come first (#1311).
@@ -37,6 +40,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Notes and AI providers
 
 - **Retry processing** on a failed meeting now always keeps its meeting notes until new ones are written. Before, it cleared them on a meeting restored from a backup after a reprocess had failed (#1309).
+- Renaming or merging speakers or people while a meeting's notes are being generated now reaches those notes, and the title written with them. Before, they were saved with the old names (#1318).
 
 ### People, tasks and calendar
 
