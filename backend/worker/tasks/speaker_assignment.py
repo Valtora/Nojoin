@@ -218,6 +218,7 @@ def _learn_from_confident_match(session, best_match, embedding, best_score) -> N
         embedding_version_of,
         merge_embeddings,
     )
+    from backend.processing.engines.errors import is_task_interruption
 
     if best_match.is_voiceprint_locked:
         return
@@ -238,6 +239,8 @@ def _learn_from_confident_match(session, best_match, embedding, best_score) -> N
         best_match.embedding_version = embedding_version_of(best_match)
         session.add(best_match)
     except Exception as e:  # noqa: BLE001 -- boundary: embedding update is best-effort
+        if is_task_interruption(e):
+            raise
         logger.warning(f"Failed to update embedding for {best_match.name}: {e}")
 
 
@@ -560,6 +563,7 @@ def _run_duplicate_merge_pass(
     transcript, but it is reported to the metric stream rather than swallowed.
     """
     from backend.processing.diarization_stats import speech_seconds_by_label
+    from backend.processing.engines.errors import is_task_interruption
 
     try:
         from backend.processing.speaker_merge import merge_duplicate_speakers
@@ -582,6 +586,8 @@ def _run_duplicate_merge_pass(
                 ctx.recording_id,
             )
     except Exception as e:  # noqa: BLE001 -- boundary: merge pass is best-effort
+        if is_task_interruption(e):
+            raise
         logger.warning("[SpeakerMerge] Merge pass failed, continuing: %s", e)
         # A swallowed failure must still be visible in the metric stream,
         # otherwise it is indistinguishable from a pass that merged nothing.

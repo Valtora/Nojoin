@@ -7,6 +7,7 @@ import torch
 from pyannote.audio import Pipeline
 from pyannote.core import Annotation
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.speaker_cap import normalize_speaker_cap
 from backend.utils.config_manager import config_manager
 from backend.utils.pyannote_model_utils import resolve_local_pyannote_model
@@ -120,6 +121,8 @@ def load_diarization_pipeline(device_str: str, hf_token: str = None):
             )
             raise RuntimeError(f"Could not load diarization pipeline: {e}") from e
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error("Failed to load diarization pipeline: %s", e, exc_info=True)
         raise RuntimeError(
             "Could not load diarization pipeline. Please check your HF token, local bundled assets, or network access."
@@ -140,6 +143,21 @@ def _resolve_speaker_cap(max_speakers: int | None, audio_path: str) -> int | Non
             audio_path,
         )
     return speaker_cap
+
+
+def _log_audio_file_info(audio_path: str) -> None:
+    """Log the rate, channels and length of the file diarisation will read."""
+    try:
+        import soundfile as sf
+
+        with sf.SoundFile(audio_path) as f:
+            logger.info(
+                f"Audio file info - samplerate: {f.samplerate}, channels: {f.channels}, duration: {len(f) / f.samplerate:.2f}s"
+            )
+    except Exception as e:  # noqa: BLE001 -- boundary: the file info is logged only
+        if is_task_interruption(e):
+            raise
+        logger.warning("Could not read audio file info for logging: %s", e)
 
 
 def diarize_audio(
@@ -188,15 +206,7 @@ def diarize_audio(
             pipeline = load_diarization_pipeline(device_str, hf_token)
             _pipeline_cache[cache_key] = pipeline
 
-        try:
-            import soundfile as sf
-
-            with sf.SoundFile(audio_path) as f:
-                logger.info(
-                    f"Audio file info - samplerate: {f.samplerate}, channels: {f.channels}, duration: {len(f) / f.samplerate:.2f}s"
-                )
-        except Exception as e:  # noqa: BLE001 -- boundary: the file info is logged only
-            logger.warning("Could not read audio file info for logging: %s", e)
+        _log_audio_file_info(audio_path)
 
         # The auto-detect path passes no speaker kwargs, so pyannote estimates
         # the speaker count itself.
@@ -225,5 +235,7 @@ def diarize_audio(
         return _filter_short_segments(diarization_result, min_duration_s=0.1)
 
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error("Diarization failed with error: %s", e, exc_info=True)
         return None
