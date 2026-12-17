@@ -8,7 +8,7 @@ from fastapi import Depends, Header, HTTPException, Query, Request, Response, st
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 from sqlmodel import col, select
 from starlette.concurrency import run_in_threadpool
 
@@ -231,16 +231,29 @@ async def list_recordings(
     if tag_ids:
         query = query.where(has_any_tag(tag_ids))
 
+    # The list carries no transcript, and its notifications say when one is
+    # ready and when notes are written or fail, so each row takes these two
+    # statuses with the page (#1281). An alias keeps the search's own
+    # transcript subquery correlated to the recording alone.
+    listed = aliased(Transcript)
     # The id breaks a tie in created_at, so offset pages never overlap or
     # leave a meeting out between them.
     query = (
-        query.order_by(col(Recording.created_at).desc(), col(Recording.id).desc())
+        query.outerjoin(listed, listed.recording_id == Recording.id)
+        .add_columns(listed.transcript_status, listed.notes_status, listed.updated_at)
+        .order_by(col(Recording.created_at).desc(), col(Recording.id).desc())
         .offset(skip)
         .limit(limit)
     )
 
-    result = await db.execute(query)
-    recordings = result.scalars().all()
+    rows = (await db.execute(query)).all()
+    recordings = [row[0] for row in rows]
+    # The notes status the detail read reports: a lost claim reads as failed.
+    statuses = {
+        recording.id: (transcript_status, reported_generation_status(notes, updated))
+        for recording, transcript_status, notes, updated in rows
+        if transcript_status is not None
+    }
     # Every tag the caller put on the meeting, not only those a tag filter
     # matched. Tags are personal, so a shared meeting shows the viewer's own.
     tags_by_recording = await load_tags_by_recording(
@@ -258,17 +271,19 @@ async def list_recordings(
         # Each recording is read at the caller's level on it, so a failed
         # run's step reaches only those who can edit it (#1289).
         with caller_access(levels[recording.id]):
-            reads.append(
-                serialize_recording(
-                    recording,
-                    has_proxy=_recording_has_proxy(recording),
-                    has_audio=_recording_has_audio(recording),
-                    tags_override=tags_by_recording.get(recording.id, []),
-                    access=levels[recording.id].label,
-                    owner=owners.get(recording.user_id),
-                    can_leave=recording.id in leavable,
-                )
+            read = serialize_recording(
+                recording,
+                has_proxy=_recording_has_proxy(recording),
+                has_audio=_recording_has_audio(recording),
+                tags_override=tags_by_recording.get(recording.id, []),
+                access=levels[recording.id].label,
+                owner=owners.get(recording.user_id),
+                can_leave=recording.id in leavable,
             )
+            read.transcript_status, read.notes_status = statuses.get(
+                recording.id, (None, None)
+            )
+            reads.append(read)
     return reads
 
 

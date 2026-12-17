@@ -780,6 +780,24 @@ export interface Recording extends Omit<BaseDBModel, "id"> {
   upload_progress?: number;
   processing_progress?: number;
   processing_step?: string;
+  /**
+   * The run that processed this meeting failed after publishing its
+   * transcript, so the meeting reads as processed with what that run
+   * published, and `processing_step` holds why it failed: "speakers" when
+   * identifying the speakers failed, "other" for a later step. Absent for a
+   * run that finished, one still running and a recording in error. Worked out
+   * from the recording alone, so every read carries it, the recordings list
+   * included (#1281).
+   */
+  failed_after_transcription?: "speakers" | "other";
+  /**
+   * The transcript's and its notes' status, on the recordings list's rows only,
+   * which carry no `transcript`, so the list's notifications can say when a
+   * transcript is ready and when notes are written or fail (#1281). Every other
+   * read has them on its transcript.
+   */
+  transcript_status?: string;
+  notes_status?: string;
   processing_eta_seconds?: number | null;
   processing_eta_learning?: boolean;
   processing_eta_sample_size?: number;
