@@ -11,8 +11,12 @@ before.
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
+import signal
+import threading
+import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -29,6 +33,7 @@ import backend.worker.tasks.intelligence as intelligence
 from backend.models.document import Document, DocumentParseMode, DocumentStatus
 from backend.processing import text_embedding
 from backend.processing.documents.types import PageSource
+from backend.processing.documents.vision import PageTranscription
 from backend.tests.sqlite_schemas import DOCUMENT_PAGES_SCHEMA, DOCUMENTS_SCHEMA
 from backend.tests.test_generate_notes_task import (
     _create_notes_task_database,
@@ -40,6 +45,11 @@ from backend.tests.test_infer_speakers_task import (
 )
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import acquire_run
+from backend.utils.speaker_name_suggestions import (
+    SpeakerInferenceResult,
+    SpeakerInferenceSuggestion,
+    SpeakerSuggestionEvidenceSpan,
+)
 from backend.utils.vision import VisionImage
 
 STOPS = pytest.mark.parametrize("stop", [SoftTimeLimitExceeded, Terminated])
@@ -217,8 +227,8 @@ def test_failed_meeting_intelligence_is_recorded_on_the_notes(tmp_path, monkeypa
 
 
 def _infer_speakers(tmp_path, monkeypatch, error: Exception):
-    """A meeting held for speaker inference, with reading its notes for the
-    prompt raising ``error``."""
+    """A meeting held for speaker inference, whose model names SPEAKER_00 Alex,
+    with storing the suggestions raising ``error`` once that name is applied."""
     engine = _create_infer_speakers_task_database(
         tmp_path,
         owner_settings={
@@ -229,9 +239,29 @@ def _infer_speakers(tmp_path, monkeypatch, error: Exception):
     )
     monkeypatch.setattr(tasks_module, "get_sync_session", lambda: Session(engine))
     monkeypatch.setattr(llm_config_module.config_manager, "get_all", lambda: {})
-    unused = SimpleNamespace(infer_speaker_suggestions=_raising(AssertionError))
-    monkeypatch.setattr(tasks_module, "_llm_backend_from_config", lambda config: unused)
-    monkeypatch.setattr(intelligence, "load_recording_timeline_notes", _raising(error))
+    alex = SpeakerInferenceSuggestion(
+        diarization_label="SPEAKER_00",
+        suggested_name="Alex",
+        confidence=0.92,
+        rationale="The speaker introduces themselves as Alex.",
+        evidence_spans=(
+            SpeakerSuggestionEvidenceSpan(
+                quote="Hello team.",
+                reason="self_introduction",
+                start_seconds=0.0,
+                end_seconds=1.5,
+            ),
+        ),
+    )
+    model = SimpleNamespace(
+        infer_speaker_suggestions=lambda *a, **k: SpeakerInferenceResult((alex,))
+    )
+    monkeypatch.setattr(tasks_module, "_llm_backend_from_config", lambda config: model)
+    monkeypatch.setattr(
+        tasks_module,
+        "_supersede_pending_speaker_name_suggestions_for_labels",
+        _raising(error),
+    )
     return engine
 
 
@@ -241,27 +271,30 @@ def _recording_state(engine) -> tuple:
 
 
 @STOPS
-def test_a_stop_in_speaker_inference_leaves_the_hold_to_the_sweep(
+def test_a_stop_in_speaker_inference_hands_the_meeting_back(
     tmp_path, monkeypatch, stop
 ):
-    """The hold is handed back by the sweep for a lost run, not by the task."""
+    """Handing back the hold is clean-up, so a stopped run still does it, then
+    reaches Celery. The name it had applied but not committed is not kept."""
     engine = _infer_speakers(tmp_path, monkeypatch, stop())
 
     with pytest.raises(stop):
         _run_infer_speakers_task(engine)
 
-    assert _recording_state(engine) == ("PROCESSING", "Inferring speakers...")
+    assert _recording_state(engine) == ("PROCESSED", "Completed")
+    names = _rows(engine, "SELECT local_name FROM recording_speakers")
+    assert names == [(None,), (None,)]
 
 
 def test_a_failed_speaker_inference_hands_the_meeting_back(
     tmp_path, monkeypatch, caplog
 ):
-    engine = _infer_speakers(tmp_path, monkeypatch, RuntimeError("notes unreadable"))
+    engine = _infer_speakers(tmp_path, monkeypatch, RuntimeError("store failed"))
 
     _run_infer_speakers_task(engine)
 
     assert _recording_state(engine) == ("PROCESSED", "Completed")
-    assert "Speaker inference task failed: notes unreadable" in caplog.text
+    assert "Speaker inference task failed: store failed" in caplog.text
 
 
 # --- Transcript indexing ----------------------------------------------------------
@@ -359,24 +392,107 @@ def test_a_failed_structure_draft_is_published_to_the_job(monkeypatch):
 # --- Document parsing -------------------------------------------------------------
 
 
+def _build_provider_client(monkeypatch, error: Exception):
+    """Resolve a document's AI backend, with building the provider's client
+    raising ``error``."""
+    import backend.processing.llm_services as llm_services
+
+    config = SimpleNamespace(missing_configuration_message=lambda: None)
+    monkeypatch.setattr(documents_task, "resolve_llm_config", lambda *a, **k: config)
+    monkeypatch.setattr(llm_services, "get_llm_backend_with_secondary", _raising(error))
+    owner = SimpleNamespace(user_id=1, settings={})
+    session = SimpleNamespace(get=lambda model, row_id: owner)
+    return documents_task._resolve_backend_for_document(
+        session, SimpleNamespace(recording_id=10)
+    )
+
+
+@STOPS
+def test_a_stop_while_the_provider_client_is_built_ends_the_parse(monkeypatch, stop):
+    """Not a provider that could not be reached, so no structural parse follows."""
+    with pytest.raises(stop):
+        _build_provider_client(monkeypatch, stop())
+
+
+def test_a_provider_client_that_cannot_be_built_leaves_the_parse_structural(
+    monkeypatch,
+):
+    backend, reason = _build_provider_client(monkeypatch, RuntimeError("bad key"))
+
+    assert backend is None
+    assert reason == "the AI provider could not be reached. Check the server logs."
+
+
+def _picture_page(number: int) -> PageSource:
+    return PageSource(
+        page_number=number,
+        text="",
+        images=[VisionImage(data=b"picture", media_type="image/png")],
+    )
+
+
 @STOPS
 def test_a_stop_while_a_page_is_read_ends_the_batch(monkeypatch, stop):
     """Not a failed page to count and move on from. Any other failure is
     test_document_task.py's test_a_failing_page_is_reported_to_the_caller."""
     monkeypatch.setattr(documents_task, "transcribe_page", _raising(stop()))
-    page = PageSource(
-        page_number=1,
-        text="",
-        images=[VisionImage(data=b"picture", media_type="image/png")],
-    )
     failed: list[int] = []
 
     with pytest.raises(stop):
         documents_task._transcribe_batch(
-            object(), [page], is_rendered=True, on_page_failed=failed.append
+            object(), [_picture_page(1)], is_rendered=True, on_page_failed=failed.append
         )
 
     assert failed == []
+
+
+def _wait_for(condition, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.005)
+
+
+@STOPS
+def test_a_stop_drops_the_pages_still_queued(monkeypatch, stop):
+    """A call already running may finish, but no queued page starts after a stop.
+
+    The stop arrives as Celery's soft time limit does: a signal to the main
+    thread while it waits on the calls. One call runs at a time, and the first
+    returns only once the pages behind it are dropped, or after five seconds.
+    """
+    submitted: list[concurrent.futures.Future] = []
+    started: list[int] = []
+
+    class _Pool(concurrent.futures.ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            future = super().submit(fn, *args, **kwargs)
+            submitted.append(future)
+            return future
+
+    def transcribe(backend, page, *, is_rendered_page):
+        started.append(page.page_number)
+        if page.page_number == 1:
+            _wait_for(lambda: len(submitted) == 3)
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGUSR1)
+            _wait_for(lambda: all(future.cancelled() for future in submitted[1:]))
+        return PageTranscription(text=f"Page {page.page_number}.")
+
+    def deliver(signum, frame):
+        raise stop()
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _Pool)
+    monkeypatch.setattr(documents_task, "VISION_FAN_OUT", 1)
+    monkeypatch.setattr(documents_task, "transcribe_page", transcribe)
+    previous = signal.signal(signal.SIGUSR1, deliver)
+    try:
+        with pytest.raises(stop):
+            documents_task._transcribe_batch(
+                object(), [_picture_page(n) for n in (1, 2, 3)], is_rendered=True
+            )
+    finally:
+        signal.signal(signal.SIGUSR1, previous)
+
+    assert started == [1]
 
 
 @pytest.fixture

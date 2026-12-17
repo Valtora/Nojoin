@@ -436,15 +436,18 @@ def infer_speakers_task(self, recording_id: int):
         _complete_speaker_inference_task(session, recording)
 
     except Exception as e:
-        if is_task_interruption(e):
-            raise
-        logger.error(f"Speaker inference task failed: {e}", exc_info=True)
-        # Revert status to PROCESSED on error so spinner stops
+        if stopped := is_task_interruption(e):
+            session.rollback()  # nothing a stopped run wrote is kept
+        else:
+            logger.error(f"Speaker inference task failed: {e}", exc_info=True)
+        # A stopped run hands the meeting back too: that is clean-up, not model work.
         try:
             recording = session.get(Recording, recording_id)
             _complete_speaker_inference_task(session, recording)
         except Exception as db_err:  # noqa: BLE001 -- boundary: the status reset is best-effort after the real failure was logged
             logger.error(f"Failed to revert recording status: {db_err}")
+        if stopped:
+            raise
 
 
 @celery_app.task(
@@ -609,10 +612,7 @@ def _mark_notes_generation_error_impl(
     session.commit()
 
 
-def _complete_speaker_inference_task(
-    session,
-    recording: Recording | None,
-) -> None:
+def _complete_speaker_inference_task(session, recording: Recording | None) -> None:
     if not recording:
         return
 
