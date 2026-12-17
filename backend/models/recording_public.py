@@ -14,6 +14,7 @@ from backend.models.document import (
     DocumentParseMode,
     DocumentStatus,
     parse_looks_stalled,
+    reported_document_error,
     reported_parse_warning,
 )
 from backend.models.live_settling_public import public_transcript_segment
@@ -210,6 +211,8 @@ class DocumentPublicRead(PublicModel):
     # size rather than stat()-ing a file that may since have changed.
     file_size_bytes: Optional[int] = None
     status: DocumentStatus
+    # Why the parse failed. Someone who can only view the meeting reads
+    # DOCUMENT_FAILED_LINE instead (backend/models/document.py).
     error_message: Optional[str] = None
     # Parse state. `parse_warning` is non-fatal: the document is READY and
     # searchable, but was parsed without visual analysis and says why. Someone
@@ -587,7 +590,7 @@ def serialize_document(
         file_type=document.file_type,
         file_size_bytes=document.file_size_bytes,
         status=document.status,
-        error_message=document.error_message,
+        error_message=reported_document_error(document),
         parse_mode=document.parse_mode,
         parse_warning=reported_parse_warning(document),
         page_count=document.page_count,

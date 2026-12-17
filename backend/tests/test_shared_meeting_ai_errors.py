@@ -64,13 +64,18 @@ WARNING = (
     f"Parsed without visual analysis: The selected Example model ({ACCOUNT}) "
     "does not accept images."
 )
+# A failed parse stores the exception's own text.
+PARSE_FAILURE = f"Example vision error: the key of {ACCOUNT} was refused"
 MODEL = f"model-{ACCOUNT}"
+# Nojoin's own message for a note's file whose read was lost.
+READ_INTERRUPTED = "Reading this file was interrupted."
 
 NOTES_LINE = "Meeting notes could not be generated."
 EDGE_LINE = "Meeting Edge could not be updated."
 ANALYSIS_LINE = "This meeting could not be analysed."
 PROCESSING_LINE = "This meeting could not be processed."
 WARNING_LINE = "Visual analysis did not read all of this file."
+FAILED_FILE_LINE = "This file could not be read."
 
 # The live captions' endpoint, as an administrator set it up.
 INSTALL = {LIVE_ENABLED_KEY: True, PROVIDER_KEY: CLOUDFLARE}
@@ -145,24 +150,33 @@ async def _failed_meeting(harness, people, *, recording_fields=None, **fields):
                     recording_id=recording.id, user_id=people[level].id, level=level
                 )
             )
-        note = TimelineNote(
-            recording_id=recording.id,
-            created_by_user_id=people["owner"].id,
-            kind="head",
-            body="Whiteboard",
-        )
-        session.add(note)
+        notes = []
+        for body in ("Whiteboard", "Flipchart"):
+            note = TimelineNote(
+                recording_id=recording.id,
+                created_by_user_id=people["owner"].id,
+                kind="head",
+                body=body,
+            )
+            session.add(note)
+            notes.append(note)
         await session.flush()
-        for title, note_id in (("Deck.pdf", None), ("whiteboard.png", note.id)):
+        for title, note_id, failed in (
+            ("Deck.pdf", None, False),
+            ("Broken.pdf", None, True),
+            ("whiteboard.png", notes[0].id, False),
+            ("flipchart.png", notes[1].id, True),
+        ):
             session.add(
                 Document(
                     recording_id=recording.id,
                     note_id=note_id,
                     title=title,
                     file_path=f"/tmp/nojoin-test-{recording.id}-{title}",
-                    status=DocumentStatus.READY,
+                    status=DocumentStatus.ERROR if failed else DocumentStatus.READY,
                     use_in_notes=True,
-                    parse_warning=WARNING,
+                    parse_warning=None if failed else WARNING,
+                    error_message=PARSE_FAILURE if failed else None,
                 )
             )
         await session.commit()
@@ -275,12 +289,25 @@ DOCUMENTS = "/recordings/{recording_id}/documents"
 NOTES = "/transcripts/{recording_id}/timeline-notes"
 
 
-async def _warnings(harness, user, recording) -> list:
-    """The parse warnings of the meeting's document and its note's file."""
+async def _files(harness, user, recording) -> dict:
+    """``title: (parse_warning, error_message)`` for the meeting's documents
+    and its notes' files."""
     documents = (await _ok(harness, user, recording, DOCUMENTS)).json()
     notes = (await _ok(harness, user, recording, NOTES)).json()
     files = [note["attachment"] for note in notes if note["attachment"]]
-    return [item["parse_warning"] for item in [*documents, *files]]
+    return {
+        item["title"]: (item["parse_warning"], item["error_message"])
+        for item in [*documents, *files]
+    }
+
+
+def _expected_files(warning: str, failure: str) -> dict:
+    return {
+        "Deck.pdf": (warning, None),
+        "Broken.pdf": (None, failure),
+        "whiteboard.png": (warning, None),
+        "flipchart.png": (None, failure),
+    }
 
 
 STATES = ["notes", "transcription", "processing", "capture"]
@@ -329,7 +356,9 @@ async def test_a_viewer_reads_that_it_failed(harness, people) -> None:
         ANALYSIS_LINE,
     )
     assert ANALYSIS_LINE in (await _ok(harness, viewer, recording, EXPORT)).text
-    assert await _warnings(harness, viewer, recording) == [WARNING_LINE] * 2
+    assert await _files(harness, viewer, recording) == _expected_files(
+        WARNING_LINE, FAILED_FILE_LINE
+    )
 
 
 @pytest.mark.anyio
@@ -344,7 +373,9 @@ async def test_those_who_can_retry_read_the_reason(harness, people, caller) -> N
     analytics = (await _ok(harness, user, recording, ANALYTICS)).json()
     assert analytics["ai_error_message"] == ANALYSIS_REASON
     assert ANALYSIS_REASON in (await _ok(harness, user, recording, EXPORT)).text
-    assert await _warnings(harness, user, recording) == [WARNING] * 2
+    assert await _files(harness, user, recording) == _expected_files(
+        WARNING, PARSE_FAILURE
+    )
 
 
 async def _listed(harness, user, recording) -> dict:
@@ -476,7 +507,7 @@ async def test_a_missing_provider_is_not_named_to_a_viewer(harness, people) -> N
     )
 
 
-def _stored_failures() -> tuple[Transcript, Transcript, Recording, Document]:
+def _stored_failures() -> tuple[Transcript, Transcript, Recording, Document, Document]:
     """Rows as a worker stored them, read without any request around them."""
     stamps = {"created_at": utc_now(), "updated_at": utc_now()}
     notes = Transcript(
@@ -516,11 +547,22 @@ def _stored_failures() -> tuple[Transcript, Transcript, Recording, Document]:
         parse_warning=WARNING,
         **stamps,
     )
-    return notes, transcription, recording, document
+    # Nojoin's own message for a lost read goes the same way as an exception's.
+    lost = Document(
+        id=2,
+        recording_id=1,
+        title="whiteboard.png",
+        file_path="/w",
+        status=DocumentStatus.ERROR,
+        error_message=READ_INTERRUPTED,
+        **stamps,
+    )
+    return notes, transcription, recording, document, lost
 
 
-def _reads(notes, transcription, recording, document, *, owner: bool) -> list:
+def _reads(rows: tuple, *, owner: bool) -> list:
     """Each stored failure as a read serialises it, in a fresh context."""
+    notes, transcription, recording, document, lost = rows
     if owner:
         note_caller_access(Access.OWNER)
     notes_read = serialize_transcript(notes, recording_public_id="rec-1")
@@ -530,6 +572,7 @@ def _reads(notes, transcription, recording, document, *, owner: bool) -> list:
         serialize_transcript(transcription, recording_public_id="rec-1").error_message,
         serialize_recording(recording).processing_step,
         serialize_document(document, recording_public_id="rec-1").parse_warning,
+        serialize_document(lost, recording_public_id="rec-1").error_message,
     ]
 
 
@@ -537,21 +580,23 @@ def test_a_read_that_resolved_no_access_gets_what_a_viewer_reads() -> None:
     """A read that never resolved the caller's level fails closed (#1289)."""
     rows = _stored_failures()
 
-    unresolved = contextvars.Context().run(_reads, *rows, owner=False)
+    unresolved = contextvars.Context().run(_reads, rows, owner=False)
     assert unresolved == [
         NOTES_LINE,
         EDGE_LINE,
         PROCESSING_LINE,
         PROCESSING_LINE,
         WARNING_LINE,
+        FAILED_FILE_LINE,
     ]
-    owned = contextvars.Context().run(_reads, *rows, owner=True)
+    owned = contextvars.Context().run(_reads, rows, owner=True)
     assert owned == [
         NOTES_REASON,
         EDGE_REASON,
         TRANSCRIPTION_REASON,
         SYSTEM_REASON,
         WARNING,
+        READ_INTERRUPTED,
     ]
 
 
@@ -599,9 +644,11 @@ async def test_no_mcp_read_gives_a_viewer_a_stored_ai_failure(
         results.append(await tool(recording.public_id))
     assert ACCOUNT not in json.dumps(results, default=str)
     assert [document["parse_warning"] for document in results[1]] == (
-        [WARNING_LINE] * 2
+        [WARNING_LINE, None, WARNING_LINE, None]
     )
 
     as_connector(people["owner"])
     owned = await get_documents(recording.public_id)
-    assert [document["parse_warning"] for document in owned] == [WARNING] * 2
+    assert [document["parse_warning"] for document in owned] == (
+        [WARNING, None, WARNING, None]
+    )

@@ -13,7 +13,11 @@ from typing import Iterable, Mapping, Optional, Sequence
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import Session, col, select
 
-from backend.models.document import Document, reported_parse_warning
+from backend.models.document import (
+    Document,
+    reported_document_error,
+    reported_parse_warning,
+)
 from backend.models.timeline_note import TimelineNote
 from backend.models.timeline_note_public import (
     NoteAttachmentRead,
@@ -163,7 +167,7 @@ def serialize_attachment(document: Document) -> NoteAttachmentRead:
         file_size_bytes=document.file_size_bytes,
         status=getattr(document.status, "value", str(document.status)),
         awaits_stop=awaits_stop(document),
-        error_message=document.error_message,
+        error_message=reported_document_error(document),
         parse_warning=reported_parse_warning(document),
         use_in_notes=bool(document.use_in_notes),
         readable=is_readable(document),
