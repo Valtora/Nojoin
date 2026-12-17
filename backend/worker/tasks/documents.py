@@ -39,6 +39,7 @@ from backend.processing.documents.vision import (
     merge_page_content,
     transcribe_page,
 )
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.text_embedding_version import TEXT_EMBEDDING_VERSION
 from backend.utils.note_attachments import feeds_notes
 from backend.utils.nul_chars import strip_nul, without_nul
@@ -220,6 +221,8 @@ def _transcribe_batch(  # noqa: PLR0913 - one callback per thing the writer coun
                 unsupported = exc
                 continue
             except Exception as e:  # noqa: BLE001 -- boundary: one page failing is survivable
+                if is_task_interruption(e):
+                    raise
                 logger.warning(
                     "Vision transcription failed for page %s: %s", page.page_number, e
                 )
@@ -388,6 +391,9 @@ def process_document_task(
         _parse_document(session, document, file_path, requested_by_user_id)
 
     except Exception as e:  # noqa: BLE001 -- boundary: any parse failure marks the document
+        if is_task_interruption(e):
+            # Not a parse failure: left PROCESSING, as a lost worker leaves it.
+            raise
         _record_parse_failure(session, document, document_id, e)
 
 
