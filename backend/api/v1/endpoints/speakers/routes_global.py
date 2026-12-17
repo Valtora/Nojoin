@@ -71,6 +71,7 @@ from .helpers import (
     _spans_to_learn_from,
 )
 from .people_changes import (
+    keep_name_on_naming_acts,
     lock_person_and_meetings,
     move_links_to_person,
     rename_person,
@@ -378,6 +379,7 @@ async def delete_global_speaker(
         if not recording_speaker.local_name:
             recording_speaker.local_name = speaker.name
             db.add(recording_speaker)
+    await keep_name_on_naming_acts(db, speaker)
 
     await db.delete(speaker)
     await db.commit()

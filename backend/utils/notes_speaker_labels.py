@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from backend.utils.meeting_notes import (
@@ -84,24 +85,17 @@ def replace_speaker_terms(
     return pattern.sub(substitute, text), count
 
 
-def name_speaker_labels(notes: str, names_by_label: Mapping[str, str]) -> str:
-    """Generated notes with each machine label replaced by its speaker's name.
+def replace_in_generated_notes(
+    notes: str, replacements: Mapping[str, str], *, labels: Collection[str] = ()
+) -> tuple[str, int]:
+    """``replace_speaker_terms`` on the generated part of the notes alone.
 
-    The ``## User Notes`` section is the user's own words and is left as it
-    is. A label whose name is the label itself has nothing better to show.
+    The ``## User Notes`` section quotes the user's own notes, so it is left
+    exactly as they wrote it.
     """
-    replacements = {
-        label: name
-        for label, name in names_by_label.items()
-        if is_machine_speaker_label(label) and name and name != label
-    }
-    if not notes or not replacements:
-        return notes
     generated, user_notes_section = split_user_notes_section(notes)
-    generated, count = replace_speaker_terms(
-        generated, replacements, labels=replacements.keys()
-    )
-    return generated + user_notes_section if count else notes
+    generated, count = replace_speaker_terms(generated, replacements, labels=labels)
+    return (generated + user_notes_section if count else notes), count
 
 
 def _shown_speaker(speaker: Any, by_id: Mapping[Any, Any]) -> Any | None:
@@ -119,31 +113,59 @@ def _shown_speaker(speaker: Any, by_id: Mapping[Any, Any]) -> Any | None:
     return current
 
 
-def transcript_names_by_label(speakers: Iterable[Any]) -> dict[str, str]:
-    """The name the transcript shows for each of a recording's machine labels.
+@dataclass(frozen=True)
+class ShownName:
+    """The name a label's lines show, and the speaker whose name that is."""
+
+    name: str
+    # None for a live label, which is no speaker of the recording.
+    speaker_id: int | None = None
+    # False for a speaker left with no line, whose name shows nowhere.
+    in_transcript: bool = True
+
+
+def shown_names(
+    speakers: Iterable[Any], live_names: Mapping[str, str] | None = None
+) -> dict[str, ShownName]:
+    """The name the transcript shows for each of a recording's labels.
 
     The same resolution as the transcript and the speaker panel
     (``resolve_recording_speaker_name``): the local name, then the linked
     person's, then the row's own, such as "Speaker 1". A merged speaker's lines
     show the speaker it was merged into. A label two speakers share with
-    different names, or one in a merge loop, is left out.
+    different names, or one in a merge loop, is left out. ``live_names`` adds
+    the names given to live labels, which have no speaker.
     """
     rows = list(speakers)
     by_id = {row.id: row for row in rows if getattr(row, "id", None) is not None}
-    names: dict[str, str] = {}
+    known = {str(getattr(row, "diarization_label", None) or "").strip() for row in rows}
+    names: dict[str, ShownName] = {
+        label: ShownName(name)
+        for label, name in (live_names or {}).items()
+        if label not in known
+    }
     disputed: set[str] = set()
     for row in rows:
         label = str(getattr(row, "diarization_label", None) or "").strip()
-        if not is_machine_speaker_label(label):
+        if not label:
             continue
         shown = _shown_speaker(row, by_id)
         name = resolve_recording_speaker_name(shown) if shown is not None else None
-        if not name or (label in names and names[label] != name):
+        if not name or (label in names and names[label].name != name):
             disputed.add(label)
             continue
-        names[label] = name
+        names[label] = ShownName(
+            name,
+            getattr(shown, "id", None),
+            getattr(shown, "speaker_status", None) != "inactive",
+        )
+    return {label: name for label, name in names.items() if label not in disputed}
+
+
+def transcript_names_by_label(speakers: Iterable[Any]) -> dict[str, str]:
+    """``shown_names`` for the machine labels alone, where it is not the label."""
     return {
-        label: name
-        for label, name in names.items()
-        if label not in disputed and name != label
+        label: shown.name
+        for label, shown in shown_names(speakers).items()
+        if is_machine_speaker_label(label) and shown.name != label
     }

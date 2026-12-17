@@ -8,6 +8,7 @@ the ``backend.worker.tasks`` package namespace with no call-site changes.
 
 import dataclasses
 import logging
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
@@ -29,6 +30,7 @@ from backend.utils.live_speaker_labels import speaker_prompt_name
 from backend.utils.meeting_notes import append_user_notes_section
 from backend.utils.notes_cancellation import NotesRunCancelled, checking_notes_run
 from backend.utils.notes_progress import reporting_notes_progress
+from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
 from backend.utils.timeline_notes import render_timeline_for_llm
 from backend.utils.transcript_change import change_sequence_bump
 from backend.worker.tasks.capture_reading import (
@@ -120,6 +122,7 @@ def _apply_automatic_meeting_intelligence_result(
     notes_run_id: str | UUID | None = None,
     captures: Sequence[MeetingCapture] | None = None,
     files_read: set[int] | None = None,
+    names_read: Mapping[str, ShownName] | None = None,
 ) -> bool:
     with session.no_autoflush:
         transcript = lock_owned_run(session, recording.id, notes_run_id, NOTES_RUN)
@@ -161,17 +164,18 @@ def _apply_automatic_meeting_intelligence_result(
         reason="automatic_meeting_intelligence_omitted_by_llm",
     )
 
-    _apply_automatic_title(session, recording, result.title)
-    if result.gist is not None:
-        recording.gist = result.gist
-        recording.gist_live = False
     # A label the model left unmapped reads as the transcript shows it, so a
-    # later rename finds it by that name too (#1197).
+    # later rename finds it by that name too (#1197). A speaker renamed or
+    # merged since the prompt was built reads as they do now (#1318).
+    names = names_since_prompt(
+        session, recording.id, names_read or {}, drafted=result.speaker_mapping
+    )
+    _apply_automatic_title(session, recording, names.in_text(result.title))
+    if result.gist is not None:
+        recording.gist = names.in_text(result.gist)
+        recording.gist_live = False
     transcript.notes = place_generated_captures(
-        session,
-        recording.id,
-        name_speaker_labels(result.notes_markdown, transcript_names_by_label(speakers)),
-        captures or (),
+        session, recording.id, names.in_notes(result.notes_markdown), captures or ()
     )
     transcript.notes_status = "completed"
     transcript.notes_run_id = None
@@ -204,6 +208,22 @@ def _apply_automatic_meeting_intelligence_result(
         log=logger,
     )
     return True
+
+
+def _names_in_prompt(
+    speakers: Sequence[RecordingSpeaker], unresolved_speakers: Sequence[str]
+) -> dict[str, ShownName]:
+    """What the transcript in the prompt calls each speaker.
+
+    An unresolved speaker is shown by its label, so a name still pending on it
+    is not one the model read there. A "Speaker 2" stays in, since no one else
+    is called it.
+    """
+    return {
+        label: shown
+        for label, shown in shown_names(speakers).items()
+        if label not in unresolved_speakers or is_placeholder_speaker_name(shown.name)
+    }
 
 
 def _start_automatic_notes_run(
@@ -294,6 +314,8 @@ def _run_automatic_meeting_intelligence_stage_impl(
     # update_processing_status is False when this runs as a deferred IO task: the
     # recording has already been marked Completed by the GPU pipeline, so we must
     # not reset its processing_step/progress back to the "Generating Notes" stage.
+    # Read first: the caller has just built the prompt's transcript from these.
+    names_read = _names_in_prompt(speakers, unresolved_speakers)
     transcript = _start_automatic_notes_run(
         session,
         recording.id,
@@ -437,6 +459,7 @@ def _run_automatic_meeting_intelligence_stage_impl(
             notes_run_id=notes_run_id,
             captures=request.captures,
             files_read=files_read,
+            names_read=names_read,
         )
         if not published:
             return None

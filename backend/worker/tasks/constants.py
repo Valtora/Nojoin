@@ -57,6 +57,7 @@ from backend.utils.canonical_pipeline import (
     finalize_utterances_from_segments,
     refresh_transcript_projection_from_canonical,
 )
+from backend.utils.canonical_pipeline.notes_propagation import names_since_prompt
 from backend.utils.config_manager import (
     MEETING_EDGE_CONTEXT_LEVEL_MAX,
     config_manager,
@@ -89,10 +90,7 @@ from backend.utils.meeting_notes import (
     format_segments_for_llm,
     meeting_event_context_from_calendar_event,
 )
-from backend.utils.notes_speaker_labels import (
-    name_speaker_labels,
-    transcript_names_by_label,
-)
+from backend.utils.notes_speaker_labels import ShownName, shown_names
 from backend.utils.notes_templates import (
     ResolvedNotesTemplate,
     build_notes_prompt_context,

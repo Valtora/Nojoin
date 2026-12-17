@@ -87,6 +87,14 @@ describe("finished transcript mutation outcomes", () => {
     expect(accepted).toBe(true);
   });
 
+  it("gives the server's reason when a rename is refused", async () => {
+    const { result } = await mount();
+    const detail = "Reprocess this recording before changing its speakers.";
+    mocks.rename.mockRejectedValueOnce({ response: { status: 409, data: { detail } } });
+    await act(async () => { await result.current.handleRenameSpeaker("SPEAKER_1", "Alex"); });
+    expect(mocks.notify).toHaveBeenCalledExactlyOnceWith({ type: "error", message: detail });
+  });
+
   it("keeps a successful rename accepted when its following refresh fails", async () => {
     const { result } = await mount();
     mocks.read.mockRejectedValueOnce(new Error("Refresh offline"));

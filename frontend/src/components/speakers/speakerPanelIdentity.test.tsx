@@ -15,7 +15,11 @@ vi.mock("@/lib/api", () => ({
   promoteToGlobalSpeaker: (...args: unknown[]) => promote(...args),
   getMergedRecordingSpeakers: vi.fn().mockResolvedValue([]),
 }));
-vi.mock("@/lib/notificationStore", () => ({ useNotificationStore: () => ({ addNotification: notify }) }));
+vi.mock("@/lib/notificationStore", () => ({
+  useNotificationStore: Object.assign(() => ({ addNotification: notify }), {
+    getState: () => ({ addNotification: notify }),
+  }),
+}));
 vi.mock("../VoiceprintModal", () => ({ default: () => null }));
 vi.mock("../people/SplitPersonModal", () => ({ default: () => null }));
 

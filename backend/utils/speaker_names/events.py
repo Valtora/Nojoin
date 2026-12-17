@@ -6,7 +6,7 @@ names, so the speaker's history reads as a chain.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,7 +14,7 @@ from sqlalchemy import func
 from sqlmodel import col, select
 
 from backend.models.pipeline import TranscriptUtterance
-from backend.models.speaker import RecordingSpeaker
+from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.utils.speaker_assignment import matches_speaker_name
 
@@ -23,12 +23,35 @@ from .resolve import NameEvent
 from .sources import AUTHORITY, KIND_NAME, SOURCE_USER
 
 
-def as_name_event(row: SpeakerNameEvent) -> NameEvent:
+def linked_person_names(
+    session: Any, person_ids: Iterable[int | None]
+) -> dict[int, str]:
+    """The current name of each person a naming act links, by person id.
+
+    The act keeps the name as it was given, for the audit. Whoever it links can
+    be renamed in People or merged into someone else afterwards, so every
+    reader shows the name they have now, as it does for a linked speaker.
+    """
+    linked = {person_id for person_id in person_ids if person_id is not None}
+    if not linked:
+        return {}
+    rows = session.execute(
+        select(GlobalSpeaker.id, GlobalSpeaker.name).where(
+            col(GlobalSpeaker.id).in_(linked)
+        )
+    ).all()
+    return {int(person_id): str(name) for person_id, name in rows}
+
+
+def as_name_event(
+    row: SpeakerNameEvent, people: Mapping[int, str] | None = None
+) -> NameEvent:
+    """The row as the resolver reads it; ``people`` is ``linked_person_names``."""
     assert row.id is not None
     return NameEvent(
         event_id=row.id,
         kind=row.kind,
-        name=row.name,
+        name=(people or {}).get(row.global_speaker_id or 0, row.name),
         global_speaker_id=row.global_speaker_id,
         source=row.source,
         authority=row.authority,
