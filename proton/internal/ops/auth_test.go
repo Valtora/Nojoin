@@ -62,6 +62,9 @@ func TestLoginOnePasswordWithAnonymousSession(t *testing.T) {
 	if unlocked.Settings.PrimaryTimeZone != "Europe/London" {
 		t.Fatal("primary time zone not passed on")
 	}
+	if h.countCalls("GET", "/calendar/v1/user-settings") != 1 {
+		t.Fatal("login_unlock reads the calendar settings from GET /calendar/v1/user-settings")
+	}
 	calls := h.s.Calls()
 	if calls[0].Path != "/auth/v4/info" || calls[1].Path != "/auth/v4/sessions" || calls[2].Path != "/auth/v4/info" {
 		t.Fatalf("an anonymous session must be opened only after info answers 401: %s, %s, %s",

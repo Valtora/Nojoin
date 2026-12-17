@@ -1,6 +1,8 @@
 package ops
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"github.com/Valtora/Nojoin/proton/internal/calendar"
 	"github.com/Valtora/Nojoin/proton/internal/fakeproton"
 	"github.com/Valtora/Nojoin/proton/internal/ical"
+	"github.com/Valtora/Nojoin/proton/internal/papi"
 	"github.com/Valtora/Nojoin/proton/internal/protocol"
 )
 
@@ -56,7 +59,23 @@ func TestListCalendars(t *testing.T) {
 	if team.Writable || team.Name != "Team (view only)" {
 		t.Fatalf("a member without the write bit cannot write: %+v", team)
 	}
-	h.noCalls("/calendar/v2/", "/core/v4/keys/salts")
+	h.noCalls("/calendar/v2/", "/core/v4/keys/salts", "/settings/")
+	if h.countCalls("GET", "/calendar/v1/user-settings") != 1 {
+		t.Fatal("the calendar settings come from GET /calendar/v1/user-settings")
+	}
+}
+
+// Proton removed GET /settings/calendar on 7 Dec 2026 (#1322). The fake
+// answers it as Proton does now, so a helper still reading it fails here.
+func TestTheOldCalendarSettingsRouteIsGone(t *testing.T) {
+	h := newHarness(t)
+	c := papi.New(h.s.URL, "")
+	c.UID, c.AccessToken = h.sess.UID, h.sess.AccessToken
+	err := c.Get(context.Background(), "/settings/calendar", nil, nil)
+	var ae *papi.APIError
+	if !errors.As(err, &ae) || ae.Status != 404 || ae.Code != 404 || ae.Message != "Path not found" {
+		t.Fatalf("GET /settings/calendar gave %v", err)
+	}
 }
 
 func TestListEventsReadsEveryBucketChunkAndPage(t *testing.T) {

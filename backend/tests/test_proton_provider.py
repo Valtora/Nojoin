@@ -743,3 +743,136 @@ async def test_a_second_sync_of_the_same_account_stands_aside(
         await holder
 
     assert helper.ops() == []
+
+
+# --- a route Proton removed (#1322) -------------------------------------------
+
+# What the helper answers when Proton no longer serves a route it calls, as
+# Proton answered GET /settings/calendar from 7 Dec 2026.
+ROUTE_GONE = {
+    "message": "Proton has no such item.",
+    "provider_code": 404,
+    "http_status": 404,
+    "provider_request": "GET /calendar/v1/user-settings",
+}
+
+
+@pytest.mark.anyio
+async def test_the_helpers_refusal_names_the_refused_request(helper) -> None:
+    helper.fail("list_calendars", "not_found", **ROUTE_GONE)
+    with pytest.raises(HelperError) as refused:
+        await call_helper("list_calendars")
+    assert refused.value.provider_request == "GET /calendar/v1/user-settings"
+
+    # A helper older than the field, or a value that is not a route template,
+    # names no request.
+    for value in (None, 7, "GET /calendar/v1/cal-1/events?Start=1", "not a request"):
+        helper.fail("list_calendars", "not_found", provider_request=value)
+        with pytest.raises(HelperError) as refused:
+            await call_helper("list_calendars")
+        assert refused.value.provider_request is None
+
+
+def test_a_route_proton_removed_is_not_worth_retrying_at_sign_in() -> None:
+    gone = proton_connect._connect_error(HelperError("not_found", **ROUTE_GONE))
+    assert gone.code == "not_found"
+    assert gone.message == (
+        "Proton has changed something Nojoin relies on, so it could not connect. "
+        "Trying again will not help: check for a Nojoin update."
+    )
+
+    for other in (
+        HelperError("provider_unavailable", "down", http_status=503),
+        HelperError("not_found", "gone", provider_code=2501, http_status=404),
+    ):
+        assert proton_connect._connect_error(other).message == (
+            "Nojoin could not connect to Proton. Try again in a few minutes."
+        )
+
+
+@pytest.mark.anyio
+async def test_connect_logs_which_request_proton_refused(
+    session_maker, helper, flows, caplog
+) -> None:
+    helper.ok(
+        "login_start", {"session": SESSION, "password_mode": 1, "next": "unlock"}
+    )
+    helper.fail("login_unlock", "not_found", **ROUTE_GONE)
+
+    async with session_maker() as session:
+        alice = await session.get(User, ALICE)
+        with caplog.at_level("INFO"), pytest.raises(
+            proton_connect.ProtonConnectError
+        ) as refused:
+            await proton_connect.start(session, alice, username="alice", password="pw")
+
+    assert refused.value.message.startswith("Proton has changed something")
+    (line,) = [r.getMessage() for r in caplog.records if "login_unlock" in r.getMessage()]
+    assert "GET /calendar/v1/user-settings" in line
+    assert "(Proton code 404, HTTP 404" in line
+
+
+@pytest.mark.anyio
+async def test_a_sync_on_a_removed_route_says_so_and_recovers_by_itself(
+    session_maker, helper, monkeypatch, caplog
+) -> None:
+    """A connected account whose syncs failed on the removed route syncs again
+    at the next scheduled run once the helper is fixed, with nothing to do."""
+    from backend.services import calendar_push_service
+    from backend.services.calendar_service import sync as calendar_sync
+
+    async def no_push(connection_id: int) -> None:
+        return None
+
+    monkeypatch.setattr(calendar_sync, "async_session_maker", session_maker)
+    monkeypatch.setattr(
+        calendar_push_service, "ensure_push_channels_for_connection", no_push
+    )
+    await _proton_connection(session_maker)
+    helper.fail("list_calendars", "not_found", **ROUTE_GONE)
+
+    with caplog.at_level("WARNING"):
+        assert await calendar_sync.sync_all_connections() == 1
+    async with session_maker() as session:
+        failed = await session.get(CalendarConnection, 7)
+    # Not a reconnect: the stored session is fine.
+    assert failed.sync_status == "error"
+    assert failed.sync_error == (
+        "Proton has changed something Nojoin relies on, so this account could not "
+        "sync. Trying again will not help: check for a Nojoin update."
+    )
+    (line,) = [r.getMessage() for r in caplog.records if "sync failed" in r.getMessage()]
+    assert "GET /calendar/v1/user-settings" in line
+
+    # A route with an ID in it is logged as its template.
+    caplog.clear()
+    helper.ok("list_calendars", calendars_result())
+    helper.fail(
+        "list_events",
+        "not_found",
+        **{**ROUTE_GONE, "provider_request": "GET /calendar/v1/{id}/events"},
+    )
+    with caplog.at_level("WARNING"):
+        await calendar_sync.sync_all_connections()
+    (line,) = [r.getMessage() for r in caplog.records if "sync failed" in r.getMessage()]
+    assert "GET /calendar/v1/{id}/events" in line
+    assert "cal-proton" not in line
+
+    # Another sync failure keeps its own message.
+    helper.fail("list_calendars", "provider_unavailable", message="Proton is down.")
+    await calendar_sync.sync_all_connections()
+    async with session_maker() as session:
+        assert (await session.get(CalendarConnection, 7)).sync_error == "Proton is down."
+
+    # The fixed helper: the next scheduled run syncs the account again.
+    helper.ok("list_calendars", calendars_result())
+    helper.ok(
+        "list_events", {"events": [helper_event("planning@nojoin")], "cursor": "c1"}
+    )
+    assert await calendar_sync.sync_all_connections() == 1
+    async with session_maker() as session:
+        recovered = await session.get(CalendarConnection, 7)
+        titles = [row.title for row in (await session.execute(select(CalendarEvent))).scalars()]
+    assert recovered.sync_status == "success"
+    assert recovered.sync_error is None
+    assert titles == ["Design review"]
