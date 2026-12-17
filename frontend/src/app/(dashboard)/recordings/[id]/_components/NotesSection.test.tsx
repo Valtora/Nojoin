@@ -12,7 +12,7 @@ describe("generated notes eligibility", () => {
     const onGenerateNotes = vi.fn().mockResolvedValue(undefined);
     const recording = { id: "rec-1", status: RecordingStatus.PROCESSING,
       transcript: { notes: "Old generated notes", notes_stale_documents: true } } as Recording;
-    render(<NotesSection active recording={recording} inFlight hasRetainedPublication
+    render(<NotesSection active recording={recording} inFlight
       isGenerating={false} canUndo={false} canRedo={false} onNotesChange={onNotesChange}
       onGenerateNotes={onGenerateNotes} onFindAndReplace={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExport={vi.fn()} />);
     await waitFor(() => expect(screen.getByText("Old generated notes")).toBeInTheDocument());
@@ -22,11 +22,14 @@ describe("generated notes eligibility", () => {
     expect(onGenerateNotes).not.toHaveBeenCalled();
   });
 
-  it("keeps the notes readable while a recording that used word settling is reprocessed", async () => {
-    // Its reprocess keeps the notes until it writes new ones, and has no
-    // retained publication to read them from.
+  it.each([
+    ["a recording that used word settling is reprocessed", true],
+    ["a failed recording is retried", false],
+  ])("keeps the notes readable while %s", async (_, settling_required) => {
+    // Either keeps the notes until it writes new ones, and has no retained
+    // publication to read them from (#1297, #1309).
     const recording = { id: "rec-1", status: RecordingStatus.PROCESSING,
-      transcript: { notes: "Old generated notes", settling_required: true,
+      transcript: { notes: "Old generated notes", settling_required,
         transcript_status: "pending" } } as Recording;
     render(<NotesSection active recording={recording} inFlight
       isGenerating={false} canUndo={false} canRedo={false} onNotesChange={vi.fn()}
@@ -43,7 +46,7 @@ describe("generated notes eligibility", () => {
     RecordingStatus.UPLOADING,
     RecordingStatus.QUEUED,
     RecordingStatus.PROCESSING,
-  ])("keeps stale-note regeneration unavailable in %s until processing finishes", (status) => {
+  ])("keeps stale-note regeneration unavailable in %s until processing finishes", async (status) => {
     const recording = {
       id: "rec-1", status,
       transcript: { notes: "Old generated notes", notes_stale_documents: true },
@@ -56,7 +59,8 @@ describe("generated notes eligibility", () => {
         onUndo={vi.fn()} onRedo={vi.fn()} onExport={vi.fn()} />
     );
     const view = render(panel(true));
-    expect(screen.getByText(/Meeting notes will be available once processing finishes/)).toBeInTheDocument();
+    expect(await screen.findByText("Old generated notes")).toBeInTheDocument();
+    expect(screen.getByText("Old generated notes").closest("[contenteditable]")).toHaveAttribute("contenteditable", "false");
     expect(screen.queryByRole("button", { name: "Regenerate" })).not.toBeInTheDocument();
     expect(screen.queryByText("Finished notes editor")).not.toBeInTheDocument();
     expect(onGenerateNotes).not.toHaveBeenCalled();
@@ -65,6 +69,16 @@ describe("generated notes eligibility", () => {
     fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
     expect(onGenerateNotes).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Finished notes editor")).toBeInTheDocument();
+  });
+
+  it("says the notes are still to come while a meeting without any is processed", () => {
+    const recording = { id: "rec-1", status: RecordingStatus.PROCESSING,
+      transcript: { transcript_status: "pending" } } as Recording;
+    render(<NotesSection active recording={recording} inFlight
+      isGenerating={false} canUndo={false} canRedo={false} onNotesChange={vi.fn()}
+      onGenerateNotes={vi.fn()} onFindAndReplace={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExport={vi.fn()} />);
+
+    expect(screen.getByText(/Meeting notes will be available once processing finishes/)).toBeInTheDocument();
   });
 
   it("offers one regenerate after speakers or lines move to the background", () => {
