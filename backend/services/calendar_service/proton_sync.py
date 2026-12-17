@@ -232,7 +232,9 @@ async def _restore_deleted_rows(  # noqa: PLR0913 - the calendar being synced an
             )
             found = records(result.get("events"))
         except HelperError as error:
-            if error.code != "not_found":
+            # A route Proton stopped serving is no proof the event is gone:
+            # fail the sync rather than delete the stored series.
+            if error.code != "not_found" or error.route_gone:
                 raise
             found = []
         await replace_series(db, calendar.id or 0, uid, found, range_zone)
@@ -264,6 +266,14 @@ async def _apply_changes(
             )
         except HelperError as error:
             if error.code == "not_found":
+                if error.route_gone:
+                    logger.warning(
+                        "Proton refused the change feed of calendar %s with a 404 "
+                        "(Proton code %s, request %s); reading it in full instead",
+                        calendar.id,
+                        error.provider_code,
+                        error.provider_request or "not named",
+                    )
                 return None
             raise
         if result.get("refresh_required"):

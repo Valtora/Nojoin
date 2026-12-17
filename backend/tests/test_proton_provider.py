@@ -886,3 +886,54 @@ async def test_a_sync_on_a_removed_route_says_so_and_recovers_by_itself(
     assert recovered.sync_status == "success"
     assert recovered.sync_error is None
     assert titles == ["Design review"]
+
+
+@pytest.mark.anyio
+async def test_a_removed_route_never_reads_as_a_deleted_event(
+    session_maker, helper
+) -> None:
+    """A deleted row is checked with get_event. A 404 from a route Proton no
+    longer serves fails the sync and keeps the stored series; a 404 for a
+    missing event still removes it."""
+    await _proton_connection(session_maker)
+    helper.ok("list_calendars", calendars_result())
+    helper.ok(
+        "list_events", {"events": [helper_event("planning@nojoin")], "cursor": "c1"}
+    )
+    async with session_maker() as session:
+        await sync_connection_in_session(session, 7)
+    helper.ok(
+        "changes",
+        {
+            "cursor": "c2",
+            "more": False,
+            "refresh_required": False,
+            "series": [],
+            "deleted_event_ids": ["row-planning@nojoin"],
+        },
+    )
+
+    async def sync() -> tuple[CalendarConnection, list[str]]:
+        async with session_maker() as session:
+            await sync_connection_in_session(session, 7)
+            connection = await session.get(CalendarConnection, 7)
+            titles = [
+                row.title
+                for row in (await session.execute(select(CalendarEvent))).scalars()
+            ]
+        return connection, titles
+
+    helper.fail(
+        "get_event",
+        "not_found",
+        **{**ROUTE_GONE, "provider_request": "GET /calendar/v1/{id}/events"},
+    )
+    connection, titles = await sync()
+    assert titles == ["Design review"]
+    assert connection.sync_status == "error"
+    assert connection.sync_error.startswith("Proton has changed something")
+
+    helper.fail("get_event", "not_found", provider_code=2061, http_status=404)
+    connection, titles = await sync()
+    assert titles == []
+    assert connection.sync_status == "success"

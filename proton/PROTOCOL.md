@@ -74,8 +74,9 @@ Protocol version: **1**.
 - `provider_request` names the request Proton refused, as its method and route template:
   `"GET /calendar/v1/{id}/events"`. Every path segment that is not one of the routes' fixed words
   (an ID, a cursor, an address) is `{id}`, and the query is dropped, so it is safe to log. It is null
-  when the error names no refused request (a refused access token, no answer at all, a check of the
-  helper's own), and absent from helpers older than Nojoin 4.1.2, so read it as optional.
+  when the error names no refused request: a refused access token, no answer at all, a refused entry
+  inside a sync batch, an event the helper itself found missing, or one of the helper's own checks. It
+  is absent from helpers older than Nojoin 4.1.2, so read it as optional.
 - A `not_found` with `http_status` 404 and a `provider_code` other than 2061 or 2501 means Proton no
   longer serves the route itself, as happened to `GET /settings/calendar` in December 2026. Retrying
   cannot mend it; the helper needs an update.
