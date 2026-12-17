@@ -57,6 +57,10 @@ _CONNECT_MESSAGES = {
     "rate_limited": "Proton asked Nojoin to slow down. Wait a minute, then try again.",
     "provider_rejected": "Proton refused the sign-in request.",
 }
+_PROTON_CHANGED = (
+    "Proton has changed something Nojoin relies on, so it could not connect. "
+    "Trying again will not help: check for a Nojoin update."
+)
 
 
 class ProtonConnectError(Exception):
@@ -88,6 +92,8 @@ def _connect_error(error: HelperError) -> ProtonConnectError:
     message = _CONNECT_MESSAGES.get(
         error.code, "Nojoin could not connect to Proton. Try again in a few minutes."
     )
+    if error.route_gone:
+        message = _PROTON_CHANGED
     if error.code == "provider_rejected" and error.provider_code is not None:
         # Proton's own code is what a bug report needs; it holds no secret.
         message = f"{message} Proton's code: {error.provider_code}."
@@ -101,11 +107,12 @@ async def _helper(
         return await call_helper(op, session=session, args=args, timeout=timeout)
     except HelperError as error:
         logger.info(
-            "Proton connect step %s refused: %s (Proton code %s, HTTP %s)",
+            "Proton connect step %s refused: %s (Proton code %s, HTTP %s, request %s)",
             op,
             error.code,
             error.provider_code,
             error.http_status,
+            error.provider_request or "not named",
         )
         raise _connect_error(error) from error
 
