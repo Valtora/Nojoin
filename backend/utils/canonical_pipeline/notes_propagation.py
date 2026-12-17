@@ -1,4 +1,4 @@
-"""Carrying a speaker rename into the meeting notes.
+"""Carrying a speaker or person rename into the meeting notes.
 
 Renaming a speaker relabels the transcript, because the transcript stores a
 diarisation label and resolves the display name at read time. The notes do not
@@ -31,10 +31,12 @@ only thing that can rewrite prose correctly, and it costs an inference call
 and discards notes the user may be happy with.
 """
 
+from collections.abc import Collection, Sequence
 from typing import Any
 
+from sqlalchemy import update
 from sqlalchemy.orm.attributes import flag_modified
-from sqlmodel import select
+from sqlmodel import col, select
 
 from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
@@ -53,23 +55,20 @@ from .constants import _recording_speaker_display_name
 _MIN_REPLACEABLE_NAME = 3
 
 
-def propagate_speaker_rename_to_notes(
-    session: Any,
+def _rename_in_notes(
+    notes: str,
     *,
-    recording_id: int,
-    old_names: list[str | None],
+    old_names: Sequence[str | None],
     new_name: str,
-    labels: list[str | None] | tuple[str | None, ...] = (),
-) -> int:
-    """Rewrite a renamed speaker's old name, and its label, in the generated notes.
+    labels: Sequence[str | None] = (),
+) -> tuple[str, int]:
+    """``notes`` with the old names and labels in the generated part replaced.
 
-    ``labels`` are the speaker's diarisation labels; any that is not a label
-    Nojoin makes is ignored. Returns the number of replacements made, for the
-    caller to record.
+    Returns the notes and the number of replacements made.
     """
     resolved_new_name = (new_name or "").strip()
     if not resolved_new_name:
-        return 0
+        return notes, 0
 
     replacements = {
         name.strip(): resolved_new_name
@@ -87,25 +86,79 @@ def propagate_speaker_rename_to_notes(
     }
     replacements.update(dict.fromkeys(label_terms, resolved_new_name))
     if not replacements:
-        return 0
+        return notes, 0
 
+    # The ``## User Notes`` section quotes the user's own notes, so it is left
+    # exactly as they wrote it.
+    generated, user_notes_section = split_user_notes_section(notes)
+    generated, replaced = replace_speaker_terms(
+        generated, replacements, labels=label_terms
+    )
+    return generated + user_notes_section, replaced
+
+
+def propagate_speaker_rename_to_notes(
+    session: Any,
+    *,
+    recording_id: int,
+    old_names: list[str | None],
+    new_name: str,
+    labels: list[str | None] | tuple[str | None, ...] = (),
+) -> int:
+    """Rewrite a renamed speaker's old name, and its label, in the generated notes.
+
+    ``labels`` are the speaker's diarisation labels; any that is not a label
+    Nojoin makes is ignored. Returns the number of replacements made, for the
+    caller to record.
+    """
     transcript = session.execute(
         select(Transcript).where(Transcript.recording_id == recording_id)
     ).scalar_one_or_none()
     if transcript is None or not transcript.notes:
         return 0
 
-    # The ``## User Notes`` section quotes the user's own notes, so it is left
-    # exactly as they wrote it.
-    notes, user_notes_section = split_user_notes_section(transcript.notes)
-    notes, replaced = replace_speaker_terms(notes, replacements, labels=label_terms)
-
+    notes, replaced = _rename_in_notes(
+        transcript.notes, old_names=old_names, new_name=new_name, labels=labels
+    )
     if replaced:
-        transcript.notes = notes + user_notes_section
+        transcript.notes = notes
         flag_modified(transcript, "notes")
         session.add(transcript)
 
     return replaced
+
+
+def propagate_person_rename_to_notes(
+    session: Any,
+    *,
+    recording_ids: Collection[int],
+    old_name: str,
+    new_name: str,
+) -> int:
+    """Rewrite a renamed person's old name in the notes of several meetings.
+
+    The rule is a speaker rename's. A person can be in a hundred meetings, so
+    this reads their notes alone, never the transcripts stored beside them.
+    The caller holds the transcripts' locks.
+    """
+    rows = session.execute(
+        select(Transcript.id, Transcript.notes)
+        .where(col(Transcript.recording_id).in_(recording_ids))
+        .where(col(Transcript.notes).is_not(None))
+    ).all()
+    total = 0
+    for transcript_id, stored in rows:
+        notes, replaced = _rename_in_notes(
+            stored, old_names=[old_name], new_name=new_name
+        )
+        if replaced:
+            session.execute(
+                update(Transcript)
+                .where(col(Transcript.id) == transcript_id)
+                .values(notes=notes)
+            )
+            total += replaced
+    return total
 
 
 def propagate_speaker_merge_to_notes(

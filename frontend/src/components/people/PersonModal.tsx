@@ -222,14 +222,16 @@ interface TagNode extends PeopleTag {
     e.preventDefault();
     if (!formData.name) return;
 
-
     setIsSubmitting(true);
     try {
       await onSave(formData);
       onClose();
-
-        } catch (error: unknown) {
-      console.error("Failed to save person:", error);
+    } catch (error: unknown) {
+      // The dialog stays open, so what was typed can be corrected.
+      notifyRequestError(
+        error,
+        person ? "Failed to save person." : "Failed to add person.",
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -264,13 +266,8 @@ interface TagNode extends PeopleTag {
       } else {
         window.location.reload();
       }
-
-        } catch (error: unknown) {
-      console.error("Merge failed:", error);
-      addNotification({
-        type: "error",
-        message: "Failed to merge speakers.",
-      });
+    } catch (error: unknown) {
+      notifyRequestError(error, "Failed to merge people.");
     } finally {
       setIsSubmitting(false);
       setConfirmMerge(null);
