@@ -151,7 +151,9 @@ const readState = (file: NoteAttachment, canEdit: boolean): string => {
     return "Being read. The AI notes, Meeting Chat and search draw on it once that finishes.";
   }
   if (file.status === "ERROR") {
-    return file.error_message ? `Couldn't be read: ${file.error_message}` : "Couldn't be read.";
+    // Someone who can only view is sent a fixed line in place of the reason,
+    // which says no more than this (#1289).
+    return file.error_message && canEdit ? `Couldn't be read: ${file.error_message}` : "Couldn't be read.";
   }
   return file.parse_warning ?? "Read: the AI notes, Meeting Chat and search draw on it.";
 };

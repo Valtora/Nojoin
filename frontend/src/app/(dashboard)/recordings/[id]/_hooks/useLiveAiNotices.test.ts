@@ -76,13 +76,27 @@ describe("live AI notices", () => {
     expect(router.push).toHaveBeenCalledWith("/settings/transcription");
   });
 
-  it("offers no Settings page to someone who cannot fix it", () => {
+  it.each(["admin", "owner"] as const)("offers no Settings page when %s must fix it", (fixableBy) => {
     const notification = liveAiNotification(
-      { ...stopped, fixable_by: "admin", settings: null }, router.push,
+      { ...stopped, fixable_by: fixableBy, settings: null }, router.push,
     );
 
     expect(notification.actions).toBeUndefined();
     expect(notification.persistent).toBe(true);
+  });
+
+  it("tells someone who can edit the meeting, and never someone who can only view it", () => {
+    const { rerender } = renderHook(({ recording }) => useLiveAiNotices(recording), {
+      initialProps: { recording: capture([stopped], { access: "view" }) },
+    });
+    expect(active()).toHaveLength(0);
+
+    rerender({ recording: capture([stopped], { access: "edit" }) });
+    expect(active().map((toast) => toast.message)).toEqual([stopped.message]);
+
+    // Their share cut to view mid-capture takes the notice away with it.
+    rerender({ recording: capture([stopped], { access: "view" }) });
+    expect(active()).toHaveLength(0);
   });
 
   it("takes a notice's toast away once its provider answers, and does not bring it back", () => {

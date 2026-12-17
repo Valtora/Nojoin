@@ -28,6 +28,7 @@ from backend.services.recording_access import (
     Access,
     RecordingGrant,
     access_level,
+    note_caller_access,
     require_recording,
     resolve_grant,
 )
@@ -97,6 +98,7 @@ async def _document_for(
         raise HTTPException(status_code=404, detail="Document not found")
     if level < need:
         raise HTTPException(status_code=403, detail=INSUFFICIENT_ACCESS_DETAIL)
+    note_caller_access(level)
     return document, recording
 
 

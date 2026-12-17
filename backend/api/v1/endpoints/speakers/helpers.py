@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
@@ -35,6 +35,7 @@ from backend.processing.embedding import (
     lift_drift_refusal,
     refuse_drift,
 )
+from backend.services.recording_access import Access, note_caller_access
 from backend.services.recording_identity_service import get_recording_by_public_id
 from backend.utils.canonical_pipeline import (
     apply_compatibility_segment_replace,
@@ -61,6 +62,8 @@ from backend.utils.reprocess_publication import (
 from backend.utils.speaker_name_suggestions import (
     supersede_pending_transcript_speaker_suggestions,
 )
+
+from .split_voiceprints import background_speaker_ids, spans_that_teach
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +133,8 @@ async def _get_owned_recording(
     )
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")
+    # Its owner reads every field a sharee's read leaves out (#1289).
+    note_caller_access(Access.OWNER)
     return recording
 
 
@@ -488,6 +493,27 @@ async def _carry_drift_refusals(
         lift_drift_refusal(link, source_id)
         refuse_drift(link, target_id)
         db.add(link)
+
+
+async def _spans_to_learn_from(
+    db: AsyncSession, recording: Recording, selections: List[Any]
+) -> List[tuple[float, float]]:
+    """A recording's selected spans that take no line in the background.
+
+    A voiceprint never learns from the background (#1283), however a span was
+    chosen; the sample lists offer none, so this guards the server.
+    """
+    transcript = (
+        await db.execute(
+            select(Transcript).where(Transcript.recording_id == recording.id)
+        )
+    ).scalar_one_or_none()
+    lines = await _load_segments_for_speaker_work(
+        db, recording=recording, transcript=transcript
+    )
+    return spans_that_teach(
+        selections, lines, await background_speaker_ids(db, recording.id)
+    )
 
 
 async def _sampled_speakers(
