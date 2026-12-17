@@ -221,6 +221,7 @@ def test_publication_and_status_follow_the_recording_contract(
     "dispatch_name",
     [
         "index_transcript_task",
+        "index_notes_task",
         "compute_delivery_analytics_task",
         "compute_overlap_analytics_task",
     ],

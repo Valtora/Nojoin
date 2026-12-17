@@ -614,6 +614,7 @@ def final_task_edges(monkeypatch: pytest.MonkeyPatch, stub_celery_dispatch: Any)
     )
     tasks = importlib.import_module("backend.worker.tasks")
     for name in (
+        "index_notes_task",
         "index_transcript_task",
         "compute_delivery_analytics_task",
         "compute_overlap_analytics_task",

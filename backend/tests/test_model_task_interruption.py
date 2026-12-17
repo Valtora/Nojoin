@@ -190,7 +190,7 @@ def test_notes_that_cannot_be_indexed_are_kept(tmp_path, monkeypatch, caplog):
     _run_generate_notes_task(engine)
 
     assert _notes(engine)[1:] == ("completed", False, None)
-    assert "Failed to index meeting notes for RAG: no model" in caplog.text
+    assert "Failed to index the AI notes of 1: no model" in caplog.text
 
 
 # --- Meeting intelligence on the IO lane -------------------------------------------

@@ -136,15 +136,15 @@ def _tag_context_recording_ids(tag_ids: list[int], user_id: int):
 
 
 def _chat_retrieval_filters(recording_id: int, tag_ids: list[int], user_id: int):
-    """Where chat retrieval looks: (transcript filter or None, document filter).
+    """Where chat retrieval looks: (other meetings filter or None, document filter).
 
     Chat already sends the meeting's full transcript with every turn, so
     excerpts of that same transcript would only repeat it. Worse, the index is
     rebuilt after processing, not after an edit or a rename, so an excerpt can
     carry text and speaker names the transcript no longer has, and the model
-    would see both versions. Transcript excerpts therefore come only from the
-    other meetings a tag widens the search to; attached documents come from
-    this meeting and from those. A meeting too long to send whole is the
+    would see both versions. Excerpts of transcripts and AI notes therefore come
+    only from the other meetings a tag widens the search to; attached documents
+    come from this meeting and from those. A meeting too long to send whole is the
     exception, handled by ``_transcript_excerpts``.
     """
     # A note's file switched off is not read, even if it was parsed while on.
@@ -174,7 +174,7 @@ def _chat_retrieval_filters(recording_id: int, tag_ids: list[int], user_id: int)
 def _excerpt_ranges(metas) -> tuple[tuple[float, float], ...]:
     """The (start, end) times of the transcript chunks among ``metas``, in order.
 
-    Notes chunks share the rows a transcript search returns and carry no times.
+    A chunk without times, as the AI notes' are, points at no lines.
     """
     ranges = [
         (float(meta["start"]), float(meta["end"]))
@@ -206,10 +206,11 @@ async def _transcript_excerpts(
                 select(ContextChunk.meta)
                 .where(ContextChunk.recording_id == recording_id)
                 .where(ContextChunk.document_id.is_(None))
+                # The AI notes are chunks without times, and are sent whole.
+                .where(ContextChunk.meta.op("->>")("source") == "transcript")
                 .where(ContextChunk.embedding_version == TEXT_EMBEDDING_VERSION)
                 .order_by(ContextChunk.embedding.cosine_distance(query_embedding))
-                # Over-fetch, so notes chunks cannot crowd out the transcript.
-                .limit(CHAT_EXCERPT_CANDIDATES * 2)
+                .limit(CHAT_EXCERPT_CANDIDATES)
             )
             metas = (await session.execute(stmt)).scalars().all()
     except Exception as e:  # noqa: BLE001 -- boundary: chat still answers from the notes
@@ -377,7 +378,11 @@ async def chat_with_meeting(
                         f"{content}\n</attached_document>"
                     )
                 else:
-                    context_sections.append(f"--- From {rec_name} ---\n{content}")
+                    # A passage of notes reads as prose, so the model is told it
+                    # is a summary and not something anyone said.
+                    is_notes = (chunk.meta or {}).get("source") == "notes"
+                    origin = f"{rec_name} (AI meeting notes)" if is_notes else rec_name
+                    context_sections.append(f"--- From {origin} ---\n{content}")
 
             context_text = "\n\n".join(context_sections)
             logger.info(

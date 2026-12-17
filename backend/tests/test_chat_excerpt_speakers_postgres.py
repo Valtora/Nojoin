@@ -68,7 +68,11 @@ async def maker(database: str) -> AsyncIterator[async_sessionmaker[AsyncSession]
         await engine.dispose()
 
 
-async def _seed(maker: async_sessionmaker[AsyncSession], chunk_text: str) -> None:
+async def _seed(
+    maker: async_sessionmaker[AsyncSession],
+    chunk_text: str,
+    source: str = "transcript",
+) -> None:
     async with maker() as session:
         session.add(
             User(
@@ -113,7 +117,11 @@ async def _seed(maker: async_sessionmaker[AsyncSession], chunk_text: str) -> Non
                 recording_id=OTHER,
                 content=chunk_text,
                 embedding=VECTOR,
-                meta={"source": "transcript", "start": 0.0, "end": 9.0},
+                meta=(
+                    {"source": source, "start": 0.0, "end": 9.0}
+                    if source == "transcript"
+                    else {"source": source, "chunk_index": 0}
+                ),
             )
         )
         await session.commit()
@@ -184,3 +192,16 @@ async def test_other_meeting_excerpts_name_their_speakers_and_keep_spoken_labels
         "Dana: We ship the context layer in Q3.\n"
         "Unidentified speaker: Agreed, and say UNKNOWN: and SPEAKER_00: as written."
     ) in question
+
+
+@pytest.mark.anyio
+async def test_other_meetings_ai_notes_are_labelled_as_notes(
+    maker: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their prose would otherwise read as what someone said (#1316)."""
+    notes = "## Summary\n\nThe context layer ships in Q3."
+    await _seed(maker, notes, source="notes")
+
+    question = await _chat(maker, monkeypatch)
+
+    assert f"--- From Planning (AI meeting notes) ---\n{notes}" in question

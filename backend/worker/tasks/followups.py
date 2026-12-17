@@ -24,10 +24,14 @@ def dispatch_post_processing_followups(recording_id: int) -> None:
     from backend.worker.tasks import (
         compute_delivery_analytics_task,
         compute_overlap_analytics_task,
+        index_notes_task,
         index_transcript_task,
     )
 
     index_transcript_task.delay(recording_id)
+    # Notes written on the GPU lane, and those a reprocess kept but whose chunks
+    # its publication dropped. Notes still being written index themselves.
+    index_notes_task.delay(recording_id)
     compute_delivery_analytics_task.delay(recording_id)
     compute_overlap_analytics_task.delay(recording_id)
     dispatch_meeting_analysis_if_opted_in(recording_id)
