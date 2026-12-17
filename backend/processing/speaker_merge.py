@@ -29,10 +29,11 @@ under-merging impossible to diagnose from a worker log.
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from itertools import combinations
 from typing import Any
 
-from sqlmodel import select
+from sqlmodel import col, select
 
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.processing.embedding import (
@@ -550,13 +551,14 @@ def _describe_group(
     }
 
 
-def merge_duplicate_speakers(
+def merge_duplicate_speakers(  # noqa: PLR0913 - keyword-only pass inputs
     session,
     *,
     recording_id: int,
     threshold: float = DUPLICATE_SPEAKER_MERGE_THRESHOLD,
     segments: list[dict[str, Any]] | None = None,
     speech_seconds: dict[str, float] | None = None,
+    labels: Collection[str] | None = None,
 ) -> list[tuple[int, int]]:
     """Merge RecordingSpeaker rows with high embedding similarity.
 
@@ -569,21 +571,25 @@ def merge_duplicate_speakers(
             to the surviving speaker's diarization label.
         speech_seconds: Optional map of diarization label to total speech
             seconds, used to pick the survivor of each merge group.
+        labels: Optional diarization labels of the run's own speakers. A run
+            that keeps the recording's rows passes them, so a row it gave no
+            speech is neither scored nor chosen as a survivor (#1293).
 
     Returns:
         A list of (merged_speaker_id, survivor_speaker_id) pairs.
     """
     speech_seconds = speech_seconds or {}
 
-    speakers = list(
-        session.execute(
-            select(RecordingSpeaker)
-            .where(RecordingSpeaker.recording_id == recording_id)
-            .where(RecordingSpeaker.merged_into_id.is_(None))
-        )
-        .scalars()
-        .all()
+    statement = (
+        select(RecordingSpeaker)
+        .where(RecordingSpeaker.recording_id == recording_id)
+        .where(RecordingSpeaker.merged_into_id.is_(None))
     )
+    if labels is not None:
+        statement = statement.where(
+            col(RecordingSpeaker.diarization_label).in_(list(labels))
+        )
+    speakers = list(session.execute(statement).scalars().all())
 
     with_embedding = [s for s in speakers if s.embedding and s.id is not None]
 
