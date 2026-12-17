@@ -75,6 +75,7 @@ from .helpers import (
     _persist_segments_for_speaker_work,
     _require_recordings_support_speaker_mutations,
     _settling_recordings,
+    _spans_to_learn_from,
 )
 from .router import router
 from .split_voiceprints import (
@@ -541,7 +542,7 @@ async def recalibrate_voiceprint(
 
     recording_segments = defaultdict(list)
     for s in segments:
-        recording_segments[s.recording_id].append((s.start, s.end))
+        recording_segments[s.recording_id].append(s)
 
     recordings = await get_recordings_by_public_ids(
         db,
@@ -556,9 +557,12 @@ async def recalibrate_voiceprint(
     used: list[tuple[Recording, list[tuple[float, float]]]] = []
     device_str = speakers_module.config_manager.get("processing_device", "cpu")
 
-    for recording_public_id, segs in recording_segments.items():
+    for recording_public_id, selections in recording_segments.items():
         rec = recordings_by_public_id.get(recording_public_id)
         if rec is None:
+            continue
+        segs = await _spans_to_learn_from(db, rec, selections)
+        if not segs:
             continue
 
         user_settings = current_user.settings or {}

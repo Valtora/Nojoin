@@ -961,8 +961,9 @@ def _line_speakers(db: Database, recording: Recording) -> dict[str, str | None]:
 # A voice like nobody's.
 STRANGER = [0.0, 0.0, 1.0]
 # The second retry hears the television's halves the other way round, so the
-# speaker the first merged away comes first; or hears someone new under that
-# speaker's label. Each with where every speaker's merges end.
+# speaker the first merged away comes first; or hears the television whole
+# under that speaker's label, so its other half has no speech in the run; or
+# hears someone new there. Each with where every speaker's merges end.
 SECOND_RETRIES = {
     "halves-swapped": (
         [
@@ -976,6 +977,20 @@ SECOND_RETRIES = {
             "SPEAKER_00": "SPEAKER_00",
             "SPEAKER_01": "SPEAKER_01",
             "SPEAKER_02": "SPEAKER_01",
+        },
+    ),
+    "one-voice": (
+        [
+            (0.0, 4.3, "SPEAKER_00", BUDGET),
+            (4.3, 6.0, "SPEAKER_01", WEATHER),
+            (6.0, 9.8, "SPEAKER_00", FIGURES),
+            (9.8, 12.0, "SPEAKER_01", NEWS),
+        ],
+        {"SPEAKER_00": LIKE_BOB, "SPEAKER_01": LIKE_DANA},
+        {
+            "SPEAKER_00": "SPEAKER_00",
+            "SPEAKER_01": "SPEAKER_01",
+            "SPEAKER_02": "SPEAKER_02",
         },
     ),
     "heard-anew": (
@@ -1076,6 +1091,50 @@ async def test_a_retry_gives_a_speaker_merged_by_hand_its_label_back(
             .where(RecordingSpeaker.diarization_label == "SPEAKER_01")
         ).one()
         assert (alice.local_name, alice.global_speaker_id) == (None, db.person.id)
+
+
+@pytest.mark.parametrize(
+    "scope", ["speaker_everywhere_in_recording", "from_this_utterance_forward"]
+)
+async def test_a_retry_gives_a_reused_speaker_the_lines_of_its_label(
+    db: Database, client: AsyncClient, scope: str
+) -> None:
+    """Alice Example gives the television's lines to herself, then retries.
+
+    Moving a speaker's lines everywhere, or from one line on, gives her old
+    speaker the television's label as an alias. The settled retry hears
+    someone new under that label and reuses the television's old speaker for
+    them, which keeps the lines the run gives that label.
+    """
+    recording = _seed(db)
+    _add_voices(db)
+    _unname_television(db, recording)
+    moved = await client.patch(
+        f"/api/v1/transcripts/{recording.public_id}/utterances/"
+        f"{_ids(db, recording)[WEATHER]}/speaker",
+        json={
+            "new_speaker_name": "Alice Example",
+            "diarization_label": "SPEAKER_00",
+            "scope": scope,
+        },
+    )
+    assert moved.status_code == 200, moved.text
+
+    _reprocess(
+        db,
+        recording,
+        [
+            (0.0, 4.3, "SPEAKER_01", BUDGET),
+            (4.3, 6.0, "SPEAKER_00", WEATHER),
+            (6.0, 9.8, "SPEAKER_01", FIGURES),
+            (9.8, 12.0, "SPEAKER_00", NEWS),
+        ],
+        settled=True,
+        voices={"SPEAKER_01": STRANGER, "SPEAKER_00": LIKE_BOB},
+    )
+
+    speakers = _line_speakers(db, recording)
+    assert (speakers[BUDGET], speakers[FIGURES]) == ("SPEAKER_01", "SPEAKER_01")
 
 
 @pytest.mark.usefixtures("stub_celery_dispatch")

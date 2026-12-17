@@ -408,11 +408,13 @@ def _apply_name_provenance(row: RecordingSpeaker, identity: _ResolvedIdentity) -
 
 
 def _take_back_label(session, row: RecordingSpeaker) -> None:
-    """Retire other speakers' aliases of this row's diarisation label.
+    """Retire other speakers' aliases of the label this run reuses a row for.
 
     A merge by hand gives the survivor the merged row's label as an alias, and
-    finalisation resolves a label through its aliases before the label itself,
-    so this run's lines for the label would still go to the old survivor.
+    so does moving a speaker's lines everywhere or from one line on. The label
+    named the voice it had then. Finalisation resolves a label through its
+    aliases before the label itself, so this run's lines for it would go to
+    that other speaker.
     """
     aliases = session.exec(
         select(RecordingSpeakerAlias)
@@ -430,7 +432,7 @@ def _take_back_label(session, row: RecordingSpeaker) -> None:
         session.add(alias)
 
 
-def _unmerge_reused_row(session, row: RecordingSpeaker) -> None:
+def _unmerge_reused_row(row: RecordingSpeaker) -> None:
     """Free a row this run reuses from the merge an earlier pass left on it.
 
     A run that keeps its rows (a settled reprocess, a requeued run) reuses one
@@ -450,7 +452,6 @@ def _unmerge_reused_row(session, row: RecordingSpeaker) -> None:
         # A merge by hand folds the voiceprint and keeps here the speech it
         # added to the survivor's; the row has no voiceprint of its own now.
         row.embedding_speech_seconds = None
-    _take_back_label(session, row)
 
 
 def _persist_speaker(session, work: _LabelWork) -> int | None:
@@ -474,7 +475,8 @@ def _persist_speaker(session, work: _LabelWork) -> int | None:
         session.flush()
         return rec_speaker.id
 
-    _unmerge_reused_row(session, work.existing_speaker)
+    _unmerge_reused_row(work.existing_speaker)
+    _take_back_label(session, work.existing_speaker)
     if work.embedding is not None:
         work.existing_speaker.embedding = work.embedding
         work.existing_speaker.embedding_version = EMBEDDING_METHOD_VERSION
@@ -535,6 +537,8 @@ def _run_duplicate_merge_pass(
             # imported recording, so speech duration is the only survivor
             # evidence available on that path.
             speech_seconds=speech_seconds_by_label(diarization_result),
+            # A reused recording's rows the run gave no speech stay out.
+            labels=_collect_ordered_final_speaker_labels(final_segments),
         )
         if merge_pairs:
             logger.info(

@@ -1,9 +1,13 @@
-"""A People split moves the chosen lines to the new person's speaker."""
+"""A People split moves the chosen lines to the new person's speaker.
+
+Neither a split nor a recalibration learns a voiceprint from the background.
+"""
 
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import Session, select
@@ -23,6 +27,7 @@ from backend.models.recording import Recording, RecordingStatus
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.processing.embedding_version import EMBEDDING_METHOD_VERSION
 from backend.tests.postgres_setup import fresh_schema
 from backend.utils.canonical_pipeline import append_utterances_from_segments
 from backend.utils.canonical_pipeline.background import (
@@ -288,3 +293,67 @@ async def test_a_split_learns_no_voiceprint_from_the_background(
         "line 4": ("SPEAKER", None),
         "line 5": ("SPLIT", False),
     }
+
+
+@pytest.mark.anyio
+async def test_a_recalibration_learns_nothing_from_the_background(
+    split_database: tuple[Engine, async_sessionmaker[AsyncSession], dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recalibrating Dana leaves out a span over a line in the background.
+
+    The app offers no such line as a sample, so only another client sends one.
+    A request left with nothing gets the answer for nothing it could use.
+    """
+    engine, sessions, ids = split_database
+    with Session(engine) as session:
+        dana = session.get(GlobalSpeaker, ids["person"])
+        assert dana is not None
+        dana.embedding = [1.0, 0.0]
+        dana.embedding_version = EMBEDDING_METHOD_VERSION
+        line_1 = session.exec(
+            select(TranscriptUtterance.public_id).where(
+                TranscriptUtterance.text == "line 1"
+            )
+        ).one()
+        set_utterance_background(
+            session, recording_id=ids["recording"], choice=LineChoice(line_1, True)
+        )
+        session.commit()
+
+    extracted: list[list[tuple[float, float]]] = []
+
+    class Result:
+        def get(self, timeout: int) -> dict[str, Any]:
+            return {"embedding": [0.0, 1.0], "speech_seconds": 25.0}
+
+    async def dispatch(*args: Any, **kwargs: Any) -> Result:
+        extracted.append([tuple(span) for span in kwargs["args"][1]])
+        return Result()
+
+    monkeypatch.setattr(routes_global, "dispatch_task", dispatch)
+    monkeypatch.setattr(
+        routes_global,
+        "select_recording_audio_for_embedding",
+        lambda recording: recording.audio_path,
+    )
+
+    def span(start: float, end: float) -> SegmentSelection:
+        return SegmentSelection(recording_id=ids["public_id"], start=start, end=end)
+
+    async with sessions() as session:
+        owner = await session.get(User, ids["owner"])
+        await routes_global.recalibrate_voiceprint(
+            ids["person"], [span(0.0, 5.0), span(5.0, 10.0)], session, owner
+        )
+    assert extracted == [[(0.0, 5.0)]]
+
+    async with sessions() as session:
+        owner = await session.get(User, ids["owner"])
+        with pytest.raises(HTTPException) as refused:
+            await routes_global.recalibrate_voiceprint(
+                ids["person"], [span(5.0, 10.0)], session, owner
+            )
+    assert refused.value.status_code == 500
+    assert refused.value.detail == "Failed to extract embeddings from selected segments"
+    assert extracted == [[(0.0, 5.0)]]
