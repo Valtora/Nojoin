@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 from sqlmodel import col
 
-from backend.models.pipeline import RecordingSpeakerAlias, TranscriptUtterance
+from backend.models.pipeline import TranscriptUtterance
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.utils.canonical_pipeline.background_carry import (
     speakers_ending_in_background,
@@ -164,28 +164,16 @@ def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) 
 
 
 def _identity_from_existing_row(
-    session, existing_speaker: RecordingSpeaker | None, label: str
+    existing_speaker: RecordingSpeaker | None, label: str
 ) -> _ResolvedIdentity | None:
     """Recover an identity the user (or a previous run) already established.
 
     Returns ``None`` when the row carries no such authority, leaving the caller
-    free to fall through to voiceprint matching.
+    free to fall through to voiceprint matching. A merged row never gets here
+    (``_keep_merge``).
     """
     if not existing_speaker:
         return None
-
-    if existing_speaker.merged_into_id:
-        logger.info("Speaker %s is merged. Resolving target...", label)
-        target = follow_merge_chain(session, existing_speaker, label)
-        resolved_name = target.name or target.local_name or target.diarization_label
-        logger.info("Resolved %s (Merged) -> %s", label, resolved_name)
-        # Identified either way: a global link is honoured, and a purely local
-        # merge still represents a decision that must not be re-litigated.
-        return _ResolvedIdentity(
-            name=resolved_name,
-            global_speaker_id=target.global_speaker_id,
-            is_identified=True,
-        )
 
     if existing_speaker.local_name:
         logger.info(
@@ -352,6 +340,56 @@ def _rewrite_segment_labels(
             )
 
 
+def _merge_survivor(session, row: RecordingSpeaker) -> RecordingSpeaker | None:
+    """The unmerged speaker a row's merges end on, the row itself if it has none.
+
+    None where they loop or break off, as rows a run made before #1293 can.
+    """
+    survivor = follow_merge_chain(session, row, row.diarization_label)
+    return None if survivor.merged_into_id is not None else survivor
+
+
+def _keep_merge(
+    session,
+    label: str,
+    row: RecordingSpeaker | None,
+    final_segments: list[dict],
+    resolved_names_map: dict,
+) -> dict | None:
+    """Send a merged speaker's speech to the speaker its merges end on.
+
+    A run that keeps the recording's rows (a settled reprocess, a requeued
+    run) reuses them by diarisation label. A row merged into another, by hand
+    or by an earlier run, stays merged: a merge is a decision this run does
+    not re-litigate, and the label's speech is the survivor's, under its name.
+    Persisting the row instead, still merged, would let the survivor join it
+    by that name later in the run, each merged into the other (#1293).
+
+    Returns where the label landed, or None for a row that is not merged. A
+    row whose merges loop has no survivor, so it is unmerged instead, to stand
+    for the label's speech.
+    """
+    if row is None or not row.merged_into_id:
+        return None
+    survivor = _merge_survivor(session, row)
+    if survivor is None:
+        logger.warning("Speaker %s's merges loop: unmerging it", label)
+        row.merged_into_id = None
+        session.add(row)
+        return None
+    name = survivor.name or survivor.local_name or survivor.diarization_label
+    logger.info(
+        "Speaker %s is merged: its speech goes to %s (%s)",
+        label,
+        survivor.diarization_label,
+        name,
+    )
+    _rewrite_segment_labels(final_segments, label, survivor.diarization_label)
+    entry = {"id": survivor.id, "label": survivor.diarization_label}
+    resolved_names_map.setdefault(name, entry)
+    return {**entry, "name": name}
+
+
 def _absorb_into_existing_name(
     session,
     work: _LabelWork,
@@ -359,17 +397,38 @@ def _absorb_into_existing_name(
     target_id: int,
     target_label: str,
     final_segments: list[dict],
-) -> None:
-    """Merge this label into the earlier label that already holds its name."""
+) -> tuple[int, str] | None:
+    """Merge this label into the earlier label that already holds its name.
+
+    It goes to the speaker that label's merges end on, so a merge never points
+    at a merged row, and returns that speaker's id and label. None, merging
+    nothing, where those merges loop or end on this label's own row, which a
+    merge would close into a loop.
+    """
     from backend.processing.embedding_core import EMBEDDING_METHOD_VERSION
 
+    survivor_id, survivor_label = target_id, target_label
+    target = session.get(RecordingSpeaker, target_id)
+    if target is not None:
+        survivor = _merge_survivor(session, target)
+        if survivor is None or (
+            work.existing_speaker is not None
+            and survivor.id == work.existing_speaker.id
+        ):
+            logger.warning(
+                "Not merging %s into %s: their merges would loop",
+                work.label,
+                target_label,
+            )
+            return None
+        survivor_id, survivor_label = survivor.id, survivor.diarization_label
     logger.info(
         f"Auto-Merge: '{work.identity.name}' already assigned to {target_label}. "
-        f"Merging {work.label} into {target_label}."
+        f"Merging {work.label} into {survivor_label}."
     )
 
     if work.existing_speaker:
-        work.existing_speaker.merged_into_id = target_id
+        work.existing_speaker.merged_into_id = survivor_id
         work.existing_speaker.name = work.identity.name
         work.existing_speaker.local_name = None
         session.add(work.existing_speaker)
@@ -385,13 +444,14 @@ def _absorb_into_existing_name(
                 ),
                 embedding_speech_seconds=work.speech_seconds,
                 global_speaker_id=work.identity.global_speaker_id,
-                merged_into_id=target_id,
+                merged_into_id=survivor_id,
             )
         )
     session.flush()
 
     # Keep the transcript coherent with the merge that just happened.
-    _rewrite_segment_labels(final_segments, work.label, target_label)
+    _rewrite_segment_labels(final_segments, work.label, survivor_label)
+    return survivor_id, survivor_label
 
 
 def _apply_name_provenance(row: RecordingSpeaker, identity: _ResolvedIdentity) -> None:
@@ -405,53 +465,6 @@ def _apply_name_provenance(row: RecordingSpeaker, identity: _ResolvedIdentity) -
         row.local_name = identity.name if identity.global_speaker_id is None else None
         row.identity_locked = True
         row.identity_confidence = 1.0
-
-
-def _take_back_label(session, row: RecordingSpeaker) -> None:
-    """Retire other speakers' aliases of the label this run reuses a row for.
-
-    A merge by hand gives the survivor the merged row's label as an alias, and
-    so does moving a speaker's lines everywhere or from one line on. The label
-    named the voice it had then. Finalisation resolves a label through its
-    aliases before the label itself, so this run's lines for it would go to
-    that other speaker.
-    """
-    aliases = session.exec(
-        select(RecordingSpeakerAlias)
-        .join(
-            RecordingSpeaker,
-            col(RecordingSpeaker.id) == col(RecordingSpeakerAlias.recording_speaker_id),
-        )
-        .where(RecordingSpeaker.recording_id == row.recording_id)
-        .where(RecordingSpeaker.id != row.id)
-        .where(RecordingSpeakerAlias.alias_value == row.diarization_label)
-        .where(col(RecordingSpeakerAlias.active).is_(True))
-    ).all()
-    for alias in aliases:
-        alias.active = False
-        session.add(alias)
-
-
-def _unmerge_reused_row(row: RecordingSpeaker) -> None:
-    """Free a row this run reuses from the merge an earlier pass left on it.
-
-    A run that keeps its rows (a settled reprocess, a requeued run) reuses one
-    by diarisation label, for whichever voice this run gave that label. Its
-    old merge, by processing or by hand, spoke for the voice the label had
-    then. It still names this one (``_identity_from_existing_row``), but left
-    in place it would hide this run's speaker, and when its old survivor
-    joins it by name, leave the two merged into each other (#1293). Merges
-    this run makes come after, and stand.
-    """
-    if row.merged_into_id is None:
-        return
-    row.merged_into_id = None
-    # The merge gave it the survivor's name, which its own would outrank.
-    row.local_name = None
-    if not row.embedding:
-        # A merge by hand folds the voiceprint and keeps here the speech it
-        # added to the survivor's; the row has no voiceprint of its own now.
-        row.embedding_speech_seconds = None
 
 
 def _persist_speaker(session, work: _LabelWork) -> int | None:
@@ -475,8 +488,6 @@ def _persist_speaker(session, work: _LabelWork) -> int | None:
         session.flush()
         return rec_speaker.id
 
-    _unmerge_reused_row(work.existing_speaker)
-    _take_back_label(session, work.existing_speaker)
     if work.embedding is not None:
         work.existing_speaker.embedding = work.embedding
         work.existing_speaker.embedding_version = EMBEDDING_METHOD_VERSION
@@ -599,13 +610,14 @@ def _record_voiceprint_match(
 
 
 def _identity_from_carried_name(
-    carried: CarriedNames, label: str, existing_speaker: RecordingSpeaker | None
+    carried: CarriedNames, label: str
 ) -> _ResolvedIdentity | None:
-    """A name a user gave for this label's speech, unless a hand merge decided it."""
+    """A name a user gave for this label's speech.
+
+    A merged row never gets here: its merge decides (``_keep_merge``).
+    """
     name = carried.held.get(label)
-    if name is None or (
-        existing_speaker is not None and existing_speaker.merged_into_id
-    ):
+    if name is None:
         return None
     logger.info("Carrying %s's name for %s from a naming act", name.name, label)
     return _ResolvedIdentity(
@@ -626,7 +638,7 @@ def _resolve_identity(
     existing_speaker: RecordingSpeaker | None,
 ) -> _ResolvedIdentity:
     """Resolve one label, preferring established identity over inference."""
-    identity = _identity_from_existing_row(session, existing_speaker, label)
+    identity = _identity_from_existing_row(existing_speaker, label)
     if identity:
         return identity
 
@@ -800,14 +812,18 @@ def assign_and_identify_speakers(
             .where(RecordingSpeaker.recording_id == recording.id)
             .where(RecordingSpeaker.diarization_label == label)
         ).first()
+        kept = _keep_merge(
+            session, label, existing_speaker, final_segments, resolved_names_map
+        )
+        if kept is not None:
+            landed[label] = kept
+            continue
 
         voiceprint = speaker_voiceprints.get(label)
         embedding = voiceprint.embedding if voiceprint is not None else None
         # A user's name for this speech outranks the row's own name and any
-        # voiceprint match; only a merge decided by hand comes before it.
-        identity = _identity_from_carried_name(
-            carried, label, existing_speaker
-        ) or _resolve_identity(
+        # voiceprint match; only a merge the row carries comes before it.
+        identity = _identity_from_carried_name(carried, label) or _resolve_identity(
             session,
             recording=recording,
             label=label,
@@ -833,7 +849,7 @@ def assign_and_identify_speakers(
             matched.append(work)
 
         target = resolved_names_map.get(identity.name)
-        if target and target["label"] != label:
+        survivor = (
             _absorb_into_existing_name(
                 session,
                 work,
@@ -841,7 +857,15 @@ def assign_and_identify_speakers(
                 target_label=target["label"],
                 final_segments=final_segments,
             )
-            landed[label] = {**target, "name": identity.name}
+            if target and target["label"] != label
+            else None
+        )
+        if survivor is not None:
+            landed[label] = {
+                "id": survivor[0],
+                "label": survivor[1],
+                "name": identity.name,
+            }
             continue
 
         logger.info("Mapped %s -> %s", label, identity.name)

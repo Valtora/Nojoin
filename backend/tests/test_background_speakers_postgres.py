@@ -962,8 +962,9 @@ def _line_speakers(db: Database, recording: Recording) -> dict[str, str | None]:
 STRANGER = [0.0, 0.0, 1.0]
 # The second retry hears the television's halves the other way round, so the
 # speaker the first merged away comes first; or hears the television whole
-# under that speaker's label, so its other half has no speech in the run; or
-# hears someone new there. Each with where every speaker's merges end.
+# under that speaker's label, so the speaker it was merged into has no speech
+# in the run; or hears it under a new label. Each with where every speaker's
+# merges end, and the speaker the television's lines end on.
 SECOND_RETRIES = {
     "halves-swapped": (
         [
@@ -975,11 +976,12 @@ SECOND_RETRIES = {
         TELEVISION_IN_TWO_VOICES,
         {
             "SPEAKER_00": "SPEAKER_00",
-            "SPEAKER_01": "SPEAKER_01",
-            "SPEAKER_02": "SPEAKER_01",
+            "SPEAKER_01": "SPEAKER_02",
+            "SPEAKER_02": "SPEAKER_02",
         },
+        "SPEAKER_02",
     ),
-    "one-voice": (
+    "survivor-silent": (
         [
             (0.0, 4.3, "SPEAKER_00", BUDGET),
             (4.3, 6.0, "SPEAKER_01", WEATHER),
@@ -989,39 +991,45 @@ SECOND_RETRIES = {
         {"SPEAKER_00": LIKE_BOB, "SPEAKER_01": LIKE_DANA},
         {
             "SPEAKER_00": "SPEAKER_00",
-            "SPEAKER_01": "SPEAKER_01",
+            "SPEAKER_01": "SPEAKER_02",
             "SPEAKER_02": "SPEAKER_02",
         },
+        "SPEAKER_02",
     ),
-    "heard-anew": (
+    # The speaker the television was merged into keeps a voice like it and
+    # the previous run's lines, so it is a duplicate of the new one's but no
+    # speaker of this run.
+    "new-label": (
         [
             (0.0, 4.3, "SPEAKER_00", BUDGET),
-            (4.3, 6.0, "SPEAKER_01", WEATHER),
+            (4.3, 6.0, "SPEAKER_03", WEATHER),
             (6.0, 9.8, "SPEAKER_00", FIGURES),
-            (9.8, 12.0, "SPEAKER_01", NEWS),
+            (9.8, 12.0, "SPEAKER_03", NEWS),
         ],
-        {"SPEAKER_00": LIKE_BOB, "SPEAKER_01": STRANGER},
+        {"SPEAKER_00": LIKE_BOB, "SPEAKER_03": LIKE_DANA},
         {
             "SPEAKER_00": "SPEAKER_00",
-            "SPEAKER_01": "SPEAKER_01",
+            "SPEAKER_01": "SPEAKER_02",
             "SPEAKER_02": "SPEAKER_02",
+            "SPEAKER_03": "SPEAKER_03",
         },
+        "SPEAKER_03",
     ),
 }
 
 
 @pytest.mark.parametrize("second", SECOND_RETRIES)
-async def test_a_second_retry_reuses_the_speaker_the_first_merged_away(
+async def test_a_second_retry_keeps_the_merge_the_first_made(
     db: Database, client: AsyncClient, second: str
 ) -> None:
     """A settled retry reuses its speakers by label (#1293).
 
     The first retry merges the television's old speaker into its other half.
-    The second gives that speaker the television again: it starts unmerged, so
-    it keeps the lines and the background, and no two speakers end up merged
-    into each other.
+    The second reuses both: the merge stands, the merged speaker's speech goes
+    to the speaker it was merged into, and no two speakers end up merged into
+    each other.
     """
-    lines, voices, survivors = SECOND_RETRIES[second]
+    lines, voices, survivors, television = SECOND_RETRIES[second]
     recording = _seed(db)
     assert (await _speakers_to(client, recording, ["SPEAKER_01"], True)).is_success
     _learn_from_matches(db, recording)
@@ -1035,33 +1043,63 @@ async def test_a_second_retry_reuses_the_speaker_the_first_merged_away(
     assert _survivors(db, recording) == survivors
     assert _line_speakers(db, recording) == {
         BUDGET: "SPEAKER_00",
-        WEATHER: "SPEAKER_01",
+        WEATHER: television,
         FIGURES: "SPEAKER_00",
-        NEWS: "SPEAKER_01",
+        NEWS: television,
     }
-    assert _background_labels(db, recording) == ["SPEAKER_01"]
+    assert _background_labels(db, recording) == [television]
     assert _shown(db, recording) == [BUDGET, FIGURES]
     assert _library(db)["Dana Example"] == DANA
 
 
-async def test_a_retry_gives_a_speaker_merged_by_hand_its_label_back(
-    db: Database, client: AsyncClient
-) -> None:
-    """Alice Example merges the television into herself, then retries (#1293).
+def _dana_merged_by_hand(db: Database, recording: Recording) -> None:
+    """The diariser heard Dana Example as two speakers. The user named the
+    second and merged the first into it."""
+    with Session(db.engine) as session:
+        first, second = session.exec(
+            select(RecordingSpeaker)
+            .where(RecordingSpeaker.recording_id == recording.id)
+            .order_by(RecordingSpeaker.diarization_label)
+        ).all()
+        first.global_speaker_id, first.name = None, "Speaker 1"
+        second.local_name = second.name = "Dana Example"
+        second.name_source, second.identity_locked = "user", True
+        session.commit()
 
-    The settled run hears her under the television's old label, and the
-    television, now like Bob Example, under hers. The merged speaker comes
-    first and takes her name from the merge. It starts unmerged, and the
-    label the merge gave her old speaker no longer takes its lines, so her
-    lines, those she chose by hand included, stay together with her.
+
+# The retry hears both speakers as before, or only the one merged away.
+HAND_MERGE_RETRIES = {
+    "both-speak": [
+        (0.0, 4.0, "SPEAKER_00", BUDGET),
+        (4.0, 6.0, "SPEAKER_01", WEATHER),
+        (6.0, 10.0, "SPEAKER_00", FIGURES),
+        (10.0, 12.0, "SPEAKER_01", NEWS),
+    ],
+    "survivor-silent": [
+        (0.0, 4.0, "SPEAKER_00", BUDGET),
+        (4.0, 6.0, "SPEAKER_00", WEATHER),
+        (6.0, 10.0, "SPEAKER_00", FIGURES),
+        (10.0, 12.0, "SPEAKER_00", NEWS),
+    ],
+}
+
+
+@pytest.mark.parametrize("retry", HAND_MERGE_RETRIES)
+async def test_a_retry_keeps_a_merge_made_by_hand(
+    db: Database, client: AsyncClient, retry: str
+) -> None:
+    """The merged speaker comes first in the settled run (#1293).
+
+    It stays merged into Dana Example's named speaker, which keeps its name
+    and every line, whether or not the run gives it speech of its own.
     """
     recording = _seed(db)
-    _add_voices(db)
+    _dana_merged_by_hand(db, recording)
     merged = await client.post(
         f"/api/v1/speakers/recordings/{recording.public_id}/merge",
         json={
-            "source_speaker_label": "SPEAKER_01",
-            "target_speaker_label": "SPEAKER_00",
+            "source_speaker_label": "SPEAKER_00",
+            "target_speaker_label": "SPEAKER_01",
         },
     )
     assert merged.status_code == 200, merged.text
@@ -1069,45 +1107,41 @@ async def test_a_retry_gives_a_speaker_merged_by_hand_its_label_back(
     _reprocess(
         db,
         recording,
-        [
-            (0.0, 4.3, "SPEAKER_01", BUDGET),
-            (4.3, 6.0, "SPEAKER_00", WEATHER),
-            (6.0, 9.8, "SPEAKER_01", FIGURES),
-            (9.8, 12.0, "SPEAKER_00", NEWS),
-        ],
+        HAND_MERGE_RETRIES[retry],
         settled=True,
-        voices={"SPEAKER_01": STRANGER, "SPEAKER_00": LIKE_BOB},
+        voices={"SPEAKER_00": LIKE_BOB, "SPEAKER_01": LIKE_DANA},
     )
 
     assert _survivors(db, recording) == {
-        "SPEAKER_00": "SPEAKER_00",
+        "SPEAKER_00": "SPEAKER_01",
         "SPEAKER_01": "SPEAKER_01",
     }
     assert set(_line_speakers(db, recording).values()) == {"SPEAKER_01"}
     with Session(db.engine) as session:
-        alice = session.exec(
+        dana = session.exec(
             select(RecordingSpeaker)
             .where(RecordingSpeaker.recording_id == recording.id)
             .where(RecordingSpeaker.diarization_label == "SPEAKER_01")
         ).one()
-        assert (alice.local_name, alice.global_speaker_id) == (None, db.person.id)
+        assert dana.local_name == "Dana Example"
+
+
+SPORT = "And now the sport."
 
 
 @pytest.mark.parametrize(
     "scope", ["speaker_everywhere_in_recording", "from_this_utterance_forward"]
 )
-async def test_a_retry_gives_a_reused_speaker_the_lines_of_its_label(
+async def test_a_retry_keeps_lines_moved_by_hand(
     db: Database, client: AsyncClient, scope: str
 ) -> None:
     """Alice Example gives the television's lines to herself, then retries.
 
-    Moving a speaker's lines everywhere, or from one line on, gives her old
-    speaker the television's label as an alias. The settled retry hears
-    someone new under that label and reuses the television's old speaker for
-    them, which keeps the lines the run gives that label.
+    The settled run hears the same two voices under the same labels, and the
+    television once more at the end. Every line of the television's label,
+    the new one included, stays with Alice Example, as the move said.
     """
     recording = _seed(db)
-    _add_voices(db)
     _unname_television(db, recording)
     moved = await client.patch(
         f"/api/v1/transcripts/{recording.public_id}/utterances/"
@@ -1123,18 +1157,12 @@ async def test_a_retry_gives_a_reused_speaker_the_lines_of_its_label(
     _reprocess(
         db,
         recording,
-        [
-            (0.0, 4.3, "SPEAKER_01", BUDGET),
-            (4.3, 6.0, "SPEAKER_00", WEATHER),
-            (6.0, 9.8, "SPEAKER_01", FIGURES),
-            (9.8, 12.0, "SPEAKER_00", NEWS),
-        ],
+        [*LINES, (12.0, 13.5, "SPEAKER_01", SPORT)],
         settled=True,
-        voices={"SPEAKER_01": STRANGER, "SPEAKER_00": LIKE_BOB},
+        voices={"SPEAKER_00": LIKE_BOB, "SPEAKER_01": LIKE_DANA},
     )
 
-    speakers = _line_speakers(db, recording)
-    assert (speakers[BUDGET], speakers[FIGURES]) == ("SPEAKER_01", "SPEAKER_01")
+    assert set(_line_speakers(db, recording).values()) == {"SPEAKER_00"}
 
 
 @pytest.mark.usefixtures("stub_celery_dispatch")

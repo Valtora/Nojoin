@@ -35,7 +35,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - When transcription finishes but identifying the speakers fails, a meeting recorded without **Refine live words** now shows its final transcript instead of the live lines. Corrections and names from the meeting are kept (#1264).
 - On a meeting recorded with **Refine live words**, **Retry Processing** now keeps a speaker you moved to the background there when the new run merges it into another speaker, and a background speaker left with no lines no longer hides whoever the new run puts in its place (#1265).
-- On a meeting recorded with **Refine live words**, a second **Retry Processing** can no longer leave two speakers merged into each other and hidden from the speaker list. A speaker merged into another before the retry, or one whose lines you gave to someone else, now keeps the speech the new run gives it (#1293).
+- On a meeting recorded with **Refine live words**, a second **Retry Processing** can no longer leave two speakers merged into each other and hidden from the speaker list. A merge you or an earlier run made stays, and the speech the new run gives the merged speaker goes to the one it was merged into (#1293).
 
 ### Meetings, tags and search
 
