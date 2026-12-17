@@ -33,6 +33,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - On a meeting recorded with **Refine live words**, the language notice's **Reprocess in** and **Retry processing** now also say that your corrections, splits and speaker names are kept. People a meeting is shared with no longer see the language notice, since only its owner can answer it (#1286, #1297).
 - A meeting whose processing failed after transcription now says so on its **Transcript** tab, such as **Speakers could not be identified.**, and its notification says it was processed with a problem instead of that processing completed. Only the owner is offered **Retry processing** there, on any failed meeting (#1281).
 - The notifications for a recording whose processing fails, for a transcript that is ready and for meeting notes written or failed appear again. A failed run's gives the reason to those who can edit the meeting, and before this none of them appeared (#1281).
+- While a meeting is being recorded, queued or processed, its open page's regular checks no longer have the server read the whole transcript. On a long meeting that held up the server's other requests: with 3,000 lines each check took 246 ms, and now takes 37 ms (#1294).
 
 ### Transcription and speakers
 

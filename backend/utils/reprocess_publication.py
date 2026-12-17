@@ -1,7 +1,7 @@
 """Retain an ordinary publication while its replacement is being computed."""
 
 from sqlalchemy import delete
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from backend.models.chat import ChatMessage
 from backend.models.context_chunk import ContextChunk
@@ -15,8 +15,10 @@ from backend.models.speaker import RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
 from backend.utils.canonical_pipeline.background_carry import hold_background_choices
-from backend.utils.canonical_pipeline.constants import _load_transcript
-from backend.utils.canonical_pipeline.queries import list_active_utterances
+from backend.utils.canonical_pipeline.constants import (
+    ACTIVE_UTTERANCE_STATES,
+    _load_transcript,
+)
 from backend.utils.capture_resume import durable_resume_state
 from backend.utils.final_run_records import keep_latest_final_run
 from backend.utils.transcript_change import change_sequence_bump
@@ -60,13 +62,19 @@ def holds_unpublished_live_lines(session: Session, recording_id: int) -> bool:
     a failed reprocess and keeps its error, and the earlier run's speakers must
     not carry their names onto a new pass's labels. A restored published line
     is stable, even one that kept its live source.
+
+    The page polls the detail read that asks this while a retry runs, so one
+    query answers it without loading the lines (#1294).
     """
-    lines = list_active_utterances(session, recording_id)
-    return bool(lines) and all(
-        line.source_kind == "live"
-        and line.state == TranscriptUtteranceState.PROVISIONAL
-        for line in lines
+    lines = select(TranscriptUtterance.id).where(
+        TranscriptUtterance.recording_id == recording_id,
+        col(TranscriptUtterance.state).in_(ACTIVE_UTTERANCE_STATES),
     )
+    published = lines.where(
+        (col(TranscriptUtterance.source_kind) != "live")
+        | (col(TranscriptUtterance.state) != TranscriptUtteranceState.PROVISIONAL)
+    )
+    return bool(session.execute(select(lines.exists() & ~published.exists())).scalar())
 
 
 def notes_kept_on_requeue(transcript: Transcript) -> set[str]:
