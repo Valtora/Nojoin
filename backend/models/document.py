@@ -131,3 +131,22 @@ def parse_looks_stalled(document: Document) -> bool:
     if last_write is None:
         return True
     return (utc_now() - last_write) > STALLED_PARSE_AFTER
+
+
+# What someone viewing a shared meeting reads in place of a parse warning,
+# which can name the model of whoever uploaded or parsed the file (#1289).
+PARSE_WARNING_LINE = "Visual analysis did not read all of this file."
+
+
+def reported_parse_warning(document: Document) -> Optional[str]:
+    """``parse_warning`` as the caller may read it, for every document read.
+
+    A warning is visual analysis that did not run, or failed in part, so it
+    counts as a failure for ``ai_failure_for_caller``.
+    """
+    from backend.services.caller_level import ai_failure_for_caller
+
+    warning = document.parse_warning
+    return ai_failure_for_caller(
+        "error" if warning else None, warning, PARSE_WARNING_LINE
+    )

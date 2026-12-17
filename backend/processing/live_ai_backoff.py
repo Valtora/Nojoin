@@ -753,7 +753,9 @@ def live_ai_notices(recording_id: int, *, viewer_is_admin: bool) -> list[dict]:
     """One notice per tier that is waiting or stopped, worded for the viewer.
 
     Fails open to no notices. A tier that answers again has no state, so its
-    notice is gone from the next read.
+    notice is gone from the next read. The recording read asks only for a
+    caller who can edit the recording: someone who can only view can fix
+    none of what a notice names (#1289).
     """
     store = BackoffStore(recording_id)
     states = store.load()

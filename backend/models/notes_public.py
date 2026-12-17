@@ -14,6 +14,9 @@ from backend.utils.notes_revision import notes_revision
 
 # What someone viewing a shared meeting reads in place of the stored reason.
 NOTES_FAILED_LINE = "Meeting notes could not be generated."
+# And in place of a failed transcription's message, or the step a failed run
+# stopped at (recording_public.reported_processing_step).
+PROCESSING_FAILED_LINE = "This meeting could not be processed."
 
 
 class NotesRunPublicRead(BaseModel):
@@ -39,13 +42,18 @@ class CancelNotesRequest(BaseModel):
 def reported_error_message(transcript: Transcript) -> str | None:
     """``error_message`` as the caller may read it, for every transcript read.
 
-    A failed transcription's message stays its own. Otherwise it says why the
-    notes failed, which :func:`ai_failure_for_caller` keeps from a viewer.
+    While the transcription has failed it says why, which can quote the
+    transcription endpoint's reply; otherwise why the notes failed. Either way
+    :func:`ai_failure_for_caller` keeps it from a viewer.
     """
     from backend.services.recording_access import ai_failure_for_caller
 
     if transcript.transcription_failed():
-        return transcript.error_message
+        return ai_failure_for_caller(
+            transcript.transcript_status,
+            transcript.error_message,
+            PROCESSING_FAILED_LINE,
+        )
     status, updated_at = transcript.notes_status, transcript.updated_at
     return ai_failure_for_caller(
         reported_generation_status(status, updated_at),

@@ -85,6 +85,20 @@ describe("live AI notices", () => {
     expect(notification.persistent).toBe(true);
   });
 
+  it("tells someone who can edit the meeting, and never someone who can only view it", () => {
+    const { rerender } = renderHook(({ recording }) => useLiveAiNotices(recording), {
+      initialProps: { recording: capture([stopped], { access: "view" }) },
+    });
+    expect(active()).toHaveLength(0);
+
+    rerender({ recording: capture([stopped], { access: "edit" }) });
+    expect(active().map((toast) => toast.message)).toEqual([stopped.message]);
+
+    // Their share cut to view mid-capture takes the notice away with it.
+    rerender({ recording: capture([stopped], { access: "view" }) });
+    expect(active()).toHaveLength(0);
+  });
+
   it("takes a notice's toast away once its provider answers, and does not bring it back", () => {
     const { rerender } = renderHook(({ recording }) => useLiveAiNotices(recording), {
       initialProps: { recording: capture([stopped]) },
