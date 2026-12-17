@@ -382,7 +382,8 @@ class RecordingPublicRead(PublicModel):
     discardable: bool = False
     # Computed server-side when the detail read includes the transcript: shown
     # once processing is complete, until the recording has a language of its
-    # own (backend/utils/language_notice.py).
+    # own (backend/utils/language_notice.py). Only for the owner, since both
+    # answers (reprocess, or set the recording's language) are the owner's.
     language_notice: Optional[LanguageNoticeRead] = None
     transcript: Optional[TranscriptPublicRead] = None
     speakers: list[RecordingSpeakerPublicRead] = Field(default_factory=list)
@@ -629,11 +630,15 @@ def serialize_recording(
     transcript = None
     notice = None
     if include_transcript and recording.transcript is not None:
-        notice = language_notice(
-            processed=recording.status == RecordingStatus.PROCESSED,
-            recording_language=getattr(recording, "transcription_language", None),
-            detection=recording.transcript.language_detection,
-        )
+        # ``access`` is the level the request resolved for the caller. Someone
+        # the meeting is shared with can neither reprocess it nor set its
+        # language, so there is nothing for them to answer (#1286).
+        if access == "owner":
+            notice = language_notice(
+                processed=recording.status == RecordingStatus.PROCESSED,
+                recording_language=getattr(recording, "transcription_language", None),
+                detection=recording.transcript.language_detection,
+            )
         transcript = serialize_transcript(
             recording.transcript,
             recording_public_id=recording.public_id,

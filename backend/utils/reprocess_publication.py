@@ -69,6 +69,20 @@ def holds_unpublished_live_lines(session: Session, recording_id: int) -> bool:
     )
 
 
+def notes_kept_on_requeue(transcript: Transcript) -> set[str]:
+    """The notes fields a requeue that resets the transcript keeps (#1297).
+
+    A recording with word settling keeps its meeting notes until the pass's
+    own notes run replaces them, as an ordinary reprocess keeps them
+    (``clear_previous_reprocess_state`` leaves them alone): the text, its
+    status, its template provenance and whether documents changed since. The
+    caller has already ended any notes run. Any other reset clears them.
+    """
+    if (transcript.settling_state or {}).get("settled") is not True:
+        return set()
+    return {field for field in Transcript.model_fields if field.startswith("notes")}
+
+
 def mark_reprocess_pending(transcript: Transcript) -> None:
     """Store the independent marker without enabling settled edit semantics."""
     transcript.settling_state = {

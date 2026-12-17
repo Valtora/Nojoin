@@ -29,7 +29,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Recording and capture
 
 - **Retry processing** on a meeting whose first processing failed before transcription finished no longer warns that manual edits will be lost, since the retry keeps them, and the **Transcript** tab goes on showing the meeting's lines while the retry runs (#1274).
-- **Reprocess at higher quality** on a meeting recorded with **Refine live words** now says that it keeps your corrections, splits and speaker names, and that it clears the meeting notes at once. Before, it warned that your edits would be lost (#1296).
+- **Reprocess at higher quality** on a meeting recorded with **Refine live words** now says that it keeps your corrections, splits and speaker names. Before, it warned that your edits would be lost (#1296).
+- On a meeting recorded with **Refine live words**, the language notice's **Reprocess in** and **Retry processing** now also say that your corrections, splits and speaker names are kept. People a meeting is shared with no longer see the language notice, since only its owner can answer it (#1286, #1297).
 
 ### Transcription and speakers
 
@@ -43,6 +44,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Notes and AI providers
 
+- Reprocessing a meeting recorded with **Refine live words** now keeps its meeting notes until new ones are written, as on any other meeting, so a reprocess with no AI provider set up no longer loses them (#1303).
 - When the notes, the AI analysis or Meeting Edge fails on a shared meeting, someone who can only view it now reads that it failed, without the AI provider's error. The owner and people who can edit still see the reason (#1272).
 - Someone who can only view a shared meeting now reads that it could not be processed, that a file could not be read, or that visual analysis did not read all of it, without the transcription service's or the parser's error, or the model's name, and no longer gets the notifications naming the owner's failing AI provider during a recording. The owner and people who can edit see what they did before, except that someone who can edit is now told when the owner's subscription needs reconnecting, rather than sent to reconnect it themselves (#1289).
 

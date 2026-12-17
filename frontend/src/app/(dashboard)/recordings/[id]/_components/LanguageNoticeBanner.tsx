@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import ConfirmationModal from "@/components/ConfirmationModal";
 import Button from "@/components/ui/Button";
 import { useRecordingActions } from "@/components/recordings/_hooks/useRecordingActions";
+import { reprocessWarning } from "@/lib/reprocessWarnings";
+import { ownsRecording } from "@/lib/sharing/access";
 import { Recording } from "@/types";
 
 interface LanguageNoticeBannerProps {
@@ -17,10 +19,6 @@ interface LanguageNoticeBannerProps {
   onAnswered?: () => void;
 }
 
-const REPROCESS_REPLACES =
-  "Reprocessing replaces the transcript, speaker labels and meeting notes, so " +
-  "manual edits to those are lost. Manual processing notes, tags and documents are kept.";
-
 const announceUpdate = (id: Recording["id"]) =>
   window.dispatchEvent(new CustomEvent("recording-updated", { detail: { id } }));
 
@@ -28,7 +26,8 @@ const announceUpdate = (id: Recording["id"]) =>
  * Says when language detection heard another language than the transcript
  * used (#671). The server decides when to show it (`language_notice`). Either
  * answer sets the recording's own language, so it doesn't come back: there is
- * no dismiss.
+ * no dismiss. Both answers are the owner's, so nobody else the meeting is
+ * shared with sees it (#1286); the server sends them none either.
  */
 export default function LanguageNoticeBanner({
   recording,
@@ -50,7 +49,7 @@ export default function LanguageNoticeBanner({
     }
   }, [notice, onAnswered]);
 
-  if (!notice) return null;
+  if (!notice || !ownsRecording(recording)) return null;
 
   const done = {
     onSuccess: () => {
@@ -113,7 +112,9 @@ export default function LanguageNoticeBanner({
         onClose={() => setConfirming(false)}
         onConfirm={reprocess}
         title={`Reprocess in ${notice.detected_label}?`}
-        message={`${onAuto}${REPROCESS_REPLACES}`}
+        message={`${onAuto}${reprocessWarning(
+          recording.transcript?.settling_required === true,
+        )}`}
         confirmText="Reprocess"
       />
     </div>

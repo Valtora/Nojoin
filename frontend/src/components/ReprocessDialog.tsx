@@ -10,6 +10,7 @@ import SpeakerCapField from "@/components/SpeakerCapField";
 import RecordingLanguageField from "@/components/RecordingLanguageField";
 import { getRecording, getSettings, reprocessRecording } from "@/lib/api";
 import { useNotificationStore } from "@/lib/notificationStore";
+import { reprocessWarning } from "@/lib/reprocessWarnings";
 import {
   ENDPOINT_ENGINE,
   ENDPOINT_PROVIDER_LABELS,
@@ -77,21 +78,6 @@ const retryReplacesTranscript = (recording: Recording): boolean =>
     (recording.transcript?.segments?.length ?? 0) > 0 ||
     Boolean(recording.transcript?.text?.trim()));
 
-// An ordinary reprocess keeps the notes until new ones are written
-// (clear_previous_reprocess_state in backend/utils/reprocess_publication.py).
-const REPLACES_WARNING =
-  "Reprocessing replaces the current transcript and speakers for this " +
-  "recording, so the corrections and speaker names you made are lost. The " +
-  "meeting notes stay until processing writes new ones, and any edits to them " +
-  "are lost then. Your own notes, tags and documents are kept.";
-// A recording that used word settling keeps its lines, speakers and names
-// when it is queued, and its notes are cleared then
-// (_reset_generated_recording_state in the recordings endpoints' helpers.py).
-const SETTLED_WARNING =
-  "Reprocessing makes the transcript and speakers for this recording again, " +
-  "and keeps the corrections, splits and speaker names you made. The meeting " +
-  "notes are cleared at once and written again when processing finishes, so " +
-  "any edits to them are lost. Your own notes, tags and documents are kept.";
 const RETRY_NOTE =
   "Processing runs again on this recording's audio. Your own notes, tags and " +
   "documents are kept.";
@@ -131,9 +117,10 @@ export default function ReprocessDialog({
     null,
   );
   const { addNotification } = useNotificationStore();
-  // A finished recording opens only from the rail, whose list carries no
-  // transcript, so the dialog reads whether it used word settling.
-  const readsRecording = !failed || hasTranscript === undefined;
+  // Neither the rail's list nor the page's retry says whether the recording
+  // used word settling, which decides the warning's wording, so the dialog
+  // reads it. Only a retry the page knows replaces nothing has no warning.
+  const readsRecording = !failed || hasTranscript !== false;
 
   useOnDepsChange(
     [isOpen, defaultBackend, currentMaxSpeakers, currentTranscriptionLanguage],
@@ -172,7 +159,8 @@ export default function ReprocessDialog({
   }, [isOpen, readsRecording, recordingId]);
   const warnsOfReplacing = !failed || (hasTranscript ?? read?.replaces ?? true);
   // The general warning until the read says the recording used word settling.
-  const keepsCorrections = !failed && read?.settled === true;
+  // A retry keeps the corrections of such a recording as a reprocess does.
+  const keepsCorrections = read?.settled === true;
 
   // Read on every open, so a size an administrator changed since shows.
   useEffect(() => {
@@ -370,7 +358,7 @@ export default function ReprocessDialog({
           <div className="flex gap-3 rounded-lg border border-status-warning-border bg-status-warning-bg p-4">
             <AlertTriangle aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-status-warning-fg" />
             <p className="text-sm text-status-warning-fg">
-              {keepsCorrections ? SETTLED_WARNING : REPLACES_WARNING}
+              {reprocessWarning(keepsCorrections)}
             </p>
           </div>
         ) : (
