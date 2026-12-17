@@ -8,6 +8,8 @@ reprocess with no AI provider leaves them in place.
 from __future__ import annotations
 
 import asyncio
+import sys
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -28,6 +30,7 @@ from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.llm_config import ResolvedLLMConfig
 from backend.utils.meeting_intelligence import AutomaticMeetingIntelligenceResult
 from backend.utils.notes_revision import notes_revision
+from backend.worker.tasks import pipeline
 
 PREVIOUS_NOTES = "## Summary\nAlice Example agreed the launch date."
 NEW_NOTES = "## Summary\nBob Example moved the launch a week."
@@ -102,6 +105,63 @@ def _llm_config(provider: str) -> ResolvedLLMConfig:
     )
 
 
+def _run_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: Engine,
+    recording_id: int,
+    *,
+    provider: str,
+    transcribe: Callable[..., Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Run the queued pass with its real notes stage; return what the model saw.
+
+    ``transcribe`` stands in for the engine, under the real transcription stage.
+    """
+    seen_by_the_model: list[dict[str, Any]] = []
+
+    class FakeLLM:
+        def generate_meeting_intelligence(self, request: Any, timeout: int = 60):
+            seen_by_the_model.append(_notes(engine, recording_id))
+            return AutomaticMeetingIntelligenceResult(
+                speaker_mapping={},
+                title="Launch review",
+                notes_markdown=NEW_NOTES,
+            )
+
+    # The pipeline harness stubs the notes stage and the status recompute out,
+    # and both are what these tests are about.
+    real = {
+        name: getattr(tasks_module, name)
+        for name in (
+            "_run_automatic_meeting_intelligence_stage",
+            "_build_automatic_meeting_intelligence_transcript",
+            "update_recording_status",
+        )
+    }
+    transcription_stage = pipeline._run_final_asr_stage
+    with monkeypatch.context() as patch, Session(engine) as session:
+        _configure_pipeline(patch)
+        for name, function in real.items():
+            patch.setattr(tasks_module, name, function)
+        patch.setattr(tasks_module, "_llm_backend_from_config", lambda _: FakeLLM())
+        if transcribe is not None:
+            patch.setattr(pipeline, "_run_final_asr_stage", transcription_stage)
+            engine_module = sys.modules["backend.processing.transcribe"]
+            patch.setattr(engine_module, "transcribe_audio", transcribe)
+        recording = session.get(Recording, recording_id)
+        assert recording is not None
+        recording.status = RecordingStatus.QUEUED
+        session.add(recording)
+        session.commit()
+        _run_task(
+            patch,
+            session,
+            recording_id=recording_id,
+            llm_config=_llm_config(provider),
+        )
+    return seen_by_the_model
+
+
 @pytest.mark.parametrize("provider", ["ollama", "openai", "none"])
 def test_a_settled_reprocess_keeps_the_notes_until_new_ones_are_written(
     publication_database: Database,
@@ -127,43 +187,7 @@ def test_a_settled_reprocess_keeps_the_notes_until_new_ones_are_written(
         "transcript_status": "pending",
     }
 
-    seen_by_the_model: list[dict[str, Any]] = []
-
-    class FakeLLM:
-        def generate_meeting_intelligence(self, request: Any, timeout: int = 60):
-            seen_by_the_model.append(_notes(engine, recording_id))
-            return AutomaticMeetingIntelligenceResult(
-                speaker_mapping={},
-                title="Launch review",
-                notes_markdown=NEW_NOTES,
-            )
-
-    # The pipeline harness stubs the notes stage and the status recompute out,
-    # and both are what this test is about.
-    real = {
-        name: getattr(tasks_module, name)
-        for name in (
-            "_run_automatic_meeting_intelligence_stage",
-            "_build_automatic_meeting_intelligence_transcript",
-            "update_recording_status",
-        )
-    }
-    _configure_pipeline(monkeypatch)
-    for name, function in real.items():
-        monkeypatch.setattr(tasks_module, name, function)
-    monkeypatch.setattr(tasks_module, "_llm_backend_from_config", lambda _: FakeLLM())
-    with Session(engine) as session:
-        recording = session.get(Recording, recording_id)
-        assert recording is not None
-        recording.status = RecordingStatus.QUEUED
-        session.add(recording)
-        session.commit()
-        _run_task(
-            monkeypatch,
-            session,
-            recording_id=recording_id,
-            llm_config=_llm_config(provider),
-        )
+    seen_by_the_model = _run_pass(monkeypatch, engine, recording_id, provider=provider)
 
     after = _notes(engine, recording_id)
     assert after["transcript_status"] == "completed"

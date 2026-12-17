@@ -23,6 +23,16 @@ from backend.utils.capture_resume import durable_resume_state
 from backend.utils.final_run_records import keep_latest_final_run
 from backend.utils.transcript_change import change_sequence_bump
 
+# The notes fields a requeue that resets the transcript keeps, on every
+# recording (#1297, #1309): the text, its status, its template provenance and
+# whether documents changed since. The next pass runs on the same meeting's
+# audio, so the notes are still that meeting's until its own notes run replaces
+# them, as on an ordinary reprocess (``clear_previous_reprocess_state`` leaves
+# them alone). The reset has already ended any notes run.
+NOTES_KEPT_ON_REQUEUE = frozenset(
+    field for field in Transcript.model_fields if field.startswith("notes")
+)
+
 
 def reprocess_publication_pending(transcript: Transcript | None) -> bool:
     """An explicit durable marker distinguishes retained work from live drafts."""
@@ -75,20 +85,6 @@ def holds_unpublished_live_lines(session: Session, recording_id: int) -> bool:
         | (col(TranscriptUtterance.state) != TranscriptUtteranceState.PROVISIONAL)
     )
     return bool(session.execute(select(lines.exists() & ~published.exists())).scalar())
-
-
-def notes_kept_on_requeue(transcript: Transcript) -> set[str]:
-    """The notes fields a requeue that resets the transcript keeps (#1297).
-
-    A recording with word settling keeps its meeting notes until the pass's
-    own notes run replaces them, as an ordinary reprocess keeps them
-    (``clear_previous_reprocess_state`` leaves them alone): the text, its
-    status, its template provenance and whether documents changed since. The
-    caller has already ended any notes run. Any other reset clears them.
-    """
-    if (transcript.settling_state or {}).get("settled") is not True:
-        return set()
-    return {field for field in Transcript.model_fields if field.startswith("notes")}
 
 
 def mark_reprocess_pending(transcript: Transcript) -> None:

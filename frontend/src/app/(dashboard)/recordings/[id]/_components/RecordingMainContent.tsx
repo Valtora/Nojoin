@@ -390,7 +390,6 @@ export default function RecordingMainContent({
           canExport={canExport}
           inFlight={inFlight}
           isGenerating={isGeneratingNotes}
-          hasRetainedPublication={hasRetainedPublication}
           canUndo={notesCanUndo}
           canRedo={notesCanRedo}
           onNotesChange={onNotesChange}

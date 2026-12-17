@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from billiard.exceptions import Terminated
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, text
 from sqlmodel import Session, select
 
 from backend.core.db import driver_urls
@@ -56,6 +56,8 @@ def worker_database(
             "options": "-csearch_path=reprocess_worker_retention_test,public"
         },
     )
+    with engine.begin() as connection:
+        connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     fresh_schema(engine, "reprocess_worker_retention_test")
     with Session(engine) as session:
         owner = User(
