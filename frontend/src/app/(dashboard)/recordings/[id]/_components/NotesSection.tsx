@@ -161,8 +161,8 @@ export default function NotesSection({
           </div>}
         {/* A reprocess keeps the notes until it writes new ones, on a
             recording that used word settling as well as on a retained
-            publication (_reset_generated_recording_state in the recordings
-            endpoints' helpers.py). */}
+            publication (notes_kept_on_requeue in
+            backend/utils/reprocess_publication.py). */}
         {(hasRetainedPublication || recording.transcript?.settling_required === true) &&
           recording.transcript?.notes ?
           <ReadOnlyNotes content={recording.transcript.notes} editable={false} onChange={ignoreChange} /> :
