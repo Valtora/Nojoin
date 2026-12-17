@@ -121,7 +121,6 @@ export default function RecordingPage({ params }: PageProps) {
     handleUpdateSegmentSpeaker,
     handleUpdateSegmentText,
     handleGlobalFindAndReplace,
-    handleSpeakerRenamed,
     handleTitleSubmit,
     handleColorChange,
     handleGenerateNotes,
@@ -179,7 +178,6 @@ export default function RecordingPage({ params }: PageProps) {
     onResume={handleResume}
     onRefresh={refreshRecordingView}
     globalSpeakers={globalSpeakers}
-    onSpeakerRenamed={handleSpeakerRenamed}
     onPeopleChanged={refreshPeople}
     onShowTranscript={showTranscript}
     readOnly={!canEditRecording(recording) || (!isLiveCaptureInProgress(recording) && (showCaptureSlot ||
@@ -266,8 +264,7 @@ export default function RecordingPage({ params }: PageProps) {
       onColorChange={handleColorChange}
       onRefresh={refreshRecordingView}
       onRefreshMetadata={refreshRecordingMetadata}
-      onSpeakerRenamed={handleSpeakerRenamed}
-      onUpdateSegmentSpeaker={handleUpdateSegmentSpeaker}
+        onUpdateSegmentSpeaker={handleUpdateSegmentSpeaker}
       onUpdateSegmentText={handleUpdateSegmentText}
       onFindAndReplace={handleGlobalFindAndReplace}
       onUndo={handleUndo}

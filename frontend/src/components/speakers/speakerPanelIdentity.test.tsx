@@ -153,16 +153,13 @@ describe("speaker row controls", () => {
 
   it("moves every row member onto a speaker picked from this recording", async () => {
     const props = panelProps();
-    const renamed = vi.fn();
     props.speakers = [speaker("A", "Alex"), speaker("A2", "Alex", 3), speaker("B", "Blair", 2)];
-    render(<SpeakerPanel {...props} onSpeakerRenamed={renamed} />);
+    render(<SpeakerPanel {...props} />);
     fireEvent.click(menuItem("Alex", "Change identity"));
     fireEvent.click(screen.getByRole("button", { name: "Blair Recording only" }));
     await waitFor(() => expect(props.onRefresh).toHaveBeenCalled());
     expect(merge.mock.calls).toEqual([["r1", "B", "A"], ["r1", "B", "A2"]]);
     expect(updateSpeaker).not.toHaveBeenCalled();
-    // Generated notes follow the move, as they follow a rename.
-    expect(renamed).toHaveBeenCalledWith("Alex", "Blair");
   });
 
   it("keeps failed identity assignment open with typed text and reports the failure", async () => {

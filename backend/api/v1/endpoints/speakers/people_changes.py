@@ -43,7 +43,7 @@ from backend.utils.canonical_pipeline.notes_propagation import (
 from backend.utils.canonical_pipeline.speaker import _resolve_active_recording_speaker
 from backend.utils.reprocess_publication import reprocess_replacement_running
 from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
-from backend.utils.speaker_names.sources import KIND_NAME
+from backend.utils.speaker_names.sources import KIND_DISMISS, KIND_NAME
 from backend.utils.transcript_change import change_sequence_bump
 
 from .helpers import _flag_notes_if_lines_cross_background, _merge_local_speakers
@@ -261,10 +261,11 @@ def _hand_over_links(
 
 
 def _hand_over_names(session: Session, source_id: int, target_id: int) -> None:
-    """Make the naming acts that name the source name the target.
+    """Make the naming acts and dismissals that name the source name the target.
 
     Deleting the source would leave an act with its old name alone, which the
-    next processing run would give the speaker again (#1318). Only the link
+    next processing run would give the speaker again (#1318), and a dismissal
+    of the source would no longer hold against the target (#1325). Only the link
     moves: the row keeps the name as it was given, for the audit, and its
     readers show the linked person's own (``linked_person_names``). The copy in
     the transcript's ``name_anchors`` needs no change. It is read only where
@@ -273,7 +274,7 @@ def _hand_over_names(session: Session, source_id: int, target_id: int) -> None:
     session.execute(
         update(SpeakerNameEvent)
         .where(col(SpeakerNameEvent.global_speaker_id) == source_id)
-        .where(col(SpeakerNameEvent.kind) == KIND_NAME)
+        .where(col(SpeakerNameEvent.kind).in_((KIND_NAME, KIND_DISMISS)))
         .values(global_speaker_id=target_id)
     )
 

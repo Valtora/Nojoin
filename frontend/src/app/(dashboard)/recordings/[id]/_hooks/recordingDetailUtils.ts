@@ -245,17 +245,6 @@ export const sideColumnOpeningSize = (pageWidthPx: number, isCompact: boolean): 
   return Math.min(Math.max(share, fits), SIDE_COLUMN_OPENING_MAX);
 };
 
-export const getAutoSpeakerReplacementName = (speakerName: string) => {
-  const trimmedName = speakerName.trim();
-  const nameParts = trimmedName.split(/\s+/).filter(Boolean);
-
-  if (nameParts.length > 1) {
-    return nameParts[0];
-  }
-
-  return trimmedName;
-};
-
 export interface TranscriptHistoryItem {
   patches: TranscriptSegmentChange[];
   description: string;

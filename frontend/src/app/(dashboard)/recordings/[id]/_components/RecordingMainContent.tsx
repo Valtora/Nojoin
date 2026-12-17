@@ -91,7 +91,6 @@ interface RecordingMainContentProps {
   onRefresh: () => void;
   /** After a change to the recording alone, such as its tags or calendar link. */
   onRefreshMetadata: () => void;
-  onSpeakerRenamed?: (oldName: string, newName: string) => Promise<void> | void;
   onUpdateSegmentSpeaker: (
     segment: TranscriptSegment,
     assignment: TranscriptSpeakerAssignment,

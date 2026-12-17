@@ -2,7 +2,6 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ClientStatus, RecordingStatus, type Recording } from "@/types";
-import { getAutoSpeakerReplacementName } from "./recordingDetailUtils";
 import { useRecordingDetail } from "./useRecordingDetail";
 
 // Edits on the recording page that should not wait on, or end in, a full read
@@ -117,37 +116,5 @@ describe("recording page edits", () => {
 
     expect(result.current.recording?.name).toBe("Weekly sync");
     expect(result.current.titleValue).toBe("Plann");
-  });
-
-  it("carries a speaker's new name into the notes and leaves the re-read to the speaker panel", async () => {
-    const { result } = await mount();
-    const reads = mocks.read.mock.calls.length;
-    const transcriptReads = mocks.transcript.mock.calls.length;
-
-    await act(async () => result.current.handleSpeakerRenamed("Speaker 1", "Alice Example"));
-
-    expect(mocks.replace).toHaveBeenCalledExactlyOnceWith(
-      "rec-1", "Speaker 1", getAutoSpeakerReplacementName("Alice Example"), { caseSensitive: true },
-    );
-    expect(mocks.read).toHaveBeenCalledTimes(reads);
-    expect(mocks.transcript).toHaveBeenCalledTimes(transcriptReads);
-  });
-
-  it("reports a failed replacement in the notes", async () => {
-    mocks.replace.mockRejectedValueOnce(new Error("offline"));
-    const { result } = await mount();
-
-    await act(async () => result.current.handleSpeakerRenamed("Speaker 1", "Alice Example"));
-
-    expect(mocks.notify).toHaveBeenCalledWith({ type: "error", message: "Failed to find and replace." });
-  });
-
-  it("leaves notes it does not have alone", async () => {
-    mocks.read.mockResolvedValue({ ...recording, transcript: { ...recording.transcript!, notes: undefined } });
-    const { result } = await mount();
-
-    await act(async () => result.current.handleSpeakerRenamed("Speaker 1", "Alice Example"));
-
-    expect(mocks.replace).not.toHaveBeenCalled();
   });
 });
