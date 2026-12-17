@@ -30,6 +30,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - **Retry processing** on a meeting whose first processing failed before transcription finished no longer warns that manual edits will be lost, since the retry keeps them, and the **Transcript** tab goes on showing the meeting's lines while the retry runs (#1274).
 - **Reprocess at higher quality** on a meeting recorded with **Refine live words** now says that it keeps your corrections, splits and speaker names, and that it clears the meeting notes at once. Before, it warned that your edits would be lost (#1296).
+- A meeting whose processing failed after transcription now says so on its **Transcript** tab, such as **Speakers could not be identified.**, and its notification says it was processed with a problem instead of that processing completed. Only the owner is offered **Retry processing** there, on any failed meeting (#1281).
 
 ### Transcription and speakers
 

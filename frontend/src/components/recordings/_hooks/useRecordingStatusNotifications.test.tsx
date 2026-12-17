@@ -119,3 +119,69 @@ describe("useRecordingStatusNotifications transcription failures", () => {
     expect(errorToasts()).toEqual(['Meeting notes failed for "Weekly sync"']);
   });
 });
+
+describe("useRecordingStatusNotifications for a run that failed past transcription (#1281)", () => {
+  beforeEach(() => {
+    useNotificationStore.setState({ activeNotifications: [], history: [] });
+  });
+
+  // As the recordings list reads it: no transcript, whatever the caller's level.
+  const listed = (
+    status: RecordingStatus,
+    access: Recording["access"],
+    failed_after_transcription?: Recording["failed_after_transcription"],
+  ) =>
+    ({
+      id: "rec-1",
+      name: "Weekly sync",
+      status,
+      access,
+      transcript: null,
+      ...(failed_after_transcription ? { failed_after_transcription } : {}),
+    }) as unknown as Recording;
+
+  const toasts = () =>
+    useNotificationStore
+      .getState()
+      .activeNotifications.map(({ type, message }) => ({ type, message }));
+
+  it.each(["owner", "edit", "view"] as const)(
+    "says the meeting was processed with a problem, not that it completed, to someone with %s access",
+    (access) => {
+      const { rerender } = watch(listed(RecordingStatus.PROCESSING, access));
+
+      rerender({ recordings: [listed(RecordingStatus.PROCESSED, access, "speakers")] });
+
+      expect(toasts()).toEqual([
+        {
+          type: "warning",
+          message: '"Weekly sync" was processed with a problem: its speakers could not be identified.',
+        },
+      ]);
+    },
+  );
+
+  it("says so when the list saw the run in error first", () => {
+    const { rerender } = watch(listed(RecordingStatus.PROCESSING, "owner"));
+    rerender({ recordings: [listed(RecordingStatus.ERROR, "owner")] });
+
+    rerender({ recordings: [listed(RecordingStatus.PROCESSED, "owner", "other")] });
+
+    expect(toasts()).toEqual([
+      {
+        type: "warning",
+        message: '"Weekly sync" was processed with a problem: a step after transcription failed.',
+      },
+    ]);
+  });
+
+  it("still reports a run that finished as completed", () => {
+    const { rerender } = watch(listed(RecordingStatus.PROCESSING, "owner"));
+
+    rerender({ recordings: [listed(RecordingStatus.PROCESSED, "owner")] });
+
+    expect(toasts()).toEqual([
+      { type: "success", message: 'Processing completed for "Weekly sync"' },
+    ]);
+  });
+});

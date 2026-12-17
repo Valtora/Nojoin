@@ -319,6 +319,17 @@ class RecordingPublicRead(PublicModel):
     previous_publication_available: bool = False
     reprocess_publication_complete: bool = False
     processing_step: Optional[str] = None
+    # The run that processed this meeting failed after publishing its
+    # transcript, so the meeting reads PROCESSED with what that run published,
+    # and processing_step holds why it failed (#1281). "speakers" when
+    # identifying the speakers failed, "other" for a later step. Left out for
+    # a run that finished, one still running and a recording in ERROR, which
+    # reports its own failure. failed_after_transcription works it out from
+    # the row alone, so every read that serialises a recording carries it,
+    # the recordings list included, whose notifications read it.
+    failed_after_transcription: Optional[Literal["speakers", "other"]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     processing_eta_seconds: Optional[int] = None
     processing_eta_learning: bool = False
     processing_eta_sample_size: int = 0
@@ -575,6 +586,40 @@ def serialize_document(
     )
 
 
+# How failure_step in backend/worker/tasks/final_publication.py begins the step
+# of a run that failed: with the stage's own label where it names one, which
+# only the speaker stage does (final_words_outlive_failure), or with the kind
+# of error.
+_SPEAKER_STAGE_FAILED = "Speaker identification failed:"
+_RUN_FAILED = ("System Error:", "Error:")
+
+
+def failed_after_transcription(
+    recording: Recording,
+) -> Optional[Literal["speakers", "other"]]:
+    """The stage the run that processed ``recording`` failed at, if it failed
+    after publishing its transcript (#1281).
+
+    The pipeline then reads the recording as PROCESSED, since its transcript is
+    complete (status_manager.update_recording_status), with
+    ``processing_completed_at`` left empty and the failure as its step. A run
+    that finished stamps ``processing_completed_at``, and Retry Speaker
+    Inference hands a meeting back with the step "Completed". A legacy or demo
+    recording with neither carries no failure step either.
+    """
+    if (
+        recording.status != RecordingStatus.PROCESSED
+        or recording.processing_completed_at is not None
+    ):
+        return None
+    step = recording.processing_step or ""
+    if step.startswith(_SPEAKER_STAGE_FAILED):
+        return "speakers"
+    if step.startswith(_RUN_FAILED):
+        return "other"
+    return None
+
+
 def serialize_recording(
     recording: Recording,
     *,
@@ -675,6 +720,7 @@ def serialize_recording(
             recording.__dict__.get("transcript")
         ),
         processing_step=recording.processing_step,
+        failed_after_transcription=failed_after_transcription(recording),
         processing_eta_seconds=processing_eta_seconds,
         processing_eta_learning=processing_eta_learning,
         processing_eta_sample_size=processing_eta_sample_size,
