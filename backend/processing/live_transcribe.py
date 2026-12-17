@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.celery_app import celery_app
-from backend.processing.engines.errors import TranscriptionError
+from backend.processing.engines.errors import TranscriptionError, is_task_interruption
 from backend.processing.live_asr_payload import (
     _build_live_confidence_payload,
     _build_live_utterance_public_id,
@@ -733,6 +733,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
     paused_tail = False
     combined = None
     label_retention_s = 0.0
+    stopped = False
     try:
         record_pipeline_metric(
             stage="live_run_started",
@@ -924,14 +925,22 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         )
 
     except Exception as exc:  # noqa: BLE001 -- boundary: live failures are non-fatal
+        # A time limit or a termination is not a failed run, so it is not
+        # recorded as one: the lane is left as a lost worker leaves it.
+        if is_task_interruption(exc):
+            # A stopped task does no further model work, the labels included.
+            stopped = True
+            raise
         # Non-fatal: log and move on. Finalize transcribes the whole recording,
         # so the failed run's audio still reaches the final transcript.
         record_live_run_failure(live_run, exc, state)
         _report_gap_skip(recording_id, gap)
     finally:
+        label_stop: Exception | None = None
         try:  # labels remain independent of failed/skipped settling ASR
             if (
                 labels_ready
+                and not stopped
                 and combined is not None
                 and live_speaker_labels_requested()
             ):
@@ -952,11 +961,21 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                 )
                 if labels_changed and live_naming_wanted_after_labels(recording_id):
                     queue_live_naming(recording_id)
-        except Exception:  # noqa: BLE001 -- boundary: labels are best-effort
-            logger.exception("Live speaker labels failed for %s", recording_id)
+        except Exception as exc:  # noqa: BLE001 -- boundary: labels are best-effort
+            if is_task_interruption(exc):
+                # Raised once the paused tail is locked, below.
+                label_stop = exc
+                stopped = True
+            else:
+                logger.exception("Live speaker labels failed for %s", recording_id)
         if paused_tail:
             # After the labels, so the tail locks with the speaker they decided.
+            # A stopped task still locks it, without the labels' look-ahead.
             try:
-                close_paused_tail(recording_id, expected_token, live_dir)
+                close_paused_tail(
+                    recording_id, expected_token, None if stopped else live_dir
+                )
             except SQLAlchemyError:
                 logger.exception("Locking the paused tail failed for %s", recording_id)
+        if label_stop is not None:
+            raise label_stop

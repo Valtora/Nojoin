@@ -735,7 +735,7 @@ async def get_documents(recording_id: str) -> list[dict[str, Any]]:
         recording_id: The recording's string id from list_recordings.
     """
     from backend.core.db import async_session_maker
-    from backend.models.document import Document
+    from backend.models.document import Document, reported_parse_warning
     from backend.models.document_page import DocumentPage
     from backend.models.timeline_note import TimelineNote
     from backend.utils.note_attachments import feeds_notes, is_readable
@@ -795,7 +795,7 @@ async def get_documents(recording_id: str) -> list[dict[str, Any]]:
                         else document.status
                     ),
                     "page_count": document.page_count,
-                    "parse_warning": document.parse_warning,
+                    "parse_warning": reported_parse_warning(document),
                     "text": text[:_DOCUMENT_TEXT_CHAR_LIMIT],
                     "text_truncated": truncated,
                     "note_id": notes_by_pk.get(document.note_id),

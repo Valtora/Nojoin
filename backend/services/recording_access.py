@@ -17,14 +17,19 @@ Two identities matter inside a shared recording: the **library owner**
 (``recording.user_id``), whose people, voiceprints, AI settings and quotas the
 recording uses, and the **actor** (the signed-in user), who is recorded as
 having made a change.
+
+Resolving a level notes it for the rest of the request
+(:func:`note_caller_access`), and the reads leave out by it what the caller may
+not see. The note and the rule that reads it (``ai_failure_for_caller``) live in
+``services/caller_level.py``, free of FastAPI, and are re-exported here.
 """
 
 from __future__ import annotations
 
-from contextvars import ContextVar
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Iterator, Optional, Sequence
 
 from fastapi import HTTPException, status
 from sqlalchemy import ColumnElement, and_, exists, false, or_, select
@@ -34,19 +39,17 @@ from backend.models.recording import Recording
 from backend.models.recording_share import RecordingShare, ShareLevel
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.user import User
+from backend.services.caller_level import (
+    ai_failure_for_caller as ai_failure_for_caller,
+)
+from backend.services.caller_level import caller_can_edit as caller_can_edit
+from backend.services.caller_level import viewer_can_edit as viewer_can_edit
+from backend.services.caller_level import (
+    viewer_owns_library as viewer_owns_library,
+)
 from backend.services.user_identities import display_names, groups_of
 
 INSUFFICIENT_ACCESS_DETAIL = "insufficient_access"
-
-# Whether the caller of the current request owns the recording it resolved.
-# Speaker reads consult it to leave out the contact details the owner keeps on
-# the people in their library (email, phone, notes): people a meeting is
-# shared with see who spoke, not the owner's address book. True outside a
-# request (workers, MCP), which only ever act for the owner.
-viewer_owns_library: ContextVar[bool] = ContextVar("viewer_owns_library", default=True)
-# Whether the caller of the current request may change the recording it
-# resolved, set beside the one above. :func:`ai_failure_for_caller` reads it.
-viewer_can_edit: ContextVar[bool] = ContextVar("viewer_can_edit", default=True)
 NOT_FOUND_DETAIL = "Recording not found"
 
 
@@ -72,20 +75,20 @@ def note_caller_access(level: Access) -> None:
     viewer_can_edit.set(level >= Access.EDIT)
 
 
-def ai_failure_for_caller(
-    status: Optional[str], reason: Optional[str], line: str
-) -> Optional[str]:
-    """The stored ``reason`` AI work on a meeting failed, as the caller may read it.
+@contextmanager
+def caller_access(level: Access) -> Iterator[None]:
+    """Read with ``level`` as the caller's, then put back the level before.
 
-    The reason can quote the AI provider, or name the provider, model or
-    account of whoever ran the work. The owner and editors read it, since they
-    can run the work again. Anyone viewing reads ``line`` once ``status`` is
-    ``error``, and never the stored text. The choice rests on the status
-    alone, so no reason stored later needs recognising here.
+    For a read that covers several recordings, such as the recordings list,
+    where the caller's level differs from one recording to the next.
     """
-    if viewer_can_edit.get():
-        return reason
-    return line if status == "error" else None
+    owns = viewer_owns_library.set(level is Access.OWNER)
+    edits = viewer_can_edit.set(level >= Access.EDIT)
+    try:
+        yield
+    finally:
+        viewer_can_edit.reset(edits)
+        viewer_owns_library.reset(owns)
 
 
 def share_applies_to(user: User, groups: Sequence[str]) -> ColumnElement[bool]:

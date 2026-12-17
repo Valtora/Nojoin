@@ -2,6 +2,7 @@ import logging
 import os
 from typing import Any, List, Union
 
+from .engines.errors import is_task_interruption
 from .onnx_providers import gpu_is_present, verify_gpu_providers
 from .onnx_threads import onnx_thread_count
 from .text_embedding_version import TEXT_EMBEDDING_MODEL
@@ -94,6 +95,8 @@ class TextEmbeddingService:
                     requested=providers,
                 )
             except Exception as e:  # noqa: BLE001 -- boundary: any CUDA or ONNX Runtime failure falls back to the CPU model
+                if is_task_interruption(e):
+                    raise
                 logger.warning(
                     f"Failed to load text embedding model with GPU, falling back to CPU: {e}"
                 )
@@ -131,6 +134,8 @@ class TextEmbeddingService:
             # fastembed returns numpy arrays
             return [e.tolist() for e in embeddings]
         except Exception as e:  # noqa: BLE001 -- boundary: an embedding failure returns no vectors; callers treat that as unindexed
+            if is_task_interruption(e):
+                raise
             logger.error(f"Failed to generate embeddings: {e}")
             return []
 

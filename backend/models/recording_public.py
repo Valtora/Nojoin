@@ -14,9 +14,11 @@ from backend.models.document import (
     DocumentParseMode,
     DocumentStatus,
     parse_looks_stalled,
+    reported_document_error,
+    reported_parse_warning,
 )
 from backend.models.live_settling_public import public_transcript_segment
-from backend.models.notes_public import reported_error_message
+from backend.models.notes_public import PROCESSING_FAILED_LINE, reported_error_message
 from backend.models.recording import (
     ClientStatus,
     Recording,
@@ -209,9 +211,12 @@ class DocumentPublicRead(PublicModel):
     # size rather than stat()-ing a file that may since have changed.
     file_size_bytes: Optional[int] = None
     status: DocumentStatus
+    # Why the parse failed. Someone who can only view the meeting reads
+    # DOCUMENT_FAILED_LINE instead (backend/models/document.py).
     error_message: Optional[str] = None
     # Parse state. `parse_warning` is non-fatal: the document is READY and
-    # searchable, but was parsed without visual analysis and says why.
+    # searchable, but was parsed without visual analysis and says why. Someone
+    # who can only view the meeting reads PARSE_WARNING_LINE instead.
     parse_mode: DocumentParseMode = DocumentParseMode.VISUAL
     parse_warning: Optional[str] = None
     page_count: Optional[int] = None
@@ -269,9 +274,10 @@ class LiveAINoticeRead(BaseModel):
     # transcription endpoint settings) change.
     action: Literal["retrying", "stopped"]
     retry_at: Optional[datetime] = None
-    # Who can fix it: "you" (an administrator, or a user's own subscription)
-    # or "admin".
-    fixable_by: Literal["you", "admin"]
+    # Who can fix it: "you" (an administrator, or the owner for their own
+    # subscription), "owner" (the owner's subscription, for anyone else who
+    # can edit the meeting) or "admin".
+    fixable_by: Literal["you", "owner", "admin"]
     # The Settings page that fixes it, when the viewer can open it.
     settings: Optional[Literal["ai-providers", "your-ai", "transcription"]] = None
     message: str
@@ -394,8 +400,10 @@ class RecordingPublicRead(PublicModel):
     tags: list[TagRead] = Field(default_factory=list)
     calendar_event: Optional[CalendarEventLinkRead] = None
     # Only on the detail read of a recording being captured (UPLOADING or
-    # PAUSED); absent otherwise, so a finished recording's payload does not
-    # grow. backend/processing/live_ai_backoff.py.
+    # PAUSED), for a caller who can edit it; absent otherwise, so a finished
+    # recording's payload does not grow, and someone who can only view is
+    # never told of the owner's providers or settings to fix.
+    # backend/processing/live_ai_backoff.py.
     live_ai_notices: Optional[list[LiveAINoticeRead]] = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -560,6 +568,23 @@ def serialize_chat_message(
     )
 
 
+def reported_processing_step(recording: Recording) -> Optional[str]:
+    """``processing_step`` as the caller may read it, for every recording read.
+
+    The step of a recording in error says why its run failed, which can quote
+    the transcription endpoint's reply or carry an exception's text, so
+    :func:`ai_failure_for_caller` keeps it from a viewer. Progress before that
+    is Nojoin's own wording, read by everyone.
+    """
+    from backend.services.recording_access import ai_failure_for_caller
+
+    if recording.status != RecordingStatus.ERROR:
+        return recording.processing_step
+    return ai_failure_for_caller(
+        "error", recording.processing_step, PROCESSING_FAILED_LINE
+    )
+
+
 def serialize_document(
     document: Document,
     *,
@@ -576,9 +601,9 @@ def serialize_document(
         file_type=document.file_type,
         file_size_bytes=document.file_size_bytes,
         status=document.status,
-        error_message=document.error_message,
+        error_message=reported_document_error(document),
         parse_mode=document.parse_mode,
-        parse_warning=document.parse_warning,
+        parse_warning=reported_parse_warning(document),
         page_count=document.page_count,
         pages_parsed=document.pages_parsed,
         parse_stage=document.parse_stage,
@@ -719,7 +744,7 @@ def serialize_recording(
         reprocess_publication_complete=reprocess_publication_complete(
             recording.__dict__.get("transcript")
         ),
-        processing_step=recording.processing_step,
+        processing_step=reported_processing_step(recording),
         failed_after_transcription=failed_after_transcription(recording),
         processing_eta_seconds=processing_eta_seconds,
         processing_eta_learning=processing_eta_learning,

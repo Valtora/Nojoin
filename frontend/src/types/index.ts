@@ -873,8 +873,11 @@ export interface LiveAiNotice {
   kind: string;
   action: "retrying" | "stopped";
   retry_at: string | null;
-  /** "you" when the viewer can fix it in Settings, else "admin". */
-  fixable_by: "you" | "admin";
+  /**
+   * "you" when the viewer can fix it in Settings; "owner" for the meeting
+   * owner's own subscription, read by someone else who can edit; else "admin".
+   */
+  fixable_by: "you" | "owner" | "admin";
   /** The Settings page that fixes it, when the viewer can open it. */
   settings: "ai-providers" | "your-ai" | "transcription" | null;
   message: string;

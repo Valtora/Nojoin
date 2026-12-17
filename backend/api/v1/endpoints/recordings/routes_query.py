@@ -45,6 +45,8 @@ from backend.services.recording_access import (
     RecordingGrant,
     access_levels_for,
     accessible_recordings_filter,
+    caller_access,
+    caller_can_edit,
     directly_shared,
     owned_filter,
     owner_reads,
@@ -251,18 +253,23 @@ async def list_recordings(
         [r.id for r in recordings if r.id is not None and levels[r.id] < Access.OWNER],
         current_user,
     )
-    return [
-        serialize_recording(
-            recording,
-            has_proxy=_recording_has_proxy(recording),
-            has_audio=_recording_has_audio(recording),
-            tags_override=tags_by_recording.get(recording.id, []),
-            access=levels[recording.id].label,
-            owner=owners.get(recording.user_id),
-            can_leave=recording.id in leavable,
-        )
-        for recording in recordings
-    ]
+    reads = []
+    for recording in recordings:
+        # Each recording is read at the caller's level on it, so a failed
+        # run's step reaches only those who can edit it (#1289).
+        with caller_access(levels[recording.id]):
+            reads.append(
+                serialize_recording(
+                    recording,
+                    has_proxy=_recording_has_proxy(recording),
+                    has_audio=_recording_has_audio(recording),
+                    tags_override=tags_by_recording.get(recording.id, []),
+                    access=levels[recording.id].label,
+                    owner=owners.get(recording.user_id),
+                    can_leave=recording.id in leavable,
+                )
+            )
+    return reads
 
 
 @router.get(
@@ -380,7 +387,7 @@ async def get_recordings_calendar(
 
 
 # A capture in progress, when live AI runs; only then does the detail read
-# carry live_ai_notices.
+# carry live_ai_notices, and only for a caller who can edit the recording.
 _LIVE_AI_STATUSES = frozenset({RecordingStatus.UPLOADING, RecordingStatus.PAUSED})
 
 
@@ -675,11 +682,15 @@ async def get_recording(
         can_leave=not grant.is_owner
         and recording.id in await directly_shared(db, [recording.id], current_user),
     )
-    if recording.status in _LIVE_AI_STATUSES:
+    # A notice names the provider and model of the owner's AI settings, and
+    # who can fix them. Someone who can only view can fix none of it, and the
+    # Meeting Edge tab already tells them it could not be updated (#1289).
+    if recording.status in _LIVE_AI_STATUSES and caller_can_edit():
         notices = await run_in_threadpool(
             live_ai_notices,
             recording.id,
             viewer_is_admin=is_admin_role(current_user),
+            viewer_is_owner=grant.is_owner,
         )
         notices += await run_in_threadpool(
             live_caption_notices,

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from backend.processing.engines.base import LANGUAGE_DETECTION_AUDIO, VAD_MUTED_INPUT
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.final_run_record import final_run_row, note_final_turns
 from backend.processing.vad_muting import diarised_turns, write_union_muted_audio
 from backend.utils.reprocess_publication import (
@@ -204,6 +205,8 @@ def run_phantom_filter(
             diarization, audio_path, config=ctx.merged_config
         )
     except Exception as e:  # noqa: BLE001 -- boundary: phantom filter is best-effort
+        if is_task_interruption(e):
+            raise
         logger.warning(
             f"Phantom speaker filter failed, continuing with unfiltered result: {e}"
         )
