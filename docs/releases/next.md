@@ -65,7 +65,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 <!-- Steps beyond the usual upgrade commands, which the release body and DEPLOYMENT.md give. -->
 
-- The AI notes of existing meetings join the search index in the background, ten every five minutes, newest first. It needs no AI provider (#1316).
+- The AI notes of existing meetings join the search index in the background, ten every five minutes, newest first, about 120 meetings an hour. It needs no AI provider. [DEPLOYMENT.md](../DEPLOYMENT.md) shows how to fill a large library sooner (#1316).
 
 ## Migration
 

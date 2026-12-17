@@ -13,8 +13,9 @@ per save.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
-from sqlalchemy import ColumnElement, and_, delete, func, or_
+from sqlalchemy import ColumnElement, and_, delete, func, or_, tuple_
 from sqlmodel import Session, col, select
 
 from backend.celery_app import celery_app
@@ -41,6 +42,12 @@ MAX_READS = 3
 # A meeting the sweep could not index waits this long before it is tried again,
 # unless its notes change first.
 RETRY_AFTER_SECONDS = 6 * 3600
+# The sweep reads its list a page of this many meetings at a time.
+SWEEP_PAGE = 50
+# The version of the row that stands for notes with nothing to index: only
+# markers, a user's section or blank lines. It holds no vector, and every
+# search asks for the current version, so no reader ever returns it.
+NOTHING_TO_INDEX_VERSION = 0
 
 
 def notes_passages(notes: str | None) -> list[str]:
@@ -112,7 +119,19 @@ def _store(
         .execution_options(synchronize_session=False)
     )
     revision = notes_revision(notes)
-    for index, text in enumerate(notes_passages(notes)):
+    passages = notes_passages(notes)
+    if notes and not passages:
+        # Recorded, so the sweep sees these notes as indexed (#1316).
+        session.add(
+            ContextChunk(
+                recording_id=recording_id,
+                content="",
+                embedding=None,
+                embedding_version=NOTHING_TO_INDEX_VERSION,
+                meta={"source": NOTES_SOURCE, "notes_revision": revision},
+            )
+        )
+    for index, text in enumerate(passages):
         session.add(
             ContextChunk(
                 recording_id=recording_id,
@@ -173,32 +192,50 @@ def index_notes_task(self, recording_id: int) -> None:
     index_notes(self.session, recording_id)
 
 
-def outdated_notes_indexes(session: Session) -> list[tuple[int, str, bool]]:
+def outdated_notes_indexes(
+    session: Session, *, limit: int, after: tuple[Any, int] | None = None
+) -> list[tuple[int, str, tuple[Any, int]]]:
     """Finished meetings whose notes search does not hold as they are, newest first.
 
-    Each with the revision of its notes, and whether it has any: one whose notes
-    were cleared is here while chunks of them are left. Meetings in the bin are
-    not searched, and are picked up here once restored.
+    Up to ``limit``, from after the ``after`` position of the page before. Each
+    with the revision of its notes and its position. Notes with nothing to
+    index count as held once ``index_notes`` has recorded them, and cleared
+    notes are here while chunks of them are left. Meetings in the bin are not
+    searched, and are picked up here once restored.
+
+    The revision is a hash of every finished meeting's notes, worked out by
+    PostgreSQL on each call. That costs about 0.15 ms a meeting, so a second
+    and a half for ten thousand.
     """
     revision = stored_notes_revision(Transcript.notes)
-    has_notes = func.length(func.btrim(func.coalesce(Transcript.notes, ""))) > 0
+    has_notes = func.length(func.coalesce(Transcript.notes, "")) > 0
     chunks = (
         select(ContextChunk.id)
         .where(ContextChunk.recording_id == Recording.id)
         .where(_is_notes_chunk())
     )
     current = chunks.where(
-        ContextChunk.embedding_version == TEXT_EMBEDDING_VERSION
+        col(ContextChunk.embedding_version).in_(
+            (TEXT_EMBEDDING_VERSION, NOTHING_TO_INDEX_VERSION)
+        )
     ).where(col(ContextChunk.meta).op("->>")("notes_revision") == revision)
-    rows = session.execute(
-        select(Recording.id, revision, has_notes)
+    statement = (
+        select(Recording.id, revision, Recording.created_at)
         .join(Transcript, col(Transcript.recording_id) == col(Recording.id))
         .where(Recording.status == RecordingStatus.PROCESSED)
         .where(col(Recording.is_deleted).is_(False))
         .where(or_(has_notes & ~current.exists(), ~has_notes & chunks.exists()))
-        .order_by(col(Recording.created_at).desc())
-    ).all()
-    return [(int(row[0]), str(row[1]), bool(row[2])) for row in rows]
+        .order_by(col(Recording.created_at).desc(), col(Recording.id).desc())
+        .limit(limit)
+    )
+    if after is not None:
+        statement = statement.where(
+            tuple_(col(Recording.created_at), col(Recording.id)) < tuple_(*after)
+        )
+    return [
+        (int(row[0]), str(row[1]), (row[2], int(row[0])))
+        for row in session.execute(statement).all()
+    ]
 
 
 @celery_app.task(
@@ -212,27 +249,33 @@ def index_outdated_notes_task(self, batch_size: int = 10) -> None:
     One after another in this task rather than one task each, so one child of
     the io lane loads the model and the others stay free for chat.
 
-    A claim per meeting and revision is taken before each try and given back
-    once the meeting leaves ``outdated_notes_indexes``. One that cannot leave
-    it, because it always fails or its notes hold no text to index, is tried
-    again only after ``RETRY_AFTER_SECONDS``. A failure also ends this tick,
-    since the embedding service is the likely cause.
+    Every meeting it indexes leaves ``outdated_notes_indexes``, notes with
+    nothing to index included, so the sweep settles without Redis. Redis only
+    spaces out retries of a meeting that fails: a claim per meeting and
+    revision is taken before each try, given back when it succeeds, and kept
+    for ``RETRY_AFTER_SECONDS`` when it fails, so the pages after it are
+    reached. A failure also ends this tick, since the embedding service is the
+    likely cause.
     """
     session = self.session
     tried = 0
-    for recording_id, revision, has_notes in outdated_notes_indexes(session):
-        if tried == batch_size:
-            break
-        attempt = f"notes-index:{recording_id}:{revision}"
-        token = claim(attempt, ttl_seconds=RETRY_AFTER_SECONDS)
-        if token is None:
-            continue
-        tried += 1
-        passages = index_notes(session, recording_id)
-        if passages is None:
-            break
-        if passages or not has_notes:
+    after = None
+    while tried < batch_size:
+        page = outdated_notes_indexes(session, limit=SWEEP_PAGE, after=after)
+        for recording_id, revision, position in page:
+            after = position
+            attempt = f"notes-index:{recording_id}:{revision}"
+            token = claim(attempt, ttl_seconds=RETRY_AFTER_SECONDS)
+            if token is None:
+                continue
+            tried += 1
+            if index_notes(session, recording_id) is None:
+                return
             release_claim(attempt, token)
+            if tried == batch_size:
+                return
+        if len(page) < SWEEP_PAGE:
+            return
 
 
 __all__ = [

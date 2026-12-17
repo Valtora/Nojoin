@@ -57,16 +57,23 @@ pytestmark = pytest.mark.anyio
 ALICE = "Alice Exampel"
 USER_SECTION = "\n\n## User Notes\n- [User] My own words"
 MARKER = "[[capture:7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d]]"
+REDIS_DOWN = "redis unreachable"
 VECTOR = [1.0] + [0.0] * (TEXT_EMBEDDING_DIMENSIONS - 1)
 FAR = [0.0, 1.0] + [0.0] * (TEXT_EMBEDDING_DIMENSIONS - 2)
 
 
 @pytest.fixture(autouse=True)
 def claims(monkeypatch: pytest.MonkeyPatch) -> set[str]:
-    """The sweep's claims in memory; clearing them is their expiry."""
+    """The sweep's claims in memory; clearing them is their expiry.
+
+    Holding ``REDIS_DOWN`` makes every claim fail open, as ``claim`` does when
+    Redis cannot be reached.
+    """
     held: set[str] = set()
 
     def claim(name: str, *, ttl_seconds: int) -> str | None:
+        if REDIS_DOWN in held:
+            return name
         if name in held:
             return None
         held.add(name)
@@ -121,6 +128,9 @@ def _indexed(db: Database, recording_id: int) -> list[str]:
         chunks = session.exec(
             select(ContextChunk)
             .where(ContextChunk.recording_id == recording_id)
+            .where(
+                ContextChunk.embedding_version != notes_index.NOTHING_TO_INDEX_VERSION
+            )
             .order_by(col(ContextChunk.id))
         ).all()
         stored = notes_revision(
@@ -314,10 +324,14 @@ async def test_meetings_in_the_bin_or_unfinished_wait(
 # --- the sweep converges ------------------------------------------------------
 
 
+@pytest.mark.parametrize("redis", ["up", "down"])
 @pytest.mark.parametrize("notes", [MARKER, USER_SECTION.strip(), "\n"])
 async def test_notes_with_nothing_to_index_are_not_tried_again(
-    db: Database, stub_text_embedding, claims: set[str], notes: str, monkeypatch
+    db: Database, notes: str, redis: str, monkeypatch, request
 ) -> None:
+    stub_text_embedding = request.getfixturevalue("stub_text_embedding")
+    if redis == "down":
+        request.getfixturevalue("claims").add(REDIS_DOWN)
     recording_id = _meeting(db, [])
     _add_chunk(db, recording_id, "What the notes said before.")
     _set(db, recording_id, notes=notes)
@@ -335,6 +349,26 @@ async def test_notes_with_nothing_to_index_are_not_tried_again(
     assert _indexed(db, recording_id) == []
     assert tried == [recording_id]
     assert stub_text_embedding.calls == []
+    async with db.sessions() as session:
+        hits = await search_context_chunks(
+            session, user=db.owner, query_embedding=VECTOR, limit=5
+        )
+    assert hits == []
+
+
+async def test_notes_with_nothing_to_index_never_hold_up_older_ones(
+    db: Database, stub_text_embedding, claims: set[str]
+) -> None:
+    """Redis is down, so no claim spaces anything out."""
+    claims.add(REDIS_DOWN)
+    older = _meeting(db, [])
+    for _ in range(3):
+        _set(db, _meeting(db, []), notes=MARKER)
+
+    _sweep(batch_size=2)
+    _sweep(batch_size=2)
+
+    assert _indexed(db, older)
 
 
 async def test_a_meeting_that_always_fails_does_not_hold_up_the_others(
@@ -380,10 +414,33 @@ async def test_a_sweep_takes_a_batch_at_a_time(
     remaining = []
     for _ in range(3):
         with Session(db.engine) as session:
-            remaining.append(len(notes_index.outdated_notes_indexes(session)))
+            remaining.append(
+                len(notes_index.outdated_notes_indexes(session, limit=100))
+            )
         _sweep(batch_size=2)
 
     assert remaining == [3, 1, 0]
+
+
+async def test_the_sweep_reads_its_list_a_page_at_a_time(
+    db: Database, stub_text_embedding, claims: set[str], monkeypatch
+) -> None:
+    """Meetings waiting out a failed try fill the first page, not the sweep."""
+    monkeypatch.setattr(notes_index, "SWEEP_PAGE", 2)
+    oldest, *waiting = (_meeting(db, []) for _ in range(3))
+    with Session(db.engine) as session:
+        first = notes_index.outdated_notes_indexes(session, limit=2)
+        assert [recording_id for recording_id, _, _ in first] == waiting[::-1]
+        second = notes_index.outdated_notes_indexes(
+            session, limit=2, after=first[-1][2]
+        )
+        assert [recording_id for recording_id, _, _ in second] == [oldest]
+    claims.update(f"notes-index:{id}:{revision}" for id, revision, _ in first)
+
+    _sweep(batch_size=1)
+
+    assert _indexed(db, oldest)
+    assert not any(_indexed(db, recording_id) for recording_id in waiting)
 
 
 # --- writing one meeting ------------------------------------------------------

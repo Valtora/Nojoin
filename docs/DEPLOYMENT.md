@@ -239,6 +239,14 @@ After each task, workers release cached models and CUDA memory. The exception is
 
 `worker-io` runs Celery Beat (`-B`) for the periodic jobs, among them calendar sync, cleanup, search index backfill and telemetry. Beat records each job's last run in `data/celerybeat-schedule.json`, the `-s` path plus `.json`, and replaces the whole file after every task it sends, so the cadence survives restarts, even when Docker has to kill a busy `worker-io`. Give `-B` to one lane only, or every periodic job runs twice. Calendar live sync also needs the instance reachable from the internet over HTTPS at `WEB_APP_URL` ([CALENDAR.md](CALENDAR.md)). Proton Calendar needs nothing in Compose: the `nojoin-proton` helper ships in the `api` and `worker-io` images, and with a Proton account connected both make outbound HTTPS requests to `mail.proton.me`.
 
+The AI notes of finished meetings join the search index ten at a time every five minutes, newest first, about 120 meetings an hour, so after an upgrade a library of 10,000 meetings takes three and a half days to fill. Each tick also hashes every finished meeting's notes in PostgreSQL, about 0.15 ms a meeting. To fill a large library sooner, index more per call; it needs no AI provider:
+
+```bash
+docker compose exec worker-io \
+  celery -A backend.celery_app.celery_app call \
+  backend.worker.tasks.index_outdated_notes_task --kwargs '{"batch_size": 200}'
+```
+
 ### Forced Aligner Assets
 
 The [transcription endpoint](ADMIN.md#transcription-endpoint) can answer without word timings for some segments. Final transcription times those with a separate **Qwen3 forced aligner**, a download of about **1.8 GB** that takes about 3.7 GB more worker RAM while it is loaded. Whisper and Parakeet supply their own word timings and never request it, and live captions are not aligned. The aligner always downloads on `worker-cpu`, so live transcription on `worker-gpu` is not held up behind it. The first final transcript that needs it queues its preparation there, and keeps those segments without word timings. If a preparation fails, for example on an offline server, these requests wait ten minutes before queueing it again; the aligner's own **Download** in **Model downloads** retries at once. Prepare it ahead through **Settings > AI providers > Advanced > Model downloads** so the first endpoint transcript has word timings. The aligner takes 11 languages, seven of them among the 25 a user can set (English, French, German, Italian, Portuguese, Russian and Spanish); a segment in another language keeps the endpoint's text without word timings. Preparation uses the existing progress path and does not evict resident transcription or speaker models.
@@ -835,7 +843,7 @@ These run on the first start after the upgrade and need no action unless a note 
 
 - **Search index rebuilt (destructive).** The search and meeting chat embedding model changed from `all-MiniLM-L6-v2` to `jina-embeddings-v2-small-en`. The migration widens `context_chunks.embedding` from 384 to 512 dimensions and deletes every row, so search and meeting chat return nothing until the index is rebuilt. Take a database backup first. Downgrading is equally destructive.
 
-  Periodic tasks re-index transcripts and AI notes a few at a time. Documents wait for this command, which also re-indexes the transcripts of the recordings it picks. Run it until it reports zero. Each call queues up to 50 recordings with a document search holds no current vectors of, whatever their transcript and notes already hold:
+  Periodic tasks re-index transcripts and AI notes a few at a time. Documents wait for this command. Each call queues up to 50 recordings that hold a parsed document without current vectors, whatever their transcript and notes already hold. Each rebuild re-embeds every document of its recording and queues its transcript too. A recording stays on the list until its rebuild has run, so a call made before then queues it again: wait for the queue to empty between calls, and run it until it reports zero:
 
   ```bash
   docker compose exec worker-parse \

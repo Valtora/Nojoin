@@ -318,7 +318,8 @@ celery_app.conf.update(
             "schedule": 900.0,
         },
         # Bounds how long search can hold AI notes that were edited, renamed
-        # in, restored or never indexed. One query when nothing changed.
+        # in, restored or never indexed. Each tick hashes every finished
+        # meeting's notes in PostgreSQL, about 0.15 ms a meeting.
         "index-outdated-notes-every-5m": {
             "task": "backend.worker.tasks.index_outdated_notes_task",
             "schedule": 300.0,
