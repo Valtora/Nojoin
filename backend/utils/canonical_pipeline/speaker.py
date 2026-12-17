@@ -291,11 +291,14 @@ def ensure_recording_speaker_aliases(
 def active_recording_speaker_ids_for_read(
     session, recording_id: int
 ) -> tuple[set[int], bool]:
+    # One row per speaker: the detail read polls this, and a long meeting has
+    # thousands of lines for a handful of speakers (#1294).
     rows = session.execute(
         select(TranscriptUtterance.recording_speaker_id)
         .where(TranscriptUtterance.recording_id == recording_id)
         .where(TranscriptUtterance.state.in_(ACTIVE_UTTERANCE_STATES))
         .where(TranscriptUtterance.recording_speaker_id.is_not(None))
+        .distinct()
     ).all()
     active_ids = {
         int(recording_speaker_id)

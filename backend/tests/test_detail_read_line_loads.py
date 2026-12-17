@@ -3,11 +3,13 @@
 The page polls the read every second while a capture is open and every 3 s
 while the recording is queued or processing. An in-flight read carries no
 transcript text or segments, so it builds neither, and the check for whether
-a retry keeps the lines answers with one query rather than loading them.
+a retry keeps the lines answers with one query rather than loading them. The
+speakers read it keeps fetches one row per speaker, not one per line.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -34,12 +36,25 @@ class _Loads:
 
     def __init__(self) -> None:
         self.statements: list[str] = []
+        self.fetched: list[tuple[str, int]] = []
         self.lines_loaded = 0
 
     @property
     def line_reads(self) -> list[str]:
         """The statements that read the lines' rows, text and all."""
         return [s for s in self.statements if "transcript_utterances.text" in s]
+
+    @property
+    def speaker_id_rows(self) -> list[int]:
+        """The rows each read of the lines' speaker ids fetched."""
+        return [
+            rows for statement, rows in self.fetched if _SPEAKER_IDS.match(statement)
+        ]
+
+
+_SPEAKER_IDS = re.compile(
+    r"SELECT (DISTINCT )?transcript_utterances\.recording_speaker_id\s+FROM"
+)
 
 
 @contextmanager
@@ -49,15 +64,20 @@ def _watch() -> Iterator[_Loads]:
     def sent(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
         loads.statements.append(statement)
 
+    def fetched(_conn: Any, cursor: Any, statement: str, *_args: Any) -> None:
+        loads.fetched.append((statement, cursor.rowcount))
+
     def loaded(_line: Any, _context: Any) -> None:
         loads.lines_loaded += 1
 
     event.listen(Engine, "before_cursor_execute", sent)
+    event.listen(Engine, "after_cursor_execute", fetched)
     event.listen(TranscriptUtterance, "load", loaded)
     try:
         yield loads
     finally:
         event.remove(TranscriptUtterance, "load", loaded)
+        event.remove(Engine, "after_cursor_execute", fetched)
         event.remove(Engine, "before_cursor_execute", sent)
 
 
@@ -100,6 +120,7 @@ def test_an_in_flight_read_loads_no_line(
     keeps: bool,
 ) -> None:
     engine, recording_id, _ = publication_database
+    _speak_lines(engine, recording_id)
     _set(engine, recording_id, status, transcript_status)
 
     with _watch() as loads:
@@ -108,6 +129,8 @@ def test_an_in_flight_read_loads_no_line(
     assert _keeps(read) is keeps
     assert loads.line_reads == []
     assert loads.lines_loaded == 0
+    # Three lines, one speaker: the speakers read fetches one row.
+    assert loads.speaker_id_rows == [1]
 
 
 def test_a_failed_first_pass_reads_its_lines_once(
@@ -115,6 +138,7 @@ def test_a_failed_first_pass_reads_its_lines_once(
 ) -> None:
     """The failed page shows its lines; the retry check adds no second read."""
     engine, recording_id, _ = publication_database
+    _speak_lines(engine, recording_id)
     _set(engine, recording_id, RecordingStatus.ERROR, "error")
 
     with _watch() as loads:
@@ -124,6 +148,8 @@ def test_a_failed_first_pass_reads_its_lines_once(
     assert read.transcript is not None
     assert {segment["text"] for segment in read.transcript.segments} == LINES
     assert len(loads.line_reads) == 1
+    assert loads.speaker_id_rows == [1]
+    assert [speaker.local_name for speaker in read.speakers] == ["Alice Example"]
 
 
 @pytest.mark.parametrize(("status", "transcript_status", "keeps"), IN_FLIGHT)
