@@ -100,6 +100,9 @@ A meeting restored by a release from 1.7.0 to 4.0.1 refuses transcript and speak
 - A user the restore adds keeps their choice of default notes structure, pointing at the restored copy. A user already here keeps their own choice, except after **Clear all existing data**, which deleted it.
 - A tag or people tag whose owner already has one of that exact name, here or earlier in the archive, is not added again. Its sub-tags, meetings, tasks and people go to the tag already there, which keeps its colour and place. An archive made by 2.10.0 or earlier can hold a name twice for one user, and the copy nearest the top of the tag tree is the one kept.
 - Recordings that were still processing when the backup was taken are restored as processed if their transcript came across, and as errored otherwise. Reprocess an errored one to finish it.
+- A recording that was being reprocessed when the backup was taken is restored as errored, with its previous transcript and speakers. They can be read and edited as usual until you reprocess it.
+- A recording that had failed keeps its reason. One whose reprocess failed keeps its previous transcript too, and **Retry processing** leaves it in place until the new one is ready, as it did before the backup. Retrying one that 4.1.1 or an earlier release restored clears its previous transcript first, unless you restore the archive again with **Overwrite** before you retry.
+- A recording that was processed with a problem still says so, even if **Retry Speaker Inference** was running when the backup was taken.
 - A restore can finish while skipping some records, most often because their owner or parent could not be matched. The notification then says how many could not be restored, and the page lists which kinds of record were skipped and why under **Some records could not be restored**.
 
 ### Archive Compatibility

@@ -24,6 +24,7 @@ import time
 from typing import Callable, Optional
 
 from backend.processing.cli.env_scrub import codex_child_env
+from backend.processing.engines.errors import is_task_interruption
 from backend.services.cli_oauth.persistence import user_cli_dir
 
 logger = logging.getLogger(__name__)
@@ -55,7 +56,7 @@ def codex_home_for(user_id: int):
     return user_cli_dir(user_id) / "codex"
 
 
-def run_device_login(  # noqa: C901, PLR0912, PLR0915 - cohesive pty read/parse/wait loop
+def run_device_login(
     user_id: int,
     on_code: Callable[[str, str], None],
     timeout: int = _DEFAULT_TIMEOUT_SECONDS,
@@ -65,6 +66,9 @@ def run_device_login(  # noqa: C901, PLR0912, PLR0915 - cohesive pty read/parse/
     Calls ``on_code(verification_uri, user_code)`` once the CLI prints them, then
     blocks until the CLI writes ``auth.json`` (user approved) and returns its raw
     contents. Raises :class:`CodexLoginError` on decline/timeout/failure.
+
+    The CLI never outlives the call, whatever ends it: left running, it could
+    write credentials its caller has already wiped.
     """
     codex_home = codex_home_for(user_id)
     codex_home.mkdir(parents=True, exist_ok=True)
@@ -81,6 +85,27 @@ def run_device_login(  # noqa: C901, PLR0912, PLR0915 - cohesive pty read/parse/
         except Exception:  # noqa: BLE001 -- boundary: the forked child must exit, never return into the parent's code
             os._exit(127)
 
+    try:
+        exit_code = _follow_login(pid, master_fd, on_code, timeout)
+    except BaseException:
+        _terminate(pid)
+        raise
+    if exit_code != 0:
+        raise CodexLoginError(f"ChatGPT sign-in did not complete (exit {exit_code}).")
+
+    try:
+        return (codex_home / "auth.json").read_text(encoding="utf-8")
+    except OSError as exc:
+        raise CodexLoginError("ChatGPT sign-in produced no credentials.") from exc
+
+
+def _follow_login(  # noqa: C901, PLR0912 - cohesive pty read/parse/wait loop
+    pid: int,
+    master_fd: int,
+    on_code: Callable[[str, str], None],
+    timeout: int,
+) -> int:
+    """Read the CLI's terminal until it ends, and return its exit code."""
     buffer = ""
     reported = False
     exit_code: Optional[int] = None
@@ -109,7 +134,9 @@ def run_device_login(  # noqa: C901, PLR0912, PLR0915 - cohesive pty read/parse/
                         reported = True
                         try:
                             on_code(url.group(0), code.group(1))
-                        except Exception:  # noqa: BLE001 -- boundary: publish is best-effort
+                        except Exception as exc:  # noqa: BLE001 -- boundary: publish is best-effort
+                            if is_task_interruption(exc):
+                                raise
                             logger.exception("codex login: on_code publish failed")
             reaped_pid, status = os.waitpid(pid, os.WNOHANG)
             if reaped_pid == pid:
@@ -124,27 +151,30 @@ def run_device_login(  # noqa: C901, PLR0912, PLR0915 - cohesive pty read/parse/
     if exit_code is None:
         _, status = os.waitpid(pid, 0)
         exit_code = os.waitstatus_to_exitcode(status)
-    if exit_code != 0:
-        raise CodexLoginError(f"ChatGPT sign-in did not complete (exit {exit_code}).")
-
-    try:
-        return (codex_home / "auth.json").read_text(encoding="utf-8")
-    except OSError as exc:
-        raise CodexLoginError("ChatGPT sign-in produced no credentials.") from exc
+    return exit_code
 
 
 def _terminate(pid: int) -> None:
-    """Best-effort SIGTERM then SIGKILL, and reap, so no codex process lingers."""
+    """Best-effort SIGTERM then SIGKILL, and reap, so no codex process lingers.
+
+    A child already reaped is never signalled: its pid may be another process's.
+    """
     for sig in (signal.SIGTERM, signal.SIGKILL):
+        if _reaped(pid):
+            return
         try:
             os.kill(pid, sig)
         except OSError:
             return
-        try:
-            for _ in range(10):
-                reaped, _ = os.waitpid(pid, os.WNOHANG)
-                if reaped == pid:
-                    return
-                time.sleep(0.1)
-        except OSError:
-            return
+        for _ in range(10):
+            if _reaped(pid):
+                return
+            time.sleep(0.1)
+
+
+def _reaped(pid: int) -> bool:
+    """Whether the child has ended and been reaped, by this call or before it."""
+    try:
+        return os.waitpid(pid, os.WNOHANG)[0] == pid
+    except ChildProcessError:  # no longer a child to wait for
+        return True

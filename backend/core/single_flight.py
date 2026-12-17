@@ -21,6 +21,9 @@ Fails open. A guard that cannot reach Redis lets the work run, because the
 alternative is that a broker problem silently switches a feature off. In
 practice a Redis outage stops the tasks being delivered at all, so this is about
 being wrong in the harmless direction rather than a case that comes up.
+
+Celery stopping the task is no such failure and is raised. When it lands while a
+key is being taken, the key is released first, since Redis may have set it.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from typing import Iterator
 import redis
 
 from backend.core.redis import get_redis_url
+from backend.processing.engines.errors import is_task_interruption
 
 logger = logging.getLogger(__name__)
 
@@ -174,13 +178,16 @@ def single_flight(name: str, *, ttl_seconds: int) -> Iterator[bool]:
         client = _open_client()
         acquired = bool(client.set(key, token, nx=True, ex=ttl_seconds))
     except Exception as exc:  # noqa: BLE001 -- boundary: the guard fails open
+        if client is not None:
+            _close(client)
+        if is_task_interruption(exc):
+            release_claim(name, token)
+            raise
         logger.warning(
             "Single-flight guard for %s could not reach Redis, running anyway: %s",
             name,
             exc,
         )
-        if client is not None:
-            _close(client)
         yield True
         return
 
@@ -199,6 +206,8 @@ def single_flight(name: str, *, ttl_seconds: int) -> Iterator[bool]:
         try:
             client.eval(_RELEASE_SCRIPT, 1, key, token)
         except Exception as exc:  # noqa: BLE001 -- boundary: the TTL is the backstop
+            if is_task_interruption(exc):
+                raise
             logger.warning(
                 "Single-flight guard for %s could not be released, "
                 "leaving it to expire: %s",
@@ -248,6 +257,9 @@ def claim(name: str, *, ttl_seconds: int) -> str | None:
             return token
         return None
     except Exception as exc:  # noqa: BLE001 -- boundary: the claim fails open
+        if is_task_interruption(exc):
+            release_claim(name, token)
+            raise
         logger.warning("Claim %s could not reach Redis, queueing anyway: %s", name, exc)
         return token
     finally:
@@ -274,6 +286,9 @@ def hold_claim(name: str, token: str, *, ttl_seconds: int) -> Iterator[bool]:
             client.eval(_HOLD_SCRIPT, 1, f"{KEY_PREFIX}{name}", token, int(ttl_seconds))
         )
     except Exception as exc:  # noqa: BLE001 -- boundary: the claim fails open
+        if is_task_interruption(exc):
+            release_claim(name, token)
+            raise
         logger.warning("Claim %s could not reach Redis, running anyway: %s", name, exc)
     finally:
         if client is not None:
@@ -302,6 +317,8 @@ def release_claim(name: str, token: str) -> None:
         client = _open_client()
         client.eval(_RELEASE_SCRIPT, 1, f"{KEY_PREFIX}{name}", token)
     except Exception as exc:  # noqa: BLE001 -- boundary: the TTL is the backstop
+        if is_task_interruption(exc):
+            raise
         logger.warning("Claim %s could not be released: %s", name, exc)
     finally:
         if client is not None:

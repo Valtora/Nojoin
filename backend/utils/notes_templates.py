@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import Session, col, select
 
 from backend.models.notes_template import NotesTemplate, NotesTemplateScope
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.capture_placement import MeetingCapture
 from backend.utils.meeting_notes import (
     DEFAULT_NOTES_SECTIONS,
@@ -536,13 +537,17 @@ def build_notes_prompt_context(  # noqa: PLR0913 - one argument per prompt input
     if recording_id is not None:
         try:
             documents = load_attached_documents(session, recording_id)
-        except Exception:  # noqa: BLE001 -- boundary: notes must survive a document read failure
+        except Exception as exc:  # noqa: BLE001 -- boundary: notes must survive a document read failure
+            if is_task_interruption(exc):
+                raise
             logger.exception(
                 "Failed to load attached documents for recording %s", recording_id
             )
         try:
             captures = load_meeting_captures(session, recording_id)
-        except Exception:  # noqa: BLE001 -- boundary: the worker places the captures after generation when the prompt cannot list them
+        except Exception as exc:  # noqa: BLE001 -- boundary: the worker places the captures after generation when the prompt cannot list them
+            if is_task_interruption(exc):
+                raise
             logger.exception("Failed to load captures for recording %s", recording_id)
 
     context = NotesPromptContext(

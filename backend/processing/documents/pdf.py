@@ -13,6 +13,7 @@ import io
 import logging
 from typing import Any, Iterator, List, Optional
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.vision import VisionImage
 
 from .markdown_tables import rows_to_markdown_table
@@ -95,8 +96,10 @@ class _TableReader:
             self._pdf = pdfplumber.open(path)
             self._pages = list(self._pdf.pages)
         except Exception as e:  # noqa: BLE001 -- boundary: tables are best-effort, text and images still come from PDFium
-            logger.warning("Table detection unavailable for %s: %s", path, e)
             self.close()
+            if is_task_interruption(e):
+                raise
+            logger.warning("Table detection unavailable for %s: %s", path, e)
             return
         if len(self._pages) != page_count:
             logger.warning(
@@ -125,12 +128,16 @@ class _TableReader:
                 try:
                     rows = table.extract()
                 except Exception as e:  # noqa: BLE001 -- boundary: one unreadable table must not lose the page
+                    if is_task_interruption(e):
+                        raise
                     logger.debug("Table extraction failed: %s", e)
                     continue
                 markdown = rows_to_markdown_table(rows)
                 if markdown:
                     tables.append(markdown)
         except Exception as e:  # noqa: BLE001 -- boundary: table finding is best-effort
+            if is_task_interruption(e):
+                raise
             logger.debug("Table detection failed on page %d: %s", index + 1, e)
         finally:
             # pdfplumber caches every character and line it parsed on the page.

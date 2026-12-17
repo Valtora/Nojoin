@@ -15,6 +15,7 @@ from sqlmodel import Session, col, select
 
 from backend.models.document import Document
 from backend.models.timeline_note import TimelineNote
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.capture_placement import (
     MeetingCapture,
     place_captures,
@@ -70,7 +71,9 @@ def place_generated_captures(
         with session.begin_nested():
             current = load_meeting_captures(session, recording_id)
         placed = place_captures(written, numbered, current)
-    except Exception:  # noqa: BLE001 -- boundary: notes already generated are saved whatever the placement does
+    except Exception as exc:  # noqa: BLE001 -- boundary: notes already generated are saved whatever the placement does
+        if is_task_interruption(exc):
+            raise
         logger.exception(
             "Could not place the captures of recording %s in its notes; saving "
             "them with the markers the model wrote",

@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import List, Optional
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.vision import VisionImage, VisionUnsupportedError
 
 from .types import PageSource
@@ -137,6 +138,8 @@ def transcribe_page(
         except VisionUnsupportedError:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: one failed call loses only its own pictures, and the page's warning counts them
+            if is_task_interruption(e):
+                raise
             failed += len(batch)
             logger.warning(
                 "Vision call failed for %s of %s pictures on page %s: %s",

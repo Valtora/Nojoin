@@ -6,6 +6,8 @@ from typing import Optional
 
 from requests import RequestException
 
+from backend.processing.engines.errors import is_task_interruption
+
 logger = logging.getLogger("backend.processing.llm_backends.ollama")
 
 # Ollama's num_ctx defaults to 2048, which silently truncates meeting-length prompts.
@@ -128,6 +130,8 @@ class OllamaModelFactsMixin:
         try:
             capabilities = self._model_facts().get("capabilities")
         except Exception as e:  # noqa: BLE001 -- boundary: the capability probe is advisory; unknown means try it and see
+            if is_task_interruption(e):
+                raise
             logger.debug(f"Ollama capability probe failed for {self.model}: {e}")
             return None
         if not isinstance(capabilities, list):

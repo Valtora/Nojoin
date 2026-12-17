@@ -40,6 +40,7 @@ from backend.utils.vision import VisionImage, VisionUnsupportedError
 
 logger = logging.getLogger(__name__)
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.base import (
     JSON_CONTRACT_ERRORS,
     LLMBackend,
@@ -242,7 +243,8 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
         A full window keeps its type, so the caller can send a smaller request
         (notes in parts, chat from excerpts) once the secondary provider has had
         the whole one. Anything else is wrapped with the task it failed, its
-        reason carrying no server address.
+        reason carrying no server address, except Celery stopping the task, which
+        ``provider_call_error`` raises as it is.
         """
         if isinstance(error, (NotesRunCancelled, ContextWindowExceededError)):
             return error
@@ -274,6 +276,8 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
         try:
             return self._fetch_model_names()
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable server lists nothing
+            if is_task_interruption(e):
+                raise
             logger.warning("Ollama API error (list models): %s", provider_reason(e))
             return []
 
@@ -930,6 +934,8 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
             self._fetch_model_names()
             return True
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the server did not validate
+            if is_task_interruption(e):
+                raise
             raise ValueError(
                 f"Ollama API validation failed: {provider_reason(e)}"
             ) from e

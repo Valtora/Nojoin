@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Literal
 
+from backend.processing.engines.errors import is_task_interruption
+
 FailureKind = Literal[
     # Cannot clear by itself: the settings or the account must change.
     "auth",
@@ -124,7 +126,9 @@ def _retry_after_header(exc: BaseException) -> float | None:
         if millis:
             return max(float(millis) / 1000, 0.0)
         value = headers.get("retry-after")
-    except Exception:  # noqa: BLE001 -- boundary: a header mapping of an unexpected shape means no delay was given
+    except Exception as error:  # noqa: BLE001 -- boundary: a header mapping of an unexpected shape means no delay was given
+        if is_task_interruption(error):
+            raise
         return None
     if not value:
         return None

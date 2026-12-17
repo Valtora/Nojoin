@@ -13,6 +13,7 @@ from uuid import UUID
 
 from sqlmodel import Session
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.services.meeting_captures import place_generated_captures
 from backend.services.timeline_note_service import RecordingTimelineNotes
 from backend.utils.capture_placement import MeetingCapture
@@ -449,6 +450,10 @@ def _run_automatic_meeting_intelligence_stage_impl(
         session.rollback()
         return None
     except Exception as exc:  # noqa: BLE001 -- boundary: any failure is recorded on the transcript as a notes error; the recording still completes
+        if is_task_interruption(exc):
+            # Not a notes failure: the claim is left to expire, as a lost
+            # worker leaves it.
+            raise
         logger.error(
             "Failed to generate automatic meeting intelligence for recording %s: %s",
             recording.id,

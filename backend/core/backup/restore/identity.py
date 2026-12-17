@@ -13,7 +13,10 @@ from uuid import uuid4
 from sqlmodel import select
 
 from backend.core.backup import runtime
-from backend.core.backup.format import SKIP_REASON_NO_IDENTITY
+from backend.core.backup.format import (
+    SKIP_REASON_NO_IDENTITY,
+    TRANSIENT_RECORDING_STATUSES,
+)
 from backend.core.backup.paths import (
     _build_runtime_recording_audio_path,
     _get_recording_match_keys,
@@ -218,12 +221,17 @@ def _clear_source_recording_state(ctx: "_RowContext") -> None:
     for transient_field, blank in (
         ("celery_task_id", None),
         ("client_status", None),
-        ("processing_step", None),
         ("processing_progress", 0),
         ("upload_progress", 0),
     ):
         if transient_field in ctx.item_data:
             ctx.item_data[transient_field] = blank
+
+    # The step of a run in progress says what a task elsewhere was doing. The
+    # step of one that ended says how, and can be the only record that the
+    # meeting failed, or failed after transcription (#1281).
+    if ctx.item_data.get("status") in TRANSIENT_RECORDING_STATUSES:
+        ctx.item_data["processing_step"] = None
 
     _keep_archived_pipeline_generation(ctx)
 
