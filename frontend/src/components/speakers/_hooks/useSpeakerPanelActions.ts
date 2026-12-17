@@ -27,7 +27,6 @@ import type { SpeakerPanelEntry } from "./useSpeakerPanelEntries";
 export interface UseSpeakerPanelActionsOptions {
   recordingId: RecordingId;
   onRefresh: () => void;
-  onSpeakerRenamed?: (oldName: string, newName: string) => Promise<void> | void;
 }
 
 export interface SpeakerPanelActions {
@@ -48,10 +47,10 @@ export interface SpeakerPanelActions {
   startMerge: (entry: SpeakerPanelEntry) => void;
   submitMerge: () => Promise<void>;
   /**
-   * Moves every label of the row onto another speaker of this recording. With
-   * `targetName`, generated notes follow the move as they follow a rename.
+   * Moves every label of the row onto another speaker of this recording. The
+   * server carries the move into the AI notes, as it does a rename.
    */
-  mergeInto: (entry: SpeakerPanelEntry, targetLabel: string, targetName?: string) => Promise<boolean>;
+  mergeInto: (entry: SpeakerPanelEntry, targetLabel: string) => Promise<boolean>;
 
   // Delete
   deletingSpeaker: SpeakerPanelEntry | null;
@@ -107,7 +106,7 @@ export interface SpeakerPanelActions {
 export function useSpeakerPanelActions(
   options: UseSpeakerPanelActionsOptions & { closeContextMenu: () => void },
 ): SpeakerPanelActions {
-  const { recordingId, onRefresh, onSpeakerRenamed, closeContextMenu } = options;
+  const { recordingId, onRefresh, closeContextMenu } = options;
   const { addNotification } = useNotificationStore();
 
   const [renamingSpeaker, setRenamingSpeaker] =
@@ -160,7 +159,6 @@ export function useSpeakerPanelActions(
     if (!name.trim() || isSubmitting) return false;
     setIsSubmitting(true);
     try {
-      const oldName = entry.displayName;
       const newName = name.trim();
 
       const renamed = [];
@@ -168,10 +166,6 @@ export function useSpeakerPanelActions(
         renamed.push(
           ...(await updateSpeaker(recordingId, speaker.diarization_label, newName)),
         );
-      }
-
-      if (oldName !== newName && onSpeakerRenamed) {
-        await onSpeakerRenamed(oldName, newName);
       }
 
       setRenamingSpeaker(null);
@@ -192,9 +186,7 @@ export function useSpeakerPanelActions(
     if (renamingSpeaker) await assignIdentity(renamingSpeaker, renameValue);
   };
 
-  const mergeInto = async (
-    entry: SpeakerPanelEntry, targetLabel: string, targetName?: string,
-  ): Promise<boolean> => {
+  const mergeInto = async (entry: SpeakerPanelEntry, targetLabel: string): Promise<boolean> => {
     if (isSubmitting) return false;
 
     setIsSubmitting(true);
@@ -205,9 +197,6 @@ export function useSpeakerPanelActions(
         }
 
         await mergeRecordingSpeakers(recordingId, targetLabel, label);
-      }
-      if (targetName && targetName !== entry.displayName && onSpeakerRenamed) {
-        await onSpeakerRenamed(entry.displayName, targetName);
       }
 
       // Dispatch custom event to notify parent components of the merge

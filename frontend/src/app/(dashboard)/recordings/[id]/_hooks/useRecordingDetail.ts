@@ -68,7 +68,6 @@ import { pauseAudioPlayback, seekAudioPlayback } from "@/components/useAudioPlay
 
 import {
   cloneTranscriptSegments,
-  getAutoSpeakerReplacementName,
   hasInFlightPlayback,
   hasPolledRecordingChanged,
   isAudioUnavailable,
@@ -828,18 +827,6 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   // the notes. The panel reads the recording and its transcript again straight
   // after, so this asks only for the replacement, rather than reading both
   // first as the find-and-replace bar does.
-  const handleSpeakerRenamed = async (oldName: string, newName: string) => {
-    if (!recording?.transcript?.notes) return;
-    try {
-      await findAndReplace(recording.id, oldName, getAutoSpeakerReplacementName(newName), {
-        caseSensitive: true,
-      });
-    } catch (error: unknown) {
-      console.error("Failed to find and replace:", error);
-      addNotification({ type: "error", message: getErrorDetail(error) ?? "Failed to find and replace." });
-    }
-  };
-
   const handleTitleSubmit = () => {
     setIsEditingTitle(false);
     if (!recording) return;
@@ -1228,7 +1215,6 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     handleUpdateSegmentSpeaker,
     handleUpdateSegmentText,
     handleGlobalFindAndReplace,
-    handleSpeakerRenamed,
     handleTitleSubmit,
     handleColorChange,
     handleGenerateNotes,

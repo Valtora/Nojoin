@@ -69,7 +69,6 @@ interface SpeakerPanelProps {
   onResume: () => void;
   onRefresh: () => void;
   globalSpeakers: GlobalSpeaker[];
-  onSpeakerRenamed?: (oldName: string, newName: string) => Promise<void> | void;
   disablePlayback?: boolean;
   disableEditing?: boolean;
   /**
@@ -101,7 +100,6 @@ export default function SpeakerPanel({
   onResume,
   onRefresh,
   globalSpeakers,
-  onSpeakerRenamed,
   disablePlayback = false,
   disableEditing = false,
   ownsLibrary = true,
@@ -164,7 +162,6 @@ export default function SpeakerPanel({
   const actions = useSpeakerPanelActions({
     recordingId,
     onRefresh,
-    onSpeakerRenamed,
     closeContextMenu,
   });
 
@@ -637,7 +634,7 @@ export default function SpeakerPanel({
           // the transcript picker's whole-speaker scope does; a name or person
           // renames the row.
           const done = assignment.diarizationLabel
-            ? await actions.mergeInto(picker.entry, assignment.diarizationLabel, assignment.name)
+            ? await actions.mergeInto(picker.entry, assignment.diarizationLabel)
             : await actions.assignIdentity(picker.entry, assignment.name);
           if (done) {
             setPicker(null); picker.anchor.focus();

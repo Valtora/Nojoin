@@ -9,6 +9,7 @@ Also the People scan's link, which a dismissal refuses (``link_voice_match``).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from sqlmodel import col, select
@@ -18,7 +19,7 @@ from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.utils.transcript_change import change_sequence_bump
 
 from .anchors import longest_turn
-from .events import add_event, speaker_lines
+from .events import add_event, linked_person_names, speaker_lines
 from .sources import (
     AUTHORITY,
     KIND_DISMISS,
@@ -39,15 +40,50 @@ def shown_name(speaker: RecordingSpeaker) -> str:
 
 
 def dismissed_names(session: Any, recording_speaker_id: int | None) -> set[str]:
-    """The names the user said this speaker is not, casefolded."""
+    """The names the user said this speaker is not, casefolded, as typed."""
+    return set(dismissals(session, recording_speaker_id, current_names=False).names)
+
+
+@dataclass(frozen=True)
+class Dismissals:
+    """Who the user said a speaker is not: names, and the people they linked."""
+
+    names: frozenset[str] = frozenset()
+    people: frozenset[int] = frozenset()
+
+    def refuses(self, name: str | None, person_id: int | None = None) -> bool:
+        """Whether ``name``, or the person ``person_id``, was dismissed."""
+        if person_id is not None and person_id in self.people:
+            return True
+        return str(name or "").strip().casefold() in self.names
+
+
+def dismissals(
+    session: Any, recording_speaker_id: int | None, *, current_names: bool = True
+) -> Dismissals:
+    """What the user dismissed for this speaker (#1325).
+
+    A dismissal keeps the name it dismissed, and the person when the name
+    linked one, so it holds against that person under a later name too: a
+    rename in People, or a merge, which moves the link. A row without a person
+    is matched by its text alone, as every row was before. A row whose person
+    was deleted lost the link and is matched by its text.
+    """
     if recording_speaker_id is None:
-        return set()
-    names = session.execute(
-        select(SpeakerNameEvent.name)
+        return Dismissals()
+    rows = session.execute(
+        select(SpeakerNameEvent.name, SpeakerNameEvent.global_speaker_id)
         .where(SpeakerNameEvent.recording_speaker_id == recording_speaker_id)
         .where(col(SpeakerNameEvent.kind) == KIND_DISMISS)
-    ).scalars()
-    return {str(name).strip().casefold() for name in names}
+    ).all()
+    people = frozenset(int(person) for _, person in rows if person is not None)
+    names = {str(name).strip().casefold() for name, _ in rows}
+    if current_names:
+        names.update(
+            name.strip().casefold()
+            for name in linked_person_names(session, people).values()
+        )
+    return Dismissals(frozenset(names), people)
 
 
 def dismiss_pending_name(
@@ -142,7 +178,7 @@ def link_voice_match(
     """
     if speaker.identity_locked:
         return False
-    if str(person.name).strip().casefold() in dismissed_names(session, speaker.id):
+    if dismissals(session, speaker.id).refuses(person.name, person.id):
         return False
     if inferred_name_may_be_replaced(speaker):
         speaker.local_name = None
