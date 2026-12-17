@@ -418,9 +418,10 @@ async def _retry_keeps_lines(
     It keeps the lines of a first pass that failed before publishing, as
     ``_reset_generated_recording_state`` decides (#1263). A completed
     transcript or a retained reprocess is a publication the retry replaces.
-    The page polls this read, so the lines are read only where the answer is
-    used: on a failed recording, for the retry dialog, and while a retry
-    runs, for the page's feed. A retry resets the transcript to "pending".
+    The page polls this read, so the check, one query that loads no line, runs
+    only where the answer is used: on a failed recording, for the retry
+    dialog, and while a retry runs, for the page's feed. A retry resets the
+    transcript to "pending".
     """
     if (
         transcript is None
@@ -625,19 +626,25 @@ async def get_recording(
     transcript_text_override: str | None = None
     speakers_override = None
     if recording.transcript is not None:
-        # The transcript view offers "Show background", so it reads every line.
-        transcript_segments_override = await db.run_sync(
-            lambda sync_session: build_transcript_segments_for_read(
-                sync_session, recording.id, include_background=True
+        if _should_hide_in_flight_transcript_content(recording):
+            # The page polls this read while the recording is in flight and
+            # reads the lines from the utterances endpoint, so none is built.
+            transcript_segments_override = []
+            transcript_text_override = ""
+        else:
+            # The transcript view offers "Show background", so it reads every line.
+            transcript_segments_override = await db.run_sync(
+                lambda sync_session: build_transcript_segments_for_read(
+                    sync_session, recording.id, include_background=True
+                )
             )
-        )
-        transcript_text_override = await db.run_sync(
-            lambda sync_session: build_transcript_text_for_read(
-                sync_session,
-                recording.id,
-                segments=transcript_segments_override,
+            transcript_text_override = await db.run_sync(
+                lambda sync_session: build_transcript_text_for_read(
+                    sync_session,
+                    recording.id,
+                    segments=transcript_segments_override,
+                )
             )
-        )
         speakers_override = await db.run_sync(
             lambda sync_session: (
                 recordings_module.filter_recording_speakers_for_public_read(
@@ -647,10 +654,6 @@ async def get_recording(
                 )
             )
         )
-
-        if _should_hide_in_flight_transcript_content(recording):
-            transcript_segments_override = []
-            transcript_text_override = ""
 
     transcript = recording.transcript
     has_proxy = _recording_has_proxy(recording)

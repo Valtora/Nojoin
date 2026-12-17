@@ -296,6 +296,7 @@ def active_recording_speaker_ids_for_read(
         .where(TranscriptUtterance.recording_id == recording_id)
         .where(TranscriptUtterance.state.in_(ACTIVE_UTTERANCE_STATES))
         .where(TranscriptUtterance.recording_speaker_id.is_not(None))
+        .distinct()
     ).all()
     active_ids = {
         int(recording_speaker_id)
