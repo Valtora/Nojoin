@@ -1,8 +1,7 @@
 """A failed reprocess restored from a backup keeps its meeting notes on a retry.
 
-A restore keeps a failed reprocess's error and drops the marker that says an
-earlier run published, so the retry resets the transcript rather than retain
-it (#1309). The notes stay through that reset too, until new ones are written.
+The notes stay until new ones are written (#1309), and so does the previous
+transcript with everything generated from it (#1317).
 """
 
 from __future__ import annotations
@@ -149,7 +148,9 @@ def _fail_transcription(
     _run_pass(monkeypatch, engine, recording_id, provider="none", transcribe=transcribe)
 
 
-def _back_up_and_restore(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> int:
+def _back_up_and_restore(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, *, finalised: bool = True
+) -> int:
     archive_path, _ = BackupManager.create_backup_blocking(include_audio=False)
     try:
         result = BackupManager.restore_backup_blocking(
@@ -161,6 +162,8 @@ def _back_up_and_restore(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> int
     with Session(engine) as session, monkeypatch.context() as patch:
         recording_id = session.exec(select(Recording.id)).one()
         assert recording_id is not None
+        if not finalised:
+            return recording_id
         patch.setattr(
             finalize_restored_recording_task, "_session", session, raising=False
         )
@@ -202,10 +205,13 @@ def test_a_restored_failed_reprocess_keeps_its_notes_through_retries(
 
     recording_id = _back_up_and_restore(engine, monkeypatch)
     restored = _notes(engine, recording_id)
-    assert restored["transcript_status"] == "error"
+    failed_before = backed_up == "after it failed"
+    assert restored["transcript_status"] == ("error" if failed_before else "completed")
     assert restored["notes"] == PREVIOUS_NOTES
     with Session(engine) as session:
-        assert session.exec(select(Transcript)).one().settling_state is None
+        assert session.exec(select(Transcript)).one().settling_state == (
+            {"reprocess_pending": True} if failed_before else None
+        )
         template_id = session.exec(select(NotesTemplate.id)).one()
     assert _generated_rows(engine) == [1, 1, 1, 2]
 
@@ -221,7 +227,7 @@ def test_a_restored_failed_reprocess_keeps_its_notes_through_retries(
     for _ in range(2):
         _retry(engine, recording_id)
         assert _notes(engine, recording_id) == {**kept, "transcript_status": "pending"}
-        assert _generated_rows(engine) == [0, 0, 0, 0]
+        assert _generated_rows(engine) == [1, 1, 1, 2]
         running = _page(engine, recording_id)
         assert running.status == RecordingStatus.QUEUED
         assert running.transcript is not None
