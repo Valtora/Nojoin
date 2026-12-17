@@ -51,15 +51,10 @@ from backend.services.person_meetings import (
 )
 from backend.services.recording_identity_service import get_recordings_by_public_ids
 from backend.services.tag_ownership import require_own_tag_ids
-from backend.utils.canonical_pipeline import (
-    build_transcript_segments_for_read,
-    recording_ready_for_canonical_backfill,
-    update_recording_speaker_identity,
-)
+from backend.utils.canonical_pipeline import build_transcript_segments_for_read
 from backend.utils.embedding_audio import select_recording_audio_for_embedding
 from backend.utils.speaker_names.preferences import library_learns_automatically
 from backend.utils.speaker_names.review import link_voice_match
-from backend.utils.transcript_change import change_sequence_bump
 
 from .helpers import (
     MEASURED_EXTRACTION_TASK,
@@ -71,11 +66,14 @@ from .helpers import (
     _carry_drift_refusals,
     _lift_drift_refusals,
     _load_segments_for_speaker_work,
-    _merge_local_speakers,
     _persist_segments_for_speaker_work,
     _require_recordings_support_speaker_mutations,
-    _settling_recordings,
     _spans_to_learn_from,
+)
+from .people_changes import (
+    lock_person_and_meetings,
+    move_links_to_person,
+    rename_person,
 )
 from .router import router
 from .split_voiceprints import (
@@ -242,6 +240,7 @@ async def merge_speakers(
     """
     Merge source speaker into target speaker.
     Reassigns all recording speakers from source to target, then deletes source.
+    Meetings from any pipeline generation are included (#1307).
     """
     source = await db.get(GlobalSpeaker, request.source_speaker_id)
     target = await db.get(GlobalSpeaker, request.target_speaker_id)
@@ -255,65 +254,7 @@ async def merge_speakers(
     if source.id == target.id:
         raise HTTPException(status_code=400, detail="Cannot merge speaker into itself")
 
-    stmt = select(RecordingSpeaker).where(
-        RecordingSpeaker.global_speaker_id == source.id
-    )
-    result = await db.execute(stmt)
-    source_recording_speakers = result.scalars().all()
-
-    await _require_recordings_support_speaker_mutations(
-        db,
-        [rs.recording_id for rs in source_recording_speakers],
-    )
-    marked_recordings = await _settling_recordings(db, source_recording_speakers)
-
-    for rs in source_recording_speakers:
-        # Check if target already has a speaker in this recording
-        stmt = select(RecordingSpeaker).where(
-            RecordingSpeaker.recording_id == rs.recording_id,
-            RecordingSpeaker.global_speaker_id == target.id,
-        )
-        result = await db.execute(stmt)
-        target_rs = result.scalar_one_or_none()
-
-        if target_rs:
-            # COLLISION: Target exists in this recording.
-            # Merges the local speakers to prevent duplicates in the meeting view.
-            if rs.id != target_rs.id:
-                await _merge_local_speakers(
-                    db,
-                    rs.recording_id,
-                    rs.diarization_label,
-                    target_rs.diarization_label,
-                    actor_user_id=current_user.id,
-                )
-        else:
-            recording = await db.get(Recording, rs.recording_id)
-            if rs.recording_id in marked_recordings or (
-                recording is not None
-                and recording_ready_for_canonical_backfill(recording.status)
-            ):
-                await db.run_sync(
-                    lambda sync_session: update_recording_speaker_identity(
-                        sync_session,
-                        recording_id=rs.recording_id,
-                        diarization_label=rs.diarization_label,
-                        new_speaker_name=target.name,
-                        target_global_speaker_id=target.id,
-                        actor_user_id=current_user.id,
-                        merge_global_embedding_alpha=None,
-                        source="api",
-                        # A confirmed speaker's name now names the target,
-                        # so a later run carries it there; a pending match
-                        # moves without being confirmed.
-                        confirm=bool(rs.identity_locked),
-                    )
-                )
-            else:
-                rs.global_speaker_id = target.id
-                rs.name = target.name
-                rs.local_name = None
-                db.add(rs)
+    await move_links_to_person(db, source, target, current_user.id)
 
     # A locked target keeps their voiceprint; one with none still takes the
     # source's, as any link the user makes would give them one.
@@ -338,6 +279,9 @@ async def update_global_speaker(
 ):
     """
     Update a global speaker (Person).
+
+    A new name reaches their speakers and the AI notes of every meeting they
+    are linked to, whatever pipeline generation it is from (#1307).
     """
     speaker = await db.get(GlobalSpeaker, speaker_id)
     if not speaker or speaker.user_id != current_user.id:
@@ -360,25 +304,7 @@ async def update_global_speaker(
         existing = result.scalar_one_or_none()
         if existing and existing.id != speaker_id:
             raise HTTPException(status_code=400, detail="Speaker name already exists")
-        speaker.name = speaker_in.name
-
-        # Propagate name change to RecordingSpeakers
-        stmt = select(RecordingSpeaker).where(
-            RecordingSpeaker.global_speaker_id == speaker_id
-        )
-        result = await db.execute(stmt)
-        linked_speakers = result.scalars().all()
-
-        await _require_recordings_support_speaker_mutations(
-            db,
-            [rs.recording_id for rs in linked_speakers],
-        )
-
-        for rs in linked_speakers:
-            rs.name = speaker_in.name
-            db.add(rs)
-        renamed = {rs.recording_id for rs in linked_speakers}
-        await db.execute(change_sequence_bump(*renamed))
+        await rename_person(db, speaker_id, speaker_in.name)
 
     if speaker_in.color is not None:
         speaker.color = speaker_in.color
@@ -443,6 +369,8 @@ async def delete_global_speaker(
     if not speaker or speaker.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Speaker not found")
 
+    # A rename that finished while this waited leaves its name to the meetings.
+    speaker = await lock_person_and_meetings(db, speaker_id, deleting=True)
     linked_result = await db.execute(
         select(RecordingSpeaker).where(RecordingSpeaker.global_speaker_id == speaker_id)
     )
@@ -944,6 +872,8 @@ async def scan_for_matches(
             RecordingSpeaker.embedding != None,
             Recording.user_id == current_user.id,
         )
+        # The order a person's rename or merge locks the transcripts in.
+        .order_by(RecordingSpeaker.recording_id, RecordingSpeaker.id)
     )
     result = await db.execute(stmt)
     candidates = result.scalars().all()

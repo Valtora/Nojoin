@@ -38,6 +38,10 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### People, tasks and calendar
 
+- Renaming a person in **People** works when they are linked to meetings made by an older version, and also updates their name in the AI notes of those meetings and every other one they are in. Your own notes stay as you wrote them (#1307).
+- Two people can be merged whatever version made their meetings, and an older meeting with both of them ends with one speaker (#1307).
+- When adding, saving or merging a person is refused, a notification gives the reason and the dialog stays open with what you typed (#1307).
+
 ### Settings and administration
 
 - **Retry processing** on a meeting restored from a backup now keeps its previous transcript and speakers until the new ones are ready, if a reprocess of it had failed. Before, it deleted them first. For a meeting restored by 4.1.1 or earlier, restore the archive again with **Overwrite** before retrying (#1317).

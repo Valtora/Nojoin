@@ -36,7 +36,8 @@ disconnected, and when the io worker starts (keys live in ``.env``, so changing
 one means a restart), retires every earlier state at once.
 
 Everything fails open: without Redis a live call runs as it did before this,
-with no backoff and no notice, and nothing raises into the caller.
+with no backoff and no notice, and nothing raises into the caller except Celery
+stopping its task.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ import redis
 from celery.signals import worker_ready
 
 from backend.core.redis import get_redis_url
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.base import LLMBackend, live_call_backend
 from backend.processing.llm_backends.failures import Failure, classify_failure
 from backend.processing.llm_backends.model_probe import safe_provider_detail
@@ -223,7 +225,8 @@ def _read_epoch(client: Any) -> int:
 
 
 class BackoffStore:
-    """One recording's tier states in Redis. Every method fails open."""
+    """One recording's tier states in Redis. Every method fails open, but for
+    Celery stopping the task, which it raises."""
 
     def __init__(self, recording_id: int) -> None:
         self.recording_id = recording_id
@@ -237,6 +240,8 @@ class BackoffStore:
             self.epoch = _read_epoch(client)
             raw = client.hgetall(_state_key(self.recording_id)) or {}
         except Exception as exc:  # noqa: BLE001 -- boundary: without Redis the call runs as before, with no backoff
+            if is_task_interruption(exc):
+                raise
             self.available = False
             logger.warning(
                 "Live AI backoff for recording %s could not reach Redis, "
@@ -260,6 +265,8 @@ class BackoffStore:
             client = _open_client()
             raw = client.hgetall(_state_key(self.recording_id)) or {}
         except Exception as exc:  # noqa: BLE001 -- boundary: without Redis the states loaded at the start stand
+            if is_task_interruption(exc):
+                raise
             self.available = False
             logger.warning(
                 "Live AI backoff for recording %s could not be read: %s",
@@ -293,6 +300,8 @@ class BackoffStore:
             client = _open_client()
             raw = client.hget(_state_key(self.recording_id), key)
         except Exception as exc:  # noqa: BLE001 -- boundary: without Redis the state loaded at the start stands
+            if is_task_interruption(exc):
+                raise
             self.available = False
             logger.warning(
                 "Live AI backoff for recording %s could not be read: %s",
@@ -323,6 +332,8 @@ class BackoffStore:
             write(client, name)
             client.expire(name, STATE_TTL_SECONDS)
         except Exception as exc:  # noqa: BLE001 -- boundary: a lost write only loses the backoff, never the call
+            if is_task_interruption(exc):
+                raise
             self.available = False
             logger.warning(
                 "Live AI backoff for recording %s could not be saved: %s",
@@ -625,6 +636,8 @@ class LiveAIChain:
             try:
                 result = getattr(tier.backend, method)(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001 -- boundary: every provider failure is classified and the next tier tried
+                if is_task_interruption(exc):
+                    raise
                 self._failed(tier, state, exc, _now())
                 continue
             self._answered(index)

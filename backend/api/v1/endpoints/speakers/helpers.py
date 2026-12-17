@@ -314,23 +314,6 @@ async def _recording_transcript(
     ).scalar_one_or_none()
 
 
-async def _settling_recordings(
-    db: AsyncSession, speakers: list[RecordingSpeaker]
-) -> set[int]:
-    """Recordings whose canonical lines lead even before they finish processing."""
-    recording_ids = {speaker.recording_id for speaker in speakers}
-    transcripts = (
-        await db.execute(
-            select(Transcript).where(Transcript.recording_id.in_(recording_ids))
-        )
-    ).scalars()
-    return {
-        transcript.recording_id
-        for transcript in transcripts
-        if settling_required(transcript)
-    }
-
-
 def _merge_by_label_into_notes(
     sync_session: Session,
     recording_id: int,
@@ -362,25 +345,30 @@ async def _merge_local_speakers(
     """
     Helper to merge two local speakers (by diarization label) within a single recording.
     Updates transcript segments, merges embeddings, and deletes source recording speaker.
+
+    The recording may come from any pipeline: merging two people joins their
+    speakers in every meeting they share. The route that merges speakers inside
+    one meeting refuses an older one itself
+    (``_require_recording_speaker_mutations_supported``). A merge the canonical
+    pipeline refuses changes nothing.
     """
     recording = await db.get(Recording, recording_id)
-    if recording is not None and not recording_supports_unified_mutations(recording):
-        raise RuntimeError(LEGACY_RECORDING_REPROCESS_REQUIRED_DETAIL)
     transcript = await _recording_transcript(db, recording_id)
     if recording is not None and (
         settling_required(transcript)
         or recording_ready_for_canonical_backfill(recording.status)
     ):
         try:
-            await db.run_sync(
-                lambda sync_session: _merge_by_label_into_notes(
-                    sync_session,
-                    recording_id,
-                    source_label,
-                    target_label,
-                    actor_user_id,
+            async with db.begin_nested():
+                await db.run_sync(
+                    lambda sync_session: _merge_by_label_into_notes(
+                        sync_session,
+                        recording_id,
+                        source_label,
+                        target_label,
+                        actor_user_id,
+                    )
                 )
-            )
         except (LookupError, ValueError):
             return
         return
