@@ -38,6 +38,7 @@ from backend.utils.vision import VisionImage, VisionUnsupportedError
 
 logger = logging.getLogger(__name__)
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.anthropic_models import (
     anthropic_model_capabilities,
 )
@@ -105,6 +106,21 @@ def _response_text_or_raise(response, what: str) -> str:
     return text
 
 
+def _raise_task_interruption(request: Any, call_next: Any) -> Any:
+    """SDK middleware that gives back Celery stopping the task as it was raised.
+
+    The SDK takes any exception raised while it waits for a reply as a lost
+    connection: it sends the request again, then raises its own error. It
+    neither wraps nor retries what a middleware raises.
+    """
+    try:
+        return call_next(request)
+    except Exception as error:
+        if error.__cause__ is not None and is_task_interruption(error.__cause__):
+            raise error.__cause__ from None
+        raise
+
+
 class AnthropicLLMBackend(LLMBackend):
     provider_id = "anthropic"
 
@@ -125,6 +141,7 @@ class AnthropicLLMBackend(LLMBackend):
                 ANTHROPIC_READ_TIMEOUT_SECONDS,
                 connect=ANTHROPIC_CONNECT_TIMEOUT_SECONDS,
             ),
+            middleware=[_raise_task_interruption],
         )
 
     def for_live_calls(self) -> "AnthropicLLMBackend":
@@ -161,6 +178,8 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable provider lists nothing
+            if is_task_interruption(e):
+                raise
             logger.warning(
                 "Anthropic API error (list models): %s",
                 self._reason(e),
@@ -778,5 +797,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the key did not validate
+            if is_task_interruption(e):
+                raise
             reason = self._reason(e)
             raise ValueError(f"Anthropic API validation failed: {reason}") from e

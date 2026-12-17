@@ -24,6 +24,7 @@ import time
 from typing import Callable, Optional
 
 from backend.processing.cli.env_scrub import codex_child_env
+from backend.processing.engines.errors import is_task_interruption
 from backend.services.cli_oauth.persistence import user_cli_dir
 
 logger = logging.getLogger(__name__)
@@ -109,7 +110,9 @@ def run_device_login(  # noqa: C901, PLR0912, PLR0915 - cohesive pty read/parse/
                         reported = True
                         try:
                             on_code(url.group(0), code.group(1))
-                        except Exception:  # noqa: BLE001 -- boundary: publish is best-effort
+                        except Exception as exc:  # noqa: BLE001 -- boundary: publish is best-effort
+                            if is_task_interruption(exc):
+                                raise
                             logger.exception("codex login: on_code publish failed")
             reaped_pid, status = os.waitpid(pid, os.WNOHANG)
             if reaped_pid == pid:

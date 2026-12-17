@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from typing import Callable, Iterable, Literal, Sequence
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.failures import (
     classify_failure,
     exception_chain,
@@ -275,7 +276,10 @@ def probe_one(
     timeout: int | None = None,
     secrets: Sequence[str] = (),
 ) -> ProbeResult:
-    """Run one probe and describe the outcome. Never raises."""
+    """Run one probe and describe the outcome.
+
+    Raises only when Celery stops the task it runs in.
+    """
     seconds = timeout if timeout is not None else probe_timeout(provider)
     try:
         backend = build_backend(model)
@@ -286,6 +290,8 @@ def probe_one(
         )
         check_probe_reply(reply)
     except Exception as exc:  # noqa: BLE001 -- boundary: a probe reports every failure as a result row, never as an error
+        if is_task_interruption(exc):
+            raise
         kind = classify_probe_error(exc)
         # The log gets the same redacted text an administrator is shown.
         detail = safe_provider_detail(exc, secrets)

@@ -15,6 +15,7 @@ from backend.processing.cli.codex_login import (
     codex_home_for,
     run_device_login,
 )
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.live_ai_backoff import bump_epoch
 from backend.services.cli_oauth import codex_oauth
 from backend.services.cli_oauth.persistence import store_codex_auth_blob_sync
@@ -68,6 +69,8 @@ def codex_device_login_task(self, user_id: int) -> None:
         logger.exception(  # noqa: F405
             "Codex device login errored for user %s: %s", user_id, exc
         )
+        if is_task_interruption(exc):
+            raise
 
 
 def _wipe_auth_json(user_id: int) -> None:

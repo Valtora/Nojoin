@@ -23,6 +23,7 @@ from backend.celery_app import celery_app
 from backend.core.db import get_sync_session
 from backend.models.recording import Recording
 from backend.models.transcript import Transcript
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.pipeline_metrics import pipeline_metric_timer
 from backend.utils.analytics_payload import AI_KEY, merge_analytics_payload
 from backend.utils.generation_claim import claim_generation
@@ -286,6 +287,8 @@ def compute_meeting_analysis_task(
                     }
                 )
         except Exception as exc:  # noqa: BLE001 -- boundary: analytics must never fail a meeting
+            if is_task_interruption(exc):
+                raise
             logger.warning(
                 "Meeting analysis failed for recording %s: %s",
                 recording_id,

@@ -1,6 +1,7 @@
 import copy
 import logging
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.anthropic import AnthropicLLMBackend
 from backend.processing.llm_backends.base import LLMBackend
 from backend.processing.llm_backends.gemini import GeminiLLMBackend
@@ -126,9 +127,9 @@ class SecondaryLLMBackend(LLMBackend):
         """The one line for a primary failure the caller never sees.
 
         Written once the secondary has answered, or once the run is cancelled
-        while it was being asked. When the secondary fails too, the caller is
-        given the primary's error and logs it, so nothing is written here
-        (#1047).
+        or its task stopped while it was being asked. When the secondary fails
+        too, the caller is given the primary's error and logs it, so nothing is
+        written here (#1047).
         """
         logger.warning(
             "Primary LLM (%s) failed on %s: %s. The secondary (%s) was asked instead.",
@@ -168,6 +169,8 @@ class SecondaryLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as primary_exc:  # noqa: BLE001 -- boundary: fall back to secondary LLM on any primary failure
+            if is_task_interruption(primary_exc):
+                raise
             try:
                 check_notes_run()
                 result = getattr(self._secondary, method_name)(*args, **kwargs)
@@ -175,6 +178,9 @@ class SecondaryLLMBackend(LLMBackend):
                 self._log_primary_failure(method_name, primary_exc)
                 raise
             except Exception as secondary_exc:  # noqa: BLE001 -- boundary: surface the original primary failure if secondary also fails
+                if is_task_interruption(secondary_exc):
+                    self._log_primary_failure(method_name, primary_exc)
+                    raise
                 self._log_secondary_failure(method_name, secondary_exc)
                 raise primary_exc
             self._log_primary_failure(method_name, primary_exc)
@@ -206,8 +212,8 @@ class SecondaryLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as primary_exc:
-            if has_yielded:
-                raise primary_exc
+            if has_yielded or is_task_interruption(primary_exc):
+                raise
             what = f"streaming {method_name}"
             try:
                 check_notes_run()
@@ -221,6 +227,9 @@ class SecondaryLLMBackend(LLMBackend):
                 self._log_primary_failure(what, primary_exc)
                 raise
             except Exception as secondary_exc:  # noqa: BLE001 -- boundary: surface the original primary failure if secondary also fails
+                if is_task_interruption(secondary_exc):
+                    self._log_primary_failure(what, primary_exc)
+                    raise
                 self._log_secondary_failure(what, secondary_exc)
                 raise primary_exc
             self._log_primary_failure(what, primary_exc)
@@ -403,6 +412,8 @@ class SecondaryLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as exc:  # noqa: BLE001 -- boundary: fall back to secondary LLM on any primary failure
+            if is_task_interruption(exc):
+                raise
             logger.debug(
                 "Primary LLM validate_api_key failed: %s. Trying secondary.", exc
             )
@@ -414,6 +425,8 @@ class SecondaryLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as exc:  # noqa: BLE001 -- boundary: fall back to secondary LLM on any primary failure
+            if is_task_interruption(exc):
+                raise
             logger.debug("Primary LLM list_models failed: %s. Trying secondary.", exc)
             return self._secondary.list_models()
 
@@ -508,6 +521,8 @@ def get_llm_backend_with_secondary(
         )
         return primary
     except Exception as exc:  # noqa: BLE001 -- boundary: continue with primary only if secondary init fails
+        if is_task_interruption(exc):
+            raise
         logger.warning(
             "Failed to initialise secondary LLM backend (%s): %s. "
             "Continuing with primary only.",

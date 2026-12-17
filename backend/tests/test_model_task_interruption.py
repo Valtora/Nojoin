@@ -1,9 +1,10 @@
-"""Celery stopping a task must get out of the notes, speaker, structure and
-indexing tasks and the document parse, and is not recorded as a failure (#1288).
+"""Celery stopping a task must get out of the tasks that call a language model or
+the text embedding model, and is not recorded as a failure (#1288, #1308).
 
-#1298 let the text embedding model raise a time limit or a termination. The
-tasks that call it, or a language model, caught every exception there and
-carried on, or recorded the stop as a failed run. These tests raise one inside
+#1298 let the text embedding model raise a time limit or a termination, and
+#1308 the AI providers (test_llm_task_interruption.py). The tasks that call
+them caught every exception there and carried on, or recorded the stop as a
+failed run. These tests raise one inside
 each of those handlers and check that it reaches Celery and leaves what a lost
 worker would leave, beside a test that any other error there is handled as
 before.
@@ -12,6 +13,7 @@ before.
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import json
 import logging
 import signal
@@ -31,10 +33,20 @@ import backend.worker.tasks as tasks_module
 import backend.worker.tasks.documents as documents_task
 import backend.worker.tasks.intelligence as intelligence
 from backend.models.document import Document, DocumentParseMode, DocumentStatus
+from backend.models.recording import Recording
+from backend.models.transcript import Transcript
 from backend.processing import text_embedding
 from backend.processing.documents.types import PageSource
 from backend.processing.documents.vision import PageTranscription
+from backend.services import meeting_captures
+from backend.services.timeline_note_service import RecordingTimelineNotes
+from backend.tests import test_meeting_analysis_task as analysis_tests
+from backend.tests import test_meeting_chat_task as chat_tests
 from backend.tests.sqlite_schemas import DOCUMENT_PAGES_SCHEMA, DOCUMENTS_SCHEMA
+from backend.tests.test_automatic_meeting_intelligence_worker import (
+    _create_worker_ai_database,
+    _sample_llm_config,
+)
 from backend.tests.test_generate_notes_task import (
     _create_notes_task_database,
     _run_generate_notes_task,
@@ -43,6 +55,13 @@ from backend.tests.test_infer_speakers_task import (
     _create_infer_speakers_task_database,
     _run_infer_speakers_task,
 )
+from backend.tests.test_live_title_task import live_brief as live_brief
+from backend.tests.test_meeting_edge_toggle import (
+    _live_edge_session,
+    _run_live_edge_refresh,
+)
+from backend.utils import long_meeting_captures
+from backend.utils.capture_placement import MeetingCapture
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import acquire_run
 from backend.utils.speaker_name_suggestions import (
@@ -51,6 +70,7 @@ from backend.utils.speaker_name_suggestions import (
     SpeakerSuggestionEvidenceSpan,
 )
 from backend.utils.vision import VisionImage
+from backend.worker.tasks import capture_reading, cli_login, live_title
 
 STOPS = pytest.mark.parametrize("stop", [SoftTimeLimitExceeded, Terminated])
 
@@ -175,15 +195,22 @@ def test_notes_that_cannot_be_indexed_are_kept(tmp_path, monkeypatch, caplog):
 # --- Meeting intelligence on the IO lane -------------------------------------------
 
 
-def _intelligence_on_the_io_lane(tmp_path, monkeypatch, error: Exception):
-    """The IO lane's task, with reading the meeting's own notes raising ``error``.
+def _intelligence_on_the_io_lane(tmp_path, monkeypatch, error: Exception, *, at: str):
+    """The IO lane's task, with ``error`` raised ``at`` reading the meeting's own
+    notes ("notes") or asking the model ("model").
 
     Returns the engine and a call that runs the task once.
     """
     monkeypatch.setattr(tasks_module.config_manager, "get_all", lambda: {})
     engine = _create_notes_task_database(tmp_path, owner_settings=AI_SETTINGS)
     monkeypatch.setattr(tasks_module, "get_sync_session", lambda: Session(engine))
-    monkeypatch.setattr(intelligence, "load_recording_timeline_notes", _raising(error))
+    if at == "notes":
+        monkeypatch.setattr(
+            intelligence, "load_recording_timeline_notes", _raising(error)
+        )
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-valid")
+    model = SimpleNamespace(generate_meeting_intelligence=_raising(error))
+    monkeypatch.setattr(tasks_module, "_llm_backend_from_config", lambda config: model)
     with Session(engine) as session:
         token = str(acquire_run(session, 1, NOTES_RUN).notes_run_id)
         session.commit()
@@ -202,10 +229,11 @@ def _intelligence_on_the_io_lane(tmp_path, monkeypatch, error: Exception):
 
 
 @STOPS
+@pytest.mark.parametrize("at", ["notes", "model"])
 def test_a_stop_in_meeting_intelligence_leaves_the_run_to_expire(
-    tmp_path, monkeypatch, stop
+    tmp_path, monkeypatch, at, stop
 ):
-    engine, run = _intelligence_on_the_io_lane(tmp_path, monkeypatch, stop())
+    engine, run = _intelligence_on_the_io_lane(tmp_path, monkeypatch, stop(), at=at)
 
     with pytest.raises(stop):
         run()
@@ -215,12 +243,224 @@ def test_a_stop_in_meeting_intelligence_leaves_the_run_to_expire(
 
 def test_failed_meeting_intelligence_is_recorded_on_the_notes(tmp_path, monkeypatch):
     engine, run = _intelligence_on_the_io_lane(
-        tmp_path, monkeypatch, RuntimeError("notes unreadable")
+        tmp_path, monkeypatch, RuntimeError("notes unreadable"), at="notes"
     )
 
     run()
 
     assert _notes(engine) == ("Existing notes", "error", False, "notes unreadable")
+
+
+@STOPS
+def test_a_stop_in_the_pipelines_own_notes_stage_reaches_the_pipeline(
+    tmp_path, monkeypatch, stop
+):
+    """Ollama's notes are written inside the pipeline, which owns the recording
+    and ends it. Any other failure there is recorded as a notes error, which
+    test_automatic_meeting_intelligence_worker.py covers."""
+    engine = _create_worker_ai_database(tmp_path)
+    model = SimpleNamespace(generate_meeting_intelligence=_raising(stop()))
+    monkeypatch.setattr(tasks_module, "_llm_backend_from_config", lambda config: model)
+
+    with Session(engine) as session:
+        recording = session.get(Recording, 1)
+        with pytest.raises(stop):
+            tasks_module._run_automatic_meeting_intelligence_stage(
+                session=session,
+                task=None,
+                recording=recording,
+                transcript=session.get(Transcript, 1),
+                speakers=[],
+                transcript_text="[00:00:00 - 00:00:04] SPEAKER_00: Opening update.",
+                unresolved_speakers=(),
+                llm_config=_sample_llm_config(),
+                prefer_short_titles=True,
+                device_suffix="",
+                timeline_notes=RecordingTimelineNotes(),
+            )
+
+    assert _notes(engine) == (None, "generating", True, None)
+    assert _recording_state(engine) == ("PROCESSING", "Generating meeting notes...")
+
+
+# --- Files and captures around a notes run ----------------------------------------
+
+
+class _WaitingFile:
+    """A session holding one file that waits for the recording to stop. It
+    raises ``error`` at its ``fails_at``-th commit."""
+
+    def __init__(self, error: Exception, fails_at: int) -> None:
+        self.document = SimpleNamespace(id=1, parse_stage=None)
+        self.rolled_back = 0
+        self._error = error
+        self._commits_left = fails_at
+
+    def exec(self, statement):
+        # The first read is of files with their note's author.
+        rows = (
+            [(self.document, 7)]
+            if self.document.parse_stage is None
+            else [self.document]
+        )
+        return SimpleNamespace(all=lambda: rows)
+
+    def add(self, row) -> None:
+        pass
+
+    def commit(self) -> None:
+        self._commits_left -= 1
+        if self._commits_left == 0:
+            raise self._error
+
+    def rollback(self) -> None:
+        self.rolled_back += 1
+
+
+@STOPS
+def test_a_stop_while_waiting_files_are_claimed_is_raised(stub_celery_dispatch, stop):
+    session = _WaitingFile(stop(), fails_at=1)
+
+    with pytest.raises(stop):
+        capture_reading.queue_waiting_captures(session, 10)
+
+    assert session.rolled_back == 1
+    assert stub_celery_dispatch == []
+
+
+@STOPS
+def test_a_stop_while_waiting_files_are_sent_puts_them_back(monkeypatch, stop):
+    """Claimed but never sent, they would be read by nobody."""
+    monkeypatch.setattr(capture_reading.celery_app, "send_task", _raising(stop()))
+    session = _WaitingFile(RuntimeError("unused"), fails_at=0)
+
+    with pytest.raises(stop):
+        capture_reading.queue_waiting_captures(session, 10)
+
+    assert session.document.parse_stage is None
+
+
+@STOPS
+def test_a_stop_while_unsent_files_are_put_back_is_raised(monkeypatch, stop):
+    monkeypatch.setattr(
+        capture_reading.celery_app, "send_task", _raising(ConnectionError("no broker"))
+    )
+    session = _WaitingFile(stop(), fails_at=2)
+
+    with pytest.raises(stop):
+        capture_reading.queue_waiting_captures(session, 10)
+
+    assert session.rolled_back == 1
+
+
+@STOPS
+def test_a_stop_while_captures_are_placed_in_notes_is_raised(monkeypatch, stop):
+    monkeypatch.setattr(meeting_captures, "load_meeting_captures", _raising(stop()))
+    session = SimpleNamespace(begin_nested=contextlib.nullcontext)
+
+    with pytest.raises(stop):
+        meeting_captures.place_generated_captures(session, 1, _written(), ())
+
+
+@STOPS
+def test_a_stop_while_a_parts_captures_are_checked_starts_no_other_part(
+    monkeypatch, stop
+):
+    monkeypatch.setattr(long_meeting_captures, "complete_part_notes", _raising(stop()))
+    capture = MeetingCapture(number=1, note_id="note-1", at_ms=0, caption="")
+    captures = long_meeting_captures.PartCaptures([capture], str)
+
+    with pytest.raises(stop):
+        captures.drafted(_written(), [capture])
+
+
+# --- The other calls to a language model ------------------------------------------
+
+
+@STOPS
+def test_a_stop_in_a_live_title_ends_the_task(
+    live_brief, fake_single_flight, monkeypatch, stop
+):
+    """The next attempt is the next trigger's, as after a lost worker."""
+    model = SimpleNamespace(generate_text=_raising(stop()))
+    monkeypatch.setattr(live_title, "_llm_backend_from_config", lambda config: model)
+
+    with pytest.raises(stop):
+        live_title.generate_live_title_task.run(1)
+
+    assert fake_single_flight.keys == {}
+
+
+@STOPS
+def test_a_stop_in_meeting_edge_is_not_shown_as_a_failed_refresh(
+    monkeypatch, fake_single_flight, stop
+):
+    session = _live_edge_session()
+    model = SimpleNamespace(generate_meeting_edge=_raising(stop()))
+
+    with pytest.raises(stop):
+        _run_live_edge_refresh(monkeypatch, session, model)
+
+    assert session.transcript.meeting_edge_status == "updating"
+    assert session.transcript.meeting_edge_error_message is None
+
+
+@STOPS
+def test_a_stop_in_a_chat_turn_leaves_the_error_to_the_relay(monkeypatch, stop):
+    """The relay sees the failed task within seconds and ends the answer."""
+    engine = chat_tests._engine()
+    chat_tests._wire(monkeypatch, engine, chat_tests._FakeBackend(raise_exc=stop()))
+
+    with pytest.raises(stop):
+        tasks_module.meeting_chat_task.run(1, "When do we ship?", None)
+
+    [publisher] = chat_tests._FakePublisher.instances
+    assert publisher.events == [("close", None)]
+    assert chat_tests._chat_rows(engine) == []
+
+
+@STOPS
+def test_a_stop_in_the_ai_analysis_leaves_the_run_to_expire(
+    tmp_path, monkeypatch, stop
+):
+    engine = analysis_tests._make_engine(tmp_path, "stopped")
+    with engine.begin() as connection:
+        analysis_tests._seed(connection)
+
+    with pytest.raises(stop):
+        analysis_tests._run(
+            engine,
+            monkeypatch,
+            config=analysis_tests._configured(),
+            backend=analysis_tests.FakeBackend(error=stop()),
+        )
+
+    status, message, payload, _ = analysis_tests._row(engine)
+    assert (status, message, payload) == ("generating", None, None)
+
+
+@STOPS
+def test_a_stop_in_a_subscription_sign_in_wipes_it_and_is_raised(
+    monkeypatch, tmp_path, stop
+):
+    """The clean-up of any failed sign-in still runs: the credential on disk
+    goes, and the browser is told."""
+    published: list[dict] = []
+    monkeypatch.setattr(cli_login, "run_device_login", _raising(stop()))
+    monkeypatch.setattr(cli_login, "codex_home_for", lambda user_id: tmp_path)
+    monkeypatch.setattr(
+        cli_login.codex_oauth,
+        "publish_login_state",
+        lambda user_id, state: published.append(state),
+    )
+    auth = tmp_path / "auth.json"
+    auth.write_text("{}")
+
+    with pytest.raises(stop):
+        cli_login.codex_device_login_task.run(7)
+
+    assert [state["status"] for state in published] == ["failed"]
+    assert not auth.exists()
 
 
 # --- Retry speaker inference ------------------------------------------------------

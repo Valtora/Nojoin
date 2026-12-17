@@ -31,6 +31,7 @@ from backend.utils.vision import VisionImage, VisionUnsupportedError
 
 logger = logging.getLogger(__name__)
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.base import (
     LLMBackend,
     TruncatedNotesError,
@@ -173,6 +174,8 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable provider lists nothing
+            if is_task_interruption(e):
+                raise
             logger.warning(
                 "Gemini API error (list models): %s",
                 self._reason(e),
@@ -562,8 +565,9 @@ class GeminiLLMBackend(LLMBackend):
                         yield chunk.text
                 except NotesRunCancelled:
                     raise
-                except Exception:  # noqa: BLE001 -- boundary: an empty or blocked chunk raises differently across SDK versions and carries no text either way
-                    pass
+                except Exception as e:  # noqa: BLE001 -- boundary: an empty or blocked chunk raises differently across SDK versions and carries no text either way
+                    if is_task_interruption(e):
+                        raise
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: SDK errors share no base class; a blocked candidate ends the stream, the rest become one RuntimeError
@@ -641,5 +645,7 @@ class GeminiLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the key did not validate
+            if is_task_interruption(e):
+                raise
             reason = self._reason(e)
             raise ValueError(f"Gemini API validation failed: {reason}") from e

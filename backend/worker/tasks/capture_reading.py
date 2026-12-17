@@ -18,6 +18,7 @@ from sqlmodel import Session, col, select
 from backend.celery_app import celery_app
 from backend.models.document import Document, DocumentStatus
 from backend.models.timeline_note import TimelineNote
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import run_check
 from backend.utils.note_attachments import feeds_notes_clause
@@ -60,8 +61,10 @@ def queue_waiting_captures(session: Session, recording_id: int) -> None:
             document.parse_stage = "Queued"
             session.add(document)
         session.commit()
-    except Exception:  # noqa: BLE001 -- boundary: the meeting is processed, and its notes written, without the captures
+    except Exception as exc:  # noqa: BLE001 -- boundary: the meeting is processed, and its notes written, without the captures
         session.rollback()
+        if is_task_interruption(exc):
+            raise
         logger.exception("Could not queue the captures of recording %s", recording_id)
         return
     try:
@@ -70,9 +73,11 @@ def queue_waiting_captures(session: Session, recording_id: int) -> None:
                 "backend.worker.tasks.process_document_task", args=unsent[0][1]
             )
             unsent.pop(0)
-    except Exception:  # noqa: BLE001 -- boundary: as above, with the files put back to waiting
+    except Exception as exc:  # noqa: BLE001 -- boundary: as above, with the files put back to waiting
         logger.exception("Could not send the captures of recording %s", recording_id)
         _put_back(session, [document_id for document_id, _args in unsent])
+        if is_task_interruption(exc):
+            raise
 
 
 def _put_back(session: Session, document_ids: list[int]) -> None:
@@ -83,8 +88,10 @@ def _put_back(session: Session, document_ids: list[int]) -> None:
             document.parse_stage = None
             session.add(document)
         session.commit()
-    except Exception:  # noqa: BLE001 -- boundary: its user can still turn the file off and on
+    except Exception as exc:  # noqa: BLE001 -- boundary: its user can still turn the file off and on
         session.rollback()
+        if is_task_interruption(exc):
+            raise
         logger.exception("Could not put documents %s back to waiting", document_ids)
 
 
