@@ -565,14 +565,12 @@ describe("suggested names", () => {
         name_source: null,
       },
     ]);
-    const onSpeakerRenamed = vi.fn();
-    const { onRefresh } = renderPanel({ speakers: [pendingAlice, bob], onSpeakerRenamed });
+    const { onRefresh } = renderPanel({ speakers: [pendingAlice, bob] });
 
     fireEvent.click(screen.getByRole("button", { name: "Not Alice" }));
 
     await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
     expect(dismissSpeakerName).toHaveBeenCalledWith("rec-1", "SPEAKER_00");
-    expect(onSpeakerRenamed).not.toHaveBeenCalled();
     expect(confirmSpeakerName).not.toHaveBeenCalled();
   });
 

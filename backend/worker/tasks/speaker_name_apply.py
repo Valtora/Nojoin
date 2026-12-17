@@ -34,7 +34,7 @@ from backend.utils.speaker_names.preferences import (
     library_learns_automatically,
     owner_settings,
 )
-from backend.utils.speaker_names.review import dismissed_names
+from backend.utils.speaker_names.review import dismissals
 from backend.utils.speaker_names.sources import (
     AUTHORITY,
     KIND_NAME,
@@ -149,17 +149,19 @@ def apply_inferred_names(
         speaker = speakers_by_id.get(suggestion.get("recording_speaker_id"))
         if speaker is None or not name:
             continue
-        if name.casefold() in dismissed_names(session, speaker.id):
+        # Pending: the name shows, no one is linked and no voiceprint is
+        # offered. Taken as given: an exact People name links that person.
+        # Either way the act names only a person in the owner's People.
+        suggested = _suggested_person(session, suggestion, recording.user_id)
+        if dismissals(session, speaker.id).refuses(
+            name, suggested.id if suggested is not None else None
+        ):
             logger.info(
                 "Not applying %s to %s: the user dismissed it",
                 name,
                 speaker.diarization_label,
             )
             continue
-        # Pending: the name shows, no one is linked and no voiceprint is
-        # offered. Taken as given: an exact People name links that person.
-        # Either way the act names only a person in the owner's People.
-        suggested = _suggested_person(session, suggestion, recording.user_id)
         person = suggested if confirm else None
         source = SOURCE_AUTO if confirm else suggestion_source(suggestion)
         placeholder = speaker.name

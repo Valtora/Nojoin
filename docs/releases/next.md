@@ -50,6 +50,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - When adding, saving or merging a person is refused, a notification gives the reason and the dialog stays open with what you typed (#1307).
 - Connecting a Proton account works again, and so does syncing one, after Proton moved a request Nojoin relies on. An account that was already connected syncs again by itself at its next sync after the upgrade, with no need to reconnect (#1322).
 - If Proton changes its service again in a way Nojoin cannot follow, connecting or syncing says so and to check for a Nojoin update, rather than to try again later (#1322).
+- Renaming or merging a speaker in a meeting's **Speakers** panel no longer changes the words of the transcript or your own notes. The AI notes still take the new name, as whole words only, so renaming Sam no longer changes Samantha and renaming **Speaker 1** leaves **Speaker 10** alone (#1325).
+- A name you dismissed with **Not** for a speaker linked to someone in **People** is not suggested for that speaker again after you rename that person or merge them into someone else (#1325).
 
 ### Settings and administration
 
