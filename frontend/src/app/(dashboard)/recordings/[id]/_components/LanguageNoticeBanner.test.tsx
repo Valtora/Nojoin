@@ -33,15 +33,22 @@ const german: LanguageNotice = {
   reprocess_language: "de",
 };
 
-const banner = (notice: LanguageNotice | null, onAnswered?: () => void) => (
+const banner = (
+  notice: LanguageNotice | null,
+  onAnswered?: () => void,
+  recording: Partial<Recording> = {},
+) => (
   <LanguageNoticeBanner
-    recording={{ id: "rec-1", language_notice: notice } as Recording}
+    recording={{ id: "rec-1", language_notice: notice, ...recording } as Recording}
     onAnswered={onAnswered}
   />
 );
 
-const renderBanner = (notice: LanguageNotice | null, onAnswered?: () => void) =>
-  renderWithProviders(banner(notice, onAnswered));
+const renderBanner = (
+  notice: LanguageNotice | null,
+  onAnswered?: () => void,
+  recording?: Partial<Recording>,
+) => renderWithProviders(banner(notice, onAnswered, recording));
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -107,9 +114,61 @@ describe("LanguageNoticeBanner", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Reprocess in German" }));
 
-    expect(screen.getByText(/^Reprocessing replaces the transcript/)).toBeTruthy();
+    expect(screen.getByText(/^Reprocessing replaces the current transcript/)).toBeTruthy();
     expect(screen.queryByText(/Auto-detect/)).toBeNull();
   });
+
+  // The same warnings as Reprocess at higher quality (#1297).
+  it("warns that a reprocess loses the corrections of a recording made without word settling", () => {
+    renderBanner(german, undefined, {
+      transcript: { settling_required: false } as Recording["transcript"],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Reprocess in German" }));
+
+    const warning = screen.getByText(/^Reprocessing replaces the current transcript/);
+    expect(warning).toHaveTextContent(
+      "replaces the current transcript and speakers for this recording, so the " +
+        "corrections and speaker names you made are lost.",
+    );
+    expect(warning).toHaveTextContent(
+      "The meeting notes stay until processing writes new ones, and any edits to them are lost then.",
+    );
+    expect(warning).toHaveTextContent("Your own notes, tags and documents are kept.");
+    expect(warning).not.toHaveTextContent(/Manual processing notes/);
+  });
+
+  it("says a recording that used word settling keeps its corrections", () => {
+    renderBanner(hebrew, undefined, {
+      transcript: { settling_required: true } as Recording["transcript"],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Reprocess in Hebrew" }));
+
+    const warning = screen.getByText(/keeps the corrections, splits and speaker names you made/);
+    // An unlisted language still says it reprocesses on Auto-detect first.
+    expect(warning).toHaveTextContent(/^Hebrew isn't in the language list/);
+    expect(warning).toHaveTextContent(
+      "Reprocessing makes the transcript and speakers for this recording again",
+    );
+    expect(warning).toHaveTextContent(
+      "The meeting notes stay until processing writes new ones, and any edits to them are lost then.",
+    );
+    expect(warning).not.toHaveTextContent(/speaker names you made are lost/);
+    expect(warning).not.toHaveTextContent(/cleared/);
+  });
+
+  // Only the owner can reprocess a meeting or set its language (#1286).
+  it.each(["edit", "view"] as const)(
+    "is not shown to someone who can %s the meeting",
+    (access) => {
+      renderBanner(german, undefined, { access });
+
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Reprocess in German" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Keep English" })).toBeNull();
+    },
+  );
 
   it("announces only the message, not the buttons", () => {
     renderBanner(hebrew);

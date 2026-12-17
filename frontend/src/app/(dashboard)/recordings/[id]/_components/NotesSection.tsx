@@ -159,7 +159,12 @@ export default function NotesSection({
               isGenerating={isGenerating} step={recording.transcript?.notes_progress ?? null}
               notesRunId={recording.transcript?.notes_run_id} onGenerate={onGenerateNotes} onCancel={onCancelNotes} />
           </div>}
-        {hasRetainedPublication && recording.transcript?.notes ?
+        {/* A reprocess keeps the notes until it writes new ones, on a
+            recording that used word settling as well as on a retained
+            publication (notes_kept_on_requeue in
+            backend/utils/reprocess_publication.py). */}
+        {(hasRetainedPublication || recording.transcript?.settling_required === true) &&
+          recording.transcript?.notes ?
           <ReadOnlyNotes content={recording.transcript.notes} editable={false} onChange={ignoreChange} /> :
           <p className="m-auto p-6 text-center text-sm text-contrast-helper">Meeting notes will be available once processing finishes. Add your own notes beneath the transcript.</p>}
       </> : <NotesView

@@ -187,11 +187,36 @@ describe("ReprocessDialog for a failed recording", () => {
     expect(await screen.findByText(REPLACES)).toBeInTheDocument();
   });
 
-  it("reads nothing when the page says whether a transcript is shown", async () => {
-    renderWithProviders(<ReprocessDialog {...props} failed hasTranscript />);
+  it("reads nothing when the page says no transcript is shown", async () => {
+    renderWithProviders(<ReprocessDialog {...props} failed hasTranscript={false} />);
     await screen.findByLabelText("Language");
 
     expect(getRecording).not.toHaveBeenCalled();
+  });
+
+  // A retry keeps the corrections of a recording that used word settling, as a
+  // reprocess does (#1297). The page says a transcript is shown; the rail
+  // leaves the dialog to find out.
+  it.each([
+    ["the page", { hasTranscript: true }],
+    ["the rail", {}],
+  ])("says a retry from %s keeps the corrections a recording that used word settling has", async (_, shown) => {
+    vi.mocked(getRecording).mockResolvedValue({
+      id: "rec-1",
+      transcript: {
+        segments: [{ start: 0, end: 1, speaker: "SPEAKER_00", text: "Hi" }],
+        text: "Hi",
+        settling_required: true,
+      },
+    } as unknown as Recording);
+    renderWithProviders(<ReprocessDialog {...props} failed {...shown} />);
+
+    await vi.waitFor(() => expect(getRecording).toHaveBeenCalledWith("rec-1"));
+    await act(async () => {});
+    const warning = screen.getByText(/keeps the corrections, splits and speaker names you made/);
+    expect(warning).toHaveTextContent("makes the transcript and speakers for this recording again");
+    expect(warning).toHaveTextContent("The meeting notes stay until processing writes new ones");
+    expect(screen.queryByText(REPLACES)).toBeNull();
   });
 
   it("finds out for itself, as the rail needs, and warns until it knows", async () => {
@@ -298,7 +323,11 @@ describe("ReprocessDialog for a finished recording", () => {
     expect(getRecording).toHaveBeenCalledWith("rec-1");
     const warning = screen.getByText(KEEPS);
     expect(warning).toHaveTextContent("makes the transcript and speakers for this recording again");
-    expect(warning).toHaveTextContent("The meeting notes are cleared at once");
+    // The notes stay until processing writes new ones, as on any recording.
+    expect(warning).toHaveTextContent(
+      "The meeting notes stay until processing writes new ones, and any edits to them are lost then.",
+    );
+    expect(warning).not.toHaveTextContent(/cleared/);
     expect(warning).toHaveTextContent("Your own notes, tags and documents are kept.");
     expect(screen.queryByText(GENERAL)).toBeNull();
   });
