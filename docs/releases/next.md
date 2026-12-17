@@ -32,6 +32,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Meetings, tags and search
 
+- Search from a connected assistant (`search_context`) and Meeting Chat across tagged meetings now find the AI notes of every finished meeting, as they are now. Before, they found only notes made with **Regenerate Notes**, in their wording from then (#1316).
+
 ### Notes and AI providers
 
 - **Retry processing** on a failed meeting now always keeps its meeting notes until new ones are written. Before, it cleared them on a meeting restored from a backup after a reprocess had failed (#1309).
@@ -51,6 +53,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ## Upgrade
 
 <!-- Steps beyond the usual upgrade commands, which the release body and DEPLOYMENT.md give. -->
+
+- The AI notes of existing meetings join the search index in the background, ten every five minutes, newest first. It needs no AI provider (#1316).
 
 ## Migration
 

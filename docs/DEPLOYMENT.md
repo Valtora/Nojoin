@@ -273,7 +273,7 @@ Worker tasks are split across four Celery queues, each drained by its own contai
 | --- | --- | --- | --- |
 | `worker-gpu` | `gpu` | `--pool=solo --concurrency=1` | Final processing, live ASR, speaker embeddings, overlap analytics, transcription and Pyannote speaker model preparation. The only lane with GPU access. |
 | `worker-cpu` | `cpu` | `--pool=prefork --autoscale=3,1 --max-memory-per-child=400000` | ffmpeg transcodes, playback proxies, imported audio, delivery analytics, backups, all Nemotron and forced aligner downloads. |
-| `worker-io` | `io` | `--pool=prefork --autoscale=4,1 --max-memory-per-child=400000`, plus Celery Beat | Meeting Edge, notes, chat, transcript indexing, calendar sync, restores, cleanup, model deletion, telemetry. |
+| `worker-io` | `io` | `--pool=prefork --autoscale=4,1 --max-memory-per-child=400000`, plus Celery Beat | Meeting Edge, notes, chat, transcript and notes indexing, calendar sync, restores, cleanup, model deletion, telemetry. |
 | `worker-parse` | `parse` | `--pool=prefork --autoscale=2,1 --max-memory-per-child=400000 --max-tasks-per-child=25` | Document parsing and search index rebuilds. |
 
 `worker-parse` runs the `worker-io` image, because visual parsing can use a subscription CLI that ships only there. It is a separate lane because a parse has no page cap, and one large upload on the IO lane could slow Meeting Edge during a live meeting. Routing is `TASK_ROUTES` in `backend/celery_app.py`, and an unrouted task goes to the GPU lane.

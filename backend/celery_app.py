@@ -244,6 +244,8 @@ TASK_ROUTES = {
     "backend.worker.tasks.rebuild_recording_index_task": {"queue": PARSE_QUEUE},
     "backend.worker.tasks.index_transcript_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.index_missing_transcripts_task": {"queue": IO_QUEUE},
+    "backend.worker.tasks.index_notes_task": {"queue": IO_QUEUE},
+    "backend.worker.tasks.index_outdated_notes_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.get_text_embedding_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.sync_calendar_connection_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.sync_calendar_connections_task": {"queue": IO_QUEUE},
@@ -314,6 +316,12 @@ celery_app.conf.update(
         "index-missing-transcripts-every-15m": {
             "task": "backend.worker.tasks.index_missing_transcripts_task",
             "schedule": 900.0,
+        },
+        # Bounds how long search can hold AI notes that were edited, renamed
+        # in, restored or never indexed. One query when nothing changed.
+        "index-outdated-notes-every-5m": {
+            "task": "backend.worker.tasks.index_outdated_notes_task",
+            "schedule": 300.0,
         },
         "sync-calendar-connections-every-15m": {
             "task": "backend.worker.tasks.sync_calendar_connections_task",

@@ -27,7 +27,7 @@ async def search_context(  # noqa: PLR0913 - each parameter is a documented tool
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Semantic search across every meeting transcript and attached document.
+    """Semantic search across every transcript, AI notes and attached document.
 
     Embeds the query and ranks the indexed content of every meeting the user
     can open, their own and those shared with them, by similarity,
@@ -38,14 +38,16 @@ async def search_context(  # noqa: PLR0913 - each parameter is a documented tool
     results carry timestamps. Coverage depends on what has been indexed:
     a recording can be fully processed yet have no indexed passages, so
     an empty result means "nothing indexed matched", not "never
-    discussed". Use this to answer "where did we discuss X" across the
+    discussed". Notes edited in the last few minutes may still match by
+    their earlier wording. Use this to answer "where did we discuss X" across the
     library; use list_recordings' query parameter for name and keyword
     lookups instead.
 
     Args:
         query: What to search for, as a natural-language phrase.
         limit: Maximum passages to return (1-25, default 10).
-        sources: Restrict to "transcripts" or "documents", default both.
+        sources: Restrict to "transcripts" or "documents". The default
+            "all" searches both and the AI notes.
         recording_ids: Optional recording ids (from list_recordings) to
             search within.
         tag_ids: Optional tag ids (from list_tags) to search within.

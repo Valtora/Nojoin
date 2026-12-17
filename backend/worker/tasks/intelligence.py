@@ -4,7 +4,6 @@ from backend.models.recording import is_side_run_hold
 from backend.models.transcript import TRANSCRIPTION_FAILED_NOTES_MESSAGE
 from backend.processing.engines.errors import is_task_interruption
 from backend.services.meeting_captures import place_generated_captures
-from backend.utils.capture_markers import without_capture_markers
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import (
@@ -26,6 +25,7 @@ from backend.utils.transcript_change import change_sequence_bump
 
 from .capture_reading import files_notes_read, wait_for_captures
 from .constants import *
+from .notes_index import index_notes
 from .notes_progress import notes_progress_writer
 from .side_runs import claim_heartbeat, hand_back_side_run_hold
 from .speaker_name_apply import apply_inferred_names
@@ -217,46 +217,7 @@ def generate_notes_task(
         session.commit()
         logger.info(f"Generated meeting notes for recording {recording_id}")
 
-        # --- Index Notes for RAG ---
-        try:
-            existing_chunks = session.exec(
-                select(ContextChunk)
-                .where(ContextChunk.recording_id == recording_id)
-                .where(ContextChunk.document_id == None)
-            ).all()
-
-            for chunk in existing_chunks:
-                if chunk.meta and chunk.meta.get("source") == "notes":
-                    session.delete(chunk)
-
-            from backend.processing.text_embedding import get_text_embedding_service
-
-            CHUNK_SIZE = 1000
-            OVERLAP = 100
-            words = without_capture_markers(notes)
-            note_chunks = [
-                words[start : start + CHUNK_SIZE]
-                for start in range(0, len(words), CHUNK_SIZE - OVERLAP)
-            ]
-
-            if note_chunks:
-                vectors = get_text_embedding_service().embed(note_chunks)
-
-                for i, (text_chunk, vector) in enumerate(zip(note_chunks, vectors)):
-                    db_chunk = ContextChunk(
-                        recording_id=recording_id,
-                        content=text_chunk,
-                        embedding=vector,
-                        meta={"chunk_index": i, "source": "notes"},
-                    )
-                    session.add(db_chunk)
-                session.commit()
-                logger.info("Indexed %s note chunks of %s", len(vectors), recording_id)
-
-        except Exception as e:
-            if is_task_interruption(e):
-                raise
-            logger.error(f"Failed to index meeting notes for RAG: {e}", exc_info=True)
+        index_notes(session, recording_id)
 
     except NotesRunCancelled:
         session.rollback()
@@ -860,6 +821,7 @@ def generate_meeting_intelligence_task(
                 "Generated meeting intelligence on the IO lane for recording %s",
                 recording_id,
             )
+            index_notes(session, recording_id)
     except NotesRunCancelled:
         session.rollback()
         return
