@@ -14,22 +14,19 @@ and What's new at five bullets of at most 40 words each
 
 ## Nojoin {{VERSION}}
 
-Nojoin 4.1.0 tells speakers apart better, lets you move background voices out of a meeting, and puts your screen captures in the notes.
+Nojoin 4.1.1 fixes speaker and retry problems found after 4.1.0, keeps the owner's AI errors from people a meeting is shared with to view, and tells you when processing fails after transcription.
 
 ### Before you upgrade
 
-- New images on your notes, such as screen captures, now go to your AI provider unless you turn **Use in notes** off. One added while you record waits until you stop, so you can turn it off first. One added later is sent at once. Images you already have keep their setting.
-- The Canary engine is removed. An installation set to Canary moves to Parakeet by itself, and the [full notes](https://github.com/Valtora/Nojoin/blob/v{{VERSION}}/docs/releases/{{VERSION}}.md#upgrade) give the command that frees up to 4 GB.
-- **Faster speaker separation** is removed. Where it was on, speaker separation on a server without a GPU can take up to about half as long again on long recordings.
-- The `live_speaker_labels_keep_nemotron` setting is removed. Meetings with more than eight voices get the default live labels.
+- Nothing to change. This release has no database migration, and 4.1.0's images run against the same database if you need to go back.
 
 ### What's new
 
-- Meeting notes show your screen captures beside the text about them and can use the text, tables and charts in them. PDF and Word exports include them.
-- Move speakers or single lines, such as a television, to the background, and they leave the transcript, notes, search and exports until you restore them.
-- Speech the speaker model missed now usually gets a speaker, and words spoken over each other go to the right person more often. Reprocess a meeting to apply it.
-- Live transcription catches up between the steps of another recording's processing, and keeps what was said while it was behind.
-- Backups restore more faithfully, and a restored meeting takes edits without being reprocessed first.
+- When identifying speakers fails, the meeting shows its final transcript, keeps your corrections and names, and says what failed on its Transcript tab, with Retry processing for the owner.
+- Retrying a meeting recorded with Refine live words keeps background choices, hand merges and moved lines, and no longer leaves two speakers merged into each other.
+- Lines and speakers in the background no longer teach any voiceprint, including when you give a line to a background speaker or split a person.
+- People a meeting is shared with to view see a short line instead of the AI provider's or transcription service's errors, and only see the controls they can use.
+- Failed processing, ready transcripts and meeting notes raise their notifications again, and an open page during a long recording puts far less load on the server.
 
 ### Upgrade
 

@@ -6,6 +6,7 @@ Notes for the next release collect in [next.md](next.md) as pull requests merge 
 
 ## Versions
 
+- [4.1.1](4.1.1.md), 17 December 2026
 - [4.1.0](4.1.0.md), 16 December 2026
 - [4.0.1](4.0.1.md), 11 December 2026
 - [4.0.0](4.0.0.md), 10 December 2026
