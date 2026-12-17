@@ -6,8 +6,8 @@
  * A recording that used word settling (the transcript's `settling_required`)
  * keeps its lines, speakers and names when it is queued, and the next pass
  * reconciles them. Any other recording loses its corrections and names when
- * the new transcript is published. Both keep the meeting notes until
- * processing writes new ones (`notes_kept_on_requeue` and
+ * the new transcript is published. Every recording keeps the meeting notes
+ * until processing writes new ones (`NOTES_KEPT_ON_REQUEUE` and
  * `clear_previous_reprocess_state` in backend/utils/reprocess_publication.py).
  */
 

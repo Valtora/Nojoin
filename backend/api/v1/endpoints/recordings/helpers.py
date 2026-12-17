@@ -62,9 +62,9 @@ from backend.utils.recording_storage import (
     RECORDING_UPLOAD_RETENTION_HOURS,
 )
 from backend.utils.reprocess_publication import (
+    NOTES_KEPT_ON_REQUEUE,
     holds_unpublished_live_lines,
     mark_reprocess_pending,
-    notes_kept_on_requeue,
     reprocess_publication_pending,
 )
 from backend.utils.stored_paths import confined_recording_path
@@ -728,8 +728,8 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
     with word settling, and those of a first pass that failed before it
     published: they are the meeting's only transcript, corrections included,
     and the next pass reconciles them as the failed one would have (#1263).
-    A recording with word settling also keeps its meeting notes until the
-    next pass writes new ones, as an ordinary reprocess does.
+    The meeting notes stay on every recording until the next pass writes new
+    ones, as an ordinary reprocess keeps them (#1309).
     """
     transcript_result = await db.execute(
         select(Transcript).where(Transcript.recording_id == recording_id)
@@ -836,7 +836,7 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
         retained.update({"meeting_edge_focus", "meeting_edge_payload"})
         if preserve_live_work:
             retained.update({"text", "segments"})
-        retained |= notes_kept_on_requeue(existing_transcript)
+        retained |= NOTES_KEPT_ON_REQUEUE
         for field in Transcript.model_fields:
             if field not in retained:
                 setattr(existing_transcript, field, getattr(defaults, field))

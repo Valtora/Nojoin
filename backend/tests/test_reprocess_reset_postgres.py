@@ -1,5 +1,7 @@
 """Retrying a failed recording resets generated transcript products in place.
 
+The meeting notes stay until the retry writes new ones (#1309).
+
 A completed recording's reprocess retains its publication instead
 (`test_reprocess_retention_api.py`).
 """
@@ -7,6 +9,7 @@ A completed recording's reprocess retains its publication instead
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -35,6 +38,12 @@ from backend.utils.canonical_pipeline import (
     update_utterance_text,
 )
 from backend.utils.canonical_pipeline.constants import _load_transcript
+from backend.utils.generation_claim import (
+    GENERATION_CLAIM_EXPIRY,
+    NOTES_RUN,
+    claim_generation,
+)
+from backend.utils.time import utc_now
 from backend.worker.tasks.final_asr import mark_transcript_failed
 
 
@@ -142,17 +151,12 @@ def test_retry_resets_generated_products_in_place(
         )
         assert transcript.segments
         assert transcript.transcript_status == "pending"
-        assert transcript.notes_status == "pending"
         assert transcript.meeting_edge_status == "idle"
         assert (
             transcript.analytics_status == transcript.analytics_ai_status == "pending"
         )
         assert transcript.speaker_name_suggestions == []
-        assert transcript.notes_stale_documents is False
         for field in (
-            "notes",
-            "notes_template_id",
-            "notes_template_sections",
             "meeting_edge_error_message",
             "meeting_edge_source_signature",
             "error_message",
@@ -166,7 +170,57 @@ def test_retry_resets_generated_products_in_place(
         # The last Meeting Edge guidance and its focus stay readable on a retry.
         assert transcript.meeting_edge_focus == "old generated result"
         assert transcript.meeting_edge_payload == {"old": True}
+        # So do the meeting notes, with everything that describes them.
+        assert transcript.notes == "old generated result"
+        assert transcript.notes_status == "completed"
+        assert transcript.notes_template_sections == "old generated result"
+        template = session.exec(select(NotesTemplate)).one()
+        assert transcript.notes_template_id == template.id
+        assert transcript.notes_stale_documents is True
     assert len(stub_celery_dispatch) == 1
+
+
+@pytest.mark.parametrize("notes", ["Typed by Alice Example", None])
+@pytest.mark.parametrize("ended", ["lost", "failed"])
+def test_a_retry_ends_the_last_notes_run_and_keeps_only_its_notes(
+    publication_database: Database,
+    stub_celery_dispatch: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    ended: str,
+    notes: str | None,
+) -> None:
+    """Notes on a first pass that failed short of publishing, its run lost with
+    its worker or failed: nothing still reads as generating or as failed."""
+    engine, recording_id, _ = publication_database
+    with Session(engine) as session:
+        recording = session.get(Recording, recording_id)
+        assert recording is not None
+        recording.status = RecordingStatus.ERROR
+        session.add(recording)
+        transcript = _load_transcript(session, recording_id, lock=True)
+        assert transcript is not None
+        transcript.notes = notes
+        if ended == "lost":
+            claim_generation(transcript, NOTES_RUN)
+            transcript.notes_progress = "Drafting notes, part 2 of 5"
+            transcript.updated_at = (
+                utc_now() - GENERATION_CLAIM_EXPIRY - timedelta(minutes=1)
+            )
+        else:
+            transcript.notes_status = "error"
+            transcript.set_notes_error_message("The AI provider did not answer.")
+        session.add(transcript)
+        session.commit()
+    monkeypatch.setattr(routes_actions, "_recording_has_audio", lambda recording: True)
+    asyncio.run(_reprocess(engine, recording_id))
+    with Session(engine) as session:
+        transcript = _load_transcript(session, recording_id)
+        assert transcript is not None
+        assert transcript.notes == notes
+        assert transcript.notes_status == ("completed" if notes else "pending")
+        assert transcript.notes_run_id is None
+        assert transcript.notes_progress is None
+        assert transcript.error_message is None
 
 
 # A published line keeps its live source when it was corrected or its final line
