@@ -21,12 +21,14 @@ import logging
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlmodel import col, select
 
 from backend.models.recording import Recording
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
+from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
 from backend.utils.canonical_pipeline import (
     recording_ready_for_canonical_backfill,
@@ -41,6 +43,7 @@ from backend.utils.canonical_pipeline.notes_propagation import (
 from backend.utils.canonical_pipeline.speaker import _resolve_active_recording_speaker
 from backend.utils.reprocess_publication import reprocess_replacement_running
 from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
+from backend.utils.speaker_names.sources import KIND_NAME
 from backend.utils.transcript_change import change_sequence_bump
 
 from .helpers import _flag_notes_if_lines_cross_background, _merge_local_speakers
@@ -49,13 +52,22 @@ logger = logging.getLogger(__name__)
 
 
 async def _lock_linked_transcripts(db: AsyncSession, person_id: int) -> None:
-    """Hold the transcript of every meeting the person is linked to."""
+    """Hold the transcript of every meeting the person is linked or named in.
+
+    A meeting still being captured, or processed, has no speaker of theirs yet,
+    only the act that named a live one as them. The final pass holds the
+    transcript from reading that act until its speakers are saved, so it reads
+    the act before a change here or after it, never between.
+    """
     linked = select(RecordingSpeaker.recording_id).where(
         RecordingSpeaker.global_speaker_id == person_id
     )
+    named = select(SpeakerNameEvent.recording_id).where(
+        SpeakerNameEvent.global_speaker_id == person_id
+    )
     await db.execute(
         select(Transcript.id)
-        .where(col(Transcript.recording_id).in_(linked))
+        .where(col(Transcript.recording_id).in_(linked.union(named)))
         .order_by(col(Transcript.recording_id))
         .with_for_update()
     )
@@ -248,6 +260,39 @@ def _hand_over_links(
     session.flush()
 
 
+def _hand_over_names(session: Session, source_id: int, target_id: int) -> None:
+    """Make the naming acts that name the source name the target.
+
+    Deleting the source would leave an act with its old name alone, which the
+    next processing run would give the speaker again (#1318). Only the link
+    moves: the row keeps the name as it was given, for the audit, and its
+    readers show the linked person's own (``linked_person_names``). The copy in
+    the transcript's ``name_anchors`` needs no change. It is read only where
+    the rows are missing, after a restore, and a backup rebuilds it from them.
+    """
+    session.execute(
+        update(SpeakerNameEvent)
+        .where(col(SpeakerNameEvent.global_speaker_id) == source_id)
+        .where(col(SpeakerNameEvent.kind) == KIND_NAME)
+        .values(global_speaker_id=target_id)
+    )
+
+
+async def keep_name_on_naming_acts(db: AsyncSession, person: GlobalSpeaker) -> None:
+    """Leave a person about to be deleted their name on the acts that name them.
+
+    As on their speakers: the link goes with them, and an act from before they
+    were renamed or merged would bring back the name it was given with.
+    """
+    await db.execute(
+        update(SpeakerNameEvent)
+        .where(col(SpeakerNameEvent.global_speaker_id) == person.id)
+        .where(col(SpeakerNameEvent.kind) == KIND_NAME)
+        .where(col(SpeakerNameEvent.name) != person.name)
+        .values(name=person.name)
+    )
+
+
 async def move_links_to_person(
     db: AsyncSession, source: GlobalSpeaker, target: GlobalSpeaker, actor_user_id: int
 ) -> None:
@@ -313,6 +358,7 @@ async def move_links_to_person(
             )
 
     await db.run_sync(lambda session: _hand_over_links(session, source, target))
+    await db.run_sync(lambda session: _hand_over_names(session, source_id, target_id))
     if recording_ids:
         await db.execute(change_sequence_bump(*recording_ids))
     # A meeting rolled back above can have expired them, and async code cannot

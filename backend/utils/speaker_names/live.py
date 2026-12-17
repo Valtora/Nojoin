@@ -25,7 +25,7 @@ label's name, and the two are one live speaker at the final pass
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import func
 from sqlmodel import col, select
@@ -38,7 +38,7 @@ from backend.models.pipeline import (
 from backend.models.speaker_name_event import SpeakerNameEvent
 
 from .anchors import Line, Span, longest_turn, turns_of
-from .events import UserNameAct
+from .events import UserNameAct, linked_person_names
 from .live_carry import live_groups
 from .resolve import MIN_COVERED_MS
 from .sources import AUTHORITY, KIND_MERGE, KIND_NAME, SOURCE_USER
@@ -223,23 +223,40 @@ def _newest_live_row_id(session: Any, recording_id: int, label: str) -> int | No
     ).scalar()
 
 
-def _live_rows(session: Any, recording_id: int) -> list[Any]:
-    return list(
-        session.execute(
-            select(
-                SpeakerNameEvent.anchor_label,
-                SpeakerNameEvent.name,
-                SpeakerNameEvent.kind,
-                SpeakerNameEvent.evidence,
-            )
-            .where(SpeakerNameEvent.recording_id == recording_id)
-            .where(SpeakerNameEvent.surface == SURFACE_LIVE)
-            .order_by(col(SpeakerNameEvent.id))
-        ).all()
-    )
+class _LiveRow(NamedTuple):
+    label: str | None
+    name: str
+    kind: str
+    evidence: dict[str, Any] | None
 
 
-def _merges_of(rows: Iterable[Any]) -> list[tuple[str, str]]:
+def _live_rows(session: Any, recording_id: int) -> list[_LiveRow]:
+    """The recording's live naming acts, oldest first, with each name as it is now."""
+    rows = session.execute(
+        select(
+            SpeakerNameEvent.anchor_label,
+            SpeakerNameEvent.name,
+            SpeakerNameEvent.kind,
+            SpeakerNameEvent.evidence,
+        )
+        .add_columns(col(SpeakerNameEvent.global_speaker_id))
+        .where(col(SpeakerNameEvent.recording_id) == recording_id)
+        .where(col(SpeakerNameEvent.surface) == SURFACE_LIVE)
+        .order_by(col(SpeakerNameEvent.id))
+    ).all()
+    people = linked_person_names(session, (row.global_speaker_id for row in rows))
+    return [
+        _LiveRow(
+            row.anchor_label,
+            people.get(row.global_speaker_id, row.name),
+            row.kind,
+            row.evidence,
+        )
+        for row in rows
+    ]
+
+
+def _merges_of(rows: Iterable[_LiveRow]) -> list[tuple[str, str]]:
     return [
         (str(label), str((evidence or {}).get("into_label")))
         for label, _, kind, evidence in rows
@@ -291,7 +308,7 @@ def record_live_speaker_merge(
     return row
 
 
-def _names_by_label(rows: Iterable[Any]) -> dict[str, str]:
+def _names_by_label(rows: Iterable[_LiveRow]) -> dict[str, str]:
     """The newest name per label, then each merged label shows its group's."""
     row_list = list(rows)
     own: dict[str, str | None] = {}

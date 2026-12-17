@@ -26,7 +26,7 @@ from sqlalchemy.engine import make_url
 
 from backend.tests.postgres_setup import ALEMBIC_INI, migrate_empty_database
 from backend.utils.notes_speaker_labels import (
-    name_speaker_labels,
+    replace_in_generated_notes,
     transcript_names_by_label,
 )
 
@@ -191,7 +191,8 @@ def test_the_upgrade_names_each_label_as_the_transcript_does(
         )
         for speaker_id, label, local_name, person, name, merged_into in SPEAKERS
     ]
-    assert name_speaker_labels(NOTES, transcript_names_by_label(speakers)) == NAMED
+    names = transcript_names_by_label(speakers)
+    assert replace_in_generated_notes(NOTES, names, labels=names)[0] == NAMED
 
     # Running it again changes nothing.
     _alembic(scratch_database, "downgrade", BEFORE)
