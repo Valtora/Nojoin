@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { canEditRecording } from "@/lib/sharing/access";
-import { AlertCircle, RefreshCw } from "lucide-react";
+import { canEditRecording, ownerLabel, ownsRecording } from "@/lib/sharing/access";
+import { AlertCircle, AlertTriangle, RefreshCw } from "lucide-react";
 
 import ReprocessDialog from "@/components/ReprocessDialog";
 import TranscriptView from "@/components/TranscriptView";
@@ -41,6 +41,70 @@ const IGNORE_LIVE_NAMES = () => {};
 /** Unsaved notes shown on their line; the rest are listed above the transcript. */
 const INLINE_NOTES = ["point", "selection"] as const;
 const LISTED_NOTES = ["head", "tail"] as const;
+/** What a run that failed after transcription shows, by the stage it names (#1281). */
+const FAILED_AFTER_TRANSCRIPTION_LINES: Record<string, string> = {
+  speakers: "Speakers could not be identified.",
+  other: "Processing failed after transcription.",
+};
+
+interface RunFailure {
+  title: string;
+  /** Why the run failed, as stored; null when the caller may not read it. */
+  reason: string | null;
+}
+
+/**
+ * Why the last run failed, above the transcript. Only the owner can reprocess
+ * a meeting, so only the owner is offered Retry processing; anyone else it is
+ * shared with is told who can.
+ */
+function RunFailureNotice({ failure, processed, recording, onRetry }: {
+  failure: RunFailure;
+  /** The run failed after publishing its transcript, so the meeting reads as processed. */
+  processed: boolean;
+  recording: Recording;
+  onRetry: () => void;
+}) {
+  const body = (
+    <div className="min-w-0 space-y-1">
+      <p className="font-semibold">{failure.title}</p>
+      {failure.reason ? <p className="wrap-anywhere">{failure.reason}</p> : null}
+      {ownsRecording(recording) ? (
+        <Button
+          size="sm"
+          className="mt-2"
+          iconLeft={<RefreshCw aria-hidden="true" className="h-4 w-4" />}
+          onClick={onRetry}
+        >
+          Retry processing
+        </Button>
+      ) : (
+        <p>
+          {recording.owner
+            ? `Only the owner, ${ownerLabel(recording)}, can retry processing.`
+            : "Only the owner can retry processing."}
+        </p>
+      )}
+    </div>
+  );
+  return processed ? (
+    <div
+      role="status"
+      className="m-4 flex shrink-0 items-start gap-3 rounded-lg border border-status-warning-border bg-status-warning-bg p-4 text-sm text-status-warning-fg"
+    >
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      {body}
+    </div>
+  ) : (
+    <div
+      role="alert"
+      className="m-4 flex shrink-0 items-start gap-3 rounded-lg border border-status-danger-border bg-status-danger-bg p-4 text-sm text-status-danger-fg"
+    >
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      {body}
+    </div>
+  );
+}
 
 interface TranscriptSectionProps {
   liveTranscript?: LiveTranscript;
@@ -268,16 +332,29 @@ export default function TranscriptSection({
   // reason, any other with the step it stopped at. Only while the recording
   // is in ERROR: a retry or speaker-inference run moves it back to
   // processing, and the old failure no longer applies then.
-  const failure = recording.status === RecordingStatus.ERROR
+  const failure: RunFailure | null = recording.status === RecordingStatus.ERROR
     ? transcriptStatus === "error"
       ? { title: "Transcription failed", reason: recording.transcript?.error_message || "Transcription failed." }
       : { title: "Processing failed", reason: recording.processing_step || "Processing stopped before it finished." }
     : null;
+  // A run that failed after publishing its transcript leaves the meeting
+  // processed, showing what it published (#1281). Everyone reads which stage
+  // failed; the stored reason can carry an exception's text, so only those
+  // who can edit read it.
+  const failedStage = recording.failed_after_transcription;
+  const processedWithProblem: RunFailure | null = failure === null && failedStage
+    ? {
+      title: FAILED_AFTER_TRANSCRIPTION_LINES[failedStage] ?? FAILED_AFTER_TRANSCRIPTION_LINES.other,
+      reason: canEditRecording(recording) ? recording.processing_step || null : null,
+    }
+    : null;
+  const shownFailure = failure ?? processedWithProblem;
+  const retryable = shownFailure !== null;
   const [retrying, setRetrying] = useState(false);
   // A retry started elsewhere ends the failure: the dialog does not come
   // back with the next one.
-  useOnDepsChange([failure === null], () => {
-    if (failure === null) setRetrying(false);
+  useOnDepsChange([retryable], () => {
+    if (!retryable) setRetrying(false);
   });
   // An in-flight recording's polls carry no transcript, so a retained one
   // first paints from its utterances read.
@@ -293,36 +370,25 @@ export default function TranscriptSection({
       aria-labelledby="tab-transcript"
       className={`absolute inset-0 flex flex-col outline-none ${active ? "z-10 visible" : "z-0 invisible"}`}
     >
-      {failure ? (
-        <div
-          role="alert"
-          className="m-4 flex shrink-0 items-start gap-3 rounded-lg border border-status-danger-border bg-status-danger-bg p-4 text-sm text-status-danger-fg"
-        >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <div className="min-w-0 space-y-1">
-            <p className="font-semibold">{failure.title}</p>
-            <p className="wrap-anywhere">{failure.reason}</p>
-            <Button
-              size="sm"
-              className="mt-2"
-              iconLeft={<RefreshCw aria-hidden="true" className="h-4 w-4" />}
-              onClick={() => setRetrying(true)}
-            >
-              Retry processing
-            </Button>
-          </div>
-        </div>
+      {shownFailure ? (
+        <RunFailureNotice
+          failure={shownFailure}
+          processed={failure === null}
+          recording={recording}
+          onRetry={() => setRetrying(true)}
+        />
       ) : null}
       <ReprocessDialog
         recordingId={recording.id}
-        isOpen={retrying && failure !== null}
+        isOpen={retrying && retryable}
         onClose={() => setRetrying(false)}
         currentMaxSpeakers={recording.max_speakers ?? null}
         currentTranscriptionLanguage={recording.transcription_language ?? null}
         failed
         // A failed reprocess keeps the transcript it would have replaced,
-        // and a retry replaces it. The live lines a failed first pass left
-        // stay through the retry (#1274).
+        // and a retry replaces it, as it does a transcript a run published
+        // before failing. The live lines a failed first pass left stay
+        // through the retry (#1274).
         hasTranscript={recording.transcript?.retry_keeps_lines !== true &&
           (transcriptSegments.length > 0 || Boolean(recording.transcript?.text))}
       />

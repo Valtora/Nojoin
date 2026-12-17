@@ -325,6 +325,28 @@ class RecordingPublicRead(PublicModel):
     previous_publication_available: bool = False
     reprocess_publication_complete: bool = False
     processing_step: Optional[str] = None
+    # The run that processed this meeting failed after publishing its
+    # transcript, so the meeting reads PROCESSED with what that run published,
+    # and processing_step holds why it failed (#1281). "speakers" when
+    # identifying the speakers failed, "other" for a later step. Left out for
+    # a run that finished, one still running and a recording in ERROR, which
+    # reports its own failure. failed_after_transcription works it out from
+    # the row alone, so every read that serialises a recording carries it,
+    # the recordings list included, whose notifications read it.
+    failed_after_transcription: Optional[Literal["speakers", "other"]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The transcript's status and its notes' status, on the recordings list's
+    # rows only (routes_query.list_recordings), which carry no transcript: the
+    # list's notifications say when a transcript is ready and when notes are
+    # written or fail (#1281). The notes' error text stays with the detail
+    # read. Left out of every other read, whose transcript holds both.
+    transcript_status: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    notes_status: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     processing_eta_seconds: Optional[int] = None
     processing_eta_learning: bool = False
     processing_eta_sample_size: int = 0
@@ -563,12 +585,16 @@ def reported_processing_step(recording: Recording) -> Optional[str]:
 
     The step of a recording in error says why its run failed, which can quote
     the transcription endpoint's reply or carry an exception's text, so
-    :func:`ai_failure_for_caller` keeps it from a viewer. Progress before that
-    is Nojoin's own wording, read by everyone.
+    :func:`ai_failure_for_caller` keeps it from a viewer. So does the step of a
+    processed meeting whose run failed after transcription (#1281). Progress
+    before that is Nojoin's own wording, read by everyone.
     """
     from backend.services.recording_access import ai_failure_for_caller
 
-    if recording.status != RecordingStatus.ERROR:
+    if (
+        recording.status != RecordingStatus.ERROR
+        and failed_after_transcription(recording) is None
+    ):
         return recording.processing_step
     return ai_failure_for_caller(
         "error", recording.processing_step, PROCESSING_FAILED_LINE
@@ -599,6 +625,40 @@ def serialize_document(
         parse_stage=document.parse_stage,
         is_stalled=parse_looks_stalled(document),
     )
+
+
+# How failure_step in backend/worker/tasks/final_publication.py begins the step
+# of a run that failed: with the stage's own label where it names one, which
+# only the speaker stage does (final_words_outlive_failure), or with the kind
+# of error.
+_SPEAKER_STAGE_FAILED = "Speaker identification failed:"
+_RUN_FAILED = ("System Error:", "Error:")
+
+
+def failed_after_transcription(
+    recording: Recording,
+) -> Optional[Literal["speakers", "other"]]:
+    """The stage the run that processed ``recording`` failed at, if it failed
+    after publishing its transcript (#1281).
+
+    The pipeline then reads the recording as PROCESSED, since its transcript is
+    complete (status_manager.update_recording_status), with
+    ``processing_completed_at`` left empty and the failure as its step. A run
+    that finished stamps ``processing_completed_at``, and Retry Speaker
+    Inference hands a meeting back with the step "Completed". A legacy or demo
+    recording with neither carries no failure step either.
+    """
+    if (
+        recording.status != RecordingStatus.PROCESSED
+        or recording.processing_completed_at is not None
+    ):
+        return None
+    step = recording.processing_step or ""
+    if step.startswith(_SPEAKER_STAGE_FAILED):
+        return "speakers"
+    if step.startswith(_RUN_FAILED):
+        return "other"
+    return None
 
 
 def serialize_recording(
@@ -705,6 +765,7 @@ def serialize_recording(
             recording.__dict__.get("transcript")
         ),
         processing_step=reported_processing_step(recording),
+        failed_after_transcription=failed_after_transcription(recording),
         processing_eta_seconds=processing_eta_seconds,
         processing_eta_learning=processing_eta_learning,
         processing_eta_sample_size=processing_eta_sample_size,
