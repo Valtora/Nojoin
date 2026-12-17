@@ -270,6 +270,12 @@ RESTORED_RECORDING_INTERRUPTED_MESSAGE = (
 )
 
 
+RESTORED_REPROCESS_INTERRUPTED_MESSAGE = (
+    "This recording was being reprocessed when the backup was taken, so it was "
+    "restored with its previous transcript. Reprocess it to finish."
+)
+
+
 SKIP_REASON_UNRESOLVED_OWNER = "unresolved_owner"
 
 

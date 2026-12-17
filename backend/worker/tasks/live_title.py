@@ -10,6 +10,7 @@ from backend.core.single_flight import single_flight
 from backend.models.recording import Recording, RecordingStatus, is_live_capture
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.base import live_call_backend
 from backend.utils.canonical_pipeline import build_transcript_segments_for_read
 from backend.utils.languages import (
@@ -128,7 +129,9 @@ def generate_live_title_task(self: Task, recording_id: int) -> None:
             return
         try:
             _generate_live_title(self, recording_id)
-        except Exception:
+        except Exception as exc:
+            if is_task_interruption(exc):
+                raise
             # Optional intelligence must never fail capture or its final notes.
             self.session.rollback()
             logger.exception("Live meeting brief failed for recording %s", recording_id)

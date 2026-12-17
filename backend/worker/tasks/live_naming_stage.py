@@ -43,6 +43,7 @@ from backend.core.single_flight import (
 )
 from backend.models.recording import Recording
 from backend.models.user import User
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.live_ai_backoff import (
     PURPOSE_LIVE_NAMING,
     LiveAIUnavailable,
@@ -103,6 +104,8 @@ def _queue(task_name: str, key: str, recording_id: int) -> None:
         )
     except Exception as exc:  # noqa: BLE001 -- boundary: dispatch is best-effort
         release_claim(key, token)
+        if is_task_interruption(exc):
+            raise
         logger.warning(
             "Failed to queue %s for recording %s: %s", task_name, recording_id, exc
         )

@@ -14,12 +14,18 @@ still find it.
 
 A failure the module absorbs, which no caller sees, such as a model list that
 comes back empty, logs one warning of its own with the same reason.
+
+Celery stopping the task, by a time limit or a termination, is not a failed
+call. ``provider_call_error`` raises that exception again as it is, so every
+handler that wraps its error here lets it through. A handler that recovers from
+the error instead checks ``is_task_interruption`` itself.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.model_probe import safe_provider_detail
 
 # Longer than Test connection's detail, since the reason can be Nojoin's own
@@ -46,7 +52,12 @@ def provider_call_error(
     exc: BaseException,
     secrets: Sequence[str | None] = (),
 ) -> RuntimeError:
-    """The error to raise ``from exc`` for a failed call."""
+    """The error to raise ``from exc`` for a failed call.
+
+    Raises ``exc`` itself, unchanged, when it is Celery stopping the task.
+    """
+    if is_task_interruption(exc):
+        raise exc
     return RuntimeError(
         f"{provider} API error ({task}): {provider_reason(exc, secrets)}"
     )

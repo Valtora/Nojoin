@@ -1,4 +1,4 @@
-from concurrent.futures import CancelledError
+from functools import partial
 
 from backend.processing import final_run_record as final_record
 from backend.processing.engines.errors import (
@@ -18,12 +18,13 @@ from .final_asr import (
     transcribe_with_gpu_oom_retry,
 )
 from .final_publication import (
-    failure_step,
+    clean_up_run,
     final_words_outlive_failure,
     finish_reprocess_projection,
     prepare_reprocess_speakers,
-    roll_back_failed_run,
+    record_failed_run,
     staged_publication_required,
+    stops_the_task,
 )
 from .final_publication import persist_final_transcript as _persist_final_transcript
 from .final_segments import (
@@ -37,6 +38,7 @@ from .notes_handoff import defer_automatic_notes
 from .side_runs import release_holds_among
 from .speaker_assignment import assign_and_identify_speakers
 from .stage_vram import release_asr_vram, release_diarization_vram
+from .stage_vram import release_every_model as _release_pipeline_vram
 from .vad_stage import (
     run_phantom_filter,
     run_vad_stage,
@@ -169,6 +171,8 @@ def _resolve_input_audio(
             session.commit()
             session.refresh(recording)
         except Exception as e:  # noqa: BLE001 -- boundary: duration backfill is best-effort
+            if stops_the_task(e):
+                raise
             logger.warning(
                 f"Could not determine duration for recording {ctx.recording_id}: {e}"
             )
@@ -327,6 +331,8 @@ def _run_final_diarization_stage(
                     log=logger,
                 )
             except Exception as e:  # noqa: BLE001 -- boundary: metrics are best-effort
+                if stops_the_task(e):
+                    raise
                 logger.warning("Could not record diarization speaker stats: %s", e)
     else:
         logger.info("Diarization disabled, skipping speaker separation.")
@@ -431,55 +437,6 @@ def _finalize_transcript_and_notes(
         timeline_notes=timeline_notes,
         detected_transcription_language=transcription_result.get("language"),
     )
-
-
-def _release_pipeline_vram() -> None:
-    """Best-effort release of cached ML models / VRAM after the task.
-
-    Heavy ML imports stay inside this helper so importing the worker module
-    never loads torch/whisper/pyannote. Wrapped so cleanup never crashes the
-    task's finally block.
-    """
-    import torch
-
-    from backend.processing.final_diarization import release_final_native
-
-    release_final_native()
-
-    try:
-        logger.info("Releasing VRAM...")
-
-        from backend.processing.transcribe import release_model_cache
-
-        release_model_cache()
-
-        from backend.processing.diarize import release_pipeline_cache
-
-        release_pipeline_cache()
-
-        from backend.processing.embedding_core import release_embedding_model_cache
-
-        release_embedding_model_cache()
-
-        from backend.processing.segmentation_model import (
-            release_segmentation_model_cache,
-        )
-
-        release_segmentation_model_cache()
-
-        from backend.processing.text_embedding import release_embedding_model
-
-        release_embedding_model()
-
-        import gc
-
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
-        logger.info("VRAM released successfully.")
-    except Exception as e:  # noqa: BLE001 -- boundary: VRAM release is best-effort
-        logger.error("Error releasing VRAM: %s", e)
 
 
 def _prepare_pipeline_run(
@@ -710,21 +667,10 @@ def process_recording_task(
         logger.error(
             "Audio processing error for %s: %s", recording_id, e, exc_info=True
         )
-        roll_back_failed_run(session, recording_id)
-        restore_retained_publication(session, recording_id)
-        recording = session.get(Recording, recording_id)
-        if recording:
-            recording.status = RecordingStatus.ERROR
-            recording.processing_step = failure_step(ctx, e)
-            recording.processing_completed_at = None
-            session.add(recording)
-            session.commit()
-            if not staged or (ctx is not None and ctx.final_transcript_published):
-                update_recording_status(session, recording.id)
+        record_failed_run(session, recording_id, ctx, e, staged=staged)
         return None
 
     except Exception as e:
-        interrupted = is_task_interruption(e) or isinstance(e, CancelledError)
         record_pipeline_metric(
             stage="final_processing_failed",
             recording_id=recording_id,
@@ -733,32 +679,19 @@ def process_recording_task(
             log=logger,
         )
         logger.error("Processing failed for %s: %s", recording_id, e, exc_info=True)
-        roll_back_failed_run(session, recording_id)
-        # An interrupted pass included: nothing retries it, and a Retry
-        # retains the completed transcript again.
-        restore_retained_publication(session, recording_id)
-        recording = session.get(Recording, recording_id)
-        if recording:
-            recording.status = RecordingStatus.ERROR
-            recording.processing_step = failure_step(ctx, e)
-            recording.processing_completed_at = None
-            session.add(recording)
-            session.commit()
-            if not interrupted and (
-                not staged or (ctx is not None and ctx.final_transcript_published)
-            ):
-                update_recording_status(session, recording.id)
-        if interrupted:
+        record_failed_run(session, recording_id, ctx, e, staged=staged)
+        if stops_the_task(e):
             raise
         return None
 
     finally:
-        final_record.end(record_token)
-        for temp_file in temp_files:
-            cleanup_temp_file(temp_file)
-        _release_pipeline_vram()
-        # For an end without a notes step, where a local provider's are queued.
-        queue_waiting_captures(session, recording_id)
+        clean_up_run(
+            partial(final_record.end, record_token),
+            *(partial(cleanup_temp_file, temp_file) for temp_file in temp_files),
+            _release_pipeline_vram,
+            # For an end without a notes step, where a local provider's are queued.
+            partial(queue_waiting_captures, session, recording_id),
+        )
 
     # Processing has committed its terminal state. Optional work must never
     # enter the processing-failure handlers or retry the completed pipeline.
@@ -767,7 +700,7 @@ def process_recording_task(
 
         dispatch_post_processing_followups(recording_id)
     except Exception as exc:
-        if is_task_interruption(exc) or isinstance(exc, CancelledError):
+        if stops_the_task(exc):
             raise
         logger.warning(
             "Could not dispatch follow-up work for recording %s: %s",
@@ -931,7 +864,9 @@ def _recording_uses_browser_capture_impl(session, recording_id: int) -> bool:
             .limit(1)
         )
         return session.exec(statement).first() is not None
-    except Exception:  # noqa: BLE001 -- boundary: an unreadable chunk table must not fail proxy generation; keeping the channels is the safe default
+    except Exception as exc:  # noqa: BLE001 -- boundary: an unreadable chunk table must not fail proxy generation; keeping the channels is the safe default
+        if stops_the_task(exc):
+            raise
         return False
 
 
@@ -979,7 +914,9 @@ def _resolve_meeting_event_context_impl(
     try:
         event = session.get(CalendarEvent, recording.calendar_event_id)
         return meeting_event_context_from_calendar_event(event)
-    except Exception:
+    except Exception as exc:
+        if stops_the_task(exc):
+            raise
         logger.exception(
             "Failed to load calendar event context for recording %s", recording.id
         )

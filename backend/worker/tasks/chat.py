@@ -10,7 +10,10 @@ the assistant ``ChatMessage``; the API relay never persists.
 from collections.abc import Iterator
 from typing import Any
 
+from sqlmodel import Session
+
 from backend.models.chat import ChatMessage
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.base import notes_editor_backend
 from backend.services.chat_relay import ChatStreamPublisher, friendly_chat_error
 from backend.services.live_chat import chat_transcript_in_progress, stream_live_chat
@@ -109,14 +112,27 @@ def meeting_chat_task(  # noqa: PLR0913 - one argument per value the API dispatc
             session.commit()
         publisher.publish_done()
     except Exception as exc:  # noqa: BLE001 -- boundary: relay a friendly error to the client
-        logger.error(  # noqa: F405
-            "meeting_chat_task failed for recording %s: %s", recording_id, exc
-        )
-        try:
-            session.rollback()
-        except Exception:  # noqa: BLE001 -- boundary: the session is being abandoned; a failed rollback changes nothing
-            pass
-        publisher.publish_error(friendly_chat_error(exc))
-        publisher.publish_done()
+        if is_task_interruption(exc):
+            # The relay reads the task's state, so the asker still gets an error.
+            raise
+        _relay_failure(session, publisher, recording_id, exc)
     finally:
         publisher.close()
+
+
+def _relay_failure(
+    session: Session,
+    publisher: ChatStreamPublisher,
+    recording_id: int,
+    exc: Exception,
+) -> None:
+    """Log a failed turn and end the asker's stream with an error for them."""
+    logger.error(  # noqa: F405
+        "meeting_chat_task failed for recording %s: %s", recording_id, exc
+    )
+    try:
+        session.rollback()
+    except Exception:  # noqa: BLE001 -- boundary: the session is being abandoned; a failed rollback changes nothing
+        pass
+    publisher.publish_error(friendly_chat_error(exc))
+    publisher.publish_done()

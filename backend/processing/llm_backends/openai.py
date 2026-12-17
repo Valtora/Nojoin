@@ -36,6 +36,7 @@ from backend.utils.vision import VisionImage, VisionUnsupportedError
 
 logger = logging.getLogger(__name__)
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.base import (
     LLMBackend,
     TruncatedNotesError,
@@ -101,6 +102,8 @@ class OpenAILLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable provider lists nothing
+            if is_task_interruption(e):
+                raise
             logger.warning("OpenAI API error (list models): %s", self._reason(e))
             return []
 
@@ -360,6 +363,8 @@ class OpenAILLMBackend(LLMBackend):
             except NotesRunCancelled:
                 raise
             except Exception as json_mode_error:  # noqa: BLE001 -- boundary: OpenAI-compatible endpoints reject response_format with assorted errors; the plain retry is the fallback
+                if is_task_interruption(json_mode_error):
+                    raise
                 # OpenAI-compatible endpoints may reject response_format; retry
                 # without it. A live call does so only after the server refused
                 # the request itself (400 or 422), as the probe does: after a
@@ -418,6 +423,8 @@ class OpenAILLMBackend(LLMBackend):
             except NotesRunCancelled:
                 raise
             except Exception as json_mode_error:  # noqa: BLE001 -- boundary: OpenAI-compatible endpoints reject response_format with assorted errors; the plain retry is the fallback
+                if is_task_interruption(json_mode_error):
+                    raise
                 # OpenAI-compatible endpoints may reject response_format; the
                 # prompt already mandates a bare JSON object and the parser is
                 # tolerant of fencing, so a plain retry is worth one round trip.
@@ -664,4 +671,6 @@ class OpenAILLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the key did not validate
+            if is_task_interruption(e):
+                raise
             raise ValueError(f"OpenAI API validation failed: {self._reason(e)}") from e

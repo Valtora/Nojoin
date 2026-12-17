@@ -35,6 +35,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Meetings, tags and search
 
+- A meeting whose processing fails after its transcript is saved now gives one notification, that it was processed with a problem. Before, an error notification could come first (#1311).
+
 ### Notes and AI providers
 
 - **Retry processing** on a failed meeting now always keeps its meeting notes until new ones are written. Before, it cleared them on a meeting restored from a backup after a reprocess had failed (#1309).
@@ -47,6 +49,10 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - When adding, saving or merging a person is refused, a notification gives the reason and the dialog stays open with what you typed (#1307).
 
 ### Settings and administration
+
+- **Retry processing** on a meeting restored from a backup now keeps its previous transcript and speakers until the new ones are ready, if a reprocess of it had failed. Before, it deleted them first. For a meeting restored by 4.1.1 or earlier, restore the archive again with **Overwrite** before retrying (#1317).
+- A meeting that was being reprocessed when the backup was taken is restored with its previous transcript, ready to read, edit or reprocess. Before, retrying it deleted that transcript (#1317).
+- A restored meeting whose processing had failed, or had failed after its transcript was saved, now says so and why. Before, one that was processed with a problem read as completed (#1311).
 
 ### API and MCP
 

@@ -3,6 +3,7 @@
 import logging
 
 from backend.models.live_settling_public import public_settling_fields
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.transcript_change import change_sequence_bump
 
 from .assignment import *
@@ -637,7 +638,9 @@ def _transcript_segments_for_read(
     try:
         with session.begin_nested():
             canonical_segments = serialize_canonical_utterances(session, recording_id)
-    except Exception:
+    except Exception as exc:
+        if is_task_interruption(exc):
+            raise
         logger.exception(
             "Canonical transcript read failed for recording %s; using the projection",
             recording_id,

@@ -234,8 +234,8 @@ def test_retrying_a_restored_failed_reprocess_starts_from_no_speakers(
     monkeypatch: pytest.MonkeyPatch,
     live_source: set[str],
 ) -> None:
-    """A restore keeps a failed reprocess's error and drops its marker, so only
-    the lines still say that an earlier run published them."""
+    """A restore by 4.1.1 or earlier kept a failed reprocess's error and dropped
+    its marker, so only the lines still say that an earlier run published them."""
     engine, recording_id, _ = publication_database
     _seed_generated_products(engine, recording_id, RecordingStatus.ERROR)
     with Session(engine) as session:
