@@ -13,7 +13,9 @@ error is still survived there. The live task's own handlers are tested in
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+import importlib
+import sys
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -21,7 +23,6 @@ from billiard.exceptions import Terminated
 from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
 from pyannote.core import Annotation, Segment, Timeline
 
-import backend.processing.diarize as diarize
 import backend.processing.embedding as embedding
 import backend.processing.embedding_core as embedding_core
 import backend.processing.phantom_filter as phantom_filter
@@ -393,20 +394,37 @@ def test_a_failed_phantom_filter_keeps_the_unfiltered_diarisation(monkeypatch):
 # --- Diarisation --------------------------------------------------------------
 
 
-def _load_diarisation_model(monkeypatch, error: Exception):
+@pytest.fixture
+def diarize(monkeypatch) -> ModuleType:
+    """``backend.processing.diarize``. CI installs pyannote.core without
+    pyannote.audio, which the module imports at the top, so there it is
+    imported over a stub, as ``test_diarization_speaker_cap.py`` does."""
+    try:
+        import pyannote.audio  # noqa: F401
+    except ImportError:
+        pyannote_audio = ModuleType("pyannote.audio")
+        pyannote_audio.Pipeline = object
+        monkeypatch.setitem(sys.modules, "pyannote.audio", pyannote_audio)
+        monkeypatch.delitem(sys.modules, "backend.processing.diarize", raising=False)
+    return importlib.import_module("backend.processing.diarize")
+
+
+def _load_diarisation_model(monkeypatch, diarize, error: Exception):
     monkeypatch.setattr(diarize, "resolve_local_pyannote_model", _raising(error))
     return diarize.load_diarization_pipeline("cpu", "token")
 
 
 @STOPS
-def test_a_stop_while_the_diarisation_model_loads_is_not_wrapped(monkeypatch, stop):
+def test_a_stop_while_the_diarisation_model_loads_is_not_wrapped(
+    monkeypatch, diarize, stop
+):
     with pytest.raises(stop):
-        _load_diarisation_model(monkeypatch, stop())
+        _load_diarisation_model(monkeypatch, diarize, stop())
 
 
-def test_a_diarisation_model_that_will_not_load_is_reported(monkeypatch):
+def test_a_diarisation_model_that_will_not_load_is_reported(monkeypatch, diarize):
     with pytest.raises(RuntimeError, match="Could not load diarization pipeline"):
-        _load_diarisation_model(monkeypatch, ValueError("no model"))
+        _load_diarisation_model(monkeypatch, diarize, ValueError("no model"))
 
 
 class _Pipeline:
@@ -424,7 +442,7 @@ class _Pipeline:
         return annotation
 
 
-def _diarise(monkeypatch, tmp_path, *, inference=None, file_info=None):
+def _diarise(monkeypatch, tmp_path, diarize, *, inference=None, file_info=None):
     """Diarise a file with the pipeline raising ``inference`` and the read of
     the file's details raising ``file_info``."""
     import soundfile
@@ -440,19 +458,23 @@ def _diarise(monkeypatch, tmp_path, *, inference=None, file_info=None):
 
 @pytest.mark.parametrize("step", ["inference", "file_info"])
 @STOPS
-def test_a_stop_in_diarisation_ends_it(monkeypatch, tmp_path, step, stop):
+def test_a_stop_in_diarisation_ends_it(monkeypatch, tmp_path, diarize, step, stop):
     with pytest.raises(stop):
-        _diarise(monkeypatch, tmp_path, **{step: stop()})
+        _diarise(monkeypatch, tmp_path, diarize, **{step: stop()})
 
 
-def test_a_failed_diarisation_gives_no_result(monkeypatch, tmp_path):
-    assert _diarise(monkeypatch, tmp_path, inference=ValueError("bad audio")) is None
+def test_a_failed_diarisation_gives_no_result(monkeypatch, tmp_path, diarize):
+    failed = _diarise(monkeypatch, tmp_path, diarize, inference=ValueError("bad"))
+
+    assert failed is None
 
 
 def test_unreadable_file_details_leave_diarisation_to_run(
-    monkeypatch, tmp_path, caplog
+    monkeypatch, tmp_path, diarize, caplog
 ):
-    result = _diarise(monkeypatch, tmp_path, file_info=ValueError("bad header"))
+    result = _diarise(
+        monkeypatch, tmp_path, diarize, file_info=ValueError("bad header")
+    )
 
     assert set(result.labels()) == {"A"}
     assert "Could not read audio file info for logging: bad header" in caplog.text
