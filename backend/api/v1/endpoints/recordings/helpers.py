@@ -36,6 +36,7 @@ from backend.models.recording import (
 from backend.models.speaker import RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
+from backend.services.recording_access import Access, note_caller_access
 from backend.services.recording_identity_service import get_recording_by_public_id
 from backend.utils.browser_capture_audio import BROWSER_MASTER_SUFFIX
 from backend.utils.canonical_pipeline.constants import _load_transcript
@@ -247,7 +248,10 @@ async def _get_owned_recording(
         user_id=user_id,
         options=options,
     )
-    return _assert_recording_owner(recording, user_id)
+    owned = _assert_recording_owner(recording, user_id)
+    # Its owner reads every field a viewer's read leaves out (#1289).
+    note_caller_access(Access.OWNER)
+    return owned
 
 
 def _assert_recording_owner(recording: Recording | None, user_id: int) -> Recording:

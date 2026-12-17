@@ -172,6 +172,19 @@ describe("a note's file", () => {
     expect(viewer).not.toHaveTextContent("Turn it off");
   });
 
+  it.each([
+    ["edit", "Not a PNG file.", "Couldn't be read: Not a PNG file."],
+    ["view", "This file could not be read.", "Couldn't be read."],
+  ] as const)("says why a file couldn't be read to someone who can %s it", async (access, reason, line) => {
+    const viewer = await openViewer(
+      note("still", 65_000, file({ status: "ERROR", use_in_notes: true, error_message: reason })),
+      { access },
+    );
+
+    expect(viewer).toHaveTextContent(line);
+    if (access === "view") expect(viewer).not.toHaveTextContent(reason);
+  });
+
   it("drops an open question about removing the file once the caller can only view", async () => {
     const shown = note("still", 65_000, file());
     const Opener = () => {
