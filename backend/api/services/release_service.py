@@ -262,9 +262,9 @@ async def _fetch_latest_from_github_raw() -> str | None:
 def _replaces_cached(cached: ReleaseCatalog | None, fresh: ReleaseCatalog) -> bool:
     """Whether a lookup's answer takes the place of the one already cached.
 
-    Only GitHub Releases gives the notes and the security marks. When it cannot
-    be reached, its last answer stands until a fallback names a newer release, so
-    a failed lookup neither hides an update nor drops its security mark.
+    Only GitHub Releases gives the notes. When it cannot be reached, its last
+    answer stands until a fallback names a newer release, so a failed lookup does
+    not hide an update.
     """
     if cached is None or cached.latest_version is None or fresh.releases:
         return True
@@ -317,6 +317,11 @@ async def get_release_catalog(force_refresh: bool = False) -> ReleaseCatalog:
 
     async with _release_cache_lock:
         cached = _release_cache["data"]
+        if cached is not None and not catalog.releases:
+            # A fallback has no notes to read marks from. Those already read still
+            # hold, or a server known to lack a security release would be told its
+            # update is an ordinary one until GitHub answered again.
+            catalog.security_versions = cached.security_versions
         _release_cache["expires_at"] = datetime.now() + RELEASE_CACHE_TTL
         if _replaces_cached(cached, catalog):
             _release_cache["data"] = catalog

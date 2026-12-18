@@ -134,6 +134,96 @@ describe("updateNoticeStore", () => {
     expect(getUpdateNotice).toHaveBeenCalledTimes(1);
   });
 
+  // The sign-in page is reached and left without a reload, so whoever signs in
+  // next meets the same store.
+  it("forgets one account's answer before the next signs in, whose check fails", async () => {
+    store().startChecking();
+    await pass(0);
+    expect(store().notice).not.toBeNull();
+
+    store().stopChecking();
+    expect(store().notice).toBeNull();
+
+    getUpdateNotice.mockRejectedValue(new Error("offline"));
+    store().startChecking();
+    await pass(0);
+    expect(getUpdateNotice).toHaveBeenCalledTimes(2);
+    expect(store().notice).toBeNull();
+  });
+
+  it("clears an answer that landed while nobody was signed in", async () => {
+    await store().check();
+    expect(store().notice).not.toBeNull();
+
+    getUpdateNotice.mockRejectedValue(new Error("offline"));
+    store().startChecking();
+    expect(store().notice).toBeNull();
+    await pass(0);
+    expect(store().notice).toBeNull();
+  });
+
+  it("neither joins nor believes a request sent before the stop", async () => {
+    const replies: Array<(value: UpdateNotice) => void> = [];
+    getUpdateNotice.mockImplementation(
+      () => new Promise<UpdateNotice>((resolve) => replies.push(resolve)),
+    );
+    const nothing = answer({ is_update_available: false, show_toast: false, latest_version: null });
+
+    store().startChecking();
+    store().stopChecking();
+    store().startChecking();
+    expect(getUpdateNotice).toHaveBeenCalledTimes(2);
+
+    // The old one answers first: ignored, and the new one is still the one
+    // another part of the page joins.
+    replies[0](answer());
+    await pass(0);
+    expect(store().notice).toBeNull();
+    void store().check();
+    expect(getUpdateNotice).toHaveBeenCalledTimes(2);
+
+    replies[1](nothing);
+    await pass(0);
+    expect(store().notice).toEqual(nothing);
+  });
+
+  it("ignores an old answer that comes after the new one", async () => {
+    const replies: Array<(value: UpdateNotice) => void> = [];
+    getUpdateNotice.mockImplementation(
+      () => new Promise<UpdateNotice>((resolve) => replies.push(resolve)),
+    );
+    const nothing = answer({ is_update_available: false, show_toast: false, latest_version: null });
+
+    store().startChecking();
+    store().stopChecking();
+    store().startChecking();
+    replies[1](nothing);
+    await pass(0);
+    replies[0](answer());
+    await pass(0);
+
+    expect(store().notice).toEqual(nothing);
+  });
+
+  it("ends strict mode's double mount with one live check", async () => {
+    store().startChecking();
+    store().stopChecking();
+    store().startChecking();
+    await pass(0);
+    expect(store().notice).toEqual(answer());
+
+    getUpdateNotice.mockClear();
+    await pass(UPDATE_RECHECK_MS - 1);
+    expect(getUpdateNotice).not.toHaveBeenCalled();
+    await pass(1);
+    expect(getUpdateNotice).toHaveBeenCalledTimes(1);
+    turn("hidden");
+    await pass(UPDATE_STALE_MS);
+    turn("visible");
+    await pass(0);
+    expect(getUpdateNotice).toHaveBeenCalledTimes(2);
+  });
+
   it("sends one request when two parts of the page ask at once", async () => {
     await Promise.all([store().check(), store().check()]);
     expect(getUpdateNotice).toHaveBeenCalledTimes(1);

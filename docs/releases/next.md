@@ -36,6 +36,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### People, tasks and calendar
 
+- **Review** on the notification about a calendar send now asks first when the page has a note that is not saved yet. Before, it left without asking (#1333).
+
 ### Settings and administration
 
 - While the server is behind the latest release, owners and administrators have an **Update to** entry in the navigation that stays until it is updated. Before, dismissing the notification left nothing outside **Settings > Updates** to say so (#1333).

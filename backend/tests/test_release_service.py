@@ -216,21 +216,80 @@ async def test_a_failed_lookup_keeps_the_last_answer(github: FakeGitHub) -> None
 
 
 @pytest.mark.anyio
-async def test_a_fallback_that_names_a_newer_release_is_believed(
-    github: FakeGitHub,
+@pytest.mark.parametrize("force_refresh", [False, True])
+async def test_a_fallback_that_names_a_newer_release_keeps_the_known_marks(
+    github: FakeGitHub, force_refresh: bool
 ) -> None:
-    github.releases = [_release("9.1.1", security=True)]
+    github.releases = [_release("9.1.1", security=True), _release("9.1.0")]
     await get_release_catalog()
 
     github.releases = None
-    github.ghcr_tags = ["9.2.0", "9.1.1"]
+    for latest in ("9.2.0", "9.3.0"):
+        github.ghcr_tags = [latest, "9.1.1", "9.1.0"]
+        _expire_cache()
+        catalog = await get_release_catalog(force_refresh=force_refresh)
+
+        # The fallback is believed about the version, and carries no notes, so
+        # what GitHub said of the releases before it still holds.
+        assert catalog.source == "ghcr"
+        assert catalog.latest_version == latest
+        assert includes_security_release(catalog, "9.1.0") is True
+        assert includes_security_release(catalog, "9.1.1") is False
+
+    # Asked again without a lookup, the cached answer says the same.
+    assert includes_security_release(await get_release_catalog(), "9.1.0") is True
+
+
+@pytest.mark.anyio
+async def test_a_forced_refresh_that_fails_keeps_the_known_marks(
+    github: FakeGitHub,
+) -> None:
+    github.releases = [_release("9.1.1", security=True), _release("9.1.0")]
+    await get_release_catalog()
+
+    github.releases = None
+    github.ghcr_tags = ["9.1.1", "9.1.0"]
+    checked = await get_release_catalog(force_refresh=True)
+
+    assert checked.source == "ghcr"
+    assert includes_security_release(checked, "9.1.0") is True
+
+
+@pytest.mark.anyio
+async def test_a_fallback_marks_nothing_that_was_not_known(github: FakeGitHub) -> None:
+    github.releases = None
+    github.ghcr_tags = ["9.1.0"]
+    first = await get_release_catalog()
+    assert first.security_versions == []
+
+    github.releases = [_release("9.1.0")]
+    _expire_cache()
+    await get_release_catalog()
+    github.releases = None
+    github.ghcr_tags = ["9.2.0", "9.1.0"]
     _expire_cache()
     catalog = await get_release_catalog()
 
     assert catalog.latest_version == "9.2.0"
-    # It carries no notes, so nothing says whether the update is a security one.
+    assert catalog.security_versions == []
     assert includes_security_release(catalog, "9.1.0") is False
 
-    github.releases = [_release("9.2.0"), _release("9.1.1", security=True)]
+
+@pytest.mark.anyio
+async def test_github_replaces_the_marks_when_it_answers_again(
+    github: FakeGitHub,
+) -> None:
+    github.releases = [_release("9.1.1", security=True), _release("9.1.0")]
+    await get_release_catalog()
+    github.releases = None
+    github.ghcr_tags = ["9.2.0"]
     _expire_cache()
     assert includes_security_release(await get_release_catalog(), "9.1.0") is True
+
+    # The heading was taken out of the published body meanwhile.
+    github.releases = [_release("9.2.0"), _release("9.1.1"), _release("9.1.0")]
+    _expire_cache()
+    catalog = await get_release_catalog()
+
+    assert catalog.security_versions == []
+    assert includes_security_release(catalog, "9.1.0") is False

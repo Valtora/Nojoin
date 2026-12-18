@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useNotificationStore } from "@/lib/notificationStore";
@@ -138,6 +139,31 @@ describe("UpdateNotice", () => {
     await press("Snooze for a week");
 
     expect(await screen.findByText(/Could not save that choice/)).toBeInTheDocument();
+  });
+
+  it("shows the next person to sign in nothing of the last one's, even when their check fails", async () => {
+    const admin = await openPage();
+    expect(navEntry()).toBeInTheDocument();
+    admin.unmount();
+
+    getUpdateNotice.mockReset().mockRejectedValue(new Error("offline"));
+    render(<Page />);
+    expect(navEntry()).toBeNull();
+    expect(toast()).toBeNull();
+
+    await waitFor(() => expect(getUpdateNotice).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect(navEntry()).toBeNull();
+    expect(toast()).toBeNull();
+  });
+
+  it("shows one notification under strict mode's double mount", async () => {
+    getUpdateNotice.mockResolvedValue(answer());
+    render(<StrictMode><Page /></StrictMode>);
+
+    await waitFor(() => expect(toast()).toBeInTheDocument());
+    expect(useNotificationStore.getState().activeNotifications).toHaveLength(1);
+    expect(navEntry()).toBeInTheDocument();
   });
 
   it("replaces the notification when a newer release comes out", async () => {

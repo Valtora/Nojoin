@@ -604,7 +604,7 @@ Logs, build output and the worktree go under `~/.cache/nojoin-release/<version>/
 
 ### Runtime Version Detection
 
-The API takes its version from `NOJOIN_SERVER_VERSION`, then `/app/.build-version` (written when the image is built), then `docs/VERSION` in a source checkout. The latest published version comes from the GitHub Releases API, with GHCR tags and the raw `docs/VERSION` on `main` as fallbacks. The API keeps GitHub's last answer when a later lookup fails, until a fallback names a newer release.
+The API takes its version from `NOJOIN_SERVER_VERSION`, then `/app/.build-version` (written when the image is built), then `docs/VERSION` in a source checkout. The latest published version comes from the GitHub Releases API, with GHCR tags and the raw `docs/VERSION` on `main` as fallbacks. When a later lookup fails, the API keeps GitHub's last answer until a fallback names a newer release. The security marks it has read stay past that, until GitHub answers again ([Release Notes](#release-notes)).
 
 ## Supply-Chain and Release Hardening
 

@@ -17,6 +17,7 @@ interface UpdateNoticeState {
   check: () => Promise<void>;
   /** Hides the notification and tells the server. Rejects if it was not saved. */
   dismiss: (action: UpdateNoticeAction, version: string) => Promise<void>;
+  /** Both forget the last answer, which was one account's and not the next's. */
   startChecking: () => void;
   stopChecking: () => void;
 }
@@ -40,6 +41,9 @@ export const useUpdateNoticeStore = create<UpdateNoticeState>((set, get) => {
   // Moves on as a dismissal is sent and again once it is saved. An answer asked
   // for before either may not know of it yet.
   let dismissals = 0;
+  // Moves on with each start and stop. The sign-in page is reached without a
+  // reload, so a request can outlive the account that sent it.
+  let session = 0;
 
   const clearTimer = () => {
     if (timer !== null) {
@@ -67,8 +71,11 @@ export const useUpdateNoticeStore = create<UpdateNoticeState>((set, get) => {
 
   const runCheck = async () => {
     clearTimer();
+    const askedIn = session;
     const askedAfter = dismissals;
     const answer = await getUpdateNotice().catch(() => null);
+    if (askedIn !== session) return;
+    inFlight = null;
     lastCheckedAt = Date.now();
     if (answer) {
       const current = askedAfter === dismissals;
@@ -77,13 +84,20 @@ export const useUpdateNoticeStore = create<UpdateNoticeState>((set, get) => {
     scheduleNext();
   };
 
+  /** Starts clean, with nothing asked or answered for whoever came before. */
+  const forget = () => {
+    session += 1;
+    clearTimer();
+    inFlight = null;
+    lastCheckedAt = null;
+    set({ notice: null });
+  };
+
   return {
     notice: null,
 
     check: () => {
-      inFlight ??= runCheck().finally(() => {
-        inFlight = null;
-      });
+      inFlight ??= runCheck();
       return inFlight;
     },
 
@@ -101,7 +115,7 @@ export const useUpdateNoticeStore = create<UpdateNoticeState>((set, get) => {
     startChecking: () => {
       if (running) return;
       running = true;
-      lastCheckedAt = null;
+      forget();
       document.addEventListener("visibilitychange", onVisibilityChange);
       onVisibilityChange();
     },
@@ -109,7 +123,7 @@ export const useUpdateNoticeStore = create<UpdateNoticeState>((set, get) => {
     stopChecking: () => {
       running = false;
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      clearTimer();
+      forget();
     },
   };
 });
