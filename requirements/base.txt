@@ -22,7 +22,7 @@ httpx==0.29.0
 # pillow (export chart images and reportlab in the api image; matplotlib,
 #   python-pptx, pytesseract and fastembed in the worker): 13.0.0 is the first
 #   release with the fixes for 20 advisories, two of them critical (#526).
-urllib3==2.8.0
+urllib3==2.8.1
 pillow==13.0.0
 alembic==1.20.1
 pgvector==0.5.1

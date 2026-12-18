@@ -2,15 +2,15 @@
 celery[redis]==5.7.0
 openai-whisper==20250625
 # Parakeet ASR engine (pluggable transcription backend)
-onnx-asr==0.12.0
+onnx-asr==0.13.0
 # onnxruntime-gpu (CUDA build) is installed in docker/Dockerfile.worker: it must
 # replace the CPU-only onnxruntime pinned below, not coexist with it.
 silero-vad==6.3
 numpy==2.4.6
 pandas==3.1.2
-openai>=3.66.0
-anthropic>=2.18.0
-google-genai>=3.8.0
+openai>=3.69.1
+anthropic>=2.21.0
+google-genai>=3.9.0
 watchdog==7.1.1
 
 # Document parsing. pypdfium2 (PDFium) reads PDF text and renders pages for the
@@ -53,7 +53,7 @@ opentelemetry-exporter-otlp==1.46.1
 # Arrives with opentelemetry-exporter-otlp. Pinned because 1.84.1 is the first
 # release whose bundled roots.pem drops the distrusted emSign ECC Root CA - G3
 # (#585), and an image built while 1.84.0 was current would otherwise keep it.
-grpcio==1.86.0
+grpcio==1.86.1
 pyannote-core==6.1.0
 pyannote-database==6.3.0
 pyannote-metrics==4.3.0
@@ -72,13 +72,13 @@ safetensors==0.8.0
 # later require huggingface-hub>=2.4, which fastembed's cap holds back (see the
 # ignore entries in .github/dependabot.yml).
 transformers==5.24.1
-librosa==1.0.1
+librosa==1.1.0
 soxr==1.2.0
 lazy-loader==0.6
 msgpack==1.2.4
 decorator==5.3.2
 pooch==1.9.0
-platformdirs==4.14.9
+platformdirs==4.15.1
 # Transformers' CLI dependency and its helpers, present in a clean
 # worker-stack resolution even though native inference uses neither CLI.
 typer==0.29.3
@@ -104,7 +104,7 @@ torchcodec==1.0.0
 # huggingface_hub, numpy and requests are above and in base.txt. Keep
 # onnxruntime in step with onnxruntime-gpu in docker/Dockerfile.worker, which
 # replaces it in the image.
-fastembed==0.9.1
+fastembed==0.10.0
 onnxruntime==1.32.0
 tokenizers==0.23.3
 loguru==0.7.3
