@@ -38,7 +38,16 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Settings and administration
 
+- While the server is behind the latest release, owners and administrators have an **Update to** entry in the navigation that stays until it is updated. Before, dismissing the notification left nothing outside **Settings > Updates** to say so (#1333).
+- A tab left open learns of a new release within about an hour. Before, only opening or reloading Nojoin checked (#1333).
+- The update notification opens **Settings > Updates**, with the notes and the upgrade commands, instead of GitHub. **Later** replaces **Remind Me**, and **Snooze for a week** replaces **Skip Update**, so a release you had skipped shows again if the server is still behind it (#1333).
+- The update notification waits while its tab is recording or paused, and shows once the recording ends (#1333).
+- A release marked as a security release says so in the notification, the navigation and **Settings > Updates**, and cannot be snoozed for a week (#1333).
+- The upgrade commands in **Settings > Updates** now match the release notes: after a backup, `git pull`, `docker compose pull`, `docker compose down` and `docker compose up -d`. Before, they left out updating the checkout and stopping the stack (#1333).
+
 ### API and MCP
+
+- `GET /api/v1/version` adds `is_security_update`, and `is_security` on each release. `GET /api/v1/version/update-notice` answers `is_update_available`, `show_toast` and `is_security_update` in place of `show` and `release_url`, and `POST` to it takes the actions `later` and `snooze` in place of `remind` and `skip` (#1333).
 
 ### Deployment and dependencies
 

@@ -604,7 +604,7 @@ Logs, build output and the worktree go under `~/.cache/nojoin-release/<version>/
 
 ### Runtime Version Detection
 
-The API takes its version from `NOJOIN_SERVER_VERSION`, then `/app/.build-version` (written when the image is built), then `docs/VERSION` in a source checkout. The latest published version comes from the GitHub Releases API, with GHCR tags and the raw `docs/VERSION` on `main` as fallbacks.
+The API takes its version from `NOJOIN_SERVER_VERSION`, then `/app/.build-version` (written when the image is built), then `docs/VERSION` in a source checkout. The latest published version comes from the GitHub Releases API, with GHCR tags and the raw `docs/VERSION` on `main` as fallbacks. The API keeps GitHub's last answer when a later lookup fails, until a fallback names a newer release.
 
 ## Supply-Chain and Release Hardening
 
@@ -749,10 +749,21 @@ Each release has notes in two places:
 
 **In the version-bump pull request.** `python3 scripts/cut_release_notes.py X.Y.Z` writes `docs/releases/X.Y.Z.md` from `next.md`, titled with the version and dated today unless `--date YYYY-MM-DD` gives another day. It leaves out the guidance comments and every section still empty, resets `next.md` to its skeleton and lists the version first in the index. It leaves `docs/VERSION` alone, refuses a version that already has a page, and runs on the release host's system Python. `--skeleton` prints the empty `next.md`. Then rewrite the hand-written parts of the template from the new page: **Before you upgrade**, one line for each breaking change and manual step; **What's new**, at most five bullets of one sentence each, with no issue numbers; and **Upgrade**.
 
+**Marking a security release.** A release that fixes a security problem in Nojoin, or in something its images carry that an operator is exposed to, has this section in its body, above **Before you upgrade**:
+
+```markdown
+### Security update
+
+- This release fixes a security problem. Update as soon as you can.
+```
+
+The heading is what marks it, written exactly so on a line of its own. The app reads it from the published body, outside comments and code blocks: **Settings > Updates** badges the release, and the notification and navigation entry that owners and admins see turn into security ones on every server older than it, ordinary releases published after it included ([USAGE.md](USAGE.md#updates)). Keep the text neutral. Say who is affected and how soon to update, and leave what the problem is and how it could be used to the advisory ([SECURITY.md](SECURITY.md#emergency-security-release-and-artifact-revocation)). An ordinary dependency bump is not a security release. Take the section out again in the next release's template. Adding or removing the heading in a published body on GitHub changes the mark too. Servers on 4.1.2 or earlier do not read it.
+
 **What Docs validation checks.** [scripts/validate_docs.py](../scripts/validate_docs.py) runs in the `Docs validation` job on every pull request and fails when:
 
 - the template has lost `{{VERSION}}`, `{{IMAGE_DIGESTS}}`, `{{CHANGELOG}}` or the link to the full notes at the release's tag. A body without a placeholder publishes without that part, as 2.10.0 shipped with no changelog (#480).
 - the template's hand-written part runs past 350 words, or **What's new** past five bullets or 40 words in a bullet. A word is a run of characters with a letter or digit in it, and HTML comments, the placeholders, code blocks and the collapsed blocks are not counted. A release with unusually many breaking changes raises the limits at the top of the script, deliberately, in its own pull request.
+- a line of the template is close to the `### Security update` heading but not the same, such as `### Security fixes` or the right words at the wrong level or in another case. The app would read that release as an ordinary one, with no error. The check's output also says whether the template marks a security release.
 - `docs/releases/<docs/VERSION>.md` is missing or not in the index, or `next.md` has lost, added or reordered a heading. The skeleton and its headings are defined once, in [scripts/cut_release_notes.py](../scripts/cut_release_notes.py).
 
 **When the release publishes.** After the rolling tags move, `publish-release-notes` finds the previous tag with `git describe`, renders that range with `scripts/render_release_notes.py`, looks up the published digests and fills the template, all from the tag's own checkout. A re-run therefore uses the tag's own template. The commit list is grouped by Conventional Commit type, with the minor commits folded into a block of their own. `make_latest` follows `publish_latest`.

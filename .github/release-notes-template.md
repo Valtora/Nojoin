@@ -10,6 +10,12 @@ docs/releases/<version>.md, which scripts/cut_release_notes.py makes from
 docs/releases/next.md. Docs validation caps the hand-written part at 350 words
 and What's new at five bullets of at most 40 words each
 (scripts/validate_docs.py). Everything else belongs in the full notes.
+
+A security release also has a section headed exactly `### Security update`, on
+a line of its own above Before you upgrade. The app reads that heading and
+warns the owners and admins of every older server. Word it neutrally, with no
+detail of the problem, and take it out again for the next release
+(docs/DEVELOPMENT.md, "Release Notes").
 -->
 
 ## Nojoin {{VERSION}}
