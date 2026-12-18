@@ -1724,6 +1724,8 @@ export interface ReleaseInfo {
   body: string | null;
   draft: boolean;
   prerelease: boolean;
+  /** Its notes have the heading that marks a security release. */
+  is_security: boolean;
   assets: ReleaseAsset[];
 }
 
@@ -1738,6 +1740,8 @@ export interface VersionInfo {
   latest_version: string | null;
   is_update_available: boolean;
   update_status: UpdateStatus;
+  /** The pending update is a security release, or has one on the way to it. */
+  is_security_update: boolean;
   release_url: string | null;
   current_release_url?: string | null;
   latest_published_at?: string | null;
@@ -1745,16 +1749,26 @@ export interface VersionInfo {
   releases: ReleaseInfo[];
 }
 
-/** Whether to show the signed-in admin the update notification. */
+/**
+ * What to tell the signed-in owner or admin about a newer release. Everyone
+ * else is told nothing: no update, and no latest version.
+ */
 export interface UpdateNotice {
-  show: boolean;
+  /** Drives the entry in the navigation, which no dismissal hides. */
+  is_update_available: boolean;
+  /** Drives the notification, which Later and Snooze hide. */
+  show_toast: boolean;
+  is_security_update: boolean;
   current_version: string;
   latest_version: string | null;
-  release_url: string | null;
 }
 
-/** Skip hides one release for good; remind hides it until the next login. */
-export type UpdateNoticeAction = "skip" | "remind";
+/**
+ * Later hides the notification for one release until the next sign-in. Snooze
+ * hides it for a week, whatever is released meanwhile short of a security
+ * release.
+ */
+export type UpdateNoticeAction = "later" | "snooze";
 
 export interface SpeakerSegment {
   recording_id: RecordingId;

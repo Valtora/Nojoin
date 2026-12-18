@@ -11,8 +11,10 @@ vi.mock("./SettingsProvider", () => ({
 }));
 
 const getVersion = vi.fn();
+const getUpdateNotice = vi.fn();
 vi.mock("@/lib/api", () => ({
   getVersion: (...args: unknown[]) => getVersion(...args),
+  getUpdateNotice: (...args: unknown[]) => getUpdateNotice(...args),
 }));
 
 import UpdatesSettings from "./UpdatesSettings";
@@ -41,6 +43,7 @@ const release = (version: string): ReleaseInfo => ({
   body: body(version),
   draft: false,
   prerelease: false,
+  is_security: false,
   assets: [],
 });
 
@@ -49,6 +52,7 @@ const versionInfo: VersionInfo = {
   latest_version: "9.2.0",
   is_update_available: false,
   update_status: "current",
+  is_security_update: false,
   release_url: null,
   latest_published_at: "2026-10-15T00:00:00Z",
   releases: [release("9.2.0"), release("9.1.0")],
@@ -57,6 +61,7 @@ const versionInfo: VersionInfo = {
 beforeEach(() => {
   context.isAdmin = false;
   getVersion.mockResolvedValue(versionInfo);
+  getUpdateNotice.mockReset().mockResolvedValue(null);
   setCachedUserTimeZone("UTC");
 });
 
@@ -170,6 +175,50 @@ describe("UpdatesSettings", () => {
     render(<UpdatesSettings />);
 
     expect(await screen.findByText("How to upgrade")).toBeTruthy();
+    // The release notes' own steps: a backup, then the stack down before up.
+    expect(screen.getByText(/^Make a backup first/)).toBeVisible();
+    expect(
+      screen.getByText(/^git pull/).textContent?.split("\n"),
+    ).toEqual(["git pull", "docker compose pull", "docker compose down", "docker compose up -d"]);
+  });
+
+  it("badges marked releases and tells administrators the update is a security one", async () => {
+    const behind: VersionInfo = {
+      ...versionInfo,
+      current_version: "9.1.0",
+      latest_version: "9.3.0",
+      is_update_available: true,
+      update_status: "update-available",
+      is_security_update: true,
+      releases: [
+        release("9.3.0"),
+        { ...release("9.2.0"), is_security: true },
+        release("9.1.0"),
+      ],
+    };
+    getVersion.mockResolvedValue(behind);
+    const { unmount } = render(<UpdatesSettings />);
+
+    const marked = await screen.findByRole("button", { name: /v9\.2\.0/ });
+    expect(marked).toHaveTextContent("Security update");
+    expect(screen.getByRole("button", { name: /v9\.3\.0/ })).not.toHaveTextContent("Security update");
+    expect(screen.getByText("Update available")).toBeVisible();
+    expect(screen.queryByText("Security update available")).toBeNull();
+    unmount();
+
+    context.isAdmin = true;
+    render(<UpdatesSettings />);
+
+    expect(await screen.findByText("Security update available")).toBeVisible();
+    expect(screen.getByText(/brings in a security fix/)).toBeVisible();
+  });
+
+  it("has the navigation ask again, so both say the same", async () => {
+    render(<UpdatesSettings />);
+    fireEvent.click(await screen.findByRole("button", { name: "Check for updates" }));
+    await screen.findByRole("button", { name: "Check for updates" });
+
+    expect(getUpdateNotice).toHaveBeenCalled();
   });
 });
 

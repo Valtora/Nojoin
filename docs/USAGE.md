@@ -620,13 +620,19 @@ Notifications appear at the bottom right, or across the bottom of a phone's scre
 
 ## Updates
 
-**Settings > Updates** shows the installed version, the latest release and each release's notes, from GitHub Releases when the server can reach GitHub. The installed and latest releases are open, and older ones expand when you choose them. A release's image digests sit closed under **Container images**, and from 4.0.0 its list of commits under **Commits**, with a link to the release's full notes in [docs/releases](releases/README.md).
+**Settings > Updates** shows the installed version, the latest release and each release's notes, from GitHub Releases when the server can reach GitHub. The installed and latest releases are open, and older ones expand when you choose them. A security release carries a **Security update** badge. A release's image digests sit closed under **Container images**, and from 4.0.0 its list of commits under **Commits**, with a link to the release's full notes in [docs/releases](releases/README.md).
 
-When a newer release is out, owners and administrators get a persistent notification about it each time they open Nojoin:
+When a newer release is out, owners and administrators are told in two places. Nobody else sees either.
 
-- **Go to Releases** opens the release on GitHub and leaves the notification up.
-- **Skip Update** hides it until the next release, on every device.
-- **Remind Me**, or the close button, hides it until you next sign in. Reloading the page does not bring it back.
+- An **Update to** entry, with the new version's number, in the navigation above **Notifications**. It opens **Settings > Updates** and stays until the server is updated: nothing hides it.
+- A notification, with these choices:
+  - **See what's new** opens **Settings > Updates**, then hides the notification as **Later** does.
+  - **Later**, or the close button, hides it until you next sign in or another release comes out. Reloading the page does not bring it back.
+  - **Snooze for a week** hides it on every device for seven days, whatever is released in them, except a security release.
+
+When the update includes a security release, whether that is the latest or one between it and the installed version, both say so and turn amber. The notification then has no **Snooze for a week**, and it shows even during a snooze you chose before.
+
+Nojoin checks for a release when you open it, about every hour while its tab is on screen, and when you return to a tab after a while. A notification waits while that tab is recording or paused and shows once the recording ends. Once the server is updated, both go by themselves.
 
 ## Troubleshooting
 

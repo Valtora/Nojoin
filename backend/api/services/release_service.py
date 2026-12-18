@@ -8,6 +8,8 @@ from datetime import datetime, timedelta
 import httpx
 from pydantic import BaseModel
 
+from backend.utils.security_release import marks_security_update
+
 logger = logging.getLogger(__name__)
 
 GITHUB_RELEASES_API_URL = "https://api.github.com/repos/Valtora/Nojoin/releases"
@@ -20,7 +22,12 @@ GHCR_TOKEN_URL = "https://ghcr.io/token?scope=repository:valtora/nojoin-api:pull
 GHCR_TAGS_URL = "https://ghcr.io/v2/valtora/nojoin-api/tags/list"
 
 RELEASE_CACHE_TTL = timedelta(minutes=10)
+# The releases listed in Settings > Updates.
 MAX_RELEASE_HISTORY = 12
+# The releases read for their security mark, GitHub's largest page. A server far
+# behind is the one that most needs to hear about a security release, so the
+# check reaches past the releases the page lists.
+SECURITY_LOOKBACK = 100
 SEMVER_PATTERN = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
 _release_cache = {
@@ -46,6 +53,7 @@ class ReleaseInfo(BaseModel):
     body: str | None = None
     draft: bool = False
     prerelease: bool = False
+    is_security: bool = False
     assets: list[ReleaseAssetInfo] = []
 
 
@@ -55,6 +63,8 @@ class ReleaseCatalog(BaseModel):
     latest_release_url: str | None = None
     latest_published_at: datetime | None = None
     releases: list[ReleaseInfo] = []
+    # Every release found marked as a security release, listed above or not.
+    security_versions: list[str] = []
 
 
 def normalise_version(value: str | None) -> str | None:
@@ -104,6 +114,21 @@ def determine_update_status(
     return "current"
 
 
+def includes_security_release(
+    catalog: ReleaseCatalog, current_version: str | None
+) -> bool:
+    """Whether updating to the latest release brings in a security release.
+
+    Any marked release newer than the installed one counts, up to the latest: an
+    ordinary release that follows a security release still carries its fix.
+    """
+    return any(
+        compare_versions(current_version, version) == -1
+        and compare_versions(version, catalog.latest_version) in (-1, 0)
+        for version in catalog.security_versions
+    )
+
+
 def get_release_by_version(
     releases: list[ReleaseInfo], version: str | None
 ) -> ReleaseInfo | None:
@@ -131,7 +156,7 @@ def _release_sort_key(release: ReleaseInfo) -> tuple[int, int, int]:
     return parse_semver(release.version) or (0, 0, 0)
 
 
-async def _fetch_github_releases(limit: int = MAX_RELEASE_HISTORY) -> list[ReleaseInfo]:
+async def _fetch_github_releases(limit: int = SECURITY_LOOKBACK) -> list[ReleaseInfo]:
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "Nojoin",
@@ -182,6 +207,7 @@ async def _fetch_github_releases(limit: int = MAX_RELEASE_HISTORY) -> list[Relea
                 body=item.get("body") or None,
                 draft=bool(item.get("draft", False)),
                 prerelease=bool(item.get("prerelease", False)),
+                is_security=marks_security_update(item.get("body")),
                 assets=assets,
             )
         )
@@ -233,6 +259,18 @@ async def _fetch_latest_from_github_raw() -> str | None:
     return None
 
 
+def _replaces_cached(cached: ReleaseCatalog | None, fresh: ReleaseCatalog) -> bool:
+    """Whether a lookup's answer takes the place of the one already cached.
+
+    Only GitHub Releases gives the notes. When it cannot be reached, its last
+    answer stands until a fallback names a newer release, so a failed lookup does
+    not hide an update.
+    """
+    if cached is None or cached.latest_version is None or fresh.releases:
+        return True
+    return compare_versions(fresh.latest_version, cached.latest_version) == 1
+
+
 async def get_release_catalog(force_refresh: bool = False) -> ReleaseCatalog:
     global _release_cache
 
@@ -251,7 +289,10 @@ async def get_release_catalog(force_refresh: bool = False) -> ReleaseCatalog:
             latest_version=releases[0].version,
             latest_release_url=releases[0].html_url,
             latest_published_at=releases[0].published_at,
-            releases=releases,
+            releases=releases[:MAX_RELEASE_HISTORY],
+            security_versions=[
+                release.version for release in releases if release.is_security
+            ],
         )
     else:
         latest_version = await _fetch_latest_from_ghcr()
@@ -275,7 +316,17 @@ async def get_release_catalog(force_refresh: bool = False) -> ReleaseCatalog:
         )
 
     async with _release_cache_lock:
-        _release_cache["data"] = catalog
+        cached = _release_cache["data"]
+        if cached is not None and not catalog.releases:
+            # A fallback has no notes to read marks from. Those already read still
+            # hold, or a server known to lack a security release would be told its
+            # update is an ordinary one until GitHub answered again.
+            catalog.security_versions = cached.security_versions
         _release_cache["expires_at"] = datetime.now() + RELEASE_CACHE_TTL
+        if _replaces_cached(cached, catalog):
+            _release_cache["data"] = catalog
+        elif not force_refresh:
+            # Someone who asked for a fresh check is told how it went instead.
+            return cached
 
     return catalog

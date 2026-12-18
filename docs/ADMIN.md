@@ -256,7 +256,7 @@ With automatic selection, verified Nemotron assets improve live labels for small
 
 ### Updates
 
-**Settings > Updates** shows the installed and latest versions and each release's notes ([USAGE.md](USAGE.md#updates)). Administrators also see the upgrade commands, and Owners and Admins get a notification when a new release is out. Users without an administrator role see neither.
+**Settings > Updates** shows the installed and latest versions and each release's notes ([USAGE.md](USAGE.md#updates)). Administrators also see the upgrade commands, which are those in [DEPLOYMENT.md](DEPLOYMENT.md#updating-a-deployment), and whether the update includes a security fix. While the server is behind the latest release, Owners and Admins have an **Update to** entry in the navigation that nothing hides, and get a notification they can put off until their next sign-in or for a week. A security release cannot be put off for a week. Users without an administrator role see only the versions and the notes.
 
 ## Operational Notes
 

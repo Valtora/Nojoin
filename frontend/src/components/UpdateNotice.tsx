@@ -1,73 +1,99 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 
-import { dismissUpdateNotice, getUpdateNotice } from "@/lib/api";
+import { useCapture } from "@/lib/capture/CaptureProvider";
 import { useNotificationStore } from "@/lib/notificationStore";
+import { useServiceStatusStore } from "@/lib/serviceStatusStore";
+import { UPDATES_HREF, useUpdateNoticeStore } from "@/lib/updateNoticeStore";
 import type { UpdateNoticeAction } from "@/types";
 
-const RELEASES_URL = "https://github.com/Valtora/Nojoin/releases/latest";
-
 /**
- * Tells an owner or admin, once per page load, that a newer release exists.
+ * Tells an owner or admin, with a notification, that a newer release is out.
  *
- * The server decides whether to show it, so the choices hold across tabs and
- * devices:
- *   Go to Releases -> opens the release, leaving the notification up
- *   Skip Update    -> never shown again for this release; the next one shows it
- *   Remind Me / x  -> hidden for the rest of this login, so a refresh does not
- *                     bring it back but signing in again does
+ * It also keeps the shared answer in `updateNoticeStore` fresh, which the
+ * entry in the navigation reads. The server decides whether to show it:
+ *   See what's new -> opens Settings > Updates, and counts as Later
+ *   Later / x      -> hidden for the rest of this login, for this release
+ *   Snooze         -> hidden for a week; not offered for a security release
+ *
+ * It follows the answer: a newer release replaces it, and it goes once the
+ * server is updated or another tab puts it off.
  */
 export default function UpdateNotice() {
+  const router = useRouter();
+  const { ownedRecordingId, status } = useCapture();
+  const notice = useUpdateNoticeStore((state) => state.notice);
+  const check = useUpdateNoticeStore((state) => state.check);
+  const dismiss = useUpdateNoticeStore((state) => state.dismiss);
+  const startChecking = useUpdateNoticeStore((state) => state.startChecking);
+  const stopChecking = useUpdateNoticeStore((state) => state.stopChecking);
+  const serverVersion = useServiceStatusStore((state) => state.backendVersion);
   const addNotification = useNotificationStore((state) => state.addNotification);
-  const checkedRef = useRef(false);
+  const dismissToast = useNotificationStore((state) => state.dismissToast);
+
+  const installed = notice?.current_version ?? null;
+  const latest = notice?.latest_version ?? null;
+  const isSecurity = notice?.is_security_update ?? false;
+  // Nothing covers a capture this tab runs, from the share picker to the end
+  // of its upload; the navigation entry shows meanwhile. A paused capture this
+  // tab no longer holds, after a reload, does not count: it can wait for ever.
+  const capturing =
+    ownedRecordingId !== null || status === "starting" || status === "finalizing";
+  const show = Boolean(notice?.show_toast) && !capturing;
 
   useEffect(() => {
-    if (checkedRef.current) {
-      return;
+    startChecking();
+    return stopChecking;
+  }, [startChecking, stopChecking]);
+
+  // The health poll sees an upgraded server come back long before the next
+  // check is due.
+  useEffect(() => {
+    if (serverVersion && installed && serverVersion !== installed) {
+      void check();
     }
-    checkedRef.current = true;
+  }, [serverVersion, installed, check]);
 
-    void getUpdateNotice()
-      .then((notice) => {
-        const version = notice.latest_version;
-        if (!notice.show || !version) {
-          return;
-        }
+  useEffect(() => {
+    if (!show || !latest || !installed) return;
 
-        const dismiss = (action: UpdateNoticeAction) => {
-          void dismissUpdateNotice(action, version).catch(() => {
-            addNotification({
-              type: "error",
-              message: "Could not save that choice, so the update notification will return.",
-            });
-          });
-        };
-
+    const choose = (action: UpdateNoticeAction) => {
+      void dismiss(action, latest).catch(() => {
         addNotification({
-          id: `update-available-${version}`,
-          type: "info",
-          persistent: true,
-          message: `Nojoin ${version} is available. This server is running ${notice.current_version}.`,
-          actions: [
-            {
-              label: "Go to Releases",
-              variant: "primary",
-              dismisses: false,
-              onClick: () => {
-                window.open(notice.release_url ?? RELEASES_URL, "_blank", "noopener,noreferrer");
-              },
-            },
-            { label: "Skip Update", onClick: () => dismiss("skip") },
-            { label: "Remind Me", onClick: () => dismiss("remind") },
-          ],
-          onClose: () => dismiss("remind"),
+          type: "error",
+          message: "Could not save that choice, so the update notification will return.",
         });
-      })
-      .catch(() => {
-        // The check is informational: without it there is simply no notice.
       });
-  }, [addNotification]);
+    };
+
+    const id = addNotification({
+      id: `update-available-${latest}`,
+      type: isSecurity ? "warning" : "info",
+      persistent: true,
+      message: isSecurity
+        ? `Nojoin ${latest} is a security update for this server, which is running ${installed}. Update as soon as you can.`
+        : `Nojoin ${latest} is available. This server is running ${installed}.`,
+      actions: [
+        {
+          label: "See what's new",
+          variant: "primary",
+          leavesPage: true,
+          onClick: () => {
+            choose("later");
+            router.push(UPDATES_HREF);
+          },
+        },
+        { label: "Later", onClick: () => choose("later") },
+        ...(isSecurity
+          ? []
+          : [{ label: "Snooze for a week", onClick: () => choose("snooze") }]),
+      ],
+      onClose: () => choose("later"),
+    });
+    return () => dismissToast(id);
+  }, [show, latest, installed, isSecurity, dismiss, addNotification, dismissToast, router]);
 
   return null;
 }
