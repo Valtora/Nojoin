@@ -3,10 +3,12 @@
 Dispatched only by **Suggest terms** and **Refresh** on the meeting page
 (``POST /transcripts/{id}/glossary-suggestions/generate``), which claims the
 meeting's list and passes the run's id. The run uses the AI settings of whoever
-asked, as Meeting Chat does for anyone the meeting is shared with, and tells
-the model their glossary, so it suggests terms new to them. It reads the
-speaker-attributed transcript without background lines and the meeting's
-title, and nothing else: no documents, captures or notes.
+asked, as Meeting Chat does for anyone the meeting is shared with. The list is
+everyone's, so the model is told the shared glossary alone and the list is kept
+free of only that: the asker's own glossary, its terms and its private meanings,
+never reaches the prompt or the list, and each reader's own entries are left out
+when they read it. It reads the speaker-attributed transcript without background
+lines and the meeting's title, and nothing else: no documents, captures or notes.
 
 The list changes only while the run still owns its claim, so a run that lost
 its claim to expiry, or to a later one, writes nothing. A failure keeps the
@@ -148,7 +150,7 @@ def _suggest(
         resolve_language_preferences,
     )
     from backend.utils.llm_config import resolve_llm_config
-    from backend.utils.notes_templates import resolve_glossary
+    from backend.utils.notes_templates import INSTALL_GLOSSARY_SETTING_KEY
     from backend.utils.speaker_names.live import with_live_speaker_names
 
     recording = session.get(Recording, recording_id)
@@ -178,9 +180,9 @@ def _suggest(
     )
     transcript = format_segments_for_llm(segments, speaker_map)
     names = [*speaker_map.values(), *_meeting_names(session, recording, speakers)]
-    # The asker's own glossary, shared terms included: the model is told it,
-    # and anything it suggests from it anyway is left out.
-    glossary = resolve_glossary(llm_config.merged_config)
+    # The shared glossary alone: the model is told it, and anything it suggests
+    # from it anyway is left out. The asker's own entries stay private.
+    glossary = str(llm_config.merged_config.get(INSTALL_GLOSSARY_SETTING_KEY) or "")
     language = resolve_language_preferences(
         apply_recording_language(llm_config.merged_config, recording),
         transcription_backend=llm_config.merged_config.get("transcription_backend"),
@@ -198,7 +200,7 @@ def _suggest(
             limit=limit,
             title=title,
             participants=participants,
-            existing_glossary=glossary,
+            shared_glossary=glossary,
             output_language_instruction=language,
             part=part,
         )

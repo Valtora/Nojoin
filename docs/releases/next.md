@@ -34,7 +34,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Notes and AI providers
 
-- A new **Glossary** tab on a processed meeting suggests projects, products, acronyms, jargon and likely mishearings from it for your own glossary, never people's names. It runs only when you select **Suggest terms** or **Refresh**, on your own AI settings, and **Add**, **Edit**, **Dismiss** and **Add all** change only your own glossary and your own view of the list. Everyone the meeting is shared with can use it, viewers included (#795).
+- A new **Glossary** tab on a processed meeting suggests projects, products, acronyms, jargon and likely mishearings from it for your own glossary, never people's names. It runs only when you select **Suggest terms** or **Refresh**, on the AI provider Meeting Chat uses for you, and **Add**, **Edit**, **Dismiss** and **Add all** change only your own glossary and your own view of the list. Everyone the meeting is shared with can use it, viewers included (#795).
 
 ### People, tasks and calendar
 

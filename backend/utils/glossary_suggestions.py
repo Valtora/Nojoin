@@ -82,6 +82,10 @@ ANSWER_MAX_TOKENS = 2048
 PROMPT_OPENING = "Suggest glossary entries from the meeting transcript below."
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# Every character str.splitlines breaks a line at, which a glossary read line by
+# line would split an entry at: the C0 and C1 ones _CONTROL also refuses, and
+# the Unicode line and paragraph separators.
+_LINE_BREAK = re.compile(r"[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 _BULLETS = ("-", "*", "+", "#")
 _LEGACY_CORRECTION = ", heard as "
 
@@ -206,7 +210,7 @@ _WHAT_TO_SUGGEST = """- Projects, products, acronyms and jargon this meeting use
 
 _WHAT_NOT_TO_SUGGEST = """- Never a person's name: not a speaker, not anyone mentioned, not a first name, surname or nickname on its own. The participants below are people.
 - No everyday words, general business vocabulary or names any reader would know.
-- Nothing already in the existing glossary below, under any spelling or casing.
+- Nothing already in the shared glossary below, under any spelling or casing.
 - Nothing the transcript does not support. Give a meaning only when the meeting says what the term means or the meaning is certain, and otherwise leave the term out unless it is a mishearing."""
 
 
@@ -237,12 +241,16 @@ def build_prompt(  # noqa: PLR0913 - one argument per prompt section
     limit: int,
     title: Optional[str],
     participants: Sequence[str],
-    existing_glossary: Optional[str],
+    shared_glossary: Optional[str],
     output_language_instruction: Optional[str],
     part: Optional[str] = None,
 ) -> str:
-    """The prompt for one call: the whole meeting, or ``part`` of it."""
-    glossary = (existing_glossary or "").strip()
+    """The prompt for one call: the whole meeting, or ``part`` of it.
+
+    Only the shared glossary goes in. The list a run writes is everyone's, so
+    a person's own entries and their meanings never reach the model.
+    """
+    glossary = (shared_glossary or "").strip()
     transcript_heading = (
         f"# Transcript ({part} of the meeting)" if part else "# Transcript"
     )
@@ -258,10 +266,7 @@ def build_prompt(  # noqa: PLR0913 - one argument per prompt section
             ("# What Not To Suggest", _WHAT_NOT_TO_SUGGEST),
             ("# Answer Format", _answer_format(limit)),
             (None, build_output_language_prompt_section(output_language_instruction)),
-            (
-                "# Existing Glossary",
-                glossary or "The glossary is empty.",
-            ),
+            ("# Shared Glossary", glossary or "The shared glossary is empty."),
             ("# Meeting Title", (title or "").strip() or "Untitled meeting"),
             (
                 "# Participants",
@@ -297,8 +302,8 @@ def _answer_items(answer: str) -> list[Any]:
 
 
 def _clean(value: Any, limit: int) -> Optional[str]:
-    """A single-line, bounded string, or None."""
-    if not isinstance(value, str):
+    """A single-line, bounded string, or None for one with a line break in it."""
+    if not isinstance(value, str) or _LINE_BREAK.search(value):
         return None
     cleaned = " ".join(value.split())
     if not cleaned or len(cleaned) > limit or _CONTROL.search(cleaned):
@@ -308,7 +313,7 @@ def _clean(value: Any, limit: int) -> Optional[str]:
 
 def _meaning(value: Any) -> Optional[str]:
     """A meaning, cut at a word to the length a line allows."""
-    if not isinstance(value, str):
+    if not isinstance(value, str) or _LINE_BREAK.search(value):
         return None
     cleaned = " ".join(value.split())
     if len(cleaned) > MAX_MEANING_LENGTH:
@@ -469,7 +474,7 @@ def checked_line(line: str) -> tuple[str, str]:
     Raises GlossaryLineError with a sentence to show them.
     """
     cleaned = (line or "").strip()
-    if "\n" in cleaned or "\r" in cleaned:
+    if _LINE_BREAK.search(cleaned):
         raise GlossaryLineError("Keep each glossary entry on one line.")
     if _CONTROL.search(cleaned):
         raise GlossaryLineError("A glossary entry cannot contain control characters.")

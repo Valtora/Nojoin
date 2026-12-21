@@ -2,10 +2,11 @@
 
 Everyone who can open a meeting, a viewer included, reads its suggestions,
 asks for them, dismisses them and adds them to their own glossary. Asking runs
-on the asker's AI settings, as Meeting Chat does, and replaces the meeting's
-one list for everyone. Each person reads that list without the terms their own
-glossary, the shared glossary or their own dismissals already cover, so one
-person's dismissals never hide a term from anyone else.
+on the AI provider Meeting Chat resolves for the asker and replaces the
+meeting's one list for everyone. The list is kept free only of the shared
+glossary; each person reads it without the terms their own glossary, the shared
+glossary or their own dismissals already cover, so one person's glossary and
+dismissals never hide a term from anyone else.
 
 Generation is a Celery task on the IO lane
 (``backend/worker/tasks/glossary_suggestions.py``); the claim on the list is
@@ -35,6 +36,7 @@ from backend.models.user import User
 from backend.services.recording_access import (
     Access,
     RecordingGrant,
+    ai_failure_for_caller,
     require_recording,
     resolve_grant,
 )
@@ -71,11 +73,13 @@ logger = logging.getLogger(__name__)
 NOT_PROCESSED_DETAIL = "Glossary suggestions are available once processing finishes."
 ALREADY_GENERATING_DETAIL = "Glossary suggestions are already being generated."
 NO_TRANSCRIPT_DETAIL = "This meeting has no transcript to suggest terms from."
+NOT_SUGGESTED_DETAIL = "That term is not among this meeting's suggestions."
 NOT_QUEUED_DETAIL = (
     "Glossary suggestions could not be queued because the task broker is unreachable."
 )
-# What anyone but the person who asked reads of a failed run: its stored reason
-# can name that person's AI provider or model.
+# What someone who can only view reads of a failed run, as for the notes and the
+# AI analysis (ai_failure_for_caller): its stored reason can quote the provider
+# or name the model of whoever asked.
 FAILED_LINE = "Glossary suggestions could not be generated."
 # One request's entries: every suggestion a list holds, with room for edits.
 MAX_ADD_ENTRIES = 50
@@ -160,6 +164,17 @@ async def _lock_or_create_list(
     return created
 
 
+async def _listed_keys(db: AsyncSession, recording_id: int) -> set[str]:
+    """The keys of the terms the meeting's list holds now."""
+    stored = await _load_list(db, recording_id)
+    return {
+        suggestion.key
+        for item in (stored.suggestions if stored else None) or []
+        if isinstance(item, dict)
+        and (suggestion := GlossarySuggestion.from_stored(item)) is not None
+    }
+
+
 async def _dismissed_keys(db: AsyncSession, recording_id: int, user_id: int) -> set:
     rows = await db.execute(
         select(GlossarySuggestionDismissal.term_key).where(
@@ -201,8 +216,7 @@ async def _state(
     error = reported_generation_error(
         stored.status, stored.updated_at, stored.error_message
     )
-    if status == "error" and stored.requested_by_user_id != user.id:
-        error = FAILED_LINE
+    error = ai_failure_for_caller(status, error, FAILED_LINE)
     items = [
         suggestion
         for item in stored.suggestions or []
@@ -300,12 +314,15 @@ async def generate_glossary_suggestions(
     current_user: User = Depends(get_current_user),
     grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
 ) -> GlossarySuggestionsRead:
-    """Ask the caller's AI provider for the meeting's terms, replacing its list.
+    """Ask the AI for the meeting's terms, replacing its list.
 
-    Viewers may ask too: the run spends the caller's own provider quota and
-    changes nothing but the suggestions. Refused with 409 before processing
-    has finished or while another run holds the list, and with 400 when the
-    caller has no AI provider.
+    Viewers may ask too, and the run changes nothing but the suggestions. It
+    goes to the provider ``resolve_llm_config`` resolves for the caller, as
+    Meeting Chat's question does: their own Claude or ChatGPT subscription when
+    they connected one, and otherwise the installation's provider with its keys
+    and the owner's choices, whose quota it then spends. Refused with 409
+    before processing has finished or while another run holds the list, and
+    with 400 when no provider resolves for the caller.
     """
     grant = await resolve_grant(
         grant, db, recording_id, current_user, owned=_get_owned_recording
@@ -378,14 +395,16 @@ async def dismiss_glossary_suggestion(
     """Hide a suggested term from the caller on this meeting, for good.
 
     Kept by the term's key, so a Refresh that suggests it again keeps it
-    hidden, and nobody else's list changes.
+    hidden, and nobody else's list changes. Only a term the meeting's list
+    holds can be dismissed, so a person's dismissals on a meeting are bounded
+    by the terms its runs suggested: 409 otherwise.
     """
     grant = await resolve_grant(
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     key = term_key(payload.term)
-    if not key:
-        raise HTTPException(status_code=422, detail="Name the term to dismiss.")
+    if key not in await _listed_keys(db, grant.recording.id):
+        raise HTTPException(status_code=409, detail=NOT_SUGGESTED_DETAIL)
     await _dismiss(db, grant.recording.id, current_user.id, key)
     await db.commit()
     return await _state(db, grant.recording, current_user)
@@ -403,10 +422,12 @@ async def add_glossary_suggestions(
 ) -> GlossaryAddResponse:
     """Add lines to the caller's own glossary, on the server, in one write.
 
-    The caller's settings row is locked and read afresh, so a second Add or a
-    settings save at the same moment cannot lose either. A line whose term the
-    glossary already defines is left out rather than replacing the caller's
-    own definition. The shared glossary is never changed here.
+    The caller's ``users`` row is locked and read afresh. The settings save
+    (``_save_user_settings``) takes the same lock, so an Add and a save, or two
+    Adds, run one after the other and neither writes back a copy without the
+    other's change. A line whose term the glossary already defines is left out
+    rather than replacing the caller's own definition. The shared glossary is
+    never changed here.
     """
     grant = await resolve_grant(
         grant, db, recording_id, current_user, owned=_get_owned_recording
@@ -441,12 +462,14 @@ async def add_glossary_suggestions(
         db.add(user)
 
     # An edit that renamed its suggestion's term leaves the suggestion behind;
-    # it was handled, so it is dismissed for the caller.
+    # it was handled, so it is dismissed for the caller. Only a term the list
+    # holds is, as for Dismiss.
+    listed = await _listed_keys(db, recording.id)
     for entry in payload.entries:
         if entry.term is None:
             continue
         original = term_key(entry.term)
-        if original and original != checked_line(entry.line)[1]:
+        if original in listed and original != checked_line(entry.line)[1]:
             await _dismiss(db, recording.id, current_user.id, original)
     await db.commit()
     await db.refresh(current_user)

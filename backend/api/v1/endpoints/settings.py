@@ -658,6 +658,11 @@ async def _save_user_settings(
     current_user: User,
     db: AsyncSession,
 ) -> Any:
+    # Read the row afresh under its lock, held until the commit below. Another
+    # writer of the same settings, such as a glossary Add
+    # (routes_glossary_suggestions.py), then finishes first or waits, and this
+    # save merges over what it wrote instead of writing back an older copy.
+    await db.refresh(current_user, with_for_update=True)
     current_settings = _get_mutable_user_settings(current_user.settings)
     is_admin = _is_settings_admin(current_user)
     update_data = _build_settings_update_data(settings, is_admin=is_admin)

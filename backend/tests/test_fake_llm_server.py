@@ -288,7 +288,7 @@ def test_glossary_suggestions_complete_whole_and_in_parts(make_backend):
             limit=limit,
             title="Weekly sync",
             participants=["Alice Example"],
-            existing_glossary=None,
+            shared_glossary=None,
             output_language_instruction=None,
             part=part,
         )

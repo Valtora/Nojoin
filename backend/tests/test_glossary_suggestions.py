@@ -14,6 +14,7 @@ import pytest
 
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.glossary_suggestions import (
+    _LINE_BREAK,
     PROMPT_OPENING,
     GlossaryAnswerError,
     GlossaryLineError,
@@ -89,6 +90,11 @@ def test_people_and_anything_but_the_four_kinds_are_never_suggested() -> None:
         {"term": "Bare", "kind": "jargon"},
         {"term": "Same", "kind": "product", "heard_as": "same"},
         {"term": "Bell\x07", "kind": "jargon", "meaning": "a control character"},
+        {"term": "Line\u2028break", "kind": "jargon", "meaning": "a line separator"},
+        {"term": "Paragraph", "kind": "jargon", "meaning": "a break\u2029inside"},
+        {"term": "Next", "kind": "jargon", "meaning": "a C1 next line\x85here"},
+        {"term": "Tab", "kind": "jargon", "heard_as": "vertical\x0btab"},
+        {"term": "Feed\x0c", "kind": "jargon", "meaning": "a form feed"},
         3,
         None,
         ["a", "list"],
@@ -150,14 +156,14 @@ def test_the_prompt_carries_the_glossary_title_and_people_as_data() -> None:
         participants=participant_names(
             ["Alice Example", "SPEAKER_00", "alice example"]
         ),
-        existing_glossary="ARR: annual recurring revenue",
+        shared_glossary="ARR: annual recurring revenue",
         output_language_instruction=None,
     )
 
     assert prompt.startswith(PROMPT_OPENING)
     assert "Never a person's name" in prompt
     assert "at most 20 objects" in prompt
-    assert "# Existing Glossary\nARR: annual recurring revenue" in prompt
+    assert "# Shared Glossary\nARR: annual recurring revenue" in prompt
     assert "# Participants\nAlice Example\n\n" in prompt
     assert "# Meeting Title\nWeekly sync" in prompt
     assert prompt.endswith(
@@ -219,6 +225,11 @@ def test_a_backend_with_no_window_to_measure_raises_the_refusal() -> None:
         ("no separator here", "Write the entry as Term: meaning."),
         ("Term:", "Write the entry as Term: meaning."),
         ("Term: one\nTwo: three", "Keep each glossary entry on one line."),
+        ("Term: one\u2028Two: three", "Keep each glossary entry on one line."),
+        ("Term: one\u2029Two: three", "Keep each glossary entry on one line."),
+        ("Term: one\x85Two: three", "Keep each glossary entry on one line."),
+        ("Term: one\x0bTwo: three", "Keep each glossary entry on one line."),
+        ("Term: one\x0cTwo: three", "Keep each glossary entry on one line."),
         ("Bell\x07: ring", "cannot contain control characters"),
         ("T" * 81 + ": meaning", "Keep the term to 80 characters."),
         ("Term: " + "m" * 500, "500 characters"),
@@ -227,6 +238,14 @@ def test_a_backend_with_no_window_to_measure_raises_the_refusal() -> None:
 def test_a_line_that_is_not_a_glossary_entry_is_refused(line: str, message) -> None:
     with pytest.raises(GlossaryLineError, match=message):
         checked_line(line)
+
+
+def test_every_line_break_a_glossary_splits_at_is_refused() -> None:
+    """The glossary is read with str.splitlines, so an entry holds none of its breaks."""
+    characters = [chr(code) for code in range(0x110000)]
+    breaks = {char for char in characters if len(f"a{char}b".splitlines()) > 1}
+
+    assert {char for char in characters if _LINE_BREAK.search(char)} == breaks
 
 
 def test_adding_keeps_a_persons_own_definition_and_appends_the_rest() -> None:

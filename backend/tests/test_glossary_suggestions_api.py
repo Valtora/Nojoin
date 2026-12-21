@@ -13,10 +13,12 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from fastapi import Depends, Request
 from sqlalchemy import create_engine
 from sqlmodel import Session, select
 
 import backend.worker.tasks.glossary_suggestions as glossary_task
+from backend.api import deps
 from backend.api.v1.endpoints.transcripts import routes_glossary_suggestions as routes
 from backend.models.glossary_suggestion import (
     GlossarySuggestionDismissal,
@@ -191,11 +193,13 @@ async def _stored_list(harness, recording) -> GlossarySuggestionList | None:
 
 
 @pytest.mark.anyio
-async def test_a_viewer_asks_on_their_own_settings_and_everyone_reads_the_list(
+async def test_a_viewer_asks_and_the_list_keeps_nothing_of_their_glossary(
     harness, meeting, ai, llm, stub_celery_dispatch
 ) -> None:
-    recording, viewer = meeting["recording"], meeting["viewer"]
-    await _set_glossary(harness, viewer, "Larkspur: our reporting project")
+    """A's private entry stays A's: B still gets the term, and A's meaning
+    reaches neither the model nor the list everyone reads."""
+    recording, viewer, owner = meeting["recording"], meeting["viewer"], meeting["owner"]
+    await _set_glossary(harness, viewer, "Larkspur: our private codename for it")
 
     response = await _call(harness, viewer, recording, "generate")
 
@@ -205,22 +209,28 @@ async def test_a_viewer_asks_on_their_own_settings_and_everyone_reads_the_list(
     assert args[:2] == [recording.id, viewer.id]
     _run_dispatched(stub_celery_dispatch)
 
-    # The prompt was the viewer's: their glossary, the shared one and the
-    # meeting's people, and the transcript without anything else.
+    # The prompt held the shared glossary, the meeting's people and the
+    # transcript, and nothing of the viewer's own glossary.
     (prompt,) = llm.prompts
-    assert "Larkspur: our reporting project" in prompt and SHARED in prompt
+    assert f"# Shared Glossary\n{SHARED}" in prompt
+    assert "private codename" not in prompt
     assert "# Participants\nAlice Example" in prompt
     assert "Alice Example: The Larkspur ARR figures" in prompt
-    # Stored: not the viewer's own term, not the shared one, never a person.
+    # Stored: not the shared term, never a person, and the viewer's term kept
+    # with the model's meaning.
     stored = await _stored_list(harness, recording)
-    assert [item["term"] for item in stored.suggestions] == ["Kubernetes"]
+    assert [item["term"] for item in stored.suggestions] == ["Larkspur", "Kubernetes"]
+    assert "private codename" not in json.dumps(stored.suggestions)
     assert stored.status == "completed" and stored.run_id is None
 
-    owner_read = (await _call(harness, meeting["owner"], recording)).json()
+    owner_read = (await _call(harness, owner, recording)).json()
     assert owner_read["status"] == "completed"
     assert [item["line"] for item in owner_read["suggestions"]] == [
-        'Kubernetes: container platform; heard as "cubanetties"'
+        "Larkspur: the reporting project",
+        'Kubernetes: container platform; heard as "cubanetties"',
     ]
+    viewer_read = (await _call(harness, viewer, recording)).json()
+    assert [item["term"] for item in viewer_read["suggestions"]] == ["Kubernetes"]
 
 
 @pytest.mark.anyio
@@ -255,6 +265,27 @@ async def test_dismissals_are_per_person_and_survive_a_refresh(
     after_refresh = (await _call(harness, viewer, recording)).json()
     assert [item["term"] for item in after_refresh["suggestions"]] == ["SLO"]
     assert after_refresh["total"] == 2
+
+
+@pytest.mark.anyio
+async def test_only_a_term_the_list_holds_can_be_dismissed(
+    harness, meeting, ai, llm, stub_celery_dispatch
+) -> None:
+    recording, viewer = meeting["recording"], meeting["viewer"]
+    before = await _call(
+        harness, viewer, recording, "dismiss", json={"term": "Larkspur"}
+    )
+    await _call(harness, viewer, recording, "generate")
+    _run_dispatched(stub_celery_dispatch)
+
+    # ARR was suggested but is in the shared glossary, so the list never held it.
+    refused = await _call(harness, viewer, recording, "dismiss", json={"term": "ARR"})
+
+    assert before.status_code == refused.status_code == 409
+    assert refused.json()["detail"] == routes.NOT_SUGGESTED_DETAIL
+    async with harness.session_maker() as session:
+        rows = (await session.execute(select(GlossarySuggestionDismissal))).all()
+    assert rows == []
 
 
 @pytest.mark.anyio
@@ -380,27 +411,65 @@ async def test_a_caller_without_an_ai_provider_is_told_and_nothing_is_claimed(
 
 
 @pytest.mark.anyio
-async def test_a_failed_run_keeps_the_list_and_only_its_asker_reads_why(
+async def test_a_failed_run_keeps_the_list_and_only_editors_read_why(
     harness, meeting, ai, llm, stub_celery_dispatch
 ) -> None:
-    recording, owner, viewer = (
-        meeting["recording"],
-        meeting["owner"],
-        meeting["viewer"],
-    )
-    await _call(harness, owner, recording, "generate")
+    """As for the notes: the owner and editors read the stored reason, and
+    someone who can only view reads that it failed, even of their own run."""
+    recording, viewer = meeting["recording"], meeting["viewer"]
+    await _call(harness, meeting["owner"], recording, "generate")
     _run_dispatched(stub_celery_dispatch)
 
     llm.answer = "I could not find any terms, sorry."
     await _call(harness, viewer, recording, "generate")
     _run_dispatched(stub_celery_dispatch)
 
-    asker = (await _call(harness, viewer, recording)).json()
-    assert asker["status"] == "error"
-    assert asker["error_message"] == glossary_task.UNREADABLE_ANSWER_MESSAGE
-    assert [item["term"] for item in asker["suggestions"]] == ["Larkspur", "Kubernetes"]
-    other = (await _call(harness, owner, recording)).json()
-    assert other["error_message"] == routes.FAILED_LINE
+    reads = {
+        role: (await _call(harness, meeting[role], recording)).json()
+        for role in ("owner", "editor", "viewer")
+    }
+    assert {role: read["status"] for role, read in reads.items()} == dict.fromkeys(
+        reads, "error"
+    )
+    assert reads["owner"]["error_message"] == glossary_task.UNREADABLE_ANSWER_MESSAGE
+    assert reads["editor"]["error_message"] == glossary_task.UNREADABLE_ANSWER_MESSAGE
+    assert reads["viewer"]["error_message"] == routes.FAILED_LINE
+    assert [item["term"] for item in reads["viewer"]["suggestions"]] == [
+        "Larkspur",
+        "Kubernetes",
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_settings_save_keeps_an_add_made_after_it_read_the_user(
+    harness, meeting, ai, stub_celery_dispatch
+) -> None:
+    """The save reads the row afresh under its lock, so a glossary line added
+    after the request loaded the user is not written over."""
+    viewer = meeting["viewer"]
+    await _set_glossary(harness, viewer, "")
+
+    async def user_then_add(
+        request: Request,
+        db=Depends(deps.get_db),
+        token=Depends(deps.reusable_oauth2),
+    ):
+        user = await deps.get_current_user(request, db, token)
+        await _set_glossary(harness, viewer, "SLO: service level objective")
+        return user
+
+    harness.app.dependency_overrides[deps.get_current_user] = user_then_add
+    try:
+        async with harness.client(viewer) as client:
+            response = await client.post("/api/v1/settings", json={"theme": "dark"})
+    finally:
+        harness.app.dependency_overrides.pop(deps.get_current_user)
+
+    assert response.status_code == 200, response.text
+    async with harness.session_maker() as session:
+        stored = await session.get(User, viewer.id)
+    assert stored.settings["glossary_terms"] == "SLO: service level objective"
+    assert stored.settings["theme"] == "dark"
 
 
 @pytest.mark.anyio
@@ -445,7 +514,7 @@ async def test_a_meeting_too_long_for_a_window_the_backend_cannot_measure_fails_
     await _call(harness, meeting["viewer"], meeting["recording"], "generate")
     _run_dispatched(stub_celery_dispatch)
 
-    read = (await _call(harness, meeting["viewer"], meeting["recording"])).json()
+    read = (await _call(harness, meeting["owner"], meeting["recording"])).json()
     assert read["error_message"] == glossary_task.TOO_LONG_MESSAGE
 
 
@@ -456,7 +525,10 @@ async def test_deleting_the_meeting_removes_its_suggestions_and_dismissals(
     recording, viewer = meeting["recording"], meeting["viewer"]
     await _call(harness, viewer, recording, "generate")
     _run_dispatched(stub_celery_dispatch)
-    await _call(harness, viewer, recording, "dismiss", json={"term": "ARR"})
+    dismissed = await _call(
+        harness, viewer, recording, "dismiss", json={"term": "Larkspur"}
+    )
+    assert dismissed.status_code == 200, dismissed.text
 
     async with harness.session_maker() as session:
         await session.delete(await session.get(Recording, recording.id))
