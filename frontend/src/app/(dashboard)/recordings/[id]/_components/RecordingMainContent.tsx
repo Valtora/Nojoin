@@ -123,9 +123,11 @@ interface RecordingMainContentProps {
   onNotesRedo: () => void;
 }
 
-// On mobile the row scrolls sideways, so each tab keeps its full label.
+// On mobile the row scrolls sideways, so each tab keeps its full label. On
+// desktop each tab grows from its label's width rather than taking an equal
+// fifth, so "Meeting notes" keeps its whole label beside the side column.
 const tabClassName = (active: boolean, isMobile: boolean) =>
-  `flex ${isMobile ? "flex-1 shrink-0" : "min-w-0"} items-center justify-center border-b-2 px-3 py-2.5 text-[13px] font-medium transition-colors md:px-6 md:py-3 md:text-sm ${
+  `flex ${isMobile ? "flex-1 shrink-0" : "min-w-0 flex-auto"} items-center justify-center border-b-2 px-3 py-2.5 text-[13px] font-medium transition-colors md:px-4 md:py-3 md:text-sm ${
     active
       ? "border-action text-action-text bg-surface-card"
       : "border-transparent text-contrast-helper hover:text-foreground hover:bg-surface-inset"
@@ -327,7 +329,7 @@ export default function RecordingMainContent({
           data-ui-reading="pane"
           // The scroll padding is the hints' width: a tab scrolled into view
           // stops clear of the arrow over either edge.
-          className={`relative ${isMobile ? "flex overflow-x-auto scroll-px-8" : "grid grid-cols-5"} border-b-2 border-surface-border`}
+          className={`relative flex ${isMobile ? "overflow-x-auto scroll-px-8" : ""} border-b-2 border-surface-border`}
         >
           {tabs.map(({ panel, label }) => (
             <ButtonBase
