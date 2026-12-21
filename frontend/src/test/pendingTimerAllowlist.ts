@@ -37,10 +37,10 @@ export const CLEARED_AFTER_EACH_TEST: readonly PendingTimerRule[] = [
  */
 export const ALLOWED_PENDING_TIMERS: readonly PendingTimerRule[] = [
   {
-    module: /\/node_modules\/jsdom\/lib\/jsdom\/browser\/Window\.js$/,
+    module: /\/node_modules\/jsdom\/lib\/jsdom\/browser\/RenderingScheduler\.js$/,
     maxDelayMs: 1000 / 60,
     reason:
-      "jsdom's own animation frame and focus fixup loop, which it stops when idle and when the " +
+      "jsdom's own animation frame and style update timer, which it stops when idle and when the " +
       "window closes. Clearing it from outside leaves jsdom thinking it still runs, and no " +
       "requestAnimationFrame callback fires again in that file.",
   },
