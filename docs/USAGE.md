@@ -230,7 +230,7 @@ When a meeting recorded without word settling is first processed and only identi
 
 ## Transcript And Playback
 
-A meeting has **Transcript**, **Meeting notes**, **Documents** and **Analytics** tabs in every recording state. On desktop a resizable column beside them holds **Speakers**, **Your notes**, **Captures** and **Meeting Edge** (where it is shown) as tabs, above **Chat** in every state. It first opens at about a quarter of the page, or up to a third on a narrower screen so its tabs and **Chat** have room, and then keeps the width you drag it to. On a phone the same four panels join the main tab row: **Your notes** and **Captures** follow **Meeting notes**, and **Speakers** and **Meeting Edge** follow **Analytics**, with **Chat** after them. Tabs remember your selection, except that a meeting being recorded opens on **Transcript**. Left and Right arrows move between tabs; Home and End select the first and last. The side column collapses to a rail whose buttons reopen each panel. The header also holds the meeting's tags and its linked calendar event. The panels and the recordings list collapse from their headers and stay as you left them.
+A meeting has **Transcript**, **Meeting notes**, **Documents**, **Analytics** and **Glossary** tabs in every recording state. On desktop a resizable column beside them holds **Speakers**, **Your notes**, **Captures** and **Meeting Edge** (where it is shown) as tabs, above **Chat** in every state. It first opens at about a quarter of the page, or up to a third on a narrower screen so its tabs and **Chat** have room, and then keeps the width you drag it to. On a phone the same four panels join the main tab row: **Your notes** and **Captures** follow **Meeting notes**, and **Speakers** and **Meeting Edge** follow **Glossary**, with **Chat** after them. Tabs remember your selection, except that a meeting being recorded opens on **Transcript**. Left and Right arrows move between tabs; Home and End select the first and last. The side column collapses to a rail whose buttons reopen each panel. The header also holds the meeting's tags and its linked calendar event. The panels and the recordings list collapse from their headers and stay as you left them.
 
 A **Tasks** tab follows **Meeting Edge** in the desktop side column, and in the phone's main tab row, whenever the meeting has linked tasks, in every recording state; the side column's collapsed bar and rail then show its icon too. A meeting without linked tasks opens on **Speakers** on desktop or **Transcript** on a phone in its place, and the next one with tasks opens on **Tasks** again. [Tasks Workspace](#tasks-workspace) describes the tab.
 
@@ -293,7 +293,7 @@ A line whose text was changed by hand in the web app is marked `Edited`. `AI cor
 - **Can edit** also changes the transcript, speakers and their names, the meeting notes, timeline notes and documents, and renames the meeting. It can also generate the notes or cancel a notes run, run the analyses and parse documents again. Generating, analysing, and reading a document or a note's picture with AI all use the AI settings of whoever uploads or starts them, and an analysis counts against their own daily allowance.
 - A speaker's name is the owner's to manage. Someone who can edit can pick a person already in the meeting, but a new name they type stays a name in this meeting only and is not added to the owner's **People**. The owner can add it later with **Add to People**. Names they give and lines they move leave a person's voiceprint as it is: only the owner's own edits teach it.
 - Deleting, archiving, reprocessing, voiceprints, **Add to People**, linking a calendar event and sharing stay with the owner.
-- **Meeting Chat** and tags are your own: others don't see your questions or your tags, and chat answers use your own AI settings. Chat changes the meeting notes when asked only for someone who can edit them.
+- **Meeting Chat** and tags are your own: others don't see your questions or your tags, and chat answers use your own AI settings. So are the **Glossary** suggestions you add or dismiss, though anyone the meeting is shared with can ask for suggestions ([Glossary Suggestions](#glossary-suggestions)). Chat changes the meeting notes when asked only for someone who can edit them.
 - An assistant connected through the [MCP connector](MCP.md) has the same access as you: it sees the meetings shared with you, and changes them only where you can.
 
 A meeting shared with you shows a people icon in the recordings list and **Shared by** with the owner's name in its header. **Leave** in the header, or **Leave Shared Meeting** in the list's **⋯** menu, removes it from your list. A meeting shared with a group you are in has neither: only its owner can remove it.
@@ -406,6 +406,7 @@ A voiceprint that cannot be rebuilt, because its meeting's audio was removed or 
 - **Meeting Chat** answers questions from the transcript, with your edits and speaker names, the notes and the meeting's documents. It is available while recording, paused, uploading, queued and processing, on desktop and mobile. Each question uses the transcript so far, including current speaker names and your timeline notes; wording and speakers may still change. If the transcript exceeds the model's context, Chat uses the most recent part and marks that answer as trimmed. Each answer reflects the meeting as it was when you asked, and earlier answers stay as written when the transcript updates; chat cannot watch a meeting or act later, so ask again for a newer answer. **Context** in the chat header adds the most relevant passages from the transcripts, AI notes and documents of meetings with the tags you choose. An edit to those notes reaches chat within a few minutes.
 - **Documents** holds files attached to the meeting, which the notes and Meeting Chat draw on. A note's file is with its note, and the AI reads it only while it is switched on ([Captures](#captures)).
 - **Analytics** reports how the conversation went, measured from the transcript and audio, with an optional AI reading of what was discussed.
+- **Glossary** suggests entries for your own glossary from the meeting, when you ask ([Glossary Suggestions](#glossary-suggestions)).
 - A link in **Meeting notes** or a **Meeting Chat** answer opens in a new tab, which gets no access to the Nojoin page. Only web and email addresses (`http`, `https` and `mailto`) become links; any other address stays as text.
 - **Search** in the recordings list and **Search** and **Find & Replace** in the transcript are covered under [Recordings List](#recordings-list) and [Transcript And Playback](#transcript-and-playback).
 
@@ -516,6 +517,17 @@ A name you chose, with **Rename**, by editing the title on the meeting's page or
 
 The glossary is used for notes and by Meeting Edge. It does not change the transcript.
 
+#### Glossary Suggestions
+
+The **Glossary** tab on a processed meeting suggests entries for your glossary from that meeting: the projects, products, acronyms and jargon it used that neither your glossary nor the shared glossary has yet, and words the transcript probably misheard. Nothing runs until you select **Suggest terms**, which sends the meeting's title and its transcript, without the lines moved to the background, to the AI provider Meeting Chat uses for you: your own subscription when you run AI on it ([Your own subscription](#your-own-subscription-cli-oauth)), and otherwise the server's provider and its keys. The shared glossary goes with them, so nothing in it is suggested. Your own glossary is never sent and never shapes the list, which everyone the meeting is shared with reads; the terms it already has are left out only of what you see. People's names are never suggested. While the meeting is still recording or processing, the tab says suggestions are available once processing finishes.
+
+- Each suggestion is a line in the glossary's `Term: meaning` form, marked **Project**, **Product**, **Acronym** or **Jargon**. A likely mishearing, marked **Mishearing**, keeps the correct spelling as the term and records how the transcript spelled it, as in `Kubernetes: container platform; heard as "cubanetties"`.
+- **Add** puts the line in your own glossary, and **Edit** lets you change it first. A term your glossary already defines is left as you wrote it. **Add all** adds every suggestion still listed. Your glossary holds up to 8,000 characters, and an addition that would take it past that is refused.
+- **Dismiss** hides a suggestion from you on that meeting for good, including after a refresh. Only a term the list holds can be dismissed.
+- **Refresh** asks again and replaces the list, which holds up to 20 suggestions. One request runs at a time for each meeting.
+- Everyone the meeting is shared with, including people who can only view it, sees the same list and can ask for suggestions, which replaces the list for everyone and goes to the AI provider Meeting Chat uses for whoever asked. What each person adds and dismisses is their own. When a request fails, the list it would have replaced stays. The owner and people who can edit read why it failed; someone who can only view reads only that it failed, as for the notes.
+- A meeting too long for a local Ollama model's context window is read in parts, as its notes are ([Long Meetings And Ollama](#long-meetings-and-ollama)).
+
 ### Captures In The Notes
 
 Generated notes show every image on your notes, a still of the shared screen or a PNG or JPEG you added, in the section it belongs to, with its note's text and time under it.
@@ -620,13 +632,19 @@ Notifications appear at the bottom right, or across the bottom of a phone's scre
 
 ## Updates
 
-**Settings > Updates** shows the installed version, the latest release and each release's notes, from GitHub Releases when the server can reach GitHub. The installed and latest releases are open, and older ones expand when you choose them. A release's image digests sit closed under **Container images**, and from 4.0.0 its list of commits under **Commits**, with a link to the release's full notes in [docs/releases](releases/README.md).
+**Settings > Updates** shows the installed version, the latest release and each release's notes, from GitHub Releases when the server can reach GitHub. The installed and latest releases are open, and older ones expand when you choose them. A security release carries a **Security update** badge. A release's image digests sit closed under **Container images**, and from 4.0.0 its list of commits under **Commits**, with a link to the release's full notes in [docs/releases](releases/README.md).
 
-When a newer release is out, owners and administrators get a persistent notification about it each time they open Nojoin:
+When a newer release is out, owners and administrators are told in two places. Nobody else sees either.
 
-- **Go to Releases** opens the release on GitHub and leaves the notification up.
-- **Skip Update** hides it until the next release, on every device.
-- **Remind Me**, or the close button, hides it until you next sign in. Reloading the page does not bring it back.
+- An **Update to** entry, with the new version's number, in the navigation above **Notifications**. It opens **Settings > Updates** and stays until the server is updated: nothing hides it.
+- A notification, with these choices:
+  - **See what's new** opens **Settings > Updates**, then hides the notification as **Later** does.
+  - **Later**, or the close button, hides it until you next sign in or another release comes out. Reloading the page does not bring it back.
+  - **Snooze for a week** hides it on every device for seven days, whatever is released in them, except a security release.
+
+When the update includes a security release, whether that is the latest or one between it and the installed version, both say so and turn amber. The notification then has no **Snooze for a week**, and it shows even during a snooze you chose before.
+
+Nojoin checks for a release when you open it, about every hour while its tab is on screen, and when you return to a tab after a while. A notification waits while that tab is recording or paused and shows once the recording ends. Once the server is updated, both go by themselves.
 
 ## Troubleshooting
 

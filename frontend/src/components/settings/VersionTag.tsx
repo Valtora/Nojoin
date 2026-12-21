@@ -1,5 +1,7 @@
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { getVersion } from "@/lib/api";
+import { UPDATES_HREF } from "@/lib/updateNoticeStore";
 import { VersionInfo } from "@/types";
 
 export default function VersionTag() {
@@ -33,15 +35,12 @@ export default function VersionTag() {
       <div className="flex items-center gap-3 text-sm font-medium contrast-helper">
         <span>{versionInfo.current_version} ({currentLabel})</span>
         <span className="w-px h-4 bg-surface-card"></span>
-        <span
-          className="cursor-pointer hover:underline hover:text-contrast-muted transition-colors"
-          onClick={() =>
-            versionInfo.release_url &&
-            window.open(versionInfo.release_url, "_blank", "noopener,noreferrer")
-          }
+        <Link
+          href={UPDATES_HREF}
+          className="rounded-sm transition-colors hover:text-contrast-muted hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
         >
           {versionInfo.latest_version} (Latest)
-        </span>
+        </Link>
       </div>
     );
   }

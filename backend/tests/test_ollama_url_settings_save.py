@@ -1,8 +1,9 @@
 """Saving Settings > AI providers with an Ollama address that no longer resolves.
 
-The page sends every setting with each save, the Ollama addresses included. An
-address the install already holds is not resolved again, so a host that has
-gone away does not block unrelated changes (#945). A new address still goes
+A client that posts back every setting it read sends the Ollama addresses with
+each save, as the page did. An address the install already holds is not
+resolved again, so a host that has gone away does not block unrelated changes
+(#945). A new address still goes
 through the whole outbound policy and is refused with a message the page shows.
 """
 

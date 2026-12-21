@@ -143,6 +143,7 @@ export default function NotificationToast() {
                       key={action.label}
                       size="sm"
                       variant={action.variant ?? 'secondary'}
+                      data-leaves-page={action.leavesPage || undefined}
                       onClick={() => runAction(notification, action)}
                     >
                       {action.label}

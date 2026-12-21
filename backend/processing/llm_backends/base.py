@@ -369,6 +369,14 @@ class LLMBackend:
         """
         raise overflow
 
+    def parts_budget(
+        self, overflow: ContextWindowExceededError, refused_prompt: str
+    ) -> Any:
+        """A ``PartsBudget`` measured from ``generate_text``'s refusal of the prompt,
+        for glossary suggestions in parts. Only Ollama measures one; the rest raise it.
+        """
+        raise overflow
+
     def supports_vision(self) -> Optional[bool]:
         """Whether the configured model accepts images, if that is knowable.
 

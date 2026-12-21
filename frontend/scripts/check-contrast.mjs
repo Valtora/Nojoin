@@ -201,6 +201,13 @@ const PAIRINGS = [
   { label: "rail border vs rail", fg: "rail-border", bg: ["rail-bg"], min: HAIRLINE },
   { label: "rail border vs page", fg: "rail-border", bg: ["surface-page"], min: HAIRLINE },
   { label: "focus ring vs rail", fg: "focus-ring", bg: ["rail-bg"], min: AA_NON_TEXT },
+  // The "Update to X" entry, tinted info, or warning for a security release.
+  // Its outline is the tone's text colour: the tone's own hairline disappears
+  // against a light rail.
+  ...["info", "warning"].flatMap((tone) => [
+    { label: `${tone} text on rail tint`, fg: `status-${tone}-fg`, bg: ["rail-bg", `status-${tone}-bg`], min: AA_TEXT },
+    { label: `${tone} outline vs rail`, fg: `status-${tone}-fg`, bg: ["rail-bg"], min: AA_NON_TEXT },
+  ]),
 
   // Settings tabs, kept because they are the surface the flat canon came from.
   { label: "settings active tab text", fg: "settings-tab-active-text", bg: ["surface-page", "settings-tab-active-bg"], min: AA_TEXT },

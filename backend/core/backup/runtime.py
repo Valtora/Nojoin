@@ -29,6 +29,10 @@ from backend.models.calendar import (  # noqa: F401
 from backend.models.chat import ChatMessage  # noqa: F401
 from backend.models.document import Document  # noqa: F401
 from backend.models.document_page import DocumentPage  # noqa: F401
+from backend.models.glossary_suggestion import (  # noqa: F401
+    GlossarySuggestionDismissal,
+    GlossarySuggestionList,
+)
 from backend.models.mcp_write_audit import McpWriteAudit  # noqa: F401
 from backend.models.notes_template import NotesTemplate  # noqa: F401
 from backend.models.people_tag import PeopleTag, PeopleTagLink  # noqa: F401
@@ -87,6 +91,11 @@ MODELS: List[Tuple[str, Type[SQLModel]]] = [
     # become a head note on restore, is in before any note is.
     ("timeline_notes", TimelineNote),
     ("chat_messages", ChatMessage),
+    # AI output a Refresh would spend provider quota to write again, and each
+    # person's choices about it, as the suggested speaker names they removed
+    # travel with their meeting.
+    ("glossary_suggestion_lists", GlossarySuggestionList),
+    ("glossary_suggestion_dismissals", GlossarySuggestionDismissal),
     ("documents", Document),
     # Archived rather than rebuilt, unlike context_chunks. Re-embedding a page
     # is free local inference, but re-parsing one can mean a paid vision call

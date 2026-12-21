@@ -12,6 +12,7 @@ export const PANEL_LABELS: Record<ActivePanel, string> = {
   notes: "Meeting notes",
   documents: "Documents",
   analytics: "Analytics",
+  glossary: "Glossary",
   speakers: "Speakers",
   "my-notes": "Your notes",
   captures: "Captures",
