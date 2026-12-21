@@ -1326,7 +1326,8 @@ describe("RecordingPage (detail)", () => {
     const tablist = await openTabs(360);
 
     expect(tabLabels(tablist)).toEqual([
-      "Transcript", "Meeting notes", "Your notes", "Captures", "Documents", "Analytics", "Speakers", "Meeting Edge",
+      "Transcript", "Meeting notes", "Your notes", "Captures", "Documents", "Analytics", "Glossary", "Speakers",
+      "Meeting Edge",
     ]);
     expect(within(tablist).getAllByRole("tab", { selected: true })).toEqual([
       within(tablist).getByRole("tab", { name: "Speakers" }),
@@ -1556,11 +1557,11 @@ describe("RecordingPage (detail)", () => {
       "var(--depth-gradient-pane-paint)", { dark: true })).toBe(false);
   });
 
-  it("keeps four tabs on desktop, where the speaker panel is in the side column", async () => {
+  it("keeps five tabs on desktop, where the speaker panel is in the side column", async () => {
     const tablist = await openTabs(1440);
 
     expect(tabLabels(tablist)).toEqual([
-      "Transcript", "Meeting notes", "Documents", "Analytics",
+      "Transcript", "Meeting notes", "Documents", "Analytics", "Glossary",
     ]);
     expect(
       within(tablist).getByRole("tab", { name: "Transcript", selected: true }),
@@ -1595,8 +1596,10 @@ describe("RecordingPage (detail)", () => {
   });
 
   it.each([
-    [360, "analytics", "ArrowRight", "speakers"],
-    [1440, "analytics", "ArrowRight", "transcript"],
+    [360, "analytics", "ArrowRight", "glossary"],
+    [360, "glossary", "ArrowRight", "speakers"],
+    [1440, "analytics", "ArrowRight", "glossary"],
+    [1440, "glossary", "ArrowRight", "transcript"],
     [360, "transcript", "ArrowLeft", "meeting-edge"],
     [360, "analytics", "Home", "transcript"],
     [360, "notes", "End", "meeting-edge"],

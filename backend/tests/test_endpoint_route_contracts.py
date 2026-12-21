@@ -56,6 +56,30 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
     ("/{recording_id}/chat", ("POST",), "chat_with_meeting", None),
     ("/{recording_id}/export", ("GET",), "export_content", None),
     (
+        "/{recording_id}/glossary-suggestions",
+        ("GET",),
+        "get_glossary_suggestions",
+        "GlossarySuggestionsRead",
+    ),
+    (
+        "/{recording_id}/glossary-suggestions/add",
+        ("POST",),
+        "add_glossary_suggestions",
+        "GlossaryAddResponse",
+    ),
+    (
+        "/{recording_id}/glossary-suggestions/dismiss",
+        ("POST",),
+        "dismiss_glossary_suggestion",
+        "GlossarySuggestionsRead",
+    ),
+    (
+        "/{recording_id}/glossary-suggestions/generate",
+        ("POST",),
+        "generate_glossary_suggestions",
+        "GlossarySuggestionsRead",
+    ),
+    (
         "/{recording_id}/meeting-edge-focus",
         ("PUT",),
         "update_meeting_edge_focus",
