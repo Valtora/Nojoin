@@ -3,8 +3,8 @@
 Answers the Ollama API calls Nojoin makes (``GET /api/tags``, ``POST
 /api/show`` and ``POST /api/chat``, streamed or not, with images or without),
 so an end-to-end stack can run notes, Meeting Chat, Meeting Edge, AI analytics,
-document image parsing and Test connection's model probe with no model and no
-outside network. Standard library only. Run it on the stack's internal network and point the stack at it
+glossary suggestions, document image parsing and Test connection's model probe
+with no model and no outside network. Standard library only. Run it on the stack's internal network and point the stack at it
 with ``OLLAMA_API_URL``; docs/DEVELOPMENT.md has the commands.
 
 Each request is classified by the instruction its prompt opens with, and gets
@@ -84,6 +84,41 @@ CHAT_ANSWER = (
     "This answer comes from the fake LLM server. It has not read the meeting, "
     "so it cannot say what was discussed."
 )
+# The opening of a glossary suggestions prompt, PROMPT_OPENING in
+# backend/utils/glossary_suggestions.py. A copy, as for the probe below.
+GLOSSARY_PROMPT_OPENING = "Suggest glossary entries from the meeting transcript below."
+# Six terms the glossary tab can add, dismiss and edit, one of them a
+# mishearing, and a person, whom the tab never suggests.
+GLOSSARY_SUGGESTIONS = [
+    {
+        "term": "Fake LLM server",
+        "kind": "jargon",
+        "meaning": "a test stand-in that returns canned answers",
+    },
+    {"term": "FLS", "kind": "acronym", "meaning": "fake LLM server"},
+    {
+        "term": "Nojoin",
+        "kind": "product",
+        "meaning": "self-hosted meeting transcription",
+        "heard_as": "no join",
+    },
+    {
+        "term": "Project Larkspur",
+        "kind": "project",
+        "meaning": "a made-up project for test runs",
+    },
+    {
+        "term": "Canned answer",
+        "kind": "jargon",
+        "meaning": "the fixed reply this server gives to one kind of request",
+    },
+    {
+        "term": "Ollama",
+        "kind": "product",
+        "meaning": "a server that runs language models locally",
+    },
+    {"term": "Alice Example", "kind": "person", "meaning": "a meeting participant"},
+]
 # Test connection's probe, PROBE_PROMPT in
 # backend/processing/llm_backends/model_probe.py. A copy, since this server
 # imports nothing from the backend; test_fake_llm_server.py fails when the two
@@ -107,6 +142,7 @@ TASK_MARKERS = (
         "notes_structure",
         "You are helping a Nojoin user design a meeting-notes structure.",
     ),
+    ("glossary_suggestions", GLOSSARY_PROMPT_OPENING),
     ("notes_part", "so its transcript has been split into consecutive parts."),
     ("notes_merge_title", "write a title for the meeting and one set of notes"),
     ("notes_merge", "Combine the notes of the parts below into one set of notes."),
@@ -142,6 +178,7 @@ ANSWERS: dict[str, str] = {
         {"topics": [], "sentiment": [], "questions": [], "decisions": []}
     ),
     "speaker_suggestions": json.dumps({"suggestions": []}),
+    "glossary_suggestions": json.dumps(GLOSSARY_SUGGESTIONS),
     "notes_structure": json.dumps(
         {
             "name": "Fake structure",

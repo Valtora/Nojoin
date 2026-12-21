@@ -34,11 +34,27 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Notes and AI providers
 
+- A new **Glossary** tab on a processed meeting suggests projects, products, acronyms, jargon and likely mishearings from it for your own glossary, never people's names. It runs only when you select **Suggest terms** or **Refresh**, on the AI provider Meeting Chat uses for you, and **Add**, **Edit**, **Dismiss** and **Add all** change only your own glossary and your own view of the list. Everyone the meeting is shared with can use it, viewers included (#795).
+
 ### People, tasks and calendar
+
+- **Review** on the notification about a calendar send now asks first when the page has a note that is not saved yet. Before, it left without asking (#1333).
 
 ### Settings and administration
 
+- While the server is behind the latest release, owners and administrators have an **Update to** entry in the navigation that stays until it is updated. Before, dismissing the notification left nothing outside **Settings > Updates** to say so (#1333).
+- A tab left open learns of a new release within about an hour. Before, only opening or reloading Nojoin checked (#1333).
+- The update notification opens **Settings > Updates**, with the notes and the upgrade commands, instead of GitHub. **Later** replaces **Remind Me**, and **Snooze for a week** replaces **Skip Update**, so a release you had skipped shows again if the server is still behind it (#1333).
+- The update notification waits while its tab is recording or paused, and shows once the recording ends (#1333).
+- A release marked as a security release says so in the notification, the navigation and **Settings > Updates**, and cannot be snoozed for a week (#1333).
+- The upgrade commands in **Settings > Updates** now match the release notes: after a backup, `git pull`, `docker compose pull`, `docker compose down` and `docker compose up -d`. Before, they left out updating the checkout and stopping the stack (#1333).
+- A Settings page left open in another tab, or by another administrator, no longer puts back older values when it saves, such as a glossary changed since the page loaded. Each save now sends only the settings you changed, and a switch or a select is saved once rather than twice (#1334).
+
 ### API and MCP
+
+- `GET /api/v1/version` adds `is_security_update`, and `is_security` on each release. `GET /api/v1/version/update-notice` answers `is_update_available`, `show_toast` and `is_security_update` in place of `show` and `release_url`, and `POST` to it takes the actions `later` and `snooze` in place of `remind` and `skip` (#1333).
+
+- `GET /api/v1/transcripts/{id}/glossary-suggestions` reads a meeting's glossary suggestions, and `POST` to `generate`, `dismiss` and `add` under it asks for them, dismisses one and adds lines to the caller's own glossary. Each takes view access to the meeting (#795).
 
 ### Deployment and dependencies
 
@@ -50,9 +66,13 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 <!-- Each Alembic revision by id and what it adds or changes, new or retired config keys and environment variables, and the backup format. -->
 
+- Alembic revision `a6997c008715` adds the `glossary_suggestion_lists` and `glossary_suggestion_dismissals` tables. Backups carry both, and the archive format version is unchanged (#795).
+
 ## Rollback
 
 <!-- The revision a downgrade goes back to, the order to roll back in, and what a downgrade loses. -->
+
+- A downgrade to `97d96e9424cf` drops both glossary suggestion tables, with every meeting's suggestions and everyone's dismissals. Lines already added to a glossary stay (#795).
 
 ## Known issues
 

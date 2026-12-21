@@ -10,6 +10,7 @@ from . import (
     routes_background,
     routes_chat,
     routes_export,
+    routes_glossary_suggestions,
     routes_line_split,
     routes_note_attachments,
     routes_notes,

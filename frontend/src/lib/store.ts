@@ -8,6 +8,7 @@ export type ActivePanel =
   | "notes"
   | "documents"
   | "analytics"
+  | "glossary"
   // Mobile only, where they are tabs. On desktop they live in the side
   // column's tabs (`SideTab`).
   | "my-notes"

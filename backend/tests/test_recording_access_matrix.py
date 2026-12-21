@@ -129,6 +129,12 @@ ROUTE_ACCESS = {
     ("GET", "/transcripts/{recording_id}/chat"): VIEW,
     ("POST", "/transcripts/{recording_id}/chat"): VIEW,
     ("GET", "/transcripts/{recording_id}/export"): VIEW,
+    # Everyone who can open a meeting asks for, dismisses and adds suggestions;
+    # each acts on their own AI settings, dismissals and glossary.
+    ("GET", "/transcripts/{recording_id}/glossary-suggestions"): VIEW,
+    ("POST", "/transcripts/{recording_id}/glossary-suggestions/add"): VIEW,
+    ("POST", "/transcripts/{recording_id}/glossary-suggestions/dismiss"): VIEW,
+    ("POST", "/transcripts/{recording_id}/glossary-suggestions/generate"): VIEW,
     ("PUT", "/transcripts/{recording_id}/meeting-edge-focus"): OWNER_ONLY,
     ("GET", "/transcripts/{recording_id}/notes"): VIEW,
     ("PUT", "/transcripts/{recording_id}/notes"): EDIT,
@@ -321,6 +327,12 @@ REQUESTS: dict[tuple[str, str], dict] = {
     },
     ("PUT", "/transcripts/{recording_id}/segments/{segment_index}/text"): {
         "json": {"text": "Hello"}
+    },
+    ("POST", "/transcripts/{recording_id}/glossary-suggestions/add"): {
+        "json": {"entries": [{"line": "ARR: annual recurring revenue"}]}
+    },
+    ("POST", "/transcripts/{recording_id}/glossary-suggestions/dismiss"): {
+        "json": {"term": "ARR"}
     },
     ("POST", "/transcripts/{recording_id}/speakers/background"): {
         "json": {"diarization_labels": ["SPEAKER_00"], "background": True}

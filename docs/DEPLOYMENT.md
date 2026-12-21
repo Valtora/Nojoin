@@ -748,14 +748,16 @@ Pin a deployment to the digest you verified (`ghcr.io/valtora/nojoin-api@sha256:
 
 ## Updating a Deployment
 
-Stop the stack before upgrading, so no worker from the old release runs against the migrated database:
+[Back up](BACKUP_RESTORE.md) first. Then update your checkout, pull the new images, stop the stack and start it again:
 
 ```bash
-docker compose down
 git pull
 docker compose pull
+docker compose down
 docker compose up -d
 ```
+
+Stopping the stack before the new version starts keeps a worker from the old release off the migrated database. The release notes and **Settings > Updates** give the same steps.
 
 `git pull` updates the bundled proxy's configuration in `nginx/`, which the images do not carry. It leaves your `docker-compose.yml` and `.env` alone, since they are your own untracked copies, so compare them with `docker-compose.example.yml` and `.env.example` when the release notes say a template changed. If you have edited a tracked file such as `nginx/nginx.conf`, `git pull` stops and names it: commit or stash the edit first.
 

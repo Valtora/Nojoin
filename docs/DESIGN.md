@@ -361,6 +361,11 @@ page in dark.
 | `--rail-item-active` | `--action-tint` | `--action-tint` |
 | `--rail-item-active-fg` | `--action-tint-fg` | `--action-tint-fg` |
 
+An item that has to stand out, such as **Update to X** while the server is behind, takes `tone` on
+`NavItem`: the `info` or `warning` status fill and text, with an outline in the tone's `-fg`, since
+its `-border` disappears against a light rail. Hover thickens the outline. The icon and the words
+carry the meaning, never the tone alone.
+
 ### Status
 
 Five tones, `neutral`, `info`, `success`, `warning` and `danger`, each with `-bg`, `-fg` and

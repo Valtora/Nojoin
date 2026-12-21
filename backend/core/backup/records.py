@@ -383,10 +383,27 @@ def _rewrite_user_rows(
             item["settings"] = _redact_sensitive_data(item["settings"])
 
 
-# Per-table row rewrites applied after the generic dump. Only these three tables carry
+def _rewrite_glossary_suggestion_list_rows(
+    data: List[Dict[str, Any]],
+    _audio_plan: _AudioPlan | None,
+    _document_plan: _DocumentPlan | None,
+) -> None:
+    """A run under way when the archive was read can never finish after a restore.
+
+    Its claim is left behind, so the list restores as it was before the run.
+    """
+    for item in data:
+        if item.get("status") == "generating":
+            item["status"] = "completed" if item.get("suggestions") else "pending"
+            item["run_id"] = None
+            item["error_message"] = None
+
+
+# Per-table row rewrites applied after the generic dump. Only these tables carry
 # values that mean something different inside an archive than they do in the database.
 _ROW_REWRITERS = {
     "recordings": _rewrite_recording_rows,
     "documents": _rewrite_document_rows,
     "users": _rewrite_user_rows,
+    "glossary_suggestion_lists": _rewrite_glossary_suggestion_list_rows,
 }
