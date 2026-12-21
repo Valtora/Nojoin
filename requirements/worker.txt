@@ -2,7 +2,7 @@
 celery[redis]==5.7.0
 openai-whisper==20250625
 # Parakeet ASR engine (pluggable transcription backend)
-onnx-asr==0.13.0
+onnx-asr==0.12.0
 # onnxruntime-gpu (CUDA build) is installed in docker/Dockerfile.worker: it must
 # replace the CPU-only onnxruntime pinned below, not coexist with it.
 silero-vad==6.3
@@ -72,7 +72,7 @@ safetensors==0.8.0
 # later require huggingface-hub>=2.4, which fastembed's cap holds back (see the
 # ignore entries in .github/dependabot.yml).
 transformers==5.24.1
-librosa==1.1.0
+librosa==1.0.1
 soxr==1.2.0
 lazy-loader==0.6
 msgpack==1.2.4
@@ -104,7 +104,7 @@ torchcodec==1.0.0
 # huggingface_hub, numpy and requests are above and in base.txt. Keep
 # onnxruntime in step with onnxruntime-gpu in docker/Dockerfile.worker, which
 # replaces it in the image.
-fastembed==0.10.0
+fastembed==0.9.1
 onnxruntime==1.32.0
 tokenizers==0.23.3
 loguru==0.7.3
