@@ -36,6 +36,8 @@ from backend.tests.backup_harness import (
     TestDocument,
     TestDocumentPage,
     TestGlobalSpeaker,
+    TestGlossarySuggestionDismissal,
+    TestGlossarySuggestionList,
     TestMcpWriteAudit,
     TestNotesTemplate,
     TestRecording,
@@ -56,6 +58,12 @@ from backend.tests.backup_harness import (
 )
 
 ISSUER = "https://sso.example.com"
+GLOSSARY_SUGGESTION = {
+    "term": "Larkspur",
+    "kind": "project",
+    "line": "Larkspur: the reporting project",
+    "heard_as": None,
+}
 MEETING_UID = "meeting-uid-weekly-sync"
 SETTLING = {"eligible": True, "policy": {"enabled": True}}
 
@@ -187,6 +195,17 @@ def _seed_library(context: TestContext) -> None:
                 file_path="data/documents/agenda.txt",
             ),
             TestDocumentPage(id=91, document_id=90, page_number=1, content="Agenda"),
+            TestGlossarySuggestionList(
+                id=95,
+                recording_id=40,
+                status="generating",
+                run_id=uuid4(),
+                suggestions=[GLOSSARY_SUGGESTION],
+                requested_by_user_id=1,
+            ),
+            TestGlossarySuggestionDismissal(
+                id=96, recording_id=40, user_id=1, term_key="arr"
+            ),
         )
         session.commit()
 
@@ -1019,3 +1038,24 @@ def test_an_archive_from_before_capture_records_restores_with_none(
 
     assert result["status"] == "completed", result
     assert _restored_capture_records(target) == [None]
+
+
+def test_glossary_suggestions_and_dismissals_travel_with_their_meeting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run under way when the archive was read restores as the list before it."""
+    _seed_library(_install(tmp_path, monkeypatch, "source"))
+    zip_path = _back_up()
+    target = _install(tmp_path, monkeypatch, "target")
+
+    result = _restore(zip_path)
+
+    assert result["status"] == "completed", result
+    with Session(target.sync_engine) as session:
+        (restored,) = session.exec(select(TestGlossarySuggestionList)).all()
+        (dismissal,) = session.exec(select(TestGlossarySuggestionDismissal)).all()
+        recording = session.exec(select(TestRecording)).one()
+    assert restored.recording_id == recording.id
+    assert restored.suggestions == [GLOSSARY_SUGGESTION]
+    assert (restored.status, restored.run_id) == ("completed", None)
+    assert (dismissal.recording_id, dismissal.term_key) == (recording.id, "arr")

@@ -32,6 +32,7 @@ import TranscriptSection from "./TranscriptSection";
 import NotesSection from "./NotesSection";
 import DocumentsSection from "./DocumentsSection";
 import AnalyticsSection from "./AnalyticsSection";
+import GlossarySection from "./GlossarySection";
 import { PANEL_LABELS } from "./panelLabels";
 import { useScrollEdges } from "../_hooks/useScrollEdges";
 
@@ -134,9 +135,10 @@ const tabsFor = (panels: ActivePanel[]) =>
   panels.map((panel) => ({ panel, label: PANEL_LABELS[panel] }));
 // On desktop Speakers, Your notes, Captures and Meeting Edge live in the side
 // column, so they have no tab here: each layout shows them in one place.
-const TABS = tabsFor(["transcript", "notes", "documents", "analytics"]);
+const TABS = tabsFor(["transcript", "notes", "documents", "analytics", "glossary"]);
 const MOBILE_TABS = tabsFor([
-  "transcript", "notes", "my-notes", "captures", "documents", "analytics", "speakers", "meeting-edge", "tasks",
+  "transcript", "notes", "my-notes", "captures", "documents", "analytics", "glossary", "speakers",
+  "meeting-edge", "tasks",
 ]);
 
 // Marks a side of the mobile tab row with tabs scrolled out of view. Decorative:
@@ -325,7 +327,7 @@ export default function RecordingMainContent({
           data-ui-reading="pane"
           // The scroll padding is the hints' width: a tab scrolled into view
           // stops clear of the arrow over either edge.
-          className={`relative ${isMobile ? "flex overflow-x-auto scroll-px-8" : "grid grid-cols-4"} border-b-2 border-surface-border`}
+          className={`relative ${isMobile ? "flex overflow-x-auto scroll-px-8" : "grid grid-cols-5"} border-b-2 border-surface-border`}
         >
           {tabs.map(({ panel, label }) => (
             <ButtonBase
@@ -428,6 +430,8 @@ export default function RecordingMainContent({
             setSpeakerReviewPending(true);
           }}
         />
+
+        <GlossarySection active={activePanel === "glossary"} recording={recording} />
 
         {isMobile && (
           <div

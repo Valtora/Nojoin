@@ -268,6 +268,53 @@ def test_a_meeting_longer_than_the_window_is_written_in_parts(make_backend):
     assert notes.startswith("## Summary")
 
 
+def test_glossary_suggestions_complete_whole_and_in_parts(make_backend):
+    """The tab's six terms, the person among them left out, at any window."""
+    from functools import partial
+
+    from backend.utils.glossary_suggestions import (
+        PROMPT_OPENING,
+        ask_for_suggestions,
+        build_prompt,
+        read_suggestions,
+    )
+
+    assert fake.GLOSSARY_PROMPT_OPENING == PROMPT_OPENING
+    line = "[00:01 - 00:05] Alice Example: The fake LLM server answers no join.\n"
+
+    def prompt(text, limit, part):
+        return build_prompt(
+            text,
+            limit=limit,
+            title="Weekly sync",
+            participants=["Alice Example"],
+            existing_glossary=None,
+            output_language_instruction=None,
+            part=part,
+        )
+
+    for window, lines in ((32768, 2), (4096, 600)):
+        backend = make_backend(context_window=window)
+        answers = ask_for_suggestions(
+            line * lines,
+            prompt,
+            partial(backend.generate_text, timeout=30),
+            backend.parts_budget,
+        )
+        suggestions = read_suggestions(
+            answers, exclude=set(), names={"alice example"}, limit=20
+        )
+        assert (len(answers) > 1) is (window == 4096)
+        assert [item.term for item in suggestions] == [
+            "Fake LLM server",
+            "FLS",
+            "Nojoin",
+            "Project Larkspur",
+            "Canned answer",
+            "Ollama",
+        ]
+
+
 def test_test_connection_passes_on_each_listed_model(make_backend):
     results = model_probe.run_probes(
         lambda model: make_backend(model=model),

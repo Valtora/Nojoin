@@ -29,6 +29,7 @@ export * from "./users";
 export * from "./documents";
 export * from "./chat";
 export * from "./analytics";
+export * from "./glossarySuggestions";
 export * from "./backup";
 export * from "./version";
 
