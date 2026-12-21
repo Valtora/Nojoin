@@ -113,7 +113,7 @@ def test_the_owners_choice_moves_into_config(config_path, caplog):
             _carry(
                 [
                     ("owner", {**OWNER_CHOICE, "theme": "light"}),
-                    ("user", {"transcription_backend": "canary"}),
+                    ("user", {"transcription_backend": "whisper"}),
                 ]
             )
         )
@@ -130,7 +130,7 @@ def test_the_owners_choice_moves_into_config(config_path, caplog):
     # Cleared from the owner's row; every other setting stays.
     assert owner == {"theme": "light"}
     # Another user's value is not carried, only ignored from now on.
-    assert member == {"transcription_backend": "canary"}
+    assert member == {"transcription_backend": "whisper"}
 
 
 def test_a_second_start_does_not_replay_the_choice_over_a_later_one(config_path):
@@ -170,10 +170,9 @@ def test_the_owners_later_choice_replaces_what_setup_left_in_config(
 @pytest.mark.parametrize(
     ("key", "file_value"),
     [
-        ("transcription_backend", "canary"),
+        ("transcription_backend", "parakeet"),
         ("whisper_model_size", "large"),
         ("parakeet_model", "parakeet-other"),
-        ("canary_model", "canary-other"),
     ],
 )
 def test_an_owner_default_does_not_replace_a_config_value(
@@ -243,9 +242,9 @@ def test_the_first_owner_by_id_is_carried(config_path):
     carried, rows = asyncio.run(
         _carry(
             [
-                ("user", {"transcription_backend": "canary"}),
+                ("user", {"transcription_backend": "whisper"}),
                 ("owner", {"transcription_backend": "parakeet"}),
-                ("owner", {"transcription_backend": "canary"}),
+                ("owner", {"transcription_backend": "whisper"}),
             ]
         )
     )
@@ -253,10 +252,37 @@ def test_the_first_owner_by_id_is_carried(config_path):
     assert carried == {"transcription_backend": "parakeet"}
     assert _config(config_path)["transcription_backend"] == "parakeet"
     assert rows == [
-        {"transcription_backend": "canary"},
+        {"transcription_backend": "whisper"},
         {},
-        {"transcription_backend": "canary"},
+        {"transcription_backend": "whisper"},
     ]
+
+
+def test_an_owner_on_canary_carries_parakeet(config_path):
+    """Canary was removed (#1210): an owner who chose it before the engine was
+    install-wide gets Parakeet, not a skipped choice."""
+    carried, (owner,) = asyncio.run(
+        _carry([("owner", {"transcription_backend": "canary", "theme": "light"})])
+    )
+
+    assert carried == {"transcription_backend": "parakeet"}
+    assert _config(config_path)["transcription_backend"] == "parakeet"
+    assert owner == {"theme": "light"}
+
+
+def test_a_config_on_canary_counts_as_parakeet(config_path, caplog):
+    """An owner's Parakeet matches a config.json still naming Canary, so there
+    is nothing to carry or to warn about."""
+    _set_config(config_path, transcription_backend="canary")
+
+    with caplog.at_level(logging.WARNING, logger=upgrade.logger.name):
+        carried, (owner,) = asyncio.run(
+            _carry([("owner", {"transcription_backend": "parakeet"})])
+        )
+
+    assert carried == {}
+    assert owner == {}
+    assert not caplog.records
 
 
 def test_a_missing_config_is_created_with_the_owners_choice(config_path):

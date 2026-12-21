@@ -13,6 +13,7 @@ import {
   Play,
   Pause,
   ArrowRightToLine,
+  EyeOff,
   User,
   UserCheck,
   Loader2,
@@ -49,6 +50,8 @@ import LiveSpeakerRows, {
   SPEAKER_SAVING, type MergeLiveSpeaker, type RenameLiveSpeaker,
 } from "./speakers/LiveSpeakerRows";
 import TranscriptActionsMenu, { type TranscriptMenuItem } from "./transcript/TranscriptActionsMenu";
+import BackgroundSpeakersModal from "./speakers/BackgroundSpeakersModal";
+import { useBackgroundSpeakers } from "./speakers/_hooks/useBackgroundSpeakers";
 
 // Said in a card's menu, under the actions it holds back.
 const EDITING_CLOSED = "Speakers can be changed once processing finishes.";
@@ -66,7 +69,6 @@ interface SpeakerPanelProps {
   onResume: () => void;
   onRefresh: () => void;
   globalSpeakers: GlobalSpeaker[];
-  onSpeakerRenamed?: (oldName: string, newName: string) => Promise<void> | void;
   disablePlayback?: boolean;
   disableEditing?: boolean;
   /**
@@ -74,6 +76,8 @@ interface SpeakerPanelProps {
    * on the owner's People library, so only the owner may.
    */
   ownsLibrary?: boolean;
+  /** Speakers can be moved to the background and restored: a processed recording the person can edit. */
+  canSetBackground?: boolean;
   liveSpeakerNames?: Record<string, string>;
   onRenameLiveSpeaker?: RenameLiveSpeaker;
   onMergeLiveSpeaker?: MergeLiveSpeaker;
@@ -96,10 +100,10 @@ export default function SpeakerPanel({
   onResume,
   onRefresh,
   globalSpeakers,
-  onSpeakerRenamed,
   disablePlayback = false,
   disableEditing = false,
   ownsLibrary = true,
+  canSetBackground = false,
   liveSpeakerNames = {},
   onRenameLiveSpeaker,
   onMergeLiveSpeaker,
@@ -158,7 +162,6 @@ export default function SpeakerPanel({
   const actions = useSpeakerPanelActions({
     recordingId,
     onRefresh,
-    onSpeakerRenamed,
     closeContextMenu,
   });
 
@@ -200,7 +203,12 @@ export default function SpeakerPanel({
     isSubmitting,
   } = actions;
 
-  const pendingEntries = speakerEntries.filter((entry) => entry.pendingName);
+  const background = useBackgroundSpeakers(recordingId, onRefresh);
+  const backgroundClosed = disableEditing || !canSetBackground;
+  // Background speakers are listed apart, after the others, with Restore.
+  const foregroundEntries = speakerEntries.filter((entry) => !entry.background);
+  const backgroundEntries = speakerEntries.filter((entry) => entry.background);
+  const pendingEntries = foregroundEntries.filter((entry) => entry.pendingName);
   const actualLabels = new Set(speakers.map((speaker) => speaker.diarization_label));
   const liveLabels = [...new Set(segments.map((segment) => segment.speaker))]
     .filter((label) => !actualLabels.has(label) && liveSpeakerDisplayName(label) !== null);
@@ -259,7 +267,7 @@ export default function SpeakerPanel({
             No speakers detected.
           </div>
         ) : (
-          speakerEntries.map((entry) => {
+          foregroundEntries.map((entry) => {
             const { speaker } = entry;
             const isRenaming = !disableEditing &&
               renamingSpeaker?.key === entry.key;
@@ -347,6 +355,13 @@ export default function SpeakerPanel({
                 disabledReason: disableEditing ? EDITING_CLOSED : isSubmitting ? SPEAKER_SAVING : undefined,
                 onSelect: () => handlePromoteToGlobal(entry),
               }] : []),
+              {
+                id: "to-background",
+                label: "Move to background...",
+                icon: EyeOff,
+                disabledReason: backgroundClosed ? EDITING_CLOSED : background.saving ? SPEAKER_SAVING : undefined,
+                onSelect: () => background.setChoosing(entry),
+              },
             ];
 
             return (
@@ -574,7 +589,41 @@ export default function SpeakerPanel({
             );
           })
         )}
+        {backgroundEntries.length > 0 && (
+          <section aria-labelledby="background-speakers-heading" className="pt-2">
+            <h3 id="background-speakers-heading"
+              className="px-1 pb-1 text-xs font-semibold uppercase tracking-wide text-contrast-helper">
+              Background
+            </h3>
+            <ul className="space-y-1">
+              {backgroundEntries.map((entry) => (
+                <li key={entry.key}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-control-border bg-surface-card px-3 py-1.5">
+                  <span className="min-w-0 truncate text-sm text-contrast-helper">{entry.displayName}</span>
+                  {backgroundClosed ? null : (
+                    <ButtonBase
+                      type="button"
+                      aria-label={`Restore ${entry.displayName}`}
+                      title="Bring this speaker's lines back into the transcript"
+                      className={`shrink-0 rounded px-2 py-0.5 text-xs font-medium text-action-text hover:bg-action-tint ${TOUCH_TARGET_HEIGHT} ${DISABLED_LOOK}`}
+                      {...loadingButtonProps(background.saving, undefined, () => background.restore(entry))}
+                    >
+                      Restore
+                    </ButtonBase>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </div>
+      <BackgroundSpeakersModal
+        opener={backgroundClosed ? null : background.choosing}
+        entries={foregroundEntries}
+        saving={background.saving}
+        onClose={() => background.setChoosing(null)}
+        onConfirm={background.moveToBackground}
+      />
       {picker && !disableEditing && <SpeakerAssignmentPopover
         availableSpeakers={speakers.filter((speaker) => !picker.entry.labels.includes(speaker.diarization_label))}
         globalSpeakers={globalSpeakers} currentSpeakerLabel={picker.entry.speaker.diarization_label}
@@ -585,7 +634,7 @@ export default function SpeakerPanel({
           // the transcript picker's whole-speaker scope does; a name or person
           // renames the row.
           const done = assignment.diarizationLabel
-            ? await actions.mergeInto(picker.entry, assignment.diarizationLabel, assignment.name)
+            ? await actions.mergeInto(picker.entry, assignment.diarizationLabel)
             : await actions.assignIdentity(picker.entry, assignment.name);
           if (done) {
             setPicker(null); picker.anchor.focus();
@@ -617,6 +666,12 @@ export default function SpeakerPanel({
               label: "Split / Unmerge Speaker",
               onClick: () => handleSplitStart(contextMenu.speaker),
             },
+            ...(canSetBackground
+              ? [{
+                  label: "Move to background...",
+                  onClick: () => background.setChoosing(contextMenu.speaker),
+                }]
+              : []),
             // Voiceprint option - only show if speaker doesn't have one
             ...(ownsLibrary && !contextMenu.speaker.hasVoiceprint
               ? [

@@ -123,6 +123,12 @@ def test_dates_read_in_british_order() -> None:
 
 
 def test_a_cut_writes_the_page_resets_next_and_lists_the_version(tree: Path) -> None:
+    index_path = tree / "docs/releases/README.md"
+    latest = next(
+        line
+        for line in index_path.read_text(encoding="utf-8").splitlines()
+        if line.startswith("- [")
+    )
     page = cut(tree, "9.9.0", RELEASED)
 
     assert page == tree / "docs/releases/9.9.0.md"
@@ -130,12 +136,10 @@ def test_a_cut_writes_the_page_resets_next_and_lists_the_version(tree: Path) -> 
     assert (tree / "docs/releases/next.md").read_text(
         encoding="utf-8"
     ) == next_skeleton()
-    index = (tree / "docs/releases/README.md").read_text(encoding="utf-8").splitlines()
+    index = index_path.read_text(encoding="utf-8").splitlines()
     versions = [line for line in index if line.startswith("- [")]
-    assert versions[:2] == [
-        "- [9.9.0](9.9.0.md), 19 November 2026",
-        "- [3.1.0](3.1.0.md), 11 November 2026",
-    ]
+    # The real index's newest release, whichever it is, moves down one.
+    assert versions[:2] == ["- [9.9.0](9.9.0.md), 19 November 2026", latest]
     assert release_pages_problems("9.9.0", tree) == []
 
 

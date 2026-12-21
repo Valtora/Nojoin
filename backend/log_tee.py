@@ -17,8 +17,9 @@ is reported once on stderr and the service carries on without it.
 
 It is the container's PID 1, so it forwards the stop signals to the service,
 reaps any orphaned process the kernel hands it, and exits with the service's
-status. Standard library only, and nothing from the backend, so it starts in
-a few milliseconds.
+status, except that a service that dies of a stop signal passed on to it
+exits 0 (see ``exit_code``). Standard library only, and nothing from the
+backend, so it starts in a few milliseconds.
 """
 
 from __future__ import annotations
@@ -44,6 +45,9 @@ FORWARDED_SIGNALS = (
     signal.SIGUSR1,
     signal.SIGUSR2,
 )
+# The signals that ask a container to stop: `docker stop` sends SIGTERM, and
+# Ctrl+C on an attached container SIGINT.
+STOP_SIGNALS = frozenset({signal.SIGTERM, signal.SIGINT})
 
 
 def timestamp() -> bytes:
@@ -172,6 +176,7 @@ class Service:
             command, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
         self.status: int | None = None
+        self.forwarded: set[int] = set()
         assert self.child.stdout is not None and self.child.stderr is not None
         self.streams = {
             pipe.fileno(): Stream(pipe.fileno(), out, log)
@@ -191,7 +196,8 @@ class Service:
             try:
                 os.kill(self.child.pid, signum)
             except ProcessLookupError:
-                pass
+                return
+            self.forwarded.add(signum)
 
     def pump(self) -> bool:
         """Copy what the pipes hold, waiting a moment. False if nothing came."""
@@ -216,7 +222,25 @@ class Service:
             if stream.pending:
                 stream.log.write_line(stream.pending)
         self.child.returncode = self.status
-        return self.status if self.status >= 0 else 128 - self.status
+        return exit_code(self.status, self.forwarded)
+
+
+def exit_code(status: int, forwarded: set[int]) -> int:
+    """The container's exit code for the service's status, negative for a signal.
+
+    A service that dies of a stop signal this process passed on to it stopped
+    as asked: uvicorn finishes its shutdown and then raises the signal on
+    itself again. As PID 1 it would have survived that raise, since the kernel
+    drops a signal PID 1 has no handler for, and exited 0, so this exits 0 too.
+    Any other signal keeps the shell's 128 + n, so a crash, a signal nobody
+    passed on and a SIGKILL still read as failures, and a service that exits
+    by itself keeps its own code.
+    """
+    if status >= 0:
+        return status
+    if -status in forwarded and -status in STOP_SIGNALS:
+        return 0
+    return 128 - status
 
 
 def run(log_path: Path, command: list[str]) -> int:

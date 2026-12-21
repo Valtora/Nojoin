@@ -17,7 +17,6 @@ from backend.api.v1.api import api_router
 from backend.models.pipeline import ProcessingRunKind, TranscriptUtteranceState
 from backend.models.transcript import Transcript
 from backend.tests.sqlite_schemas import (
-    NOTES_OUTPUTS_SCHEMA,
     RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
     SPEAKER_NAME_EVENTS_SCHEMA,
     TIMELINE_NOTES_SCHEMA,
@@ -57,6 +56,7 @@ CREATE TABLE recordings (
     is_deleted BOOLEAN NOT NULL,
     last_activity_at DATETIME,
     capture_epoch INTEGER NOT NULL DEFAULT 0,
+    capture_provenance JSON,
     transcription_language VARCHAR(16),
     user_id INTEGER,
     calendar_event_id INTEGER
@@ -87,6 +87,7 @@ CREATE TABLE transcripts (
     notes_progress VARCHAR(255),
     notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN DEFAULT 0,
+    notes_stale_background BOOLEAN NOT NULL DEFAULT 0,
     transcript_status VARCHAR(32) NOT NULL,
     error_message TEXT,
     analytics_payload JSON,
@@ -163,6 +164,8 @@ CREATE TABLE recording_speakers (
     color VARCHAR(32),
     merged_into_id INTEGER,
     speaker_status VARCHAR(32) NOT NULL,
+    is_background BOOLEAN NOT NULL DEFAULT 0,
+    background_edit_source VARCHAR(32),
     speaker_kind VARCHAR(32) NOT NULL,
     processing_run_id INTEGER,
     last_speaker_correction_event_id INTEGER,
@@ -295,6 +298,8 @@ CREATE TABLE transcript_utterances (
     overlap_rank INTEGER NOT NULL,
     manual_text_locked BOOLEAN NOT NULL,
     manual_speaker_locked BOOLEAN NOT NULL,
+    background_override BOOLEAN,
+    background_edit_source VARCHAR(32),
     text_last_edit_source VARCHAR(32),
     speaker_last_edit_source VARCHAR(32),
     speaker_assignment_source VARCHAR(32) NOT NULL,
@@ -391,7 +396,6 @@ async def test_session_maker() -> sessionmaker:
     async with engine.begin() as connection:
         await connection.execute(text(RECORDINGS_SCHEMA))
         await connection.execute(text(TRANSCRIPTS_SCHEMA))
-        await connection.execute(text(NOTES_OUTPUTS_SCHEMA))
         await connection.execute(text(CHAT_MESSAGES_SCHEMA))
         await connection.execute(text(CONTEXT_CHUNKS_SCHEMA))
         await connection.execute(text(GLOBAL_SPEAKERS_SCHEMA))
@@ -1212,62 +1216,6 @@ async def test_get_utterance_delta_returns_tombstones_after_supersession(
     assert len(body["utterances"]) == 2
     assert original_id in body["tombstones"]
     assert all(item["id"] != original_id for item in body["utterances"])
-
-
-@pytest.mark.anyio
-async def test_rollback_flag_disables_canonical_writes_and_uses_legacy_json(
-    client: AsyncClient,
-    test_session_maker: sessionmaker,
-    monkeypatch,
-) -> None:
-    from backend.api.v1.endpoints import transcripts as transcripts_module
-
-    await _seed_processed_recording(
-        test_session_maker,
-        segment_id="legacy-segment-1",
-    )
-
-    original_get = transcripts_module.config_manager.get
-
-    def _fake_get(key, default=None):
-        if key == "enable_canonical_transcript_writes":
-            return False
-        return original_get(key, default)
-
-    monkeypatch.setattr(transcripts_module.config_manager, "get", _fake_get)
-
-    utterances = await client.get("/api/v1/transcripts/canon-rec/utterances")
-
-    assert utterances.status_code == 200
-    payload = utterances.json()
-    assert payload["revision"] == 0
-    assert payload["utterances"][0]["id"] == "legacy-segment-1"
-
-    update = await client.patch(
-        "/api/v1/transcripts/canon-rec/utterances/legacy-segment-1/text",
-        json={"text": "legacy rollback text"},
-    )
-
-    assert update.status_code == 200
-    body = update.json()
-    assert body["segments"][0]["id"] == "legacy-segment-1"
-    assert body["segments"][0]["text"] == "legacy rollback text"
-
-    async with test_session_maker() as session:
-        transcript = (
-            await session.execute(
-                select(Transcript).where(Transcript.recording_id == 1)
-            )
-        ).scalar_one()
-        canonical_count = (
-            await session.execute(
-                text(
-                    "SELECT COUNT(*) FROM transcript_utterances WHERE recording_id = 1"
-                )
-            )
-        ).scalar_one()
-        assert transcript.segments[0]["text"] == "legacy rollback text"
-        assert canonical_count == 0
 
 
 @pytest.mark.anyio
@@ -2663,13 +2611,63 @@ async def test_finalize_utterances_from_segments_reuses_live_public_id_when_boun
         assert bool(processing_run_row[1]) is True
 
 
+def _final_word(word: str, start: float, end: float) -> dict[str, Any]:
+    return {"word": word, "start": start, "end": end}
+
+
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("final_segments", "review", "rest"),
+    [
+        pytest.param(
+            [
+                {
+                    "start": 0.0,
+                    "end": 1.0,
+                    "speaker": "LIVE_01",
+                    "text": "model text",
+                    "segment_source": "finalize",
+                }
+            ],
+            "model text",
+            [],
+            id="boundaries-match",
+        ),
+        # The final pass rarely ends a line where the live lane did (#1218):
+        # the final words over the edited line are offered for review, and the
+        # rest stay a line of their own.
+        pytest.param(
+            [
+                {
+                    "start": 0.2,
+                    "end": 1.5,
+                    "speaker": "SPEAKER_00",
+                    "text": "model text after",
+                    "segment_source": "finalize",
+                    "words": [
+                        _final_word("model", 0.2, 0.5),
+                        _final_word(" text", 0.5, 0.9),
+                        _final_word(" after", 1.1, 1.5),
+                    ],
+                }
+            ],
+            "model text",
+            [(1100, 1500, "after")],
+            id="boundaries-differ",
+        ),
+    ],
+)
 async def test_finalize_utterances_from_segments_preserves_manual_text_lock(
     test_session_maker: sessionmaker,
+    final_segments: list[dict[str, Any]],
+    review: str,
+    rest: list[tuple[int, int, str]],
 ) -> None:
+    """A line edited during a capture without word settling keeps its edit."""
     from backend.utils.canonical_pipeline import (
         append_utterances_from_segments,
         finalize_utterances_from_segments,
+        refresh_transcript_projection_from_canonical,
         update_utterance_text,
     )
 
@@ -2689,6 +2687,30 @@ async def test_finalize_utterances_from_segments_preserves_manual_text_lock(
                         "text": "hello live",
                         "provisional": True,
                         "segment_source": "live",
+                        # Live words as the transcription endpoint gives them,
+                        # which public reads cannot show as settling words.
+                        "confidence_payload": {
+                            "asr_segments": [
+                                {
+                                    "start_ms": 0,
+                                    "end_ms": 1000,
+                                    "text": "hello live",
+                                    "words": [
+                                        {
+                                            "word": word,
+                                            "start_ms": start,
+                                            "end_ms": start + 300,
+                                            "source_id": "clip-1",
+                                            "source_start": offset,
+                                        }
+                                        for word, start, offset in (
+                                            ("hello", 100, 0),
+                                            (" live", 500, 5),
+                                        )
+                                    ],
+                                }
+                            ]
+                        },
                     }
                 ],
                 run_kind=ProcessingRunKind.LIVE,
@@ -2709,34 +2731,33 @@ async def test_finalize_utterances_from_segments_preserves_manual_text_lock(
         )
         await session.commit()
 
-    async with test_session_maker() as session:
-        await session.run_sync(
-            lambda sync_session: finalize_utterances_from_segments(
-                sync_session,
-                recording_id=1,
-                segments=[
-                    {
-                        "start": 0.0,
-                        "end": 1.0,
-                        "speaker": "LIVE_01",
-                        "text": "model text",
-                        "segment_source": "finalize",
-                    }
-                ],
-                reused_live_asr=True,
-                trigger_source="test",
-            )
+    def finalize(sync_session) -> None:
+        finalize_utterances_from_segments(
+            sync_session,
+            recording_id=1,
+            segments=final_segments,
+            reused_live_asr=True,
+            trigger_source="test",
         )
+        # The worker reads the lines back through the public projection.
+        refresh_transcript_projection_from_canonical(sync_session, 1)
+
+    async with test_session_maker() as session:
+        await session.run_sync(finalize)
         await session.commit()
 
     async with test_session_maker() as session:
-        utterance_row = (
+        rows = (
             await session.execute(
                 text(
-                    "SELECT public_id, text, manual_text_locked, state FROM transcript_utterances WHERE recording_id = 1 AND UPPER(state) != 'SUPERSEDED'"
+                    "SELECT public_id, text, manual_text_locked, state, confidence_payload, "
+                    "start_ms, end_ms FROM transcript_utterances "
+                    "WHERE recording_id = 1 AND UPPER(state) != 'SUPERSEDED' "
+                    "ORDER BY start_ms"
                 )
             )
-        ).one()
+        ).all()
+        utterance_row = rows[0]
         transcript_segments = (
             await session.execute(
                 text("SELECT segments FROM transcripts WHERE recording_id = 1")
@@ -2752,8 +2773,14 @@ async def test_finalize_utterances_from_segments_preserves_manual_text_lock(
         assert utterance_row[1] == "manual text"
         assert bool(utterance_row[2]) is True
         assert utterance_row[3].lower() == "finalized"
+        assert (utterance_row[5], utterance_row[6]) == (0, 1000)
         assert transcript_segments[0]["text"] == "manual text"
         assert transcript_segments[0]["text_manually_edited"] is True
+        assert [(row[5], row[6], row[1]) for row in rows[1:]] == rest
+        # The final wording over the edit is offered beside it, not lost.
+        payload = utterance_row[4]
+        payload = json.loads(payload) if isinstance(payload, str) else payload
+        assert payload["final_review"]["text"] == review
 
 
 @pytest.mark.anyio
@@ -3941,17 +3968,9 @@ async def test_worker_finalize_survives_a_later_stage_failure(
         expire_on_commit=False,
     )
 
-    original_get = pipeline_module.config_manager.get
-
-    def _fake_get(key, default=None):
-        if key == "enable_canonical_transcript_writes":
-            return True
-        return original_get(key, default)
-
     def _later_stage_fails(*_args, **_kwargs):
         raise RuntimeError("notes context failed")
 
-    monkeypatch.setattr(pipeline_module.config_manager, "get", _fake_get)
     monkeypatch.setattr(
         pipeline_module,
         "_build_automatic_meeting_intelligence_transcript",
@@ -3986,7 +4005,7 @@ async def test_worker_finalize_survives_a_later_stage_failure(
                 recording,
                 transcript,
                 final_segments,
-                None,
+                SimpleNamespace(provider=None),
                 {},
             )
         # The worker's catch-all handler rolls back before recording the error.

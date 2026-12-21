@@ -17,8 +17,8 @@ import {
   updateSpeaker,
 } from "@/lib/api";
 import { useNotificationStore } from "@/lib/notificationStore";
-import { getErrorMessage } from "@/lib/errors";
 import { libraryVoiceprintNotices } from "@/lib/libraryVoiceprint";
+import { notifyRequestError } from "@/lib/notifyRequestError";
 import type { SpeakerNameDecision } from "@/lib/speakerNameReview";
 import { useSpeakerNameReview } from "@/lib/useSpeakerNameReview";
 
@@ -27,7 +27,6 @@ import type { SpeakerPanelEntry } from "./useSpeakerPanelEntries";
 export interface UseSpeakerPanelActionsOptions {
   recordingId: RecordingId;
   onRefresh: () => void;
-  onSpeakerRenamed?: (oldName: string, newName: string) => Promise<void> | void;
 }
 
 export interface SpeakerPanelActions {
@@ -48,10 +47,10 @@ export interface SpeakerPanelActions {
   startMerge: (entry: SpeakerPanelEntry) => void;
   submitMerge: () => Promise<void>;
   /**
-   * Moves every label of the row onto another speaker of this recording. With
-   * `targetName`, generated notes follow the move as they follow a rename.
+   * Moves every label of the row onto another speaker of this recording. The
+   * server carries the move into the AI notes, as it does a rename.
    */
-  mergeInto: (entry: SpeakerPanelEntry, targetLabel: string, targetName?: string) => Promise<boolean>;
+  mergeInto: (entry: SpeakerPanelEntry, targetLabel: string) => Promise<boolean>;
 
   // Delete
   deletingSpeaker: SpeakerPanelEntry | null;
@@ -107,7 +106,7 @@ export interface SpeakerPanelActions {
 export function useSpeakerPanelActions(
   options: UseSpeakerPanelActionsOptions & { closeContextMenu: () => void },
 ): SpeakerPanelActions {
-  const { recordingId, onRefresh, onSpeakerRenamed, closeContextMenu } = options;
+  const { recordingId, onRefresh, closeContextMenu } = options;
   const { addNotification } = useNotificationStore();
 
   const [renamingSpeaker, setRenamingSpeaker] =
@@ -160,7 +159,6 @@ export function useSpeakerPanelActions(
     if (!name.trim() || isSubmitting) return false;
     setIsSubmitting(true);
     try {
-      const oldName = entry.displayName;
       const newName = name.trim();
 
       const renamed = [];
@@ -170,10 +168,6 @@ export function useSpeakerPanelActions(
         );
       }
 
-      if (oldName !== newName && onSpeakerRenamed) {
-        await onSpeakerRenamed(oldName, newName);
-      }
-
       setRenamingSpeaker(null);
       onRefresh();
       for (const message of libraryVoiceprintNotices(renamed)) {
@@ -181,8 +175,7 @@ export function useSpeakerPanelActions(
       }
       return true;
     } catch (e: unknown) {
-      console.error("Failed to rename speaker", e);
-      addNotification({ type: "error", message: "Failed to rename speaker." });
+      notifyRequestError(e, "Failed to rename speaker.");
       return false;
     } finally {
       setIsSubmitting(false);
@@ -193,9 +186,7 @@ export function useSpeakerPanelActions(
     if (renamingSpeaker) await assignIdentity(renamingSpeaker, renameValue);
   };
 
-  const mergeInto = async (
-    entry: SpeakerPanelEntry, targetLabel: string, targetName?: string,
-  ): Promise<boolean> => {
+  const mergeInto = async (entry: SpeakerPanelEntry, targetLabel: string): Promise<boolean> => {
     if (isSubmitting) return false;
 
     setIsSubmitting(true);
@@ -207,9 +198,6 @@ export function useSpeakerPanelActions(
 
         await mergeRecordingSpeakers(recordingId, targetLabel, label);
       }
-      if (targetName && targetName !== entry.displayName && onSpeakerRenamed) {
-        await onSpeakerRenamed(entry.displayName, targetName);
-      }
 
       // Dispatch custom event to notify parent components of the merge
       window.dispatchEvent(
@@ -219,8 +207,7 @@ export function useSpeakerPanelActions(
       onRefresh();
       return true;
     } catch (e: unknown) {
-      console.error("Failed to merge speakers", e);
-      addNotification({ type: "error", message: "Failed to merge speakers." });
+      notifyRequestError(e, "Failed to merge speakers.");
       return false;
     } finally {
       setIsSubmitting(false);
@@ -249,8 +236,7 @@ export function useSpeakerPanelActions(
       setDeletingSpeaker(null);
       onRefresh();
     } catch (e: unknown) {
-      console.error("Failed to delete speaker", e);
-      addNotification({ type: "error", message: "Failed to delete speaker." });
+      notifyRequestError(e, "Failed to delete speaker.");
     } finally {
       setIsSubmitting(false);
     }
@@ -269,11 +255,7 @@ export function useSpeakerPanelActions(
       setBatchVoiceprintResults(null);
       setVoiceprintModalOpen(true);
     } catch (e: unknown) {
-      console.error("Failed to extract voiceprint", e);
-      addNotification({
-        type: "error",
-        message: getErrorMessage(e, "Failed to extract voiceprint."),
-      });
+      notifyRequestError(e, "Failed to extract voiceprint.");
     } finally {
       setExtractingVoiceprint(null);
     }
@@ -297,11 +279,7 @@ export function useSpeakerPanelActions(
         addNotification({ type: "info", message });
       }
     } catch (e: unknown) {
-      console.error("Failed to promote speaker", e);
-      addNotification({
-        type: "error",
-        message: getErrorMessage(e, "Failed to add the speaker to People."),
-      });
+      notifyRequestError(e, "Failed to add the speaker to People.");
     } finally {
       setIsSubmitting(false);
     }
@@ -322,11 +300,7 @@ export function useSpeakerPanelActions(
         message: `Gave ${describeLineCount(cluster.restorable_utterance_count)} back to ${cluster.diarization_label}.`,
       });
     } catch (e: unknown) {
-      console.error("Failed to undo the speaker merge", e);
-      addNotification({
-        type: "error",
-        message: getErrorMessage(e, "Failed to undo the speaker merge."),
-      });
+      notifyRequestError(e, "Failed to undo the speaker merge.");
     } finally {
       setIsSubmitting(false);
     }

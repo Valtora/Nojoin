@@ -1,6 +1,14 @@
 """Final reconciliation of canonical utterances and manual speaker inheritance."""
 
+from typing import TYPE_CHECKING
+
 from .assignment import _resolve_recording_speaker_for_value
+from .background import clear_background_choices
+from .background_carry import (
+    carry_background_choices,
+    refresh_background_fields,
+    take_background_choices,
+)
 from .constants import *
 from .manual_speaker_parts import (
     final_speaker_value,
@@ -20,6 +28,9 @@ from .scope import _lock_active_lines
 from .segmentation import *
 from .speaker import *
 
+if TYPE_CHECKING:
+    from backend.processing.final_run_record import FinalRunRow
+
 
 def _clear_pending_label(payload: dict[str, Any]) -> None:
     """Retain legacy confidence evidence while removing live presentation state."""
@@ -28,6 +39,14 @@ def _clear_pending_label(payload: dict[str, Any]) -> None:
         payload["live_speaker_label"] = {
             key: value for key, value in label.items() if key != "diarisation_pending"
         }
+
+
+def _offer_final_review(payload: dict[str, Any], incoming: Any) -> None:
+    """Carry the final wording ``preserve_human_segments`` offers beside a kept edit."""
+    payload.pop("final_review", None)
+    review = incoming.get("final_review") if isinstance(incoming, dict) else None
+    if isinstance(review, dict):
+        payload["final_review"] = review
 
 
 def _final_confidence_payload(
@@ -40,6 +59,12 @@ def _final_confidence_payload(
     payload = dict(existing or {})
     _clear_pending_label(payload)
     incoming = segment.get("confidence_payload")
+    if matched and isinstance(incoming, dict) and incoming.get("human_protection"):
+        # An edited line kept at its own span (preserve_human_segments) keeps
+        # the evidence it had and offers the final wording over it. Its live
+        # words are not settling words, so it takes no new protection marker.
+        _offer_final_review(payload, incoming)
+        return payload or None
     forced = segment.get("alignment_error") or any(
         word.get("source_id") for word in segment.get("words") or []
     )
@@ -54,7 +79,10 @@ def _final_confidence_payload(
             )
         )
     if matched and not forced and not payload.get("alignment_error"):
-        return payload if existing is not None else None
+        # An edit the final segment matches exactly still offers a final
+        # wording that differs from it.
+        _offer_final_review(payload, incoming)
+        return payload if existing is not None or payload else None
     if isinstance(incoming, dict) and (not matched or forced):
         payload.update(incoming)
     _clear_pending_label(payload)
@@ -126,17 +154,6 @@ def _settled_final_confidence_payload(
     return payload or None
 
 
-def _settled_segments(
-    transcript: Transcript,
-    lines: Sequence[TranscriptUtterance],
-    segments: Sequence[dict[str, Any]],
-) -> Sequence[dict[str, Any]]:
-    """A recording with settled provenance keeps its human edits through the final run."""
-    if (transcript.settling_state or {}).get("settled") is True:
-        return preserve_human_segments(lines, segments)
-    return segments
-
-
 def finalize_utterances_from_segments(
     session,
     *,
@@ -145,7 +162,14 @@ def finalize_utterances_from_segments(
     reused_live_asr: bool = False,
     trigger_source: str = "system",
     idempotency_key: str | None = None,
+    run_record: "FinalRunRow | None" = None,
 ) -> list[TranscriptUtterance]:
+    """Publish a final pass's segments as the recording's canonical utterances.
+
+    ``run_record`` is what the final pass kept for replay (#1216), stored on
+    the FINALIZE run row this creates. A pass whose segments match an existing
+    run's idempotency key publishes nothing new and stores no record.
+    """
     transcript = _load_transcript(session, recording_id, lock=True)
     recording = session.get(Recording, recording_id)
     if transcript is None or recording is None:
@@ -188,10 +212,23 @@ def finalize_utterances_from_segments(
             max((segment.get("end", 0.0) for segment in segments), default=0.0)
         ),
         idempotency_key=run_idempotency_key,
+        **(run_record.columns() if run_record is not None else {}),
     )
 
+    # Background choices go to the rows of this run that hold their speech,
+    # once it has written them (#1207); the rest are dropped, and so is every
+    # mark on a row a reprocess reuses (#1265).
+    background_choices = take_background_choices(
+        session, recording_id, active_utterances
+    )
+    if background_choices is not None:
+        clear_background_choices(session, recording_id)
+
     final_pass_segments = segments
-    segments = _settled_segments(transcript, active_utterances, segments)
+    # Edited wording outlives the final run with or without word settling: a
+    # line the final segments do not match to the millisecond stays at its own
+    # span, and the final words over it are offered for review (#1218).
+    segments = preserve_human_segments(active_utterances, segments)
 
     recording_speakers = ensure_recording_speaker_aliases(
         session,
@@ -736,6 +773,14 @@ def finalize_utterances_from_segments(
             old_values={"state": old_state},
             new_values={"state": TranscriptUtteranceState.SUPERSEDED.value},
             resulting_revision=utterance.revision,
+        )
+
+    if background_choices is not None:
+        carry_background_choices(
+            session, recording_id, background_choices, final_pass_segments, utterances
+        )
+        refresh_background_fields(
+            session, recording_id, projection_segments, utterances
         )
 
     transcript.segments = projection_segments

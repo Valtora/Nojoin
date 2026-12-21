@@ -28,6 +28,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import Session, col, select
 
 from backend.models.notes_template import NotesTemplate, NotesTemplateScope
+from backend.processing.engines.errors import is_task_interruption
+from backend.utils.capture_placement import MeetingCapture
 from backend.utils.meeting_notes import (
     DEFAULT_NOTES_SECTIONS,
     NOTES_SECTIONS_VERSION,
@@ -381,7 +383,8 @@ def build_meeting_metadata(
 
     Placeholder speaker names (``SPEAKER_00``, ``Unknown``) are dropped rather
     than listed: telling the model that a participant is called "SPEAKER_01"
-    invites it to write that into the notes.
+    invites it to write that into the notes. So is a speaker the user moved
+    to the background (#1204), which is noise rather than a participant.
     """
     recorded_at = getattr(recording, "created_at", None)
     if recorded_at is not None and timezone_name:
@@ -389,6 +392,8 @@ def build_meeting_metadata(
 
     participants: list[str] = []
     for speaker in speakers or []:
+        if getattr(speaker, "is_background", False):
+            continue
         name = resolve_recording_speaker_name(speaker)
         if name and not is_placeholder_speaker_name(name):
             if name not in participants:
@@ -471,6 +476,7 @@ def load_attached_documents(
             sections.append(f"[{label}]\n{content.strip()}")
         if not sections:
             continue
+        note = notes.get(document.note_id or 0)
         attached.append(
             AttachedDocument(
                 title=document.title,
@@ -479,10 +485,10 @@ def load_attached_documents(
                 attached_to_note=document.note_id is not None,
                 note_at_ms=(
                     note_time_ms(note)
-                    if (note := notes.get(document.note_id or 0))
-                    and note.kind in ("point", "selection")
+                    if note and note.kind in ("point", "selection")
                     else None
                 ),
+                note_id=note.public_id if note else None,
             )
         )
     return attached
@@ -517,6 +523,8 @@ def build_notes_prompt_context(  # noqa: PLR0913 - one argument per prompt input
     Returns the prompt context to hand to the LLM backend and the resolved
     template itself, which the caller records as provenance on the transcript.
     """
+    from backend.services.meeting_captures import load_meeting_captures
+
     template = resolve_notes_template(
         session,
         settings,
@@ -524,14 +532,23 @@ def build_notes_prompt_context(  # noqa: PLR0913 - one argument per prompt input
         explicit_template_id=explicit_template_id,
     )
     documents: list[AttachedDocument] = []
+    captures: list[MeetingCapture] = []
     recording_id = getattr(recording, "id", None)
     if recording_id is not None:
         try:
             documents = load_attached_documents(session, recording_id)
-        except Exception:  # noqa: BLE001 -- boundary: notes must survive a document read failure
+        except Exception as exc:  # noqa: BLE001 -- boundary: notes must survive a document read failure
+            if is_task_interruption(exc):
+                raise
             logger.exception(
                 "Failed to load attached documents for recording %s", recording_id
             )
+        try:
+            captures = load_meeting_captures(session, recording_id)
+        except Exception as exc:  # noqa: BLE001 -- boundary: the worker places the captures after generation when the prompt cannot list them
+            if is_task_interruption(exc):
+                raise
+            logger.exception("Failed to load captures for recording %s", recording_id)
 
     context = NotesPromptContext(
         # Only a genuinely custom structure is sent; the built-in one is left as
@@ -544,6 +561,7 @@ def build_notes_prompt_context(  # noqa: PLR0913 - one argument per prompt input
             timezone_name=(settings or {}).get("timezone"),
         ),
         documents=documents or None,
+        captures=captures or None,
     )
     return context, template
 

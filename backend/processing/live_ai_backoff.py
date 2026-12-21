@@ -36,7 +36,8 @@ disconnected, and when the io worker starts (keys live in ``.env``, so changing
 one means a restart), retires every earlier state at once.
 
 Everything fails open: without Redis a live call runs as it did before this,
-with no backoff and no notice, and nothing raises into the caller.
+with no backoff and no notice, and nothing raises into the caller except Celery
+stopping its task.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ import redis
 from celery.signals import worker_ready
 
 from backend.core.redis import get_redis_url
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.base import LLMBackend, live_call_backend
 from backend.processing.llm_backends.failures import Failure, classify_failure
 from backend.processing.llm_backends.model_probe import safe_provider_detail
@@ -223,7 +225,8 @@ def _read_epoch(client: Any) -> int:
 
 
 class BackoffStore:
-    """One recording's tier states in Redis. Every method fails open."""
+    """One recording's tier states in Redis. Every method fails open, but for
+    Celery stopping the task, which it raises."""
 
     def __init__(self, recording_id: int) -> None:
         self.recording_id = recording_id
@@ -237,6 +240,8 @@ class BackoffStore:
             self.epoch = _read_epoch(client)
             raw = client.hgetall(_state_key(self.recording_id)) or {}
         except Exception as exc:  # noqa: BLE001 -- boundary: without Redis the call runs as before, with no backoff
+            if is_task_interruption(exc):
+                raise
             self.available = False
             logger.warning(
                 "Live AI backoff for recording %s could not reach Redis, "
@@ -260,6 +265,8 @@ class BackoffStore:
             client = _open_client()
             raw = client.hgetall(_state_key(self.recording_id)) or {}
         except Exception as exc:  # noqa: BLE001 -- boundary: without Redis the states loaded at the start stand
+            if is_task_interruption(exc):
+                raise
             self.available = False
             logger.warning(
                 "Live AI backoff for recording %s could not be read: %s",
@@ -293,6 +300,8 @@ class BackoffStore:
             client = _open_client()
             raw = client.hget(_state_key(self.recording_id), key)
         except Exception as exc:  # noqa: BLE001 -- boundary: without Redis the state loaded at the start stands
+            if is_task_interruption(exc):
+                raise
             self.available = False
             logger.warning(
                 "Live AI backoff for recording %s could not be read: %s",
@@ -323,6 +332,8 @@ class BackoffStore:
             write(client, name)
             client.expire(name, STATE_TTL_SECONDS)
         except Exception as exc:  # noqa: BLE001 -- boundary: a lost write only loses the backoff, never the call
+            if is_task_interruption(exc):
+                raise
             self.available = False
             logger.warning(
                 "Live AI backoff for recording %s could not be saved: %s",
@@ -408,9 +419,13 @@ _REASONS = {
     "error": "{provider} failed for {model}",
 }
 # A user's own subscription, which has no API key and no model to fix.
+# ``whose`` names it for the reader of a notice: "your" for the meeting's
+# owner, whose subscription it is, and "the owner's" for anyone else. The
+# panel line, stored once and read by everyone who can edit, says "the"
+# (#1289).
 _SUBSCRIPTION_REASONS = {
-    "auth": "your {provider} needs reconnecting",
-    "rate_limit": "your {provider} has reached its usage limit",
+    "auth": "{whose} {provider} needs reconnecting",
+    "rate_limit": "{whose} {provider} has reached its usage limit",
 }
 
 
@@ -421,7 +436,7 @@ _OLLAMA_REASONS = {
 }
 
 
-def failure_reason(state: TierState) -> str:
+def failure_reason(state: TierState, *, whose: str = "your") -> str:
     """Why the tier failed, in plain words, from its classified kind only."""
     if state.role == ROLE_SUBSCRIPTION and state.kind in _SUBSCRIPTION_REASONS:
         template = _SUBSCRIPTION_REASONS[state.kind]
@@ -429,7 +444,7 @@ def failure_reason(state: TierState) -> str:
         template = _OLLAMA_REASONS[state.kind]
     else:
         template = _REASONS.get(state.kind, _REASONS["error"])
-    return template.format(provider=state.label, model=state.model)
+    return template.format(provider=state.label, model=state.model, whose=whose)
 
 
 def _wait_phrase(seconds: float) -> str:
@@ -442,14 +457,18 @@ def _wait_phrase(seconds: float) -> str:
 
 
 def paused_message(purpose: str, states: list[TierState]) -> str:
-    """The Meeting Edge panel's line while no tier answers. The same for anyone.
+    """The Meeting Edge panel's line while no tier answers.
+
+    It is stored as the panel's error, so the owner and editors read it as
+    written, and it names nobody's subscription as theirs. Someone who can
+    only view reads a fixed line instead (``ai_failure_for_caller``).
 
     The name ask has no panel; its message is only the exception's.
     """
     feature = _features((purpose,))
     if not states:
         return f"{feature} could not be updated."
-    reasons = "; ".join(failure_reason(state) for state in states)
+    reasons = "; ".join(failure_reason(state, whose="the") for state in states)
     if all(state.stopped for state in states):
         action = "It stays off until the AI settings change."
     else:
@@ -460,7 +479,8 @@ def paused_message(purpose: str, states: list[TierState]) -> str:
 
 def notice_message(state: TierState, *, fixable_by: str, now: float) -> str:
     """A tier's notice for the person viewing the capture."""
-    lead = f"{_features(state.purposes)}: {failure_reason(state)}."
+    whose = "the owner's" if fixable_by == "owner" else "your"
+    lead = f"{_features(state.purposes)}: {failure_reason(state, whose=whose)}."
     if not state.stopped:
         wait = max((state.until or now) - now, 0.0)
         return f"{lead} Nojoin will try it again {_wait_phrase(wait)}."
@@ -469,6 +489,8 @@ def notice_message(state: TierState, *, fixable_by: str, now: float) -> str:
             f"{lead} Nojoin has stopped using it. Ask your administrator to "
             "check the AI provider settings."
         )
+    if fixable_by == "owner":
+        return f"{lead} Nojoin has stopped using it until the owner reconnects it."
     if state.role == ROLE_SUBSCRIPTION:
         return f"{lead} Nojoin has stopped using it until you reconnect it."
     return f"{lead} Nojoin has stopped using it until the AI settings change."
@@ -614,6 +636,8 @@ class LiveAIChain:
             try:
                 result = getattr(tier.backend, method)(*args, **kwargs)
             except Exception as exc:  # noqa: BLE001 -- boundary: every provider failure is classified and the next tier tried
+                if is_task_interruption(exc):
+                    raise
                 self._failed(tier, state, exc, _now())
                 continue
             self._answered(index)
@@ -745,11 +769,17 @@ def notice_id(secret: str, recording_id: int, key: str, state: TierState) -> str
     return digest.hexdigest()[:16]
 
 
-def live_ai_notices(recording_id: int, *, viewer_is_admin: bool) -> list[dict]:
+def live_ai_notices(
+    recording_id: int, *, viewer_is_admin: bool, viewer_is_owner: bool = False
+) -> list[dict]:
     """One notice per tier that is waiting or stopped, worded for the viewer.
 
     Fails open to no notices. A tier that answers again has no state, so its
-    notice is gone from the next read.
+    notice is gone from the next read. The recording read asks only for a
+    caller who can edit the recording: someone who can only view can fix
+    none of what a notice names (#1289). A subscription tier is the owner's
+    own, so only the owner is sent to reconnect it; anyone else is told it is
+    the owner's to fix, administrators included.
     """
     store = BackoffStore(recording_id)
     states = store.load()
@@ -760,7 +790,10 @@ def live_ai_notices(recording_id: int, *, viewer_is_admin: bool) -> list[dict]:
     notices = []
     for key, state in sorted(states.items()):
         own = state.role == ROLE_SUBSCRIPTION
-        fixable_by = "you" if own or viewer_is_admin else "admin"
+        if own:
+            fixable_by = "you" if viewer_is_owner else "owner"
+        else:
+            fixable_by = "you" if viewer_is_admin else "admin"
         notices.append(
             {
                 "id": notice_id(secret, recording_id, key, state),

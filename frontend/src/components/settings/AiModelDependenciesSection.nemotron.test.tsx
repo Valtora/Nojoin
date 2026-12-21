@@ -18,7 +18,7 @@ function renderNemotron(
   const handleDeleteModel = vi.fn();
   const modelStatus: SystemModelStatus = {
     whisper: ready, pyannote: ready, embedding: ready,
-    parakeet: ready, canary: ready, segmentation: ready,
+    parakeet: ready, segmentation: ready,
     nemotron: { ...missing, ...status },
   };
   render(

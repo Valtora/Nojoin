@@ -1,5 +1,6 @@
 """Late publication failures preserve the complete previous committed result."""
 
+import sys
 from collections.abc import Callable
 from copy import deepcopy
 from types import SimpleNamespace
@@ -18,12 +19,22 @@ from backend.tests.reprocess_publication_helpers import (
     publication_snapshot,
     seed_dependencies,
 )
-from backend.tests.test_pipeline_stages import _run_task
+from backend.tests.test_pipeline_stages import (
+    _install,
+    _NoTurns,
+    _run_task,
+    _tuned_llm_config,
+)
 from backend.tests.test_reprocess_worker_retention import _configure, mark_for_retry
 from backend.tests.test_reprocess_worker_retention import (
     worker_database as worker_database,
 )
-from backend.worker.tasks import pipeline, speaker_assignment
+from backend.worker.tasks import (
+    final_publication,
+    line_voices,
+    pipeline,
+    speaker_assignment,
+)
 
 
 def _enable_real_learning(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -33,14 +44,12 @@ def _enable_real_learning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(speaker_assignment, "_extract_speaker_voiceprints", extracted)
 
 
-@pytest.mark.parametrize("canonical", [False, True])
 def test_success_retires_every_old_dependency_id(
     worker_database: tuple[Engine, int],
     monkeypatch: pytest.MonkeyPatch,
-    canonical: bool,
 ) -> None:
     engine, recording_id = worker_database
-    _configure(monkeypatch, canonical)
+    _configure(monkeypatch)
     seed_dependencies(engine, recording_id)
     before = publication_snapshot(engine)
     with Session(engine) as session:
@@ -48,23 +57,95 @@ def test_success_retires_every_old_dependency_id(
     assert_retired(before, publication_snapshot(engine))
 
 
+@pytest.mark.parametrize("taken_early", [True, False])
+def test_a_gpu_reprocess_extracts_once_before_the_clear(
+    worker_database: tuple[Engine, int],
+    monkeypatch: pytest.MonkeyPatch,
+    taken_early: bool,
+) -> None:
+    """On a GPU run the voiceprints are taken before the merge (#1206), or by
+    the reprocess preparation when that failed. Either way the reprocess
+    extracts before it clears the previous run's state, once, and nothing
+    commits between that clear and the publication."""
+    engine, recording_id = worker_database
+    _configure(monkeypatch)
+    seed_dependencies(engine, recording_id)
+    before = publication_snapshot(engine)
+    events: list[str] = []
+
+    def extract(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        events.append("extract")
+        return {"SPEAKER_00": SimpleNamespace(embedding=[0.98, 0.2], speech_seconds=30)}
+
+    def recorded(name: str, original: Callable[..., Any]) -> Callable[..., Any]:
+        def run(*args: Any, **kwargs: Any) -> Any:
+            events.append(name)
+            return original(*args, **kwargs)
+
+        return run
+
+    # A diarisation result turns voiceprint extraction on.
+    _install(
+        monkeypatch,
+        "backend.processing.diarize",
+        diarize_audio=lambda *a, **k: _NoTurns(),
+        release_pipeline_cache=lambda: None,
+    )
+    _install(
+        monkeypatch,
+        "backend.processing.phantom_filter",
+        filter_phantom_speakers=lambda diarization, *a, **k: diarization,
+    )
+    _install(
+        monkeypatch,
+        "backend.processing.speaker_merge",
+        merge_duplicate_speakers=lambda *a, **k: [],
+    )
+    embedding_core = sys.modules["backend.processing.embedding_core"]
+    monkeypatch.setattr(embedding_core, "extract_embeddings", extract, raising=False)
+
+    def on_gpu(device: str) -> bool:
+        if not taken_early:
+            raise RuntimeError("no driver")
+        return True
+
+    monkeypatch.setattr(line_voices, "_on_gpu", on_gpu)
+    monkeypatch.setattr(
+        final_publication,
+        "clear_previous_reprocess_state",
+        recorded("clear", final_publication.clear_previous_reprocess_state),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "finish_reprocess_projection",
+        recorded("finish", pipeline.finish_reprocess_projection),
+    )
+    with Session(engine) as session:
+        monkeypatch.setattr(session, "commit", recorded("commit", session.commit))
+        _run_task(
+            monkeypatch,
+            session,
+            recording_id=recording_id,
+            llm_config=_tuned_llm_config(enable_auto_voiceprints=True),
+        )
+
+    assert events.count("extract") == 1
+    assert events.index("extract") < events.index("clear") < events.index("finish")
+    between = events[events.index("clear") : events.index("finish")]
+    assert "commit" not in between
+    assert_retired(before, publication_snapshot(engine))
+
+
 @pytest.mark.parametrize(
-    ("failure", "canonical"),
-    [
-        ("canonical_finalisation", True),
-        ("projection_refresh", True),
-        ("final_commit", True),
-        ("final_commit", False),
-    ],
+    "failure", ["canonical_finalisation", "projection_refresh", "final_commit"]
 )
 def test_late_failure_rolls_back_complete_publication_and_real_learning(
     worker_database: tuple[Engine, int],
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
-    canonical: bool,
 ) -> None:
     engine, recording_id = worker_database
-    _configure(monkeypatch, canonical)
+    _configure(monkeypatch)
     person_id = seed_dependencies(engine, recording_id)
     _enable_real_learning(monkeypatch)
     before = publication_snapshot(engine)

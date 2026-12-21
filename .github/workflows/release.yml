@@ -223,6 +223,8 @@ jobs:
 
     permissions:
       contents: write
+      # Only to dispatch site-deploy.yml once the release is published.
+      actions: write
 
     steps:
       - name: Checkout repository
@@ -304,3 +306,15 @@ jobs:
           name: Nojoin ${{ needs.validate-release-ref.outputs.version }}
           body_path: release-notes.md
           make_latest: ${{ needs.validate-release-ref.outputs.publish_latest }}
+
+      # The site bakes in the latest version, so it redeploys for each release.
+      # A release published with GITHUB_TOKEN starts no other workflow, so
+      # site-deploy.yml cannot listen for it; a workflow_dispatch is the one
+      # event that token may still start. The release is already out by now,
+      # so a failed dispatch only warns: the weekly deploy catches up.
+      - name: Redeploy the marketing site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run site-deploy.yml --repo "${GITHUB_REPOSITORY}" --ref main \
+            || echo "::warning::Could not start site-deploy.yml; run it by hand."

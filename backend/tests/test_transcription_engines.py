@@ -29,11 +29,10 @@ def test_validate_config_value_transcription_backend():
     assert validate_config_value("transcription_backend", "bogus") is False
 
 
-def test_validate_config_value_canary_backend():
-    """The canary backend is a valid transcription_backend; the default is unchanged."""
-    assert validate_config_value("transcription_backend", "canary") is True
-    assert DEFAULT_SYSTEM_CONFIG["transcription_backend"] == "whisper"
-    assert DEFAULT_SYSTEM_CONFIG["canary_model"] == "nemo-canary-1b-v2"
+def test_canary_is_no_longer_a_transcription_backend():
+    """Canary was removed (#1210): it is refused, and has no model setting."""
+    assert validate_config_value("transcription_backend", "canary") is False
+    assert "canary_model" not in DEFAULT_SYSTEM_CONFIG
 
 
 @pytest.fixture(autouse=True)
@@ -72,11 +71,13 @@ def test_dispatcher_selects_whisper():
     assert result == {"text": "fake", "language": "en", "segments": []}
 
 
-def test_dispatcher_unknown_backend_raises_transcription_error():
-    """An unknown backend is a failure, never a result the caller could save."""
+@pytest.mark.parametrize("backend", ["bogus", "canary"])
+def test_dispatcher_unknown_backend_raises_transcription_error(backend):
+    """An unknown backend is a failure, never a result the caller could save.
+    Canary, removed in #1210, is one."""
     with pytest.raises(TranscriptionError) as caught:
-        transcribe.transcribe_audio("x.wav", {"transcription_backend": "bogus"})
-    assert "'bogus' transcription backend is unavailable" in str(caught.value)
+        transcribe.transcribe_audio("x.wav", {"transcription_backend": backend})
+    assert f"'{backend}' transcription backend is unavailable" in str(caught.value)
     assert caught.value.gpu_out_of_memory is False
 
 
@@ -285,7 +286,9 @@ def test_release_model_cache_calls_engines():
 
 # --- Parakeet mapper tests (pure function, no onnx / no mocks needed) ---
 
-from backend.processing.engines.parakeet_engine import map_parakeet_result
+from backend.processing.engines.onnx_asr_engine import (
+    map_onnx_asr_result as map_parakeet_result,
+)
 
 
 def test_parakeet_mapping_basic():
@@ -430,18 +433,6 @@ def test_dispatcher_selects_parakeet():
     assert result == {"text": "fake", "language": "en", "segments": []}
 
 
-def test_dispatcher_selects_canary():
-    """transcribe_audio routes to the canary engine in the registry."""
-    fake = _FakeEngine("canary")
-    transcribe._ENGINE_REGISTRY["canary"] = fake
-    result = transcribe.transcribe_audio(
-        "meeting.wav", {"transcription_backend": "canary"}
-    )
-    assert fake.transcribe_called_with is not None
-    assert fake.transcribe_called_with[0] == "meeting.wav"
-    assert result == {"text": "fake", "language": "en", "segments": []}
-
-
 # --- onnx-asr long-audio chunking (shared OnnxAsrEngine base) ---
 
 
@@ -540,7 +531,7 @@ def test_onnx_asr_chunks_long_audio(tmp_path, monkeypatch):
 
 
 def test_onnx_asr_skips_silent_windows(tmp_path, monkeypatch):
-    """Canary invents text for silence, and VAD writes non-speech as zeros."""
+    """VAD writes non-speech as zeros, and a window of them is not decoded."""
     from backend.processing.engines import onnx_asr_engine
     from backend.processing.engines.parakeet_engine import ParakeetEngine
 
@@ -566,20 +557,22 @@ def _transcribe_returning(monkeypatch, engine, audio_path, recognized):
     return engine.transcribe(str(audio_path), {})
 
 
-def test_canary_results_without_token_timings_keep_their_window(tmp_path, monkeypatch):
-    """Canary has no word timings, so the word length cap has no word to end
-    and its window stays whole, however much of it VAD muted."""
-    from backend.processing.engines.canary_engine import CanaryEngine
+def test_results_without_token_timings_keep_their_window(tmp_path, monkeypatch):
+    """A result without word timings gives the word length cap no word to end,
+    so its window stays whole, however much of it VAD muted."""
+    from backend.processing.engines.parakeet_engine import ParakeetEngine
 
     class _Untimed:
         text = "bonjour tout le monde"
         tokens = None
         timestamps = None
 
-    audio_path = tmp_path / "canary.wav"
+    audio_path = tmp_path / "untimed.wav"
     _write_signal(audio_path, 3, silent=[(0.5, 2.5)])
 
-    result = _transcribe_returning(monkeypatch, CanaryEngine(), audio_path, _Untimed())
+    result = _transcribe_returning(
+        monkeypatch, ParakeetEngine(), audio_path, _Untimed()
+    )
 
     assert result["segments"] == [
         {"start": 0.0, "end": 3.0, "text": "bonjour tout le monde"}
@@ -689,59 +682,6 @@ def test_windows_tile_the_signal_within_their_bounds():
         e.MAX_CHUNK_DURATION_S / 2 <= length <= e.MAX_CHUNK_DURATION_S
         for length in lengths
     )
-
-
-def test_canary_passes_forced_language_to_recognizer(tmp_path, monkeypatch):
-    from backend.processing.engines.canary_engine import CanaryEngine
-
-    audio_path = tmp_path / "canary.wav"
-    _write_silence(audio_path, 1)
-    calls = []
-
-    class _Recognizer:
-        def recognize(self, path, **kwargs):
-            calls.append((path, kwargs))
-            return _FakeRecognized()
-
-    class _Model:
-        def with_timestamps(self):
-            return _Recognizer()
-
-    engine = CanaryEngine()
-    monkeypatch.setattr(engine, "_get_model", lambda config: _Model())
-
-    result = engine.transcribe(
-        str(audio_path),
-        {"transcription_language": "fr"},
-    )
-
-    assert calls == [(str(audio_path), {"language": "fr"})]
-    assert result["language"] == "fr"
-
-
-def test_canary_on_auto_transcribes_as_english(tmp_path, monkeypatch):
-    from backend.processing.engines.canary_engine import CanaryEngine
-
-    audio_path = tmp_path / "canary.wav"
-    _write_silence(audio_path, 1)
-    calls = []
-
-    class _Recognizer:
-        def recognize(self, path, **kwargs):
-            calls.append((path, kwargs))
-            return _FakeRecognized()
-
-    class _Model:
-        def with_timestamps(self):
-            return _Recognizer()
-
-    engine = CanaryEngine()
-    monkeypatch.setattr(engine, "_get_model", lambda config: _Model())
-
-    result = engine.transcribe(str(audio_path), {"transcription_language": "auto"})
-
-    assert calls == [(str(audio_path), {"language": "en"})]
-    assert result["language"] == "en"
 
 
 def test_parakeet_ignores_forced_language(tmp_path, monkeypatch):

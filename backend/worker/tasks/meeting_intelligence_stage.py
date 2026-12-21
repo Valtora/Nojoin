@@ -8,11 +8,16 @@ the ``backend.worker.tasks`` package namespace with no call-site changes.
 
 import dataclasses
 import logging
+from collections.abc import Mapping
+from typing import Any
 from uuid import UUID
 
 from sqlmodel import Session
 
+from backend.processing.engines.errors import is_task_interruption
+from backend.services.meeting_captures import place_generated_captures
 from backend.services.timeline_note_service import RecordingTimelineNotes
+from backend.utils.capture_placement import MeetingCapture
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import (
@@ -26,13 +31,14 @@ from backend.utils.live_speaker_labels import speaker_prompt_name
 from backend.utils.meeting_notes import append_user_notes_section
 from backend.utils.notes_cancellation import NotesRunCancelled, checking_notes_run
 from backend.utils.notes_progress import reporting_notes_progress
+from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
 from backend.utils.timeline_notes import render_timeline_for_llm
 from backend.utils.transcript_change import change_sequence_bump
-from backend.worker.tasks.constants import *  # noqa: F401,F403 -- shared task surface
-from backend.worker.tasks.glossary_outputs import (
-    prepare_automatic_glossary,
-    publish_automatic_glossary,
+from backend.worker.tasks.capture_reading import (
+    files_notes_read,
+    wait_for_captures,
 )
+from backend.worker.tasks.constants import *  # noqa: F401,F403 -- shared task surface
 from backend.worker.tasks.notes_progress import notes_progress_writer
 from backend.worker.tasks.side_runs import claim_heartbeat
 
@@ -115,9 +121,10 @@ def _apply_automatic_meeting_intelligence_result(
     provider: str | None,
     resolved_template: ResolvedNotesTemplate | None = None,
     notes_run_id: str | UUID | None = None,
+    captures: Sequence[MeetingCapture] | None = None,
+    files_read: set[int] | None = None,
+    names_read: Mapping[str, ShownName] | None = None,
 ) -> bool:
-    from backend.processing.embedding import cosine_similarity
-
     with session.no_autoflush:
         transcript = lock_owned_run(session, recording.id, notes_run_id, NOTES_RUN)
     if transcript is None:
@@ -130,27 +137,12 @@ def _apply_automatic_meeting_intelligence_result(
         if isinstance(segment, dict)
     ]
     eligible_labels = get_speakers_eligible_for_llm_renaming(speakers)
-
-    embedding_similarity_scores: dict[str, float] = {}
-    for speaker in speakers:
-        if not speaker.embedding or not speaker.diarization_label:
-            continue
-        from backend.models.speaker import GlobalSpeaker
-
-        global_speaker = None
-        if speaker.global_speaker_id:
-            global_speaker = session.get(GlobalSpeaker, speaker.global_speaker_id)
-        if global_speaker and global_speaker.embedding:
-            score = cosine_similarity(speaker.embedding, global_speaker.embedding)
-            embedding_similarity_scores[speaker.diarization_label] = score
-
     llm_result = build_mapping_based_speaker_suggestions(
         result.speaker_mapping,
         segments=segments,
         eligible_labels=eligible_labels,
         meeting_context=meeting_context,
         source="llm",
-        embedding_similarity_scores=embedding_similarity_scores,
     )
 
     suggestion_count = 0
@@ -173,16 +165,26 @@ def _apply_automatic_meeting_intelligence_result(
         reason="automatic_meeting_intelligence_omitted_by_llm",
     )
 
-    _apply_automatic_title(session, recording, result.title)
+    # A label the model left unmapped reads as the transcript shows it, so a
+    # later rename finds it by that name too (#1197). A speaker renamed or
+    # merged since the prompt was built reads as they do now (#1318).
+    names = names_since_prompt(
+        session, recording.id, names_read or {}, drafted=result.speaker_mapping
+    )
+    _apply_automatic_title(session, recording, names.in_text(result.title))
     if result.gist is not None:
-        recording.gist = result.gist
+        recording.gist = names.in_text(result.gist)
         recording.gist_live = False
-    transcript.notes = result.notes_markdown
+    transcript.notes = place_generated_captures(
+        session, recording.id, names.in_notes(result.notes_markdown), captures or ()
+    )
     transcript.notes_status = "completed"
     transcript.notes_run_id = None
     transcript.notes_progress = None
-    # Freshly generated notes reflect every READY document by definition.
-    transcript.notes_stale_documents = False
+    # Fresh, but for a file read, switched or deleted while the model wrote.
+    transcript.notes_stale_documents = (
+        files_read is not None and files_notes_read(session, recording.id) != files_read
+    )
     transcript.set_notes_error_message(None)
     if resolved_template is not None:
         # Provenance: the template and its text at generation time (issue #137).
@@ -190,15 +192,10 @@ def _apply_automatic_meeting_intelligence_result(
         transcript.notes_template_sections = resolved_template.sections
     session.add(recording)
     session.add(transcript)
-    # Publish the optional set claim with the completed notes so their final
-    # refresh discovers it; the model work is queued only after this commit.
-    session.flush()
-    glossary_dispatch = prepare_automatic_glossary(session, recording)
     # As in generate_notes_task: the notes status can be back where another
     # tab last saw it.
     session.execute(change_sequence_bump(recording.id))
     session.commit()
-    publish_automatic_glossary(session, glossary_dispatch)
     record_pipeline_metric(
         stage="speaker_name_suggestions_generated",
         recording_id=recording.id,
@@ -212,6 +209,22 @@ def _apply_automatic_meeting_intelligence_result(
         log=logger,
     )
     return True
+
+
+def _names_in_prompt(
+    speakers: Sequence[RecordingSpeaker], unresolved_speakers: Sequence[str]
+) -> dict[str, ShownName]:
+    """What the transcript in the prompt calls each speaker.
+
+    An unresolved speaker is shown by its label, so a name still pending on it
+    is not one the model read there. A "Speaker 2" stays in, since no one else
+    is called it.
+    """
+    return {
+        label: shown
+        for label, shown in shown_names(speakers).items()
+        if label not in unresolved_speakers or is_placeholder_speaker_name(shown.name)
+    }
 
 
 def _start_automatic_notes_run(
@@ -239,6 +252,49 @@ def _start_automatic_notes_run(
     return transcript
 
 
+def _skip_automatic_notes(
+    session: Session,
+    recording: Recording,
+    transcript: Transcript,
+    speakers: Sequence[RecordingSpeaker],
+    deterministic_result: Any,
+    *,
+    reason: str,
+) -> None:
+    """End a run that has nothing to ask a model, keeping the rules' suggestions."""
+    logger.info(
+        "Skipping automatic meeting intelligence for recording %s: %s",
+        recording.id,
+        reason,
+    )
+    suggestion_count = _persist_generated_speaker_name_suggestions(
+        session,
+        recording=recording,
+        transcript=transcript,
+        speakers=speakers,
+        inference_result=deterministic_result,
+        origin="automatic_meeting_intelligence",
+        provider=None,
+        replaced_reason="automatic_meeting_intelligence_refresh",
+    )
+    retire_run(transcript, NOTES_RUN)
+    session.add(transcript)
+    session.execute(change_sequence_bump(recording.id))
+    session.commit()
+    if suggestion_count:
+        record_pipeline_metric(
+            stage="speaker_name_suggestions_generated",
+            recording_id=recording.id,
+            payload={
+                "origin": "automatic_meeting_intelligence",
+                "suggestion_count": suggestion_count,
+                "rule_based_count": len(deterministic_result.suggestions),
+                "llm_count": 0,
+            },
+            log=logger,
+        )
+
+
 def _run_automatic_meeting_intelligence_stage_impl(
     *,
     session,
@@ -259,6 +315,8 @@ def _run_automatic_meeting_intelligence_stage_impl(
     # update_processing_status is False when this runs as a deferred IO task: the
     # recording has already been marked Completed by the GPU pipeline, so we must
     # not reset its processing_step/progress back to the "Generating Notes" stage.
+    # Read first: the caller has just built the prompt's transcript from these.
+    names_read = _names_in_prompt(speakers, unresolved_speakers)
     transcript = _start_automatic_notes_run(
         session,
         recording.id,
@@ -282,37 +340,14 @@ def _run_automatic_meeting_intelligence_stage_impl(
     )
     missing_llm_config = llm_config.missing_configuration_message()
     if not cleaned_transcript or missing_llm_config:
-        logger.info(
-            "Skipping automatic meeting intelligence for recording %s: %s",
-            recording.id,
-            missing_llm_config or "transcript is empty",
-        )
-        suggestion_count = _persist_generated_speaker_name_suggestions(
+        _skip_automatic_notes(
             session,
-            recording=recording,
-            transcript=transcript,
-            speakers=speakers,
-            inference_result=deterministic_result,
-            origin="automatic_meeting_intelligence",
-            provider=None,
-            replaced_reason="automatic_meeting_intelligence_refresh",
+            recording,
+            transcript,
+            speakers,
+            deterministic_result,
+            reason=missing_llm_config or "transcript is empty",
         )
-        retire_run(transcript, NOTES_RUN)
-        session.add(transcript)
-        session.execute(change_sequence_bump(recording.id))
-        session.commit()
-        if suggestion_count:
-            record_pipeline_metric(
-                stage="speaker_name_suggestions_generated",
-                recording_id=recording.id,
-                payload={
-                    "origin": "automatic_meeting_intelligence",
-                    "suggestion_count": suggestion_count,
-                    "rule_based_count": len(deterministic_result.suggestions),
-                    "llm_count": 0,
-                },
-                log=logger,
-            )
         return None
 
     language_preferences = resolve_language_preferences(
@@ -320,25 +355,11 @@ def _run_automatic_meeting_intelligence_stage_impl(
         transcription_backend=llm_config.merged_config.get("transcription_backend"),
         detected_transcription_language=detected_transcription_language,
     )
-    notes_context, resolved_template = build_notes_prompt_context(
-        session,
-        recording=recording,
-        speakers=speakers,
-        settings=llm_config.merged_config,
-        user_id=recording.user_id,
-    )
-    request = AutomaticMeetingIntelligenceRequest(
-        resolved_transcript=cleaned_transcript,
-        unresolved_speakers=tuple(unresolved_speakers),
-        user_notes=timeline_notes.user_notes_context(),
-        prefer_short_titles=prefer_short_titles,
-        meeting_context=meeting_context,
-        output_language_instruction=language_preferences.notes_language_instruction,
-        notes_sections=notes_context.notes_sections,
-        glossary=notes_context.glossary,
-        meeting_metadata=notes_context.metadata,
-        documents=notes_context.documents,
-    )
+    # Read now: the commits from here on expire the notes, and one deleted or
+    # edited while the run waits or the model answers must not fail it or change
+    # the appendix.
+    user_notes = timeline_notes.user_notes_context()
+    appendix = timeline_notes.appendix_lines()
 
     if update_processing_status:
         if task is not None:
@@ -358,14 +379,39 @@ def _run_automatic_meeting_intelligence_stage_impl(
     # The notes claim is the stage's own. The recording's status belongs to the
     # pipeline when this runs inline, and to nothing once it is deferred: the
     # pipeline has already finished it (issue #828).
-    # Read now: the commit below expires the notes, and one deleted or edited
-    # while the model answers must not fail or change the appendix.
-    appendix = timeline_notes.appendix_lines()
     session.commit()
 
     try:
-        llm = _llm_backend_from_config(llm_config)
         assert recording.id is not None
+        files_read = wait_for_captures(session, recording.id, notes_run_id)
+        speakers = session.exec(
+            select(RecordingSpeaker).where(
+                RecordingSpeaker.recording_id == recording.id
+            )
+        ).all()
+        notes_context, resolved_template = build_notes_prompt_context(
+            session,
+            recording=recording,
+            speakers=speakers,
+            settings=llm_config.merged_config,
+            user_id=recording.user_id,
+        )
+        request = AutomaticMeetingIntelligenceRequest(
+            resolved_transcript=cleaned_transcript,
+            unresolved_speakers=tuple(unresolved_speakers),
+            user_notes=user_notes,
+            prefer_short_titles=prefer_short_titles,
+            meeting_context=meeting_context,
+            output_language_instruction=language_preferences.notes_language_instruction,
+            notes_sections=notes_context.notes_sections,
+            glossary=notes_context.glossary,
+            meeting_metadata=notes_context.metadata,
+            documents=notes_context.documents,
+            captures=notes_context.captures,
+        )
+        # Only reads since the wait: not held open for the model call.
+        session.commit()
+        llm = _llm_backend_from_config(llm_config)
         progress = notes_progress_writer(
             session,
             recording.id,
@@ -412,6 +458,9 @@ def _run_automatic_meeting_intelligence_stage_impl(
             provider=llm_config.provider,
             resolved_template=resolved_template,
             notes_run_id=notes_run_id,
+            captures=request.captures,
+            files_read=files_read,
+            names_read=names_read,
         )
         if not published:
             return None
@@ -424,6 +473,10 @@ def _run_automatic_meeting_intelligence_stage_impl(
         session.rollback()
         return None
     except Exception as exc:  # noqa: BLE001 -- boundary: any failure is recorded on the transcript as a notes error; the recording still completes
+        if is_task_interruption(exc):
+            # Not a notes failure: the claim is left to expire, as a lost
+            # worker leaves it.
+            raise
         logger.error(
             "Failed to generate automatic meeting intelligence for recording %s: %s",
             recording.id,

@@ -7,12 +7,16 @@ record so the row's children follow the record that was kept.
 
 import logging
 import os
+from typing import Any
 from uuid import uuid4
 
 from sqlmodel import select
 
 from backend.core.backup import runtime
-from backend.core.backup.format import SKIP_REASON_NO_IDENTITY
+from backend.core.backup.format import (
+    SKIP_REASON_NO_IDENTITY,
+    TRANSIENT_RECORDING_STATUSES,
+)
 from backend.core.backup.paths import (
     _build_runtime_recording_audio_path,
     _get_recording_match_keys,
@@ -22,7 +26,10 @@ from backend.core.backup.paths import (
 from backend.core.backup.records import _restore_redacted_sensitive_data
 from backend.core.backup.restore import stages
 from backend.core.backup.restore.context import RowOutcome, _RowContext
-from backend.models.recording import is_default_meeting_name
+from backend.models.recording import (
+    RecordingPipelineGeneration,
+    is_default_meeting_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +162,7 @@ def _resolve_recordings_identity(ctx: "_RowContext") -> "RowOutcome":
             ]:
                 ctx.state.existing_recordings_by_identity.pop(stale_key, None)
             stages._note_replaced_files(ctx.session, ctx.state, [existing_rec.id])
+            stages._note_replaced_task_links(ctx.session, ctx.state, [existing_rec.id])
             ctx.session.delete(existing_rec)
             ctx.session.flush()
         else:
@@ -213,22 +221,41 @@ def _clear_source_recording_state(ctx: "_RowContext") -> None:
     for transient_field, blank in (
         ("celery_task_id", None),
         ("client_status", None),
-        ("processing_step", None),
         ("processing_progress", 0),
         ("upload_progress", 0),
     ):
         if transient_field in ctx.item_data:
             ctx.item_data[transient_field] = blank
 
-    # Canonical utterances are rebuilt from the transcript projection rather than
-    # archived, so restored recordings enter un-classified and are backfilled exactly
-    # like legacy rows. The status is settled in the finalisation pass, once the
-    # transcript rows exist.
-    #
-    # Set unconditionally, not only when the archive carried the column: a legacy
-    # archive omits it entirely, and leaving it absent lets the model default reapply,
-    # marking the recording canonical when it has no canonical rows at all.
-    if hasattr(ctx.model_cls, "pipeline_generation"):
+    # The step of a run in progress says what a task elsewhere was doing. The
+    # step of one that ended says how, and can be the only record that the
+    # meeting failed, or failed after transcription (#1281).
+    if ctx.item_data.get("status") in TRANSIENT_RECORDING_STATUSES:
+        ctx.item_data["processing_step"] = None
+
+    _keep_archived_pipeline_generation(ctx)
+
+
+_PIPELINE_GENERATIONS = frozenset(item.value for item in RecordingPipelineGeneration)
+
+
+def _keep_archived_pipeline_generation(ctx: "_RowContext") -> None:
+    """Restore the recording as the pipeline generation it was archived as (#1217).
+
+    Canonical utterances are not archived: finalisation rebuilds them from the
+    transcript projection. The generation says which pipeline wrote that
+    transcript, and the source installation knew it, so a unified recording
+    stays unified and keeps taking edits, and a legacy one stays legacy.
+
+    An archive from before the column, or one holding a value this installation
+    does not know, restores un-classified, so the startup cutover classifies it
+    as it would a legacy row. That is set explicitly rather than left absent,
+    since the model default would otherwise mark a legacy recording unified.
+    """
+    if not hasattr(ctx.model_cls, "pipeline_generation"):
+        return
+    archived = ctx.item_data.get("pipeline_generation")
+    if archived not in _PIPELINE_GENERATIONS:
         ctx.item_data["pipeline_generation"] = None
 
 
@@ -404,8 +431,75 @@ def _resolve_recording_restore_requests_identity(
     return RowOutcome.INSERT
 
 
+def _map_onto(ctx: "_RowContext", existing: Any) -> "RowOutcome":
+    """Map the archive row onto a row already here, or let it be inserted."""
+    if existing is None:
+        return RowOutcome.INSERT
+    if ctx.old_id is not None:
+        ctx.state.id_map[ctx.table_name][ctx.old_id] = existing.id
+    return RowOutcome.HANDLED
+
+
+def _matching_row(ctx: "_RowContext", *columns: str) -> Any:
+    """The first row here whose values in ``columns`` equal the archive row's.
+
+    Values are compared as the model types them, so a timestamp read from the
+    archive's JSON meets the stored one. A NULL matches a NULL.
+    """
+    candidate = ctx.model_cls.model_validate(ctx.item_data)
+    statement = select(ctx.model_cls)
+    for column in columns:
+        attribute = getattr(ctx.model_cls, column)
+        value = getattr(candidate, column)
+        statement = statement.where(
+            attribute.is_(None) if value is None else attribute == value
+        )
+    return ctx.session.exec(statement.order_by(ctx.model_cls.id)).first()
+
+
+def _resolve_user_tasks_identity(ctx: "_RowContext") -> "RowOutcome":
+    """Keep one copy of a task: its owner's task with the same title and creation time.
+
+    Tasks have no identifier that survives a restore, so a second restore of
+    one archive would otherwise add each task again, with its tags and links.
+    """
+    return _map_onto(ctx, _matching_row(ctx, "user_id", "created_at", "title"))
+
+
+def _resolve_notes_templates_identity(ctx: "_RowContext") -> "RowOutcome":
+    """Keep one copy of a notes structure, matched on its scope, owner, name and age."""
+    return _map_onto(ctx, _matching_row(ctx, "scope", "user_id", "created_at", "name"))
+
+
+def _resolve_calendar_attendee_invites_identity(ctx: "_RowContext") -> "RowOutcome":
+    """Keep the invite record already here for this calendar, event and address.
+
+    The three are unique together, so a second row would fail its insert.
+    """
+    return _map_onto(
+        ctx, _matching_row(ctx, "calendar_source_id", "event_uid", "email")
+    )
+
+
+def _resolve_mcp_write_audit_identity(ctx: "_RowContext") -> "RowOutcome":
+    """Keep one copy of a change-log entry.
+
+    An entry with an idempotency key is unique on it for its user. One without
+    is matched on its user, time and what it did.
+    """
+    if ctx.item_data.get("idempotency_key") is not None:
+        return _map_onto(ctx, _matching_row(ctx, "user_id", "idempotency_key"))
+    return _map_onto(
+        ctx, _matching_row(ctx, "user_id", "created_at", "area", "tool", "action")
+    )
+
+
 #: Tables whose incoming rows must be reconciled with existing records first.
 IDENTITY_RESOLVERS = {
+    "calendar_attendee_invites": _resolve_calendar_attendee_invites_identity,
+    "mcp_write_audit": _resolve_mcp_write_audit_identity,
+    "notes_templates": _resolve_notes_templates_identity,
+    "user_tasks": _resolve_user_tasks_identity,
     "recording_restore_requests": _resolve_recording_restore_requests_identity,
     "user_identities": _resolve_user_identities_identity,
     "recording_shares": _resolve_recording_shares_identity,

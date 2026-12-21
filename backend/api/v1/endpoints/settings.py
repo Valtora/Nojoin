@@ -99,7 +99,6 @@ class SettingsUpdate(BaseModel):
     whisper_model_size: Optional[str] = None
     transcription_backend: Optional[str] = None
     parakeet_model: Optional[str] = None
-    canary_model: Optional[str] = None
     # Install-wide, admin-only: the transcription endpoint (#1086, #1150).
     transcription_endpoint_enabled: Optional[bool] = None
     transcription_endpoint_provider: Optional[str] = None
@@ -108,14 +107,13 @@ class SettingsUpdate(BaseModel):
     transcription_endpoint_ovh_model: Optional[str] = None
     transcription_endpoint_cloudflare_account_id: Optional[str] = None
     transcription_endpoint_cloudflare_model: Optional[str] = None
+    transcription_endpoint_live_enabled: Optional[bool] = None  # live captions (#1143)
     transcription_language: Optional[str] = None
     notes_language: Optional[str] = None
     notes_language_custom_instruction: Optional[str] = None
     enable_live_transcription: Optional[bool] = None
     # Install-wide, admin-only; selection is frozen when capture labels start.
     live_speaker_labels: Optional[str] = None
-    # Install-wide, admin-only: past eight voices, keep Nemotron's turns.
-    live_speaker_labels_keep_nemotron: Optional[bool] = None
     # Install-wide, admin-only: reply starts go to the speaker who says them.
     sentence_start_correction: Optional[bool] = None
     live_text_settling: Optional[Literal["off", "auto", "always"]] = None
@@ -165,12 +163,7 @@ class SettingsUpdate(BaseModel):
     install_notes_template_id: Optional[RowId] = None
     glossary_terms: Optional[str] = None
     install_glossary_terms: Optional[str] = None
-    glossary_suggestions_enabled: Optional[bool] = None
-    glossary_suggestions_limit: Optional[int] = Field(
-        default=None, strict=True, ge=5, le=50
-    )
     enable_vad: Optional[bool] = None
-    vad_mute_diarization: Optional[bool] = None
     enable_diarization: Optional[bool] = None
     spellcheck_language: Optional[str] = None
     timezone: Optional[str] = None

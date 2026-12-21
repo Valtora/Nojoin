@@ -14,19 +14,27 @@ which is no conflict: there is nothing to lose.
 from __future__ import annotations
 
 import hashlib
-from typing import Optional
+from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from backend.models.transcript import Transcript
 from backend.utils.transcript_change import change_sequence_bump
 
 NOTES_CONFLICT_CODE = "notes_conflict"
+_REVISION_LENGTH = 32
 
 
 def notes_revision(notes: Optional[str]) -> str:
-    return hashlib.sha256((notes or "").encode("utf-8")).hexdigest()[:32]
+    digest = hashlib.sha256((notes or "").encode("utf-8")).hexdigest()
+    return digest[:_REVISION_LENGTH]
+
+
+def stored_notes_revision(notes: Any) -> ColumnElement[str]:
+    """:func:`notes_revision` of a notes column, worked out by PostgreSQL."""
+    text = func.convert_to(func.coalesce(notes, ""), "UTF8")
+    return func.left(func.encode(func.sha256(text), "hex"), _REVISION_LENGTH)
 
 
 class NotesConflict(Exception):
@@ -57,7 +65,6 @@ def save_notes(
             select(Transcript)
             .where(Transcript.recording_id == recording_id)
             .with_for_update()
-            .execution_options(populate_existing=True)
         )
         .scalars()
         .first()

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Optional
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import (
@@ -23,11 +23,13 @@ from sqlalchemy import (
     Column,
     Date,
     DateTime,
+    Index,
     Text,
     UniqueConstraint,
     create_engine,
     event,
 )
+from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlmodel import Field, SQLModel
@@ -93,6 +95,7 @@ class TestCalendarProviderConfig(TestBase, table=True):
     )
     tenant_id: Optional[str] = None
     enabled: bool = True
+    push_enabled: bool = False
 
 
 class TestUserTask(TestBase, table=True):
@@ -123,6 +126,7 @@ class TestGlobalSpeaker(TestBase, table=True):
     embedding: Optional[list[float]] = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )
+    embedding_version: Optional[int] = None
     is_voiceprint_locked: bool = False
     color: Optional[str] = None
     title: Optional[str] = None
@@ -152,16 +156,22 @@ class TestTag(TestBase, table=True):
 
 class TestUserTaskTag(TestBase, table=True):
     __tablename__ = "backup_test_user_task_tags"
+    __table_args__ = (UniqueConstraint("task_id", "tag_id"),)
 
-    task_id: int = Field(foreign_key="backup_test_user_tasks.id")
-    tag_id: int = Field(foreign_key="backup_test_tags.id")
+    task_id: int = Field(foreign_key="backup_test_user_tasks.id", ondelete="CASCADE")
+    tag_id: int = Field(foreign_key="backup_test_tags.id", ondelete="CASCADE")
 
 
 class TestUserTaskRecording(TestBase, table=True):
     __tablename__ = "backup_test_user_task_recordings"
+    __table_args__ = (UniqueConstraint("task_id", "recording_id"),)
 
-    task_id: int = Field(foreign_key="backup_test_user_tasks.id")
-    recording_id: int = Field(foreign_key="backup_test_recordings.id")
+    # Cascades like user_task_recordings, so an overwrite can delete a
+    # recording a task links.
+    task_id: int = Field(foreign_key="backup_test_user_tasks.id", ondelete="CASCADE")
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE"
+    )
     recording_name: Optional[str] = None
 
 
@@ -193,6 +203,9 @@ class TestRecording(TestBase, table=True):
     # SQLAlchemy column default.
     pipeline_generation: Optional[str] = Field(
         default="unified", sa_column=Column(Text, nullable=True)
+    )
+    capture_provenance: Optional[dict[str, Any]] = Field(
+        default=None, sa_column=Column(JSON, nullable=True)
     )
     user_id: Optional[int] = Field(default=None, foreign_key="backup_test_users.id")
     calendar_event_id: Optional[int] = Field(
@@ -244,6 +257,7 @@ class TestCalendarSource(TestBase, table=True):
     last_synced_at: Optional[datetime] = Field(default=None, sa_type=DateTime)
     sync_window_start: Optional[datetime] = Field(default=None, sa_type=DateTime)
     sync_window_end: Optional[datetime] = Field(default=None, sa_type=DateTime)
+    sender_email: Optional[str] = None
 
 
 class TestCalendarEvent(TestBase, table=True):
@@ -268,6 +282,24 @@ class TestCalendarEvent(TestBase, table=True):
     meeting_url: Optional[str] = None
     source_url: Optional[str] = None
     external_updated_at: Optional[datetime] = Field(default=None, sa_type=DateTime)
+    # Columns added to events since October 2026, which every merge must carry.
+    description: Optional[str] = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
+    attendees: Optional[list[Any]] = Field(
+        default=None, sa_column=Column(JSON, nullable=True)
+    )
+    organiser: Optional[dict[str, Any]] = Field(
+        default=None, sa_column=Column(JSON, nullable=True)
+    )
+    is_organiser: Optional[bool] = None
+    my_response: Optional[str] = None
+    start_time_zone: Optional[str] = None
+    end_time_zone: Optional[str] = None
+    show_as: str = "busy"
+    series_key: Optional[str] = None
+    recurrence_rule: Optional[str] = None
+    provider_revision: Optional[str] = None
 
 
 class TestRecordingSpeaker(TestBase, table=True):
@@ -315,8 +347,23 @@ class TestRecordingTag(TestBase, table=True):
 class TestTranscript(TestBase, table=True):
     __tablename__ = "backup_test_transcripts"
 
-    recording_id: int = Field(foreign_key="backup_test_recordings.id")
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE"
+    )
     text: Optional[str] = None
+    notes: Optional[str] = None
+    settling_state: Optional[dict[str, Any]] = Field(
+        default=None, sa_column=Column(JSON, nullable=True)
+    )
+    segments: list[dict[str, Any]] = Field(
+        default_factory=list, sa_column=Column(JSON, nullable=False)
+    )
+    speaker_name_suggestions: list[dict[str, Any]] = Field(
+        default_factory=list, sa_column=Column(JSON, nullable=False)
+    )
+    analytics_payload: Optional[dict[str, Any]] = Field(
+        default=None, sa_column=Column(JSON, nullable=True)
+    )
 
 
 class TestTimelineNote(TestBase, table=True):
@@ -362,6 +409,171 @@ class TestChatMessage(TestBase, table=True):
     content: str = ""
 
 
+class TestGlossarySuggestionList(TestBase, table=True):
+    __tablename__ = "backup_test_glossary_suggestion_lists"
+
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE", unique=True
+    )
+    status: str = "pending"
+    run_id: Optional[UUID] = None
+    error_message: Optional[str] = None
+    suggestions: list = Field(default_factory=list, sa_column=Column(JSON))
+    requested_by_user_id: Optional[int] = Field(
+        default=None, foreign_key="backup_test_users.id"
+    )
+    generated_at: Optional[datetime] = None
+
+
+class TestGlossarySuggestionDismissal(TestBase, table=True):
+    __tablename__ = "backup_test_glossary_suggestion_dismissals"
+    __table_args__ = (UniqueConstraint("user_id", "recording_id", "term_key"),)
+
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE"
+    )
+    user_id: int = Field(foreign_key="backup_test_users.id", ondelete="CASCADE")
+    term_key: str
+
+
+class TestUserIdentity(TestBase, table=True):
+    __tablename__ = "backup_test_user_identities"
+    __table_args__ = (UniqueConstraint("issuer", "subject"),)
+
+    user_id: int = Field(foreign_key="backup_test_users.id", ondelete="CASCADE")
+    issuer: str
+    subject: str
+    email: Optional[str] = None
+    display_name: Optional[str] = None
+    groups: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    created_account: bool = False
+    last_sign_in_at: Optional[datetime] = Field(default=None, sa_type=DateTime)
+
+
+class TestNotesTemplate(TestBase, table=True):
+    __tablename__ = "backup_test_notes_templates"
+
+    name: str
+    description: Optional[str] = None
+    sections: str = ""
+    scope: str = "personal"
+    user_id: Optional[int] = Field(
+        default=None, foreign_key="backup_test_users.id", ondelete="CASCADE"
+    )
+    builtin_version: Optional[int] = None
+
+
+class TestCalendarAttendeeInvite(TestBase, table=True):
+    __tablename__ = "backup_test_calendar_attendee_invites"
+    __table_args__ = (UniqueConstraint("calendar_source_id", "event_uid", "email"),)
+
+    calendar_source_id: int = Field(
+        foreign_key="backup_test_calendar_sources.id", ondelete="CASCADE"
+    )
+    event_uid: str
+    email: str
+    invited_at: Optional[datetime] = Field(default=None, sa_type=DateTime)
+    invited_sequence: Optional[int] = None
+    cancelled_at: Optional[datetime] = Field(default=None, sa_type=DateTime)
+
+
+class TestMcpWriteAudit(TestBase, table=True):
+    __tablename__ = "backup_test_mcp_write_audit"
+    __table_args__ = (
+        Index(
+            "uq_backup_test_mcp_write_audit_key",
+            "user_id",
+            "idempotency_key",
+            unique=True,
+            sqlite_where=sql_text("idempotency_key IS NOT NULL"),
+            postgresql_where=sql_text("idempotency_key IS NOT NULL"),
+        ),
+    )
+
+    user_id: int = Field(foreign_key="backup_test_users.id", ondelete="CASCADE")
+    client_name: Optional[str] = None
+    area: str
+    tool: str
+    action: str
+    outcome: str = "done"
+    idempotency_key: Optional[str] = None
+    connection_id: Optional[int] = Field(
+        default=None, foreign_key="backup_test_calendar_connections.id"
+    )
+    calendar_source_id: Optional[int] = Field(
+        default=None, foreign_key="backup_test_calendar_sources.id"
+    )
+    calendar_event_id: Optional[int] = Field(
+        default=None, foreign_key="backup_test_calendar_events.id"
+    )
+
+
+class TestRecordingShare(TestBase, table=True):
+    __tablename__ = "backup_test_recording_shares"
+
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE"
+    )
+    user_id: Optional[int] = Field(default=None, foreign_key="backup_test_users.id")
+    group_name: Optional[str] = None
+    level: str = "view"
+    created_by_id: Optional[int] = Field(
+        default=None, foreign_key="backup_test_users.id"
+    )
+
+
+class TestRecordingRestoreRequest(TestBase, table=True):
+    __tablename__ = "backup_test_recording_restore_requests"
+    __table_args__ = (UniqueConstraint("recording_id", "kind"),)
+
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE"
+    )
+    kind: str = "unarchive"
+    task_id: int = Field(foreign_key="backup_test_user_tasks.id", ondelete="CASCADE")
+    requested_by_id: Optional[int] = Field(
+        default=None, foreign_key="backup_test_users.id"
+    )
+
+
+class TestSpeakerNameEvent(TestBase, table=True):
+    """Not archived; the fingerprint and the export read it."""
+
+    __tablename__ = "backup_test_speaker_name_events"
+
+    public_id: str = Field(default_factory=lambda: str(uuid4()))
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE"
+    )
+    kind: str = "name"
+    name: str = ""
+    source: str = "user"
+
+
+class TestTranscriptUtterance(TestBase, table=True):
+    """Not archived; the fingerprint reads it."""
+
+    __tablename__ = "backup_test_transcript_utterances"
+
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE"
+    )
+    text: str = ""
+    revision: int = 1
+    last_utterance_event_id: Optional[int] = None
+    recording_speaker_id: Optional[int] = None
+    speaker_label: Optional[str] = None
+    state: str = "stable"
+    manual_text_locked: bool = False
+    manual_speaker_locked: bool = False
+    background_override: Optional[bool] = None
+    start_ms: int = 0
+    end_ms: int = 0
+    confidence_payload: Optional[dict[str, Any]] = Field(
+        default=None, sa_column=Column(JSON, nullable=True)
+    )
+
+
 class TestDocument(TestBase, table=True):
     __tablename__ = "backup_test_documents"
 
@@ -380,12 +592,28 @@ class TestDocument(TestBase, table=True):
     use_in_notes: bool = False
 
 
+class TestDocumentPage(TestBase, table=True):
+    __tablename__ = "backup_test_document_pages"
+    __table_args__ = (UniqueConstraint("document_id", "page_number"),)
+
+    document_id: int = Field(foreign_key="backup_test_documents.id", ondelete="CASCADE")
+    page_number: int = 1
+    title: Optional[str] = None
+    content: str = ""
+
+
+# In the order of runtime.MODELS, one surrogate for every archived table
+# (test_backup_model_parity.py checks both).
 TEST_MODELS = [
     ("users", TestUser),
+    ("user_identities", TestUserIdentity),
+    ("notes_templates", TestNotesTemplate),
     ("calendar_provider_configs", TestCalendarProviderConfig),
     ("calendar_connections", TestCalendarConnection),
     ("calendar_sources", TestCalendarSource),
     ("calendar_events", TestCalendarEvent),
+    ("calendar_attendee_invites", TestCalendarAttendeeInvite),
+    ("mcp_write_audit", TestMcpWriteAudit),
     ("user_tasks", TestUserTask),
     ("p_tags", TestPeopleTag),
     ("global_speakers", TestGlobalSpeaker),
@@ -393,15 +621,26 @@ TEST_MODELS = [
     ("tags", TestTag),
     ("user_task_tags", TestUserTaskTag),
     ("recordings", TestRecording),
+    ("recording_shares", TestRecordingShare),
     ("user_task_recordings", TestUserTaskRecording),
+    ("recording_restore_requests", TestRecordingRestoreRequest),
     ("recording_speakers", TestRecordingSpeaker),
     ("recording_speaker_drift_refusals", TestRecordingSpeakerDriftRefusal),
     ("recording_tags", TestRecordingTag),
     ("transcripts", TestTranscript),
     ("timeline_notes", TestTimelineNote),
     ("chat_messages", TestChatMessage),
+    ("glossary_suggestion_lists", TestGlossarySuggestionList),
+    ("glossary_suggestion_dismissals", TestGlossarySuggestionDismissal),
     ("documents", TestDocument),
+    ("document_pages", TestDocumentPage),
 ]
+
+# Unarchived tables the backup reads, by their runtime binding.
+TEST_READ_ONLY_MODELS = {
+    "SpeakerNameEvent": TestSpeakerNameEvent,
+    "TranscriptUtterance": TestTranscriptUtterance,
+}
 
 
 class StubPathManager:
@@ -483,6 +722,8 @@ def build_test_context(root: Path) -> TestContext:
     for _, model_cls in TEST_MODELS:
         model_cls.__table__.create(sync_engine)
     TestTimelineNoteTombstone.__table__.create(sync_engine)
+    for model_cls in TEST_READ_ONLY_MODELS.values():
+        model_cls.__table__.create(sync_engine)
 
     return TestContext(
         path_manager=StubPathManager(root),
@@ -523,7 +764,33 @@ def patch_backup_manager(monkeypatch: pytest.MonkeyPatch, context: TestContext) 
         backup_runtime, "TimelineNoteTombstone", TestTimelineNoteTombstone
     )
     monkeypatch.setattr(backup_runtime, "ChatMessage", TestChatMessage)
+    monkeypatch.setattr(
+        backup_runtime, "GlossarySuggestionList", TestGlossarySuggestionList
+    )
+    monkeypatch.setattr(
+        backup_runtime, "GlossarySuggestionDismissal", TestGlossarySuggestionDismissal
+    )
     monkeypatch.setattr(backup_runtime, "Document", TestDocument)
+    monkeypatch.setattr(backup_runtime, "UserIdentity", TestUserIdentity)
+    monkeypatch.setattr(backup_runtime, "NotesTemplate", TestNotesTemplate)
+    monkeypatch.setattr(
+        backup_runtime, "CalendarAttendeeInvite", TestCalendarAttendeeInvite
+    )
+    monkeypatch.setattr(backup_runtime, "McpWriteAudit", TestMcpWriteAudit)
+    monkeypatch.setattr(backup_runtime, "RecordingShare", TestRecordingShare)
+    monkeypatch.setattr(
+        backup_runtime, "RecordingRestoreRequest", TestRecordingRestoreRequest
+    )
+    monkeypatch.setattr(backup_runtime, "DocumentPage", TestDocumentPage)
+    for name, model_cls in TEST_READ_ONLY_MODELS.items():
+        monkeypatch.setattr(backup_runtime, name, model_cls)
+    # A clearing restore empties the directory uploads use as well. Left to
+    # follow the working directory it would be the checkout's data/recordings.
+    monkeypatch.setattr(
+        backup_runtime,
+        "upload_recordings_directory",
+        lambda: context.path_manager.recordings_directory,
+    )
     monkeypatch.setattr(
         backup_stages,
         "_enqueue_recording_finalization",

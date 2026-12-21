@@ -9,6 +9,8 @@ import wave
 from pathlib import Path
 
 import pytest
+from billiard.exceptions import Terminated
+from celery.exceptions import SoftTimeLimitExceeded
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
@@ -135,6 +137,7 @@ CREATE TABLE recordings (
     is_deleted BOOLEAN NOT NULL,
     last_activity_at DATETIME,
     capture_epoch INTEGER NOT NULL DEFAULT 0,
+    capture_provenance JSON,
     transcription_language VARCHAR(16),
     user_id INTEGER,
     calendar_event_id INTEGER
@@ -165,6 +168,7 @@ CREATE TABLE transcripts (
     notes_progress VARCHAR(255),
     notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN DEFAULT 0,
+    notes_stale_background BOOLEAN NOT NULL DEFAULT 0,
     transcript_status VARCHAR(32) NOT NULL,
     error_message TEXT,
     analytics_payload JSON,
@@ -941,27 +945,38 @@ def test_classify_speech_splits_long_forced_trailing_region():
     assert cut == 31.0
 
 
-def test_live_state_preserves_last_speaker_label(tmp_path):
-    """Live state persists the last stable speaker label across runs."""
+def test_live_state_reads_a_file_with_retired_label_keys(tmp_path):
+    """A capture in flight across an upgrade may hold a state.json an older
+    release wrote with label keys nothing reads now; it still reads, and the
+    keys are dropped."""
     from backend.processing.live_transcribe import read_live_state, write_live_state
 
     live_dir = tmp_path / "live"
     live_dir.mkdir()
-
-    write_live_state(
-        live_dir,
-        {"next_expected": 3, "buffer_abs_start": 4.5, "last_speaker_label": "LIVE_02"},
+    (live_dir / _STATE_FILENAME).write_text(
+        json.dumps(
+            {
+                "next_expected": 3,
+                "buffer_abs_start": 4.5,
+                "last_speaker_label": "LIVE_02",
+                "source_channel_labels": {"microphone": "LIVE_01"},
+            }
+        ),
+        encoding="utf-8",
     )
 
     state = read_live_state(live_dir)
 
     assert state["next_expected"] == 3
     assert state["buffer_abs_start"] == 4.5
-    assert state["last_speaker_label"] == "LIVE_02"
+    assert "last_speaker_label" not in state
+    assert "source_channel_labels" not in state
+    write_live_state(live_dir, state)
+    assert read_live_state(live_dir) == state
 
 
-def test_live_state_persists_source_channel_labels_and_sequence_outcomes(tmp_path):
-    """Source-channel labels and live sequence outcomes survive state round trip."""
+def test_live_state_persists_sequence_outcomes(tmp_path):
+    """Live sequence outcomes survive a state round trip."""
     from backend.processing.live_transcribe import read_live_state, write_live_state
 
     live_dir = tmp_path / "live"
@@ -972,11 +987,6 @@ def test_live_state_persists_source_channel_labels_and_sequence_outcomes(tmp_pat
         {
             "next_expected": 4,
             "buffer_abs_start": 6.25,
-            "source_channel_labels": {
-                "microphone": "LIVE_01",
-                "system": "LIVE_02",
-                "ignored": "",
-            },
             "sequence_outcomes": {
                 "2": {
                     "outcome": "consumed",
@@ -995,10 +1005,6 @@ def test_live_state_persists_source_channel_labels_and_sequence_outcomes(tmp_pat
 
     state = read_live_state(live_dir)
 
-    assert state["source_channel_labels"] == {
-        "microphone": "LIVE_01",
-        "system": "LIVE_02",
-    }
     assert state["sequence_outcomes"] == {
         "2": {"outcome": "consumed", "reason": "live_run_completed", "run": [2, 3]},
         "3": {"outcome": "failed", "reason": "live_run_failed", "error": "boom"},
@@ -1023,7 +1029,6 @@ def test_live_state_defaults_to_sequence_zero(tmp_path):
 
     assert state["next_expected"] == 0
     assert state["buffer_abs_start"] == 2.5
-    assert state["source_channel_labels"] == {}
     assert state["sequence_outcomes"] == {}
 
 
@@ -1038,7 +1043,6 @@ def test_live_state_corrupt_file_falls_back_to_sequence_zero(tmp_path):
 
     assert state["next_expected"] == 0
     assert state["buffer_abs_start"] == 0.0
-    assert state["source_channel_labels"] == {}
     assert state["sequence_outcomes"] == {}
 
 
@@ -1159,7 +1163,6 @@ def _patch_live_deps(
 
     speech_map: callable(combined_tensor) -> list[{"start", "end"}].
     """
-    import silero_vad
 
     from backend.processing import transcribe as transcribe_module
     from backend.processing import vad as vad_module
@@ -1170,7 +1173,7 @@ def _patch_live_deps(
         vad_module, "detect_speech_segments", lambda audio, *a, **k: speech_map(audio)
     )
     monkeypatch.setattr(vad_module, "safe_read_audio", audio_store.read_audio)
-    monkeypatch.setattr(silero_vad, "save_audio", audio_store.save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", audio_store.save_audio)
     monkeypatch.setattr(
         live_persistence, "is_meeting_edge_enabled", lambda user_settings=None: False
     )
@@ -1533,7 +1536,6 @@ def test_a_speech_region_ends_on_the_sample_the_buffer_is_cut_at(monkeypatch, tm
     (``int(32001 / 16000 * 16000)`` is 32000) dropped the 32,001st sample from
     the region while the carry started after it.
     """
-    import silero_vad
     import torch
 
     from backend.models.recording import RecordingStatus
@@ -1556,7 +1558,7 @@ def test_a_speech_region_ends_on_the_sample_the_buffer_is_cut_at(monkeypatch, tm
         saved_lengths[Path(path).name] = tensor.shape[-1]
         save_audio(path, tensor, sampling_rate=sampling_rate)
 
-    monkeypatch.setattr(silero_vad, "save_audio", recording_save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", recording_save_audio)
     audio_store.save_audio(str(temp_dir / "0.wav"), torch.zeros(3 * 16000))
     session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, _FakeTranscript()))
 
@@ -1758,10 +1760,8 @@ def test_live_failure_path_records_recoverable_outcome(monkeypatch, tmp_path):
         lambda audio, *a, **k: [{"start": 0.0, "end": 1.0}],
     )
 
-    import silero_vad
-
     monkeypatch.setattr(vad_module, "safe_read_audio", audio_store.read_audio)
-    monkeypatch.setattr(silero_vad, "save_audio", audio_store.save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", audio_store.save_audio)
 
     def boom(path, config=None):
         raise RuntimeError("engine exploded")
@@ -1781,6 +1781,223 @@ def test_live_failure_path_records_recoverable_outcome(monkeypatch, tmp_path):
     assert state["sequence_outcomes"]["0"]["outcome"] == "failed"
     assert state["sequence_outcomes"]["0"]["reason"] == "live_run_failed"
     assert state["sequence_outcomes"]["0"]["run"] == [0]
+
+
+STOPS = pytest.mark.parametrize("stop", [SoftTimeLimitExceeded, Terminated])
+
+
+@STOPS
+def test_a_stop_in_a_live_run_ends_the_task_without_failing_the_run(
+    monkeypatch, tmp_path, stop
+):
+    """A time limit or a termination reaches Celery (#1288). It is not a failed
+    run, so the sequence is neither marked failed nor passed over."""
+    from backend.models.recording import RecordingStatus
+    from backend.processing import live_transcribe as lt
+    from backend.processing import transcribe as transcribe_module
+
+    temp_dir = tmp_path / "15"
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        lt, "recording_upload_temp_dir", lambda rid, create=False: temp_dir
+    )
+    audio_store = _patch_live_deps(
+        monkeypatch, speech_map=lambda audio: [{"start": 0.0, "end": 1.0}]
+    )
+    _make_segment_wav(temp_dir, 0, 2.0, audio_store)
+
+    def stopped(path, config=None):
+        raise stop()
+
+    monkeypatch.setattr(transcribe_module, "transcribe_audio", stopped)
+    session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, _FakeTranscript()))
+
+    with pytest.raises(stop):
+        _run_live_task(monkeypatch, 15, 0, session)
+
+    state = lt.read_live_state(temp_dir / "live")
+    assert state["next_expected"] == 0
+    assert "0" not in state.get("sequence_outcomes", {})
+
+
+def _labels_raising(error: Exception):
+    def labels(run):
+        raise error
+
+    return labels
+
+
+def _label_a_live_run(monkeypatch, tmp_path, labels) -> dict:
+    """Run one live sequence with speaker labels on, ``labels`` standing in for
+    the label pass; returns the lane's state."""
+    from backend.models.recording import RecordingStatus
+    from backend.processing import live_transcribe as lt
+    from backend.processing.live_diarization import step as live_labels
+
+    temp_dir = tmp_path / "42"
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        lt, "recording_upload_temp_dir", lambda rid, create=False: temp_dir
+    )
+    audio_store = _patch_live_deps(
+        monkeypatch, speech_map=lambda audio: [{"start": 0.0, "end": 1.0}]
+    )
+    monkeypatch.setattr(lt, "live_speaker_labels_requested", lambda: True)
+    monkeypatch.setattr(live_labels, "run_live_speaker_labels", labels)
+    _make_segment_wav(temp_dir, 0, 2.0, audio_store)
+    session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, _FakeTranscript()))
+
+    _run_live_task(monkeypatch, 42, 0, session)
+    return lt.read_live_state(temp_dir / "live")
+
+
+@STOPS
+def test_a_stop_in_live_speaker_labels_ends_the_task(monkeypatch, tmp_path, stop):
+    with pytest.raises(stop):
+        _label_a_live_run(monkeypatch, tmp_path, _labels_raising(stop()))
+
+
+def test_failed_live_speaker_labels_leave_the_run_published(
+    monkeypatch, tmp_path, caplog
+):
+    labels = _labels_raising(ValueError("no model"))
+    state = _label_a_live_run(monkeypatch, tmp_path, labels)
+
+    assert state["next_expected"] == 1
+    assert "Live speaker labels failed for 42" in caplog.text
+
+
+def _fail_once_published(monkeypatch, error: Exception) -> list:
+    """Make ``error`` land once the run is published, where the label pass
+    would run next. Returns a list to keep the label passes in."""
+    from backend.processing import live_transcribe as lt
+
+    record_outcome = lt._record_live_sequence_outcome_metric
+
+    def fail(**metric):
+        if metric.get("outcome") == "consumed":
+            raise error
+        return record_outcome(**metric)
+
+    monkeypatch.setattr(lt, "_record_live_sequence_outcome_metric", fail)
+    return []
+
+
+@STOPS
+def test_a_stopped_live_run_does_no_label_pass(monkeypatch, tmp_path, stop):
+    """A stopped task does no further model work (#1288)."""
+    passes = _fail_once_published(monkeypatch, stop())
+
+    with pytest.raises(stop):
+        _label_a_live_run(monkeypatch, tmp_path, passes.append)
+    assert passes == []
+
+
+def test_a_live_run_failing_once_published_still_runs_its_labels(monkeypatch, tmp_path):
+    passes = _fail_once_published(monkeypatch, ValueError("lost row"))
+
+    _label_a_live_run(monkeypatch, tmp_path, passes.append)
+
+    assert len(passes) == 1
+
+
+class _PausedTail:
+    """A live run into a paused episode. Each error given is raised at its
+    step: ``run`` once the run is published, ``labels`` in the label pass and
+    ``look_ahead`` in the tail's look-ahead. ``calls`` keeps the model calls
+    made, in order, and ``locks`` the look-ahead decision each lock of the
+    tail took (None for a lock without one)."""
+
+    LOOK_AHEAD = object()
+
+    def __init__(self, *, run=None, labels=None, look_ahead=None) -> None:
+        self.run, self.labels, self.look_ahead = run, labels, look_ahead
+        self.calls: list[str] = []
+        self.locks: list = []
+
+
+def _run_into_a_paused_episode(monkeypatch, tmp_path, tail: _PausedTail) -> None:
+    """Run one live sequence into a paused episode, speaker labels on."""
+    from types import SimpleNamespace
+
+    from backend.processing import live_settling
+    from backend.processing import live_transcribe as lt
+    from backend.processing.live_diarization import setting
+    from backend.processing.live_diarization import step as live_labels
+    from backend.utils.canonical_pipeline import live_settling as canonical_settling
+
+    def label_pass(label_run):
+        tail.calls.append("labels")
+        if tail.labels is not None:
+            raise tail.labels
+
+    def seal_decisions(recording_id, live_dir):
+        tail.calls.append("look-ahead")
+        if tail.look_ahead is not None:
+            raise tail.look_ahead
+        return _PausedTail.LOOK_AHEAD
+
+    def lock(session, *, recording_id, decide):
+        tail.locks.append(decide)
+
+    monkeypatch.setattr(
+        lt,
+        "run_settling_step",
+        lambda step, config: live_settling.SettlingStepResult(
+            handled=True, paused=True
+        ),
+    )
+    monkeypatch.setattr(setting, "live_speaker_labels_requested", lambda: True)
+    monkeypatch.setattr(live_labels, "seal_decisions", seal_decisions)
+    monkeypatch.setattr(
+        live_settling,
+        "load_capture_publication",
+        lambda session, recording_id: (
+            SimpleNamespace(settling_state={"phase": "paused"}),
+            SimpleNamespace(),
+        ),
+    )
+    monkeypatch.setattr(live_settling, "publication_is_current", lambda *a: True)
+    monkeypatch.setattr(canonical_settling, "close_live_settling", lock)
+    if tail.run is not None:
+        _fail_once_published(monkeypatch, tail.run)
+
+    _label_a_live_run(monkeypatch, tmp_path, label_pass)
+
+
+@STOPS
+@pytest.mark.parametrize(
+    ("step", "calls"),
+    [
+        ("run", []),
+        ("labels", ["labels"]),
+        ("look_ahead", ["labels", "look-ahead"]),
+    ],
+)
+def test_a_stopped_live_run_still_locks_its_paused_tail(
+    monkeypatch, tmp_path, stop, step, calls
+):
+    """A stop reaches Celery once the paused tail is locked, as an ordinary
+    failure leaves it locked. No model call follows the stop, so the tail
+    locks without the labels' look-ahead (#1288)."""
+    tail = _PausedTail(**{step: stop()})
+
+    with pytest.raises(stop):
+        _run_into_a_paused_episode(monkeypatch, tmp_path, tail)
+
+    assert tail.calls == calls
+    assert tail.locks == [None]
+
+
+def test_a_failed_label_pass_still_locks_the_paused_tail_with_the_look_ahead(
+    monkeypatch, tmp_path
+):
+    tail = _PausedTail(labels=ValueError("no model"))
+
+    _run_into_a_paused_episode(monkeypatch, tmp_path, tail)
+
+    assert tail.calls == ["labels", "look-ahead"]
+    assert tail.locks == [_PausedTail.LOOK_AHEAD]
 
 
 def test_live_engine_failure_loses_only_that_region(monkeypatch, tmp_path):
@@ -2104,52 +2321,6 @@ def test_live_source_channel_analysis_marks_unclear_overlap_low_confidence():
     assert _source_channel_speaker_confidence(payload) is None
 
 
-def test_live_source_channel_evidence_prefers_microphone_label():
-    from backend.processing.live_transcribe import (
-        LIVE_SOURCE_AUTHORITY_CLEAR,
-        _build_live_source_channel_evidence,
-    )
-
-    evidence = _build_live_source_channel_evidence(
-        {
-            "dominant_source": "microphone",
-            "primary_source": "microphone",
-            "primary_share": 0.92,
-            "secondary_share": 0.08,
-            "source_overlap": False,
-        },
-        {"microphone": "LIVE_01"},
-    )
-
-    assert evidence.authority == LIVE_SOURCE_AUTHORITY_CLEAR
-    assert evidence.preferred_label == "LIVE_01"
-    assert evidence.excluded_labels == ()
-    assert evidence.to_payload()["reason"] == "microphone_dominant_preferred_label"
-
-
-def test_live_source_channel_evidence_excludes_microphone_for_system_audio():
-    from backend.processing.live_transcribe import (
-        LIVE_SOURCE_AUTHORITY_CLEAR,
-        _build_live_source_channel_evidence,
-    )
-
-    evidence = _build_live_source_channel_evidence(
-        {
-            "dominant_source": "system",
-            "primary_source": "system",
-            "primary_share": 0.88,
-            "secondary_share": 0.12,
-            "source_overlap": False,
-        },
-        {"microphone": "LIVE_01"},
-    )
-
-    assert evidence.authority == LIVE_SOURCE_AUTHORITY_CLEAR
-    assert evidence.preferred_label is None
-    assert evidence.excluded_labels == ("LIVE_01",)
-    assert evidence.to_payload()["reason"] == "system_dominant_excludes_microphone"
-
-
 def test_live_source_channel_evidence_overlap_reduces_authority():
     from backend.processing.browser_live_audio import LIVE_SOURCE_AUTHORITY_OVERLAP
     from backend.processing.live_asr_payload import _build_live_confidence_payload
@@ -2162,10 +2333,7 @@ def test_live_source_channel_evidence_overlap_reduces_authority():
         "secondary_share": 0.26,
         "source_overlap": True,
     }
-    evidence = _build_live_source_channel_evidence(
-        source_activity,
-        {"microphone": "LIVE_01"},
-    )
+    evidence = _build_live_source_channel_evidence(source_activity)
     payload = _build_live_confidence_payload(
         region_segment_payloads=[],
         region_start_ms=100,
@@ -2175,8 +2343,6 @@ def test_live_source_channel_evidence_overlap_reduces_authority():
     )
 
     assert evidence.authority == LIVE_SOURCE_AUTHORITY_OVERLAP
-    assert evidence.preferred_label is None
-    assert evidence.excluded_labels == ()
     assert evidence.speaker_confidence <= 0.54
     assert (
         payload["source_channel_evidence"]["authority"] == LIVE_SOURCE_AUTHORITY_OVERLAP
@@ -2195,9 +2361,7 @@ def _live_confidence_payload_for(source_activity: dict):
         region_start_ms=100,
         region_end_ms=800,
         source_activity=source_activity,
-        source_channel_evidence=_build_live_source_channel_evidence(
-            source_activity, {}
-        ),
+        source_channel_evidence=_build_live_source_channel_evidence(source_activity),
     )
 
 
@@ -2446,9 +2610,8 @@ def test_live_writes_context_wav_and_excludes_prefix_text(monkeypatch, tmp_path)
     )
 
     monkeypatch.setattr(vad_module, "safe_read_audio", audio_store.read_audio)
-    import silero_vad
 
-    monkeypatch.setattr(silero_vad, "save_audio", audio_store.save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", audio_store.save_audio)
     monkeypatch.setattr(
         live_persistence, "is_meeting_edge_enabled", lambda user_settings=None: False
     )
@@ -3073,7 +3236,7 @@ def test_mute_non_speech_segments_uses_configured_vad_parameters(tmp_path, monke
     def fake_save_audio(path, tensor, sampling_rate=16000):
         sf.write(path, np.zeros(16000, dtype="float32"), sampling_rate)
 
-    monkeypatch.setattr(vad_module.silero_vad, "save_audio", fake_save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", fake_save_audio)
 
     captured = {}
 

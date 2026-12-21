@@ -1,4 +1,4 @@
-# Shared base for onnx-asr-backed transcription engines (Parakeet, Canary).
+# Shared base for onnx-asr-backed transcription engines (Parakeet).
 # Heavy imports (onnx_asr, soundfile) live inside methods, never at module top.
 
 import gc
@@ -9,9 +9,9 @@ import traceback
 from collections.abc import Sequence
 from typing import Literal, NamedTuple, Protocol
 
-from ...utils.languages import resolve_transcription_language_code
 from ...utils.onnx_asr_cache import onnx_asr_model
 from ...utils.word_times import exceeds
+from ..final_run_record import note_asr_backstop
 from ..onnx_providers import (
     CUDA_PROVIDER,
     gpu_is_present,
@@ -26,7 +26,12 @@ from ..processing_tuning import (
     resolve_tuning,
 )
 from . import onnx_asr_backstop as backstop
-from .base import VAD_MUTED_INPUT, TranscriptionEngine
+from .base import (
+    SEGMENT_PAUSE_S,
+    SILENT_WINDOW_PEAK,
+    VAD_MUTED_INPUT,
+    TranscriptionEngine,
+)
 from .errors import (
     TranscriptionError,
     is_out_of_memory,
@@ -39,10 +44,6 @@ logger = logging.getLogger(__name__)
 
 os.environ.setdefault("ORT_LOG_SEVERITY_LEVEL", "1")
 
-# Gap (seconds) between consecutive words that starts a new segment. A gap
-# equal to it, as two starts the cap plus 0.8 s apart leave, does not.
-SEGMENT_PAUSE_THRESHOLD_S = 0.8
-
 # The longest (seconds) a word lasts. onnx-asr returns only token start times,
 # so a word ends at the earliest of the next word's start, the end of the
 # window, and its start plus this. A user's settings may override it
@@ -50,18 +51,12 @@ SEGMENT_PAUSE_THRESHOLD_S = 0.8
 WORD_LENGTH_CAP_S = TUNING_SPECS[ASR_WORD_LENGTH_CAP_KEY].default
 
 # Longest audio (seconds) fed to onnx-asr in a single recognize() call, on any
-# device. onnx-asr has no long-form support, and both models lose speech long
+# device. onnx-asr has no long-form support, and the model loses speech long
 # before a window runs out of memory (#445). On House of Lords recordings,
-# Canary lost nearly half its words at the old 120 s GPU window and fell into a
-# loop at the old 240 s CPU one, and Parakeet dropped about four times as many
-# words at 60 s as at 30 s. Both held at 30 s on either device. Shorter windows
-# are also faster, since attention grows with the square of the window.
+# Parakeet dropped about four times as many words at 60 s as at 30 s, and held
+# at 30 s on either device. Shorter windows are also faster, since attention
+# grows with the square of the window.
 MAX_CHUNK_DURATION_S = 30.0
-
-# Peak level below which a window holds nothing to transcribe. VAD writes
-# non-speech as exact zeros, and Canary invents text for a silent window
-# ("San Francisco has developed a large tourist infrastructure...").
-SILENT_WINDOW_PEAK = 1e-4
 
 # Longest call (seconds) that decodes a window's skipped speech again
 # (onnx_asr_backstop). A longer hole is split like a window, so the retry
@@ -102,7 +97,6 @@ def map_onnx_asr_result(
     tokens: list[str] | None,
     timestamps: list[float] | None,
     audio_duration: float | None = None,
-    language: str | None = None,
 ) -> dict:
     """Map an onnx-asr timestamped result with the default word length cap.
 
@@ -116,28 +110,26 @@ def map_onnx_asr_result(
         A dict with the canonical schema: text, language, segments.
     """
     return map_onnx_asr_recognition(
-        _Recognition(text, tokens, timestamps), audio_duration, language
+        _Recognition(text, tokens, timestamps), audio_duration
     )
 
 
 def map_onnx_asr_recognition(
     recognized: Recognition,
     audio_duration: float | None = None,
-    language: str | None = None,
     word_length_cap_s: float = WORD_LENGTH_CAP_S,
 ) -> dict:
     """Map an onnx-asr timestamped result into the canonical transcription schema.
 
     onnx-asr gives each token a start time only, so a word ends at the earliest
     of the next word's start, audio_duration and its start plus
-    word_length_cap_s, but never before it starts. Without token timings
-    (Canary) the text becomes one segment spanning the audio.
+    word_length_cap_s, but never before it starts. Without token timings the
+    text becomes one segment spanning the audio.
 
     Args:
         recognized: The recognize() result: text, plus parallel subword tokens
             and per-token start times in seconds (either may be None).
         audio_duration: Total audio duration in seconds, optional.
-        language: The forced language code, if any.
         word_length_cap_s: The longest a word lasts.
 
     Returns:
@@ -152,7 +144,7 @@ def map_onnx_asr_recognition(
     if not tokens or not timestamps or len(tokens) != len(timestamps):
         return {
             "text": text,
-            "language": language,
+            "language": None,
             "segments": (
                 [{"start": 0.0, "end": audio_duration or 0.0, "text": text}]
                 if text
@@ -190,7 +182,7 @@ def map_onnx_asr_recognition(
     if not words:
         return {
             "text": text,
-            "language": language,
+            "language": None,
             "segments": (
                 [{"start": 0.0, "end": audio_duration or 0.0, "text": text}]
                 if text
@@ -202,7 +194,7 @@ def map_onnx_asr_recognition(
     segments: list[dict] = []
     current: list[dict] = [words[0]]
     for word in words[1:]:
-        if exceeds(word["start"] - current[-1]["end"], SEGMENT_PAUSE_THRESHOLD_S):
+        if exceeds(word["start"] - current[-1]["end"], SEGMENT_PAUSE_S):
             segments.append(current)
             current = [word]
         else:
@@ -223,7 +215,7 @@ def map_onnx_asr_recognition(
             }
         )
 
-    return {"text": text, "language": language, "segments": result_segments}
+    return {"text": text, "language": None, "segments": result_segments}
 
 
 def _shift_segment(segment: dict, offset_s: float) -> dict:
@@ -262,7 +254,6 @@ class _Decoder(NamedTuple):
 
     recognizer: _Recognizer
     sample_rate: int
-    language_code: str | None
     word_length_cap_s: float
 
     def recognize(self, samples) -> Recognition:
@@ -276,8 +267,7 @@ class _Decoder(NamedTuple):
         handle.close()
         try:
             soundfile.write(path, samples, self.sample_rate)
-            kwargs = {"language": self.language_code} if self.language_code else {}
-            return self.recognizer.recognize(path, **kwargs)
+            return self.recognizer.recognize(path)
         finally:
             try:
                 os.remove(path)
@@ -289,8 +279,7 @@ class _Decoder(NamedTuple):
         return map_onnx_asr_recognition(
             recognized,
             frames / self.sample_rate,
-            self.language_code,
-            self.word_length_cap_s,
+            word_length_cap_s=self.word_length_cap_s,
         )
 
 
@@ -479,11 +468,10 @@ def onnx_asr_quantization(onnx_asr_id: str, on_gpu: bool) -> str | None:
     A GPU always loads fp32. int8 is a CPU optimisation and defeats CUDA:
     onnxruntime has no CUDA kernels for most quantized ops, so it claims the
     session and then hands nearly every node back to CPU, inserting a memcpy
-    at each handoff (1046 of them for canary-1b). The fp32 weights cut that to
-    66 and keep the graph on the card. On a CPU each model has its own
-    precision (onnx_asr_cache.ONNX_ASR_MODELS), and one outside that table
-    loads int8. Model preparation uses this too, so it fetches the files the
-    engine will open on the same lane.
+    at each handoff. The fp32 weights keep the graph on the card. On a CPU
+    each model has its own precision (onnx_asr_cache.ONNX_ASR_MODELS), and one
+    outside that table loads int8. Model preparation uses this too, so it
+    fetches the files the engine will open on the same lane.
     """
     if on_gpu:
         return None
@@ -506,10 +494,9 @@ class OnnxAsrEngine(TranscriptionEngine):
     default_model_id: str = ""
     # Optional Nojoin-id -> onnx-asr-id map. Empty when ids already match.
     onnx_id_map: dict[str, str] = {}
-    supports_forced_language: bool = False
     # Whether a window's skipped speech is decoded again on VAD-muted input
     # (onnx_asr_backstop). Finding it takes token timings, which onnx-asr
-    # returns for Parakeet and never for Canary.
+    # returns for Parakeet.
     recovers_skipped_speech: bool = False
 
     def __init__(self) -> None:
@@ -517,6 +504,8 @@ class OnnxAsrEngine(TranscriptionEngine):
         self._model_cache: dict = {}
         # Whether every session of a cached model runs on CUDA, by onnx-asr id.
         self._model_on_gpu: dict[str, bool] = {}
+        # The weight precision each cached model was loaded with, by onnx-asr id.
+        self._model_precision: dict[str, str] = {}
 
     def _to_onnx_asr_id(self, nojoin_id: str) -> str:
         """Resolve a Nojoin model id to its onnx-asr equivalent."""
@@ -562,6 +551,16 @@ class OnnxAsrEngine(TranscriptionEngine):
             return "cpu"
         return None
 
+    def describe(self, config: dict) -> dict:
+        """The model, its loaded precision and device, and the longest window."""
+        onnx_id = self._onnx_id_for(config or {})
+        return {
+            "model": onnx_id,
+            "precision": self._model_precision.get(onnx_id),
+            "device": self.loaded_device(config or {}),
+            "window_s": MAX_CHUNK_DURATION_S,
+        }
+
     def _get_model(self, config: dict):
         """Load (once, lazily) and return the onnx-asr model for the given config."""
         onnx_id = self._onnx_id_for(config)
@@ -598,6 +597,7 @@ class OnnxAsrEngine(TranscriptionEngine):
                 model, component=f"{self.name} model {onnx_id}", requested=providers
             )
             self._model_on_gpu[onnx_id] = sessions_use_cuda(model, requested=providers)
+            self._model_precision[onnx_id] = quantization or "fp32"
             self._model_cache[onnx_id] = model
             logger.info(f"{self.name} model {onnx_id} loaded successfully.")
         return self._model_cache[onnx_id]
@@ -636,11 +636,6 @@ class OnnxAsrEngine(TranscriptionEngine):
         try:
             model = self._get_model(config or {})
             recognizer = model.with_timestamps()
-            language_code = (
-                resolve_transcription_language_code(config, self.name)
-                if self.supports_forced_language
-                else None
-            )
 
             # Audio duration is optional; failure to read it must not abort, but
             # without it the audio cannot be safely chunked (single-pass only).
@@ -664,15 +659,13 @@ class OnnxAsrEngine(TranscriptionEngine):
                 result = self._transcribe_chunked(
                     recognizer,
                     audio_path,
-                    language_code=language_code,
                     word_length_cap_s=word_length_cap_s,
                     recover_skipped=recover_skipped,
                 )
             else:
-                recognize_kwargs = {"language": language_code} if language_code else {}
-                recognized = recognizer.recognize(audio_path, **recognize_kwargs)
+                recognized = recognizer.recognize(audio_path)
                 result = map_onnx_asr_recognition(
-                    recognized, audio_duration, language_code, word_length_cap_s
+                    recognized, audio_duration, word_length_cap_s=word_length_cap_s
                 )
 
             logger.info(f"{self.name} transcription completed for {audio_path}")
@@ -706,7 +699,6 @@ class OnnxAsrEngine(TranscriptionEngine):
         recognizer,
         audio_path: str,
         *,
-        language_code: str | None = None,
         word_length_cap_s: float = WORD_LENGTH_CAP_S,
         recover_skipped: bool = False,
     ) -> dict:
@@ -727,7 +719,7 @@ class OnnxAsrEngine(TranscriptionEngine):
             audio = audio.mean(axis=1)
 
         boundaries = _chunk_boundaries(audio, sample_rate)
-        decoder = _Decoder(recognizer, sample_rate, language_code, word_length_cap_s)
+        decoder = _Decoder(recognizer, sample_rate, word_length_cap_s)
         audio_duration = len(audio) / sample_rate
         logger.info(
             f"{self.name}: transcribing {audio_duration:.0f}s audio in "
@@ -788,11 +780,8 @@ class OnnxAsrEngine(TranscriptionEngine):
                 f"{self.name}: {tally.summary(sample_rate)}.",
                 extra={"backstop_tally": tally, "sample_rate": sample_rate},
             )
-        return {
-            "text": " ".join(texts),
-            "language": language_code,
-            "segments": segments,
-        }
+            note_asr_backstop(tally, sample_rate)
+        return {"text": " ".join(texts), "language": None, "segments": segments}
 
     def release(self) -> None:
         """Release all loaded models from memory."""
@@ -802,3 +791,4 @@ class OnnxAsrEngine(TranscriptionEngine):
             )
             self._model_cache.clear()
         self._model_on_gpu.clear()
+        self._model_precision.clear()

@@ -57,7 +57,7 @@ def blocked_downloads(
 
 @pytest.mark.parametrize(
     "stage",
-    ["whisper", "parakeet", "canary", "pyannote", "embedding", "segmentation", "vad"],
+    ["whisper", "parakeet", "pyannote", "embedding", "segmentation", "vad"],
 )
 def test_concurrent_preparations_keep_separate_progress_through_real_readers(
     stage: str,

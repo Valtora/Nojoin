@@ -343,8 +343,10 @@ off), so after changing the Worker or `wrangler.jsonc`, check
 ## Deployment
 
 `.github/workflows/site-deploy.yml` builds and deploys whatever `main` holds, on four triggers: a
-push to `main` touching `site/**`, a published release, a weekly schedule (Monday 06:12 UTC) and
-manual dispatch. It runs `wrangler deploy` with the `CLOUDFLARE_API_TOKEN` secret, one deploy at
+push to `main` touching `site/**`, a release, a weekly schedule (Monday 06:12 UTC) and manual
+dispatch. A release starts it as a dispatch from the last step of `release.yml`, because a release
+published with `GITHUB_TOKEN` starts no other workflow; before that step existed the site kept the
+previous version until the weekly deploy. It runs `wrangler deploy` with the `CLOUDFLARE_API_TOKEN` secret, one deploy at
 a time.
 
 `site/wrangler.jsonc` defines the `nojoin-site` Worker:

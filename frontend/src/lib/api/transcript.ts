@@ -1,5 +1,6 @@
 import type {
   RecordingId,
+  Transcript,
   TranscriptSegment,
   TranscriptSpeakerAssignment,
   TranscriptUtteranceList,
@@ -93,4 +94,38 @@ export const updateTranscriptSegments = async (
   segments: TranscriptSegment[],
 ): Promise<void> => {
   await api.put(`/transcripts/${recordingId}/segments`, { segments });
+};
+
+/**
+ * Moves whole speakers to the background as noise, or restores them (#1204).
+ * Their lines leave notes, chat, search and analytics; nothing is deleted.
+ * Only a processed recording takes the change.
+ */
+export const setSpeakersBackground = async (
+  recordingId: RecordingId,
+  diarizationLabels: string[],
+  background: boolean,
+): Promise<Transcript> => {
+  const response = await api.post<Transcript>(`/transcripts/${recordingId}/speakers/background`, {
+    diarization_labels: diarizationLabels,
+    background,
+  });
+  return response.data;
+};
+
+/** Moves one line to the background, or restores it, whatever its speaker. */
+export const setUtteranceBackground = async (
+  recordingId: RecordingId,
+  utteranceId: string,
+  background: boolean,
+  expectedRevision?: number,
+): Promise<Transcript> => {
+  const response = await api.patch<Transcript>(
+    `/transcripts/${recordingId}/utterances/${utteranceId}/background`,
+    {
+      background,
+      ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+    },
+  );
+  return response.data;
 };

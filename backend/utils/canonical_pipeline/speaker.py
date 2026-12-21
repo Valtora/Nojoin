@@ -296,6 +296,7 @@ def active_recording_speaker_ids_for_read(
         .where(TranscriptUtterance.recording_id == recording_id)
         .where(TranscriptUtterance.state.in_(ACTIVE_UTTERANCE_STATES))
         .where(TranscriptUtterance.recording_speaker_id.is_not(None))
+        .distinct()
     ).all()
     active_ids = {
         int(recording_speaker_id)
@@ -303,15 +304,17 @@ def active_recording_speaker_ids_for_read(
         if recording_speaker_id is not None
     }
 
-    has_active_utterances = bool(
+    # Once a meeting has had lines they decide (#1267), even when none is left:
+    # a superseded line keeps its row. A meeting from before line rows, or one a
+    # backfill or a restore has yet to build, has none and keeps its speakers.
+    has_lines = bool(
         session.execute(
             select(TranscriptUtterance.id)
             .where(TranscriptUtterance.recording_id == recording_id)
-            .where(TranscriptUtterance.state.in_(ACTIVE_UTTERANCE_STATES))
             .limit(1)
         ).first()
     )
-    return active_ids, has_active_utterances
+    return active_ids, has_lines
 
 
 def filter_recording_speakers_for_public_read(
@@ -319,7 +322,7 @@ def filter_recording_speakers_for_public_read(
     recording_id: int,
     speakers: Sequence[RecordingSpeaker],
 ) -> list[RecordingSpeaker]:
-    active_speaker_ids, has_active_utterances = active_recording_speaker_ids_for_read(
+    active_speaker_ids, has_lines = active_recording_speaker_ids_for_read(
         session,
         recording_id,
     )
@@ -327,18 +330,18 @@ def filter_recording_speakers_for_public_read(
     for speaker in speakers:
         if speaker.merged_into_id:
             continue
-        if has_active_utterances and speaker.id not in active_speaker_ids:
+        if has_lines and speaker.id not in active_speaker_ids:
             continue
         filtered.append(speaker)
     return filtered
 
 
 def refresh_recording_speaker_usage_state(session, recording_id: int) -> None:
-    active_speaker_ids, has_active_utterances = active_recording_speaker_ids_for_read(
+    active_speaker_ids, has_lines = active_recording_speaker_ids_for_read(
         session,
         recording_id,
     )
-    if not has_active_utterances:
+    if not has_lines:
         return
 
     for speaker in _load_recording_speakers(session, recording_id):
@@ -849,6 +852,7 @@ def update_recording_speaker_identity(
         recording_id=recording_id,
         old_names=list(old_display_names.values()),
         new_name=resolved_new_name,
+        labels=[diarization_label],
     )
 
     return library_updates

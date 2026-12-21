@@ -48,6 +48,7 @@ import { useDragSelectionLock } from "@/lib/useDragSelectionLock";
 import IconButton from "./ui/IconButton";
 import NavItem from "./mainNav/NavItem";
 import TagItem from "./mainNav/TagItem";
+import UpdateNavItem from "./mainNav/UpdateNavItem";
 import { TagWithChildren, useMainNavTags } from "./mainNav/useMainNavTags";
 
 export default function MainNav() {
@@ -547,6 +548,7 @@ export default function MainNav() {
 
         {/* Action Buttons */}
         <div className="p-2 space-y-1">
+          <UpdateNavItem collapsed={collapsed} />
           <NavItem
             id="nav-notifications"
             icon={<Bell className="w-5 h-5" />}

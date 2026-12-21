@@ -10,6 +10,7 @@ import SpeakerCapField from "@/components/SpeakerCapField";
 import RecordingLanguageField from "@/components/RecordingLanguageField";
 import { getRecording, getSettings, reprocessRecording } from "@/lib/api";
 import { useNotificationStore } from "@/lib/notificationStore";
+import { reprocessWarning } from "@/lib/reprocessWarnings";
 import {
   ENDPOINT_ENGINE,
   ENDPOINT_PROVIDER_LABELS,
@@ -37,7 +38,6 @@ const WHISPER_MODEL_SIZES = [
 ];
 
 const PARAKEET_MODEL = "parakeet-tdt-0.6b-v3";
-const CANARY_MODEL = "nemo-canary-1b-v2";
 /** Shown until the install's own size has loaded, or when it can't be read. */
 const DEFAULT_WHISPER_MODEL_SIZE = "turbo";
 
@@ -59,23 +59,25 @@ interface ReprocessDialogProps {
   /**
    * A failed recording still shows a transcript from an earlier run, such as
    * the one a failed reprocess kept, which a retry replaces. A finished
-   * recording always has one. Left out for a failed recording, as the rail
-   * does, the dialog reads the recording to find out, and warns until it
-   * knows there is none.
+   * recording always has one. The live lines of a first pass that failed
+   * before publishing are not one: the retry keeps them (the transcript's
+   * `retry_keeps_lines`). Left out for a failed recording, as the rail does,
+   * the dialog reads the recording to find out, and warns until it knows
+   * there is none.
    */
   hasTranscript?: boolean;
 }
 
-/** What a retry would replace: a retained publication, or lines and text left from a run. */
-const showsTranscript = (recording: Recording): boolean =>
-  recording.previous_publication_available === true ||
-  (recording.transcript?.segments?.length ?? 0) > 0 ||
-  Boolean(recording.transcript?.text?.trim());
+/**
+ * What a retry would replace: a retained publication, or lines and text left
+ * from a run, unless the server says the retry keeps them (#1274).
+ */
+const retryReplacesTranscript = (recording: Recording): boolean =>
+  recording.transcript?.retry_keeps_lines !== true &&
+  (recording.previous_publication_available === true ||
+    (recording.transcript?.segments?.length ?? 0) > 0 ||
+    Boolean(recording.transcript?.text?.trim()));
 
-const REPLACES_WARNING =
-  "Reprocessing replaces the current transcript, speaker labels and meeting " +
-  "notes for this recording. Any manual edits to those will be lost. Manual " +
-  "processing notes, tags and documents are kept.";
 const RETRY_NOTE =
   "Processing runs again on this recording's audio. Your own notes, tags and " +
   "documents are kept.";
@@ -111,9 +113,14 @@ export default function ReprocessDialog({
   );
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   // What the read below found; null until it answers.
-  const [readTranscript, setReadTranscript] = useState<boolean | null>(null);
+  const [read, setRead] = useState<{ replaces: boolean; settled: boolean } | null>(
+    null,
+  );
   const { addNotification } = useNotificationStore();
-  const readsTranscript = failed && hasTranscript === undefined;
+  // Neither the rail's list nor the page's retry says whether the recording
+  // used word settling, which decides the warning's wording, so the dialog
+  // reads it. Only a retry the page knows replaces nothing has no warning.
+  const readsRecording = !failed || hasTranscript !== false;
 
   useOnDepsChange(
     [isOpen, defaultBackend, currentMaxSpeakers, currentTranscriptionLanguage],
@@ -128,25 +135,32 @@ export default function ReprocessDialog({
     },
   );
 
-  useOnDepsChange([isOpen, recordingId], () => setReadTranscript(null));
+  useOnDepsChange([isOpen, recordingId], () => setRead(null));
 
   useEffect(() => {
-    if (!isOpen || !readsTranscript) return;
+    if (!isOpen || !readsRecording) return;
     let active = true;
     getRecording(recordingId)
       .then((recording) => {
-        if (active) setReadTranscript(showsTranscript(recording));
+        if (!active) return;
+        setRead({
+          replaces: retryReplacesTranscript(recording),
+          settled: recording.transcript?.settling_required === true,
+        });
       })
       .catch((error: unknown) => {
         console.error(error);
-        // Unknown, so the warning stays.
-        if (active) setReadTranscript(true);
+        // Unknown, so the general warning stays.
+        if (active) setRead({ replaces: true, settled: false });
       });
     return () => {
       active = false;
     };
-  }, [isOpen, readsTranscript, recordingId]);
-  const warnsOfReplacing = !failed || (hasTranscript ?? readTranscript ?? true);
+  }, [isOpen, readsRecording, recordingId]);
+  const warnsOfReplacing = !failed || (hasTranscript ?? read?.replaces ?? true);
+  // The general warning until the read says the recording used word settling.
+  // A retry keeps the corrections of such a recording as a reprocess does.
+  const keepsCorrections = read?.settled === true;
 
   // Read on every open, so a size an administrator changed since shows.
   useEffect(() => {
@@ -189,11 +203,6 @@ export default function ReprocessDialog({
       body = {
         transcription_backend: "whisper",
         whisper_model_size: shownModelSize,
-      };
-    } else if (backend === "canary") {
-      body = {
-        transcription_backend: "canary",
-        canary_model: CANARY_MODEL,
       };
     } else {
       body = {
@@ -277,7 +286,6 @@ export default function ReprocessDialog({
           )}
           <option value="whisper">Whisper</option>
           <option value="parakeet">Parakeet (NVIDIA)</option>
-          <option value="canary">Canary 1B (NVIDIA)</option>
         </Select>
 
         {/* Model selection */}
@@ -314,12 +322,12 @@ export default function ReprocessDialog({
         ) : (
           <div>
             <label className="mb-2 block text-sm font-medium text-contrast-muted">
-              {backend === "canary" ? "Canary Model" : "Parakeet Model"}
+              Parakeet Model
             </label>
             <div className="flex items-center gap-4 rounded-lg border border-surface-border bg-surface-inset p-4">
               <div className="flex-1">
                 <div className="font-semibold text-foreground">
-                  {backend === "canary" ? CANARY_MODEL : PARAKEET_MODEL}
+                  {PARAKEET_MODEL}
                 </div>
                 <p className="mt-1 text-xs text-contrast-helper">
                   Model used for transcription.
@@ -349,7 +357,9 @@ export default function ReprocessDialog({
         {warnsOfReplacing ? (
           <div className="flex gap-3 rounded-lg border border-status-warning-border bg-status-warning-bg p-4">
             <AlertTriangle aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-status-warning-fg" />
-            <p className="text-sm text-status-warning-fg">{REPLACES_WARNING}</p>
+            <p className="text-sm text-status-warning-fg">
+              {reprocessWarning(keepsCorrections)}
+            </p>
           </div>
         ) : (
           <div className="flex gap-3 rounded-lg border border-status-info-border bg-status-info-bg p-4">

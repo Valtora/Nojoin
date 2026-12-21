@@ -1,4 +1,10 @@
-"""Canary alignment reaches the actual live and final word consumers."""
+"""Forced alignment reaches the final word consumers.
+
+The transcription endpoint is the engine whose answers can lack word times. Its
+final transcripts are aligned; live captions never are (#1223), but the live
+payload helpers still carry aligned words' source spans, which settling maps
+from native words too.
+"""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,12 +22,13 @@ from backend.processing.live_asr_payload import (
     _filter_region_repetitions,
 )
 from backend.processing.unheard_words import remove_unheard_words
+from backend.utils.transcription_endpoint import OPENAI_COMPATIBLE
 from backend.utils.word_text import reconstruct_text_from_words
 from backend.worker.tasks.final_segments import combine_and_consolidate_segments
 
 
 @pytest.fixture
-def aligned_canary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+def aligned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     path = tmp_path / "audio.wav"
     sf.write(path, np.full(6 * 16000, 0.1, dtype=np.float32), 16000, subtype="FLOAT")
     source = {
@@ -44,13 +51,13 @@ def aligned_canary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     engine = SimpleNamespace(
         transcribe=lambda *_args: source, loaded_device=lambda _config: "cpu"
     )
-    monkeypatch.setattr(transcribe, "_ENGINE_REGISTRY", {"canary": engine})
-    config = {"transcription_backend": "canary", "processing_device": "cpu"}
+    monkeypatch.setattr(transcribe, "_ENGINE_REGISTRY", {OPENAI_COMPATIBLE: engine})
+    config = {"transcription_backend": OPENAI_COMPATIBLE, "processing_device": "cpu"}
     return SimpleNamespace(path=str(path), source=source, calls=calls, config=config)
 
 
-def test_canary_dispatcher_reads_exact_segment_and_aligns(aligned_canary: Any) -> None:
-    sample = aligned_canary
+def test_dispatcher_reads_exact_segment_and_aligns(aligned: Any) -> None:
+    sample = aligned
     result = transcribe.transcribe_audio(sample.path, sample.config)
     assert result["text"] == "Hello,  world!"
     words = result["segments"][0]["words"]
@@ -67,10 +74,10 @@ def test_canary_dispatcher_reads_exact_segment_and_aligns(aligned_canary: Any) -
     assert "words" not in sample.source["segments"][0]
 
 
-def test_canary_final_merge_assigns_real_words_to_speakers(aligned_canary: Any) -> None:
+def test_final_merge_assigns_aligned_words_to_speakers(aligned: Any) -> None:
     from pyannote.core import Annotation, Segment
 
-    result = transcribe.transcribe_audio(aligned_canary.path, aligned_canary.config)
+    result = transcribe.transcribe_audio(aligned.path, aligned.config)
     speakers = Annotation()
     speakers[Segment(1.0, 2.0)] = "A"
     speakers[Segment(2.5, 4.0)] = "B"
@@ -86,8 +93,8 @@ def test_canary_final_merge_assigns_real_words_to_speakers(aligned_canary: Any) 
     assert all(word["source_id"] for segment in final for word in segment["words"])
 
 
-def test_live_context_trim_and_payload_add_offset_once(aligned_canary: Any) -> None:
-    result = transcribe.transcribe_audio(aligned_canary.path, aligned_canary.config)
+def test_live_context_trim_and_payload_add_offset_once(aligned: Any) -> None:
+    result = transcribe.transcribe_audio(aligned.path, aligned.config)
     region = _extract_region_segment_payloads(result, prefix_s=2.0)
     assert len(region) == 1
     assert region[0]["text"] == "world!"
@@ -103,60 +110,8 @@ def test_live_context_trim_and_payload_add_offset_once(aligned_canary: Any) -> N
     assert (word["source_start"], word["source_end"]) == (6, 14)
 
 
-@pytest.mark.parametrize("failure", [False, True])
-def test_real_live_lane_dispatches_canary_and_publishes_evidence(
-    aligned_canary: Any,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    failure: bool,
-) -> None:
-    import torch
-
-    from backend.processing import live_transcribe, vad
-
-    def save(path: str, tensor: Any, *, sampling_rate: int) -> None:
-        sf.write(path, tensor.squeeze(0).numpy(), sampling_rate, subtype="FLOAT")
-
-    monkeypatch.setattr(vad.silero_vad, "save_audio", save)
-    if failure:
-        monkeypatch.setattr(
-            forced_aligner_model, "align_audio", lambda *_args, **_kwargs: []
-        )
-    audio = torch.full((6 * 16000,), 0.1)
-    lines = live_transcribe._transcribe_live_regions(
-        recording_id=1,
-        sequence=2,
-        complete=[{"start": 0.0, "end": 6.0}],
-        combined=audio,
-        combined_channels=audio.unsqueeze(0),
-        combined_abs_start=12.0,
-        prev_context=torch.zeros(0),
-        context_window_samples=0,
-        live_dir=tmp_path,
-        live_config=aligned_canary.config,
-        source_channel_labels={},
-        state={},
-    )
-    assert aligned_canary.config["_settling_device"] == "cpu"
-    assert len(lines) == 1
-    assert lines[0]["text"] == "Hello, world!"
-    evidence = lines[0]["confidence_payload"]
-    segment = evidence["asr_segments"][0]
-    assert evidence["asr_word_timestamps_available"] is not failure
-    if failure:
-        assert segment["alignment_error"]
-        assert "words" not in segment
-    else:
-        assert [(word["start_ms"], word["end_ms"]) for word in segment["words"]] == [
-            (13_200, 13_600),
-            (15_000, 15_600),
-        ]
-        assert reconstruct_text_from_words(segment["words"]) == "Hello,  world!"
-    assert not (tmp_path / "clip.wav").exists()
-
-
-def test_forced_words_use_native_phantom_filter(aligned_canary: Any) -> None:
-    result = transcribe.transcribe_audio(aligned_canary.path, aligned_canary.config)
+def test_forced_words_use_native_phantom_filter(aligned: Any) -> None:
+    result = transcribe.transcribe_audio(aligned.path, aligned.config)
     filtered, dropped = remove_unheard_words(result, [(2.0, 4.5)])
     assert dropped.words == 1
     assert filtered["text"] == "Hello,"
@@ -166,14 +121,14 @@ def test_forced_words_use_native_phantom_filter(aligned_canary: Any) -> None:
 
 @pytest.mark.parametrize("backend", ["whisper", "parakeet"])
 def test_native_dispatch_never_requests_alignment(
-    aligned_canary: Any,
+    aligned: Any,
     monkeypatch: pytest.MonkeyPatch,
     backend: str,
 ) -> None:
     def forbidden(*_args: Any, **_kwargs: Any) -> Any:
         pytest.fail("Native engine requested forced alignment")
 
-    source = aligned_canary.source
+    source = aligned.source
     monkeypatch.setattr(forced_aligner_model, "align_audio", forbidden)
     monkeypatch.setattr(
         transcribe,
@@ -185,9 +140,7 @@ def test_native_dispatch_never_requests_alignment(
         },
     )
     assert (
-        transcribe.transcribe_audio(
-            aligned_canary.path, {"transcription_backend": backend}
-        )
+        transcribe.transcribe_audio(aligned.path, {"transcription_backend": backend})
         is source
     )
 
@@ -200,9 +153,11 @@ def test_native_live_lane_retains_head_repetition_and_confidence_payload(
 ) -> None:
     import torch
 
-    from backend.processing import live_transcribe, vad
+    from backend.processing import live_transcribe
 
-    monkeypatch.setattr(vad.silero_vad, "save_audio", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "backend.utils.audio.save_wav_pcm16", lambda *_args, **_kwargs: None
+    )
     source = {
         "text": "yes yes yes please",
         "segments": [
@@ -238,8 +193,6 @@ def test_native_live_lane_retains_head_repetition_and_confidence_payload(
         context_window_samples=0,
         live_dir=tmp_path,
         live_config={"transcription_backend": backend},
-        source_channel_labels={},
-        state={},
     )
     assert len(lines) == 1
     assert lines[0]["text"] == "yes please"
@@ -252,28 +205,21 @@ def test_native_live_lane_retains_head_repetition_and_confidence_payload(
     ]
 
 
-def test_failure_survives_live_repetition_and_final_fallback(
-    aligned_canary: Any, monkeypatch: pytest.MonkeyPatch
+def test_failure_survives_final_fallback(
+    aligned: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(*_args: Any, **_kwargs: Any) -> Any:
         raise ValueError("No usable alignment")
 
     monkeypatch.setattr(forced_aligner_model, "align_audio", broken)
-    result = transcribe.transcribe_audio(aligned_canary.path, aligned_canary.config)
+    result = transcribe.transcribe_audio(aligned.path, aligned.config)
     assert result["text"] == "Hello,  world!"
     assert "words" not in result["segments"][0]
     assert result["segments"][0]["alignment_error"]
-    region = _extract_region_segment_payloads(result, prefix_s=4.5)
-    assert region and region[0]["alignment_error"]
     final = combine_and_consolidate_segments(
         result, None, enable_diarization=False, recording_id=1
     )
     assert final[0]["alignment_error"]
-    failed = [
-        {"start": 0, "end": 1, "text": "yes"},
-        {"start": 1, "end": 2, "text": "yes yes", "alignment_error": "unplaced words"},
-    ]
-    assert _filter_region_repetitions(failed) == failed
 
 
 def test_live_repetition_filter_removes_matching_word_evidence() -> None:
@@ -310,7 +256,7 @@ def test_release_clears_aligner_before_engine_replacement(
     monkeypatch.setattr(
         transcribe,
         "_ENGINE_REGISTRY",
-        {"canary": SimpleNamespace(release=lambda: order.append("asr"))},
+        {"parakeet": SimpleNamespace(release=lambda: order.append("asr"))},
     )
     transcribe.release_model_cache()
     assert order == ["aligner", "asr"]

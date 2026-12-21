@@ -10,7 +10,6 @@ from sqlmodel import select
 from backend.api.params import RowId
 from backend.core.task_dispatch import dispatch_task_best_effort
 from backend.models.live_settling_public import LiveSettlingPublicRead
-from backend.models.notes_output import NotesOutput
 from backend.models.pipeline import SpeakerCorrectionScope
 from backend.models.recording import (
     LEGACY_RECORDING_REPROCESS_REQUIRED_DETAIL,
@@ -26,9 +25,7 @@ from backend.services.recording_identity_service import get_recording_by_public_
 from backend.utils.canonical_pipeline.live_compatibility import (
     prepare_live_compatibility_mutation,
 )
-from backend.utils.config_manager import config_manager
-from backend.utils.generation_claim import NOTES_RUN
-from backend.utils.generation_run import retire_row
+from backend.utils.capture_markers import edit_around_capture_markers
 from backend.utils.live_speaker_labels import speaker_prompt_name
 from backend.utils.reprocess_publication import (
     REPROCESS_RUNNING_MESSAGE,
@@ -54,15 +51,6 @@ async def _get_owned_recording(
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")
     return recording
-
-
-async def _get_notes_output(
-    db: AsyncSession, recording_id: int, output_id: int
-) -> NotesOutput:
-    output = await db.get(NotesOutput, output_id)
-    if output is None or output.recording_id != recording_id:
-        raise HTTPException(status_code=404, detail="Notes output not found")
-    return output
 
 
 async def _dispatch_meeting_edge_refresh(
@@ -98,10 +86,6 @@ async def _get_recording_transcript(
     return result.scalar_one_or_none()
 
 
-def _canonical_transcript_writes_enabled() -> bool:
-    return bool(config_manager.get("enable_canonical_transcript_writes", True))
-
-
 def _refuse_while_reprocess_runs(transcript: Transcript | None) -> None:
     """Refuse an edit the running reprocess would delete when it publishes.
 
@@ -117,11 +101,6 @@ async def _prepare_live_transcript_mutation(
 ) -> bool:
     transcript = await _get_recording_transcript(db, recording_id)
     _refuse_while_reprocess_runs(transcript)
-    if not _canonical_transcript_writes_enabled():
-        from backend.utils.canonical_pipeline.guards import settling_required
-
-        if not settling_required(transcript):
-            return False
     return await db.run_sync(prepare_live_compatibility_mutation, recording_id)
 
 
@@ -131,19 +110,6 @@ def _require_recording_transcript_mutations_supported(recording: Recording) -> N
     raise HTTPException(
         status_code=409, detail=LEGACY_RECORDING_REPROCESS_REQUIRED_DETAIL
     )
-
-
-def _find_segment_index_by_public_id(
-    transcript: Transcript, utterance_id: str
-) -> int | None:
-    for index, segment in enumerate(transcript.segments or []):
-        if str(segment.get("id")) == utterance_id:
-            return index
-    return None
-
-
-def _get_segment_revision(segment: dict) -> int:
-    return int(segment.get("revision") or 1)
 
 
 class TranscriptSegmentTextUpdate(BaseModel):
@@ -209,6 +175,12 @@ class TranscriptUtteranceRead(LiveSettlingPublicRead):
     # guessing at a person.
     text_edit_source: Optional[str] = None
     speaker_edit_source: Optional[str] = None
+    # The line is in the background (#1204): its own choice when
+    # background_override is set, else its speaker's. The view leaves it out
+    # until the user shows background lines.
+    background: bool = False
+    background_override: Optional[bool] = None
+    background_edit_source: Optional[str] = None
     speaker_confidence: Optional[float] = None
     # "microphone" | "system" when the live lane could attribute the audio to a
     # capture channel, else None. Provenance of the audio, not who was speaking.
@@ -343,6 +315,7 @@ def _apply_find_replace(
     Returns the number of lines whose text changed. Each is marked as the
     person's own edit from the web app, which locks it against later passes;
     a match the replacement leaves as it was is neither counted nor marked.
+    A match inside the marker that places a capture in the notes is not one.
     """
     if len(find_text) > 1000:
         raise HTTPException(
@@ -362,7 +335,9 @@ def _apply_find_replace(
                     total_segment_replacements += 1
 
         if transcript.notes and find_text in transcript.notes:
-            transcript.notes = transcript.notes.replace(find_text, replace_text)
+            transcript.notes = edit_around_capture_markers(
+                transcript.notes, lambda text: text.replace(find_text, replace_text)
+            )
 
     else:
         # Path 2: Regex-based replacement (Case Insensitive OR Explicit Regex)
@@ -391,7 +366,9 @@ def _apply_find_replace(
                 total_segment_replacements += 1
 
         if transcript.notes:
-            transcript.notes = regex.sub(replace_text, transcript.notes)
+            transcript.notes = edit_around_capture_markers(
+                transcript.notes, lambda text: regex.sub(replace_text, text)
+            )
 
     if total_segment_replacements > 0:
         flag_modified(transcript, "segments")
@@ -399,30 +376,3 @@ def _apply_find_replace(
         transcript.text = full_text
 
     return total_segment_replacements
-
-
-async def _apply_find_replace_to_notes_outputs(
-    db: AsyncSession, recording_id: int, request: FindReplaceRequest
-) -> None:
-    """Carry a find and replace into every extra notes set, as into the first."""
-    result = await db.execute(
-        select(NotesOutput)
-        .where(NotesOutput.recording_id == recording_id)
-        .order_by(NotesOutput.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    for output in result.scalars():
-        staged = Transcript(segments=[], notes=output.notes)
-        _apply_find_replace(
-            staged,
-            request.find_text,
-            request.replace_text,
-            request.case_sensitive,
-            request.use_regex,
-        )
-        if staged.notes != output.notes:
-            output.notes = staged.notes
-            if output.notes_status == "generating":
-                retire_row(output, NOTES_RUN)
-            db.add(output)

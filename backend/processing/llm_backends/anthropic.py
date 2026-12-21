@@ -38,6 +38,7 @@ from backend.utils.vision import VisionImage, VisionUnsupportedError
 
 logger = logging.getLogger(__name__)
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.anthropic_models import (
     anthropic_model_capabilities,
 )
@@ -63,6 +64,15 @@ from backend.processing.llm_backends.provider_errors import (
 SPEAKER_SUGGESTIONS_MAX_TOKENS = 4096
 MEETING_EDGE_MAX_TOKENS = 8192
 MEETING_TITLE_MAX_TOKENS = 2048
+
+# The timeout of every request that does not set its own: notes, chat, the
+# title, reading images and listing models. Ten minutes to wait for a reply or
+# for the next part of a stream, five seconds to connect, as the SDK's default
+# was until anthropic 2.19.0 began ending a stream that is silent for five
+# minutes when the caller sets no timeout. Set on the client, so the SDK's
+# defaults no longer decide it.
+ANTHROPIC_READ_TIMEOUT_SECONDS = 600.0
+ANTHROPIC_CONNECT_TIMEOUT_SECONDS = 5.0
 
 # No request carries ``temperature``, ``top_p`` or ``top_k``. API version
 # 2026-10-21, which ``anthropic`` 2.x sends, answers 400 to any of them on every
@@ -96,6 +106,21 @@ def _response_text_or_raise(response, what: str) -> str:
     return text
 
 
+def _raise_task_interruption(request: Any, call_next: Any) -> Any:
+    """SDK middleware that gives back Celery stopping the task as it was raised.
+
+    The SDK takes any exception raised while it waits for a reply as a lost
+    connection: it sends the request again, then raises its own error. It
+    neither wraps nor retries what a middleware raises.
+    """
+    try:
+        return call_next(request)
+    except Exception as error:
+        if error.__cause__ is not None and is_task_interruption(error.__cause__):
+            raise error.__cause__ from None
+        raise
+
+
 class AnthropicLLMBackend(LLMBackend):
     provider_id = "anthropic"
 
@@ -110,7 +135,14 @@ class AnthropicLLMBackend(LLMBackend):
             )
         self.api_key = api_key
         self.model = model or None
-        self.client = anthropic.Anthropic(api_key=self.api_key)
+        self.client = anthropic.Anthropic(
+            api_key=self.api_key,
+            timeout=anthropic.Timeout(
+                ANTHROPIC_READ_TIMEOUT_SECONDS,
+                connect=ANTHROPIC_CONNECT_TIMEOUT_SECONDS,
+            ),
+            middleware=[_raise_task_interruption],
+        )
 
     def for_live_calls(self) -> "AnthropicLLMBackend":
         """A copy that sends each live call once, within its timeout.
@@ -146,6 +178,8 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable provider lists nothing
+            if is_task_interruption(e):
+                raise
             logger.warning(
                 "Anthropic API error (list models): %s",
                 self._reason(e),
@@ -399,7 +433,7 @@ class AnthropicLLMBackend(LLMBackend):
                 model=self.model,
                 messages=[{"role": "user", "content": prompt}],
                 # Only a live call (the live title) is held to its timeout;
-                # notes and chat keep the SDK's own.
+                # notes and chat keep the client's ten minutes.
                 **({"timeout": timeout} if self._live_calls else {}),
             )
             return _response_text(response)
@@ -763,5 +797,7 @@ class AnthropicLLMBackend(LLMBackend):
         except NotesRunCancelled:
             raise
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the key did not validate
+            if is_task_interruption(e):
+                raise
             reason = self._reason(e)
             raise ValueError(f"Anthropic API validation failed: {reason}") from e

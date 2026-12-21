@@ -52,7 +52,7 @@ from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.utils.canonical_pipeline.constants import ACTIVE_UTTERANCE_STATES
 from backend.utils.live_speaker_labels import live_speaker_display_name
 from backend.utils.speaker_names.anchors import Line, Span, lines_from_final_segments
-from backend.utils.speaker_names.events import as_name_event
+from backend.utils.speaker_names.events import as_name_event, linked_person_names
 from backend.utils.speaker_names.live import (
     SURFACE_LIVE,
     live_label_spans,
@@ -152,9 +152,10 @@ def _name_events(
             for start, end in removed.get(live[row.id], ())
         )
     }
+    people = linked_person_names(session, (row.global_speaker_id for row in rows))
     return [
         replace(
-            as_name_event(row),
+            as_name_event(row, people),
             anchor_spans=spans.get(live[row.id], ()),
             # Missing raw labels also follow ordinary finalisation. Only an
             # explicit correction covering the saved turn invalidates it.
@@ -163,7 +164,7 @@ def _name_events(
             ),
         )
         if row.id in live
-        else as_name_event(row)
+        else as_name_event(row, people)
         for row in rows
     ]
 

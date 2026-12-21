@@ -18,7 +18,7 @@ afterEach(() => {
 describe("Refine live words", () => {
   it("names each mode by what it does, storing the same keys as before", () => {
     const onPersist = vi.fn();
-    render(<LiveTextSettlingSettings settings={{ transcription_backend: "canary" }} isAdmin onPersist={onPersist} />);
+    render(<LiveTextSettlingSettings settings={{ transcription_backend: "parakeet" }} isAdmin onPersist={onPersist} />);
     const mode = screen.getByRole("combobox", { name: MODE }) as HTMLSelectElement;
 
     expect([...mode.options].map((option) => [option.value, option.text])).toEqual([
@@ -27,9 +27,9 @@ describe("Refine live words", () => {
       ["always", "On, also without a GPU (heavy)"],
     ]);
     fireEvent.change(mode, { target: { value: "off" } });
-    expect(onPersist).toHaveBeenLastCalledWith({ transcription_backend: "canary", live_text_settling: "off" });
+    expect(onPersist).toHaveBeenLastCalledWith({ transcription_backend: "parakeet", live_text_settling: "off" });
     fireEvent.change(mode, { target: { value: "always" } });
-    expect(onPersist).toHaveBeenLastCalledWith({ transcription_backend: "canary", live_text_settling: "always" });
+    expect(onPersist).toHaveBeenLastCalledWith({ transcription_backend: "parakeet", live_text_settling: "always" });
   });
 
   it("defaults to On with a GPU and says what each choice shows", () => {
@@ -40,6 +40,24 @@ describe("Refine live words", () => {
     expect(mode).toHaveAccessibleDescription(/corrects the newest ones as more speech arrives/);
     expect(mode).toHaveAccessibleDescription(/Off shows the live transcript a line at a time/);
     expect(mode).toHaveAccessibleDescription(/high CPU and RAM cost/);
+  });
+
+  it("says live captions through the transcription endpoint show whole lines", () => {
+    const { rerender } = render(<LiveTextSettlingSettings settings={{}} isAdmin onPersist={vi.fn()} />);
+    const mode = screen.getByRole("combobox", { name: MODE });
+    expect(mode).not.toHaveAccessibleDescription(/transcription endpoint/);
+
+    rerender(
+      <LiveTextSettlingSettings
+        settings={{ transcription_endpoint_live_enabled: true }}
+        isAdmin
+        onPersist={vi.fn()}
+      />,
+    );
+
+    expect(mode).toHaveAccessibleDescription(
+      /While live captions go to the transcription endpoint, new meetings show whole lines/,
+    );
   });
 
   it("keeps the timing collapsed under Fine-tune until asked", () => {

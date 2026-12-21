@@ -5,9 +5,11 @@ import type { TranscriptSegment } from "@/types";
 const text = vi.fn();
 const speaker = vi.fn();
 const split = vi.fn();
+const background = vi.fn();
 vi.mock("@/lib/api", () => ({
   updateTranscriptUtteranceText: (...args: unknown[]) => text(...args),
   updateTranscriptUtteranceSpeaker: (...args: unknown[]) => speaker(...args),
+  setUtteranceBackground: (...args: unknown[]) => background(...args),
 }));
 vi.mock("@/lib/api/transcriptSplit", () => ({
   splitTranscriptUtterance: (...args: unknown[]) => split(...args),
@@ -21,9 +23,11 @@ describe("shared recording line actions", () => {
     const assignment = { name: "Alex", scope: "utterance_only" as const };
     expect(await actions.assignTranscriptLine("r1", line, assignment)).toBe(true);
     expect(await actions.splitTranscriptLine("r1", line, "w2")).toBe(true);
+    expect(await actions.backgroundTranscriptLine("r1", line, true)).toBe(true);
     expect(text).toHaveBeenCalledWith("r1", "u1", "Correction", 7);
     expect(speaker).toHaveBeenCalledWith("r1", "u1", assignment, 7);
     expect(split).toHaveBeenCalledWith("r1", "u1", "w2", 7);
+    expect(background).toHaveBeenCalledWith("r1", "u1", true, 7);
   });
 
   it("reports another refusal and tells the editor to keep its text", async () => {

@@ -1,8 +1,11 @@
 name: Site deploy
 
 # The marketing site deploys on four triggers: a change under site/ landing on
-# main, a published release (so the baked-in version and star count refresh),
-# a weekly schedule (same reason, without needing a release), and by hand.
+# main, a release (so the baked-in version and star count refresh), a weekly
+# schedule (same reason, without needing a release), and by hand. A release
+# arrives as a workflow_dispatch from release.yml: it publishes the release
+# with GITHUB_TOKEN, and GitHub starts no workflow from that token's events,
+# so a `release: published` trigger here never fired.
 # There is deliberately no branch trigger: the workflow only ever deploys what
 # main contains, so whatever lands there is what the public gets.
 #
@@ -17,8 +20,6 @@ on:
       - main
     paths:
       - "site/**"
-  release:
-    types: [published]
   schedule:
     # Monday 06:12 UTC. Off the hour to avoid the GitHub scheduled-job rush.
     - cron: "12 6 * * 1"
@@ -44,7 +45,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: npm

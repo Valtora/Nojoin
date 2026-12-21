@@ -56,6 +56,30 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
     ("/{recording_id}/chat", ("POST",), "chat_with_meeting", None),
     ("/{recording_id}/export", ("GET",), "export_content", None),
     (
+        "/{recording_id}/glossary-suggestions",
+        ("GET",),
+        "get_glossary_suggestions",
+        "GlossarySuggestionsRead",
+    ),
+    (
+        "/{recording_id}/glossary-suggestions/add",
+        ("POST",),
+        "add_glossary_suggestions",
+        "GlossaryAddResponse",
+    ),
+    (
+        "/{recording_id}/glossary-suggestions/dismiss",
+        ("POST",),
+        "dismiss_glossary_suggestion",
+        "GlossarySuggestionsRead",
+    ),
+    (
+        "/{recording_id}/glossary-suggestions/generate",
+        ("POST",),
+        "generate_glossary_suggestions",
+        "GlossarySuggestionsRead",
+    ),
+    (
         "/{recording_id}/meeting-edge-focus",
         ("PUT",),
         "update_meeting_edge_focus",
@@ -75,25 +99,6 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
         ("POST",),
         "generate_notes",
         "GenerateNotesResponse",
-    ),
-    ("/{recording_id}/notes/outputs", ("GET",), "list_notes_outputs", "list"),
-    (
-        "/{recording_id}/notes/outputs/{output_id}",
-        ("DELETE",),
-        "delete_notes_output",
-        None,
-    ),
-    (
-        "/{recording_id}/notes/outputs/{output_id}",
-        ("PUT",),
-        "update_notes_output",
-        "NotesOutputRead",
-    ),
-    (
-        "/{recording_id}/notes/outputs/{output_id}/cancel",
-        ("POST",),
-        "cancel_notes_output",
-        "NotesOutputRead",
     ),
     (
         "/{recording_id}/replace",
@@ -117,6 +122,13 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
         "/{recording_id}/segments/{segment_index}/text",
         ("PUT",),
         "update_transcript_segment_text",
+        "TranscriptPublicRead",
+    ),
+    # Moving speakers and lines to the background (#1204).
+    (
+        "/{recording_id}/speakers/background",
+        ("POST",),
+        "set_recording_speakers_background",
         "TranscriptPublicRead",
     ),
     ("/{recording_id}/timeline-notes", ("GET",), "list_timeline_notes", "list"),
@@ -161,6 +173,12 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
         ("GET",),
         "get_transcript_utterances",
         "TranscriptUtteranceListRead",
+    ),
+    (
+        "/{recording_id}/utterances/{utterance_id}/background",
+        ("PATCH",),
+        "set_transcript_utterance_background",
+        "TranscriptPublicRead",
     ),
     (
         "/{recording_id}/utterances/{utterance_id}/locks",

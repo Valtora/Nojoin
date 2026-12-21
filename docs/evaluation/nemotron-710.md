@@ -58,7 +58,7 @@ Neither command runs models or downloads inputs. Rescoring probabilities needs o
 
 ## Final Speaker Pass
 
-The final pass combines community-1 and offline Nemotron unless **Nemotron ever uses its eighth speaker channel**, in which case it keeps community-1 unchanged. It uses complete audio, independently of live labels, without reference speaker counts, scoring-region cropping or line decisions.
+The final pass combines community-1 and offline Nemotron unless **Nemotron ever uses its eighth speaker channel**, in which case it keeps community-1 unchanged. That was the rule when this evaluation ran; since #1239 the union is dropped only when all eight channels hold at least 10 seconds of speech. It uses complete audio, independently of live labels, without reference speaker counts, scoring-region cropping or line decisions.
 
 Offline and original live-based routing agree on all **108 held-out streams** and all **120 paired streams**, including development and parliamentary data. All small held-out streams select the union; all five large meetings keep community-1. The 108 streams represent 94 meetings; paired microphones are correlated and counted separately. **These are previously examined held-out data, so these figures check the implementation**, with no retuning or new small held-out inference.
 

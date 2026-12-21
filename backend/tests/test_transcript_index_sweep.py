@@ -34,7 +34,7 @@ CREATE TABLE recordings (
     client_status VARCHAR(32), upload_progress INTEGER NOT NULL, processing_progress INTEGER NOT NULL,
     processing_step VARCHAR(255), processing_started_at TIMESTAMP, processing_completed_at TIMESTAMP, first_processed_at TIMESTAMP,
     pipeline_generation VARCHAR(32) DEFAULT 'unified', is_archived BOOLEAN NOT NULL,
-    is_deleted BOOLEAN NOT NULL, last_activity_at TIMESTAMP, capture_epoch INTEGER NOT NULL DEFAULT 0, transcription_language VARCHAR(16), user_id INTEGER, calendar_event_id INTEGER
+    is_deleted BOOLEAN NOT NULL, last_activity_at TIMESTAMP, capture_epoch INTEGER NOT NULL DEFAULT 0, capture_provenance JSON, transcription_language VARCHAR(16), user_id INTEGER, calendar_event_id INTEGER
 );
 CREATE TABLE transcripts (
     change_sequence BIGINT NOT NULL DEFAULT 0,
@@ -47,7 +47,8 @@ CREATE TABLE transcripts (
     notes_template_id INTEGER, notes_template_sections TEXT, notes_status VARCHAR,
     notes_progress VARCHAR(255),
     notes_run_id CHAR(32),
-    notes_stale_documents BOOLEAN DEFAULT 0, transcript_status VARCHAR, error_message TEXT,
+    notes_stale_documents BOOLEAN DEFAULT 0,
+    notes_stale_background BOOLEAN NOT NULL DEFAULT 0, transcript_status VARCHAR, error_message TEXT,
     analytics_payload JSON,
     analytics_status VARCHAR NOT NULL DEFAULT 'pending',
     analytics_ai_status VARCHAR NOT NULL DEFAULT 'pending',

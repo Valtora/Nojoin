@@ -39,6 +39,7 @@ ALEMBIC_INI = REPO_ROOT / "backend" / "alembic.ini"
 # still aborts on them because Postgres may evaluate the AND in either order.
 HOSTILE_SEED = """
 -- Idempotent: the check may be re-run against a database that is already seeded.
+DELETE FROM transcripts WHERE recording_id = 900002;
 DELETE FROM recording_speakers WHERE recording_id IN (900001, 900002);
 DELETE FROM global_speakers
   WHERE user_id IN (900001, 900002) OR name LIKE 'mc-owner-%';
@@ -113,6 +114,18 @@ FROM (VALUES ('mc-rs6', 900001, 'SPEAKER_05', 'mc-owner-one'),
              ('mc-rs9', 900001, 'SPEAKER_07', 'mc-owner-theirs'))
      AS seed (public_id, recording_id, label, person)
 JOIN global_speakers gs ON gs.name = seed.person;
+
+-- Notes holding diarisation labels: the label backfill names a linked
+-- speaker's label in the generated part only, and leaves a longer label and
+-- one that follows a colon alone.
+INSERT INTO transcripts (created_at, updated_at, recording_id, segments,
+                         speaker_name_suggestions, notes, notes_status,
+                         transcript_status, meeting_edge_status,
+                         notes_stale_documents, analytics_status,
+                         analytics_ai_status)
+VALUES (now(), now(), 900002, '[]'::jsonb, '[]'::jsonb,
+        E'SPEAKER_00 agreed; SPEAKER_001 and C:SPEAKER_00 did not.\\n\\n## User Notes\\n- [User] Ask SPEAKER_00',
+        'completed', 'completed', 'idle', false, 'pending', 'pending');
 
 -- A people tag with no owner linked from two users' people, one used by
 -- nobody, a link to another user's tag, and a people tag and a recording tag

@@ -14,8 +14,11 @@ from backend.models.document import (
     DocumentParseMode,
     DocumentStatus,
     parse_looks_stalled,
+    reported_document_error,
+    reported_parse_warning,
 )
 from backend.models.live_settling_public import public_transcript_segment
+from backend.models.notes_public import PROCESSING_FAILED_LINE, reported_error_message
 from backend.models.recording import (
     ClientStatus,
     Recording,
@@ -34,7 +37,6 @@ from backend.processing.embedding import (
 )
 from backend.utils.generation_claim import (
     GENERATING,
-    reported_generation_error,
     reported_generation_status,
 )
 from backend.utils.language_notice import language_notice
@@ -86,6 +88,8 @@ class RecordingSpeakerPublicRead(PublicModel):
     has_voiceprint: bool = False
     merged_into_id: Optional[int] = None
     speaker_status: str = "active"
+    # The user moved this speaker to the background (#1204).
+    is_background: bool = False
     speaker_kind: str = "automated"
     first_seen_ms: Optional[int] = None
     last_seen_ms: Optional[int] = None
@@ -145,6 +149,16 @@ class TranscriptPublicRead(PublicModel):
     settling_required: bool = Field(
         default=False, exclude_if=lambda value: value is False
     )
+    # Retry Processing keeps these lines, with their speakers and names, until
+    # its own pass publishes: they are the capture's live lines, and the first
+    # pass failed before publishing over them (#1263). True from that failure
+    # until the retry publishes, so the retry dialog has nothing to warn about
+    # and the page goes on showing the lines while the retry runs. Only the
+    # recording detail read works it out (recordings/routes_query.py,
+    # _retry_keeps_lines); other reads leave it out.
+    retry_keeps_lines: bool = Field(
+        default=False, exclude_if=lambda value: value is False
+    )
     text: Optional[str] = None
     segments: list[dict[str, Any]] = Field(default_factory=list)
     notes: Optional[str] = None
@@ -168,6 +182,9 @@ class TranscriptPublicRead(PublicModel):
     # or a note's file was switched since, so they no longer reflect what
     # notes generation would read.
     notes_stale_documents: bool = False
+    # True when lines moved to or back from the background after these notes
+    # were written (#1204).
+    notes_stale_background: bool = False
     transcript_status: str = "pending"
     error_message: Optional[str] = None
 
@@ -194,9 +211,12 @@ class DocumentPublicRead(PublicModel):
     # size rather than stat()-ing a file that may since have changed.
     file_size_bytes: Optional[int] = None
     status: DocumentStatus
+    # Why the parse failed. Someone who can only view the meeting reads
+    # DOCUMENT_FAILED_LINE instead (backend/models/document.py).
     error_message: Optional[str] = None
     # Parse state. `parse_warning` is non-fatal: the document is READY and
-    # searchable, but was parsed without visual analysis and says why.
+    # searchable, but was parsed without visual analysis and says why. Someone
+    # who can only view the meeting reads PARSE_WARNING_LINE instead.
     parse_mode: DocumentParseMode = DocumentParseMode.VISUAL
     parse_warning: Optional[str] = None
     page_count: Optional[int] = None
@@ -236,26 +256,30 @@ class LiveAINoticeRead(BaseModel):
     """A live AI provider that is failing during this capture (#994).
 
     One per provider in the chain that is waiting out a backoff or has
-    stopped. The message is built from the classified reason and worded for
+    stopped, and one for the transcription endpoint writing the live captions
+    (#1143). The message is built from the classified reason and worded for
     the viewer; it never carries the provider's own error text.
     """
 
     # Stable for one provider's kind of failure and the features it names,
     # until the AI settings change, so a client shows each notice once.
     id: str
-    # The live features it holds up: "meeting_edge", "live_naming".
+    # The live features it holds up: "meeting_edge", "live_naming",
+    # "live_captions".
     purposes: list[str]
     provider: str
     model: str
     kind: str
-    # "retrying" until retry_at, or "stopped" until the AI settings change.
+    # "retrying" until retry_at, or "stopped" until the AI settings (or the
+    # transcription endpoint settings) change.
     action: Literal["retrying", "stopped"]
     retry_at: Optional[datetime] = None
-    # Who can fix it: "you" (an administrator, or a user's own subscription)
-    # or "admin".
-    fixable_by: Literal["you", "admin"]
+    # Who can fix it: "you" (an administrator, or the owner for their own
+    # subscription), "owner" (the owner's subscription, for anyone else who
+    # can edit the meeting) or "admin".
+    fixable_by: Literal["you", "owner", "admin"]
     # The Settings page that fixes it, when the viewer can open it.
-    settings: Optional[Literal["ai-providers", "your-ai"]] = None
+    settings: Optional[Literal["ai-providers", "your-ai", "transcription"]] = None
     message: str
 
 
@@ -301,6 +325,28 @@ class RecordingPublicRead(PublicModel):
     previous_publication_available: bool = False
     reprocess_publication_complete: bool = False
     processing_step: Optional[str] = None
+    # The run that processed this meeting failed after publishing its
+    # transcript, so the meeting reads PROCESSED with what that run published,
+    # and processing_step holds why it failed (#1281). "speakers" when
+    # identifying the speakers failed, "other" for a later step. Left out for
+    # a run that finished, one still running and a recording in ERROR, which
+    # reports its own failure. failed_after_transcription works it out from
+    # the row alone, so every read that serialises a recording carries it,
+    # the recordings list included, whose notifications read it.
+    failed_after_transcription: Optional[Literal["speakers", "other"]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The transcript's status and its notes' status, on the recordings list's
+    # rows only (routes_query.list_recordings), which carry no transcript: the
+    # list's notifications say when a transcript is ready and when notes are
+    # written or fail (#1281). The notes' error text stays with the detail
+    # read. Left out of every other read, whose transcript holds both.
+    transcript_status: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    notes_status: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     processing_eta_seconds: Optional[int] = None
     processing_eta_learning: bool = False
     processing_eta_sample_size: int = 0
@@ -358,15 +404,18 @@ class RecordingPublicRead(PublicModel):
     discardable: bool = False
     # Computed server-side when the detail read includes the transcript: shown
     # once processing is complete, until the recording has a language of its
-    # own (backend/utils/language_notice.py).
+    # own (backend/utils/language_notice.py). Only for the owner, since both
+    # answers (reprocess, or set the recording's language) are the owner's.
     language_notice: Optional[LanguageNoticeRead] = None
     transcript: Optional[TranscriptPublicRead] = None
     speakers: list[RecordingSpeakerPublicRead] = Field(default_factory=list)
     tags: list[TagRead] = Field(default_factory=list)
     calendar_event: Optional[CalendarEventLinkRead] = None
     # Only on the detail read of a recording being captured (UPLOADING or
-    # PAUSED); absent otherwise, so a finished recording's payload does not
-    # grow. backend/processing/live_ai_backoff.py.
+    # PAUSED), for a caller who can edit it; absent otherwise, so a finished
+    # recording's payload does not grow, and someone who can only view is
+    # never told of the owner's providers or settings to fix.
+    # backend/processing/live_ai_backoff.py.
     live_ai_notices: Optional[list[LiveAINoticeRead]] = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -388,6 +437,10 @@ _CONTACT_FIELDS: dict[str, object] = {
     "notes": None,
     "tags": [],
 }
+
+
+# What someone viewing a shared meeting reads in place of the stored reason.
+MEETING_EDGE_FAILED_LINE = "Meeting Edge could not be updated."
 
 
 def _global_speaker_read(speaker: RecordingSpeaker) -> Optional[GlobalSpeakerRead]:
@@ -424,6 +477,7 @@ def serialize_recording_speaker(
         has_voiceprint=speaker.has_voiceprint,
         merged_into_id=speaker.merged_into_id,
         speaker_status=speaker.speaker_status,
+        is_background=bool(getattr(speaker, "is_background", False)),
         speaker_kind=speaker.speaker_kind,
         first_seen_ms=speaker.first_seen_ms,
         last_seen_ms=speaker.last_seen_ms,
@@ -447,7 +501,9 @@ def serialize_transcript(
     recording_public_id: str,
     segments_override: Optional[list[dict]] = None,
     text_override: Optional[str] = None,
+    retry_keeps_lines: bool = False,
 ) -> TranscriptPublicRead:
+    from backend.services.recording_access import ai_failure_for_caller
     from backend.utils.canonical_pipeline.guards import settling_required
     from backend.utils.speaker_names.live_suggestions import shown_in_transcript_read
 
@@ -463,6 +519,7 @@ def serialize_transcript(
         text=transcript.text if text_override is None else text_override,
         change_sequence=transcript.change_sequence,
         settling_required=settling_required(transcript),
+        retry_keeps_lines=retry_keeps_lines,
         # The durable projection retains inference/protection evidence for
         # backfill and backup; public reads expose the ordinary segment fields.
         segments=[
@@ -478,7 +535,11 @@ def serialize_transcript(
         meeting_edge_focus=transcript.meeting_edge_focus,
         meeting_edge_payload=transcript.meeting_edge_payload,
         meeting_edge_status=transcript.meeting_edge_status,
-        meeting_edge_error_message=transcript.meeting_edge_error_message,
+        meeting_edge_error_message=ai_failure_for_caller(
+            transcript.meeting_edge_status,
+            transcript.meeting_edge_error_message,
+            MEETING_EDGE_FAILED_LINE,
+        ),
         speaker_name_suggestions=[
             SpeakerNameSuggestionRead.model_validate(item)
             for item in (transcript.speaker_name_suggestions or [])
@@ -494,16 +555,11 @@ def serialize_transcript(
         ),
         notes_run_id=transcript.notes_run_id if notes_status == GENERATING else None,
         notes_stale_documents=bool(getattr(transcript, "notes_stale_documents", False)),
-        transcript_status=transcript.transcript_status,
-        error_message=(
-            transcript.error_message
-            if transcript.transcript_status == "error"
-            else reported_generation_error(
-                transcript.notes_status,
-                transcript.updated_at,
-                transcript.error_message,
-            )
+        notes_stale_background=bool(
+            getattr(transcript, "notes_stale_background", False)
         ),
+        transcript_status=transcript.transcript_status,
+        error_message=reported_error_message(transcript),
     )
 
 
@@ -524,6 +580,27 @@ def serialize_chat_message(
     )
 
 
+def reported_processing_step(recording: Recording) -> Optional[str]:
+    """``processing_step`` as the caller may read it, for every recording read.
+
+    The step of a recording in error says why its run failed, which can quote
+    the transcription endpoint's reply or carry an exception's text, so
+    :func:`ai_failure_for_caller` keeps it from a viewer. So does the step of a
+    processed meeting whose run failed after transcription (#1281). Progress
+    before that is Nojoin's own wording, read by everyone.
+    """
+    from backend.services.recording_access import ai_failure_for_caller
+
+    if (
+        recording.status != RecordingStatus.ERROR
+        and failed_after_transcription(recording) is None
+    ):
+        return recording.processing_step
+    return ai_failure_for_caller(
+        "error", recording.processing_step, PROCESSING_FAILED_LINE
+    )
+
+
 def serialize_document(
     document: Document,
     *,
@@ -540,14 +617,48 @@ def serialize_document(
         file_type=document.file_type,
         file_size_bytes=document.file_size_bytes,
         status=document.status,
-        error_message=document.error_message,
+        error_message=reported_document_error(document),
         parse_mode=document.parse_mode,
-        parse_warning=document.parse_warning,
+        parse_warning=reported_parse_warning(document),
         page_count=document.page_count,
         pages_parsed=document.pages_parsed,
         parse_stage=document.parse_stage,
         is_stalled=parse_looks_stalled(document),
     )
+
+
+# How failure_step in backend/worker/tasks/final_publication.py begins the step
+# of a run that failed: with the stage's own label where it names one, which
+# only the speaker stage does (final_words_outlive_failure), or with the kind
+# of error.
+_SPEAKER_STAGE_FAILED = "Speaker identification failed:"
+_RUN_FAILED = ("System Error:", "Error:")
+
+
+def failed_after_transcription(
+    recording: Recording,
+) -> Optional[Literal["speakers", "other"]]:
+    """The stage the run that processed ``recording`` failed at, if it failed
+    after publishing its transcript (#1281).
+
+    The pipeline then reads the recording as PROCESSED, since its transcript is
+    complete (status_manager.update_recording_status), with
+    ``processing_completed_at`` left empty and the failure as its step. A run
+    that finished stamps ``processing_completed_at``, and Retry Speaker
+    Inference hands a meeting back with the step "Completed". A legacy or demo
+    recording with neither carries no failure step either.
+    """
+    if (
+        recording.status != RecordingStatus.PROCESSED
+        or recording.processing_completed_at is not None
+    ):
+        return None
+    step = recording.processing_step or ""
+    if step.startswith(_SPEAKER_STAGE_FAILED):
+        return "speakers"
+    if step.startswith(_RUN_FAILED):
+        return "other"
+    return None
 
 
 def serialize_recording(
@@ -565,6 +676,7 @@ def serialize_recording(
     calendar_event: Optional[CalendarEvent] = None,
     transcript_segments_override: Optional[list[dict]] = None,
     transcript_text_override: Optional[str] = None,
+    transcript_retry_keeps_lines: bool = False,
     speakers_override: Optional[list[RecordingSpeaker]] = None,
     tags_override: Optional[Sequence[TagRead]] = None,
     captured_audio_seconds: Optional[float] = None,
@@ -578,16 +690,21 @@ def serialize_recording(
     transcript = None
     notice = None
     if include_transcript and recording.transcript is not None:
-        notice = language_notice(
-            processed=recording.status == RecordingStatus.PROCESSED,
-            recording_language=getattr(recording, "transcription_language", None),
-            detection=recording.transcript.language_detection,
-        )
+        # ``access`` is the level the request resolved for the caller. Someone
+        # the meeting is shared with can neither reprocess it nor set its
+        # language, so there is nothing for them to answer (#1286).
+        if access == "owner":
+            notice = language_notice(
+                processed=recording.status == RecordingStatus.PROCESSED,
+                recording_language=getattr(recording, "transcription_language", None),
+                detection=recording.transcript.language_detection,
+            )
         transcript = serialize_transcript(
             recording.transcript,
             recording_public_id=recording.public_id,
             segments_override=transcript_segments_override,
             text_override=transcript_text_override,
+            retry_keeps_lines=transcript_retry_keeps_lines,
         )
 
     speakers: list[RecordingSpeakerPublicRead] = []
@@ -647,7 +764,8 @@ def serialize_recording(
         reprocess_publication_complete=reprocess_publication_complete(
             recording.__dict__.get("transcript")
         ),
-        processing_step=recording.processing_step,
+        processing_step=reported_processing_step(recording),
+        failed_after_transcription=failed_after_transcription(recording),
         processing_eta_seconds=processing_eta_seconds,
         processing_eta_learning=processing_eta_learning,
         processing_eta_sample_size=processing_eta_sample_size,

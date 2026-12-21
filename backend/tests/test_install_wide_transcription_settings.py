@@ -39,14 +39,12 @@ INSTALL_ENGINE = {
     "transcription_backend": "parakeet",
     "whisper_model_size": "small",
     "parakeet_model": "parakeet-tdt-0.6b-v2",
-    "canary_model": "nemo-canary-1b-v2",
 }
 
 STALE_ROW = {
-    "transcription_backend": "canary",
+    "transcription_backend": "whisper",
     "whisper_model_size": "large",
     "parakeet_model": "parakeet-other",
-    "canary_model": "canary-other",
 }
 
 
@@ -149,15 +147,15 @@ def test_an_admin_saves_the_engine_to_config_and_not_to_their_row(install_config
             "admin",
             {},
             "POST",
-            {"transcription_backend": "canary", "canary_model": "canary-new"},
+            {"transcription_backend": "whisper", "whisper_model_size": "tiny"},
         )
     )
 
     assert status == 200
     saved = _config_file(install_config)
-    assert saved["transcription_backend"] == "canary"
-    assert saved["canary_model"] == "canary-new"
-    assert body["transcription_backend"] == "canary"
+    assert saved["transcription_backend"] == "whisper"
+    assert saved["whisper_model_size"] == "tiny"
+    assert body["transcription_backend"] == "whisper"
     assert not set(TRANSCRIPTION_SETTING_KEYS) & set(row)
 
 
@@ -167,7 +165,7 @@ def test_a_non_admin_cannot_change_the_engine(install_config):
             "user",
             {},
             "POST",
-            {"transcription_backend": "canary", "whisper_model_size": "tiny"},
+            {"transcription_backend": "whisper", "whisper_model_size": "tiny"},
         )
     )
 
@@ -198,13 +196,17 @@ def test_a_null_engine_is_not_written_over_the_install_engine(install_config):
 
 # Retired settings: the ASR window result ledger switch (issue #428), the GPU
 # transcription window, now a fixed 30 s on every device (issue #445), the
-# onnx-asr word end padding, replaced by asr_word_length_cap_s, and muting for
-# transcription, now always on with VAD (issue #961).
+# onnx-asr word end padding, replaced by asr_word_length_cap_s, muting for
+# transcription, now always on with VAD (issue #961), the Canary model, gone
+# with its engine (issue #1210), and keeping Nemotron's live labels past eight
+# voices (issue #1212).
 RETIRED_KEYS = {
     "enable_asr_window_result_ledger": False,
     "gpu_asr_window_s": 60,
     "asr_word_end_padding_s": 0.2,
     "vad_mute_transcription": False,
+    "canary_model": "nemo-canary-1b-v2",
+    "live_speaker_labels_keep_nemotron": True,
 }
 
 
@@ -224,27 +226,29 @@ def test_a_retired_setting_is_dropped_on_load_and_on_the_next_save(
     assert manager.get("transcription_backend") == "parakeet"
 
     status, body, _ = asyncio.run(
-        _call_settings("admin", {}, "POST", {"canary_model": "canary-new"})
+        _call_settings("admin", {}, "POST", {"whisper_model_size": "tiny"})
     )
 
     assert status == 200
     saved = _config_file(manager)
     assert retired_key not in saved
-    assert saved["canary_model"] == "canary-new"
+    assert saved["whisper_model_size"] == "tiny"
     assert saved["transcription_backend"] == "parakeet"
     assert retired_key not in body
 
 
-def test_a_gpu_window_sent_by_an_older_page_is_ignored(install_config):
+@pytest.mark.parametrize(
+    ("key", "sent"),
+    [("gpu_asr_window_s", 120), ("live_speaker_labels_keep_nemotron", True)],
+)
+def test_a_retired_field_sent_by_an_older_page_is_ignored(install_config, key, sent):
     """A tab opened before the upgrade still sends the field it shows."""
-    status, body, row = asyncio.run(
-        _call_settings("admin", {}, "POST", {"gpu_asr_window_s": 120})
-    )
+    status, body, row = asyncio.run(_call_settings("admin", {}, "POST", {key: sent}))
 
     assert status == 200
-    assert "gpu_asr_window_s" not in _config_file(install_config)
-    assert "gpu_asr_window_s" not in body
-    assert "gpu_asr_window_s" not in row
+    assert key not in _config_file(install_config)
+    assert key not in body
+    assert key not in row
 
 
 def test_a_word_end_padding_on_a_users_row_is_dropped_not_converted(install_config):
@@ -289,13 +293,13 @@ def test_a_word_end_padding_sent_by_an_older_admin_page_is_ignored(install_confi
             "admin",
             {},
             "POST",
-            {"asr_word_end_padding_s": 0.8, "canary_model": "canary-new"},
+            {"asr_word_end_padding_s": 0.8, "whisper_model_size": "tiny"},
         )
     )
 
     assert status == 200
     saved = _config_file(install_config)
-    assert saved["canary_model"] == "canary-new"
+    assert saved["whisper_model_size"] == "tiny"
     assert "asr_word_end_padding_s" not in saved
     assert "asr_word_end_padding_s" not in row
     assert "asr_word_length_cap_s" not in row
@@ -315,14 +319,84 @@ def test_a_retired_setting_on_disk_survives_save_values_and_stays_ignored(
     )
     manager = ConfigManager(config_path=str(path))
 
-    manager.save_values({"transcription_backend": "canary"})
+    manager.save_values({"transcription_backend": "whisper"})
 
     on_disk = _config_file(manager)
     assert on_disk[retired_key] == stored
-    assert on_disk["transcription_backend"] == "canary"
+    assert on_disk["transcription_backend"] == "whisper"
     for loaded in (manager, ConfigManager(config_path=str(path))):
         assert retired_key not in loaded.get_all()
-        assert loaded.get("transcription_backend") == "canary"
+        assert loaded.get("transcription_backend") == "whisper"
+
+
+def test_an_install_on_canary_runs_parakeet_and_the_next_save_keeps_it(
+    tmp_path: Path, monkeypatch, caplog
+):
+    """Canary was removed (#1210). An install that chose it transcribes with
+    Parakeet after the upgrade, with no step for the administrator, and the
+    next save of the settings page writes Parakeet down."""
+    monkeypatch.setattr(ConfigManager, "_ensure_dirs_exist", lambda self, cfg: None)
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                **INSTALL_ENGINE,
+                "transcription_backend": "canary",
+                "canary_model": "nemo-canary-1b-v2",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with caplog.at_level("WARNING", logger="backend.utils.config_manager"):
+        manager = ConfigManager(config_path=str(path))
+        manager.reload(force=True)
+    monkeypatch.setattr(settings_ep, "config_manager", manager)
+
+    assert manager.get("transcription_backend") == "parakeet"
+    assert "canary_model" not in manager.get_all()
+    # Said once, not on every reload.
+    assert sum("no longer has" in message for message in caplog.messages) == 1
+
+    status, body, _ = asyncio.run(_call_settings("user", {}, "GET"))
+    assert status == 200
+    assert body["transcription_backend"] == "parakeet"
+
+    status, body, _ = asyncio.run(
+        _call_settings("admin", {}, "POST", {"whisper_model_size": "tiny"})
+    )
+    assert status == 200
+    saved = _config_file(manager)
+    assert saved["transcription_backend"] == "parakeet"
+    assert "canary_model" not in saved
+    assert body["transcription_backend"] == "parakeet"
+
+
+def test_canary_is_refused_as_the_engine(install_config):
+    """Canary was removed (#1210); naming it is refused like any unknown engine."""
+    status, _, _ = asyncio.run(
+        _call_settings("admin", {}, "POST", {"transcription_backend": "canary"})
+    )
+
+    assert status == 422
+    assert _config_file(install_config) == INSTALL_ENGINE
+
+
+def test_a_canary_model_on_a_users_row_is_dropped(install_config):
+    row = {"canary_model": "nemo-canary-1b-v2", "prefer_short_titles": False}
+
+    status, body, _ = asyncio.run(_call_settings("user", row, "GET"))
+
+    assert status == 200
+    assert "canary_model" not in body
+
+    status, body, saved_row = asyncio.run(
+        _call_settings("user", row, "POST", {"vad_threshold": 0.4})
+    )
+
+    assert status == 200
+    assert "canary_model" not in saved_row
+    assert saved_row["prefer_short_titles"] is False
+    assert "canary_model" not in body
 
 
 def test_a_word_length_cap_outside_its_bounds_is_refused(install_config):

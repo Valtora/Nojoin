@@ -154,6 +154,7 @@ export function useCapture() {
     updateSettings: controller.updateSettings,
     dismissCoverageWarning: controller.dismissCoverageWarning,
     displayVideoTrack: controller.displayVideoTrack,
+    captureMode: controller.captureMode,
     status: state.status,
     error: state.error,
     recordingId: state.recordingId,

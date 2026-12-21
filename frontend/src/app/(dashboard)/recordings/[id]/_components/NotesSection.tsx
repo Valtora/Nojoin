@@ -3,12 +3,13 @@
 import type { NotesSaveOutcome } from "@/lib/notesSave";
 import { ButtonBase } from "@/components/ui/nativeBases";
 import { memo, useState } from "react";
-import { FileText, RefreshCw, X } from "lucide-react";
+import { AlertCircle, FileText, Loader2, RefreshCw, X } from "lucide-react";
 
-import NotesOutputsView from "@/components/NotesOutputsView";
+import NotesView from "@/components/NotesView";
 import RichTextEditor from "@/components/RichTextEditor";
 import NotesGenerationControl from "@/components/NotesGenerationControl";
 import { canEditRecording } from "@/lib/sharing/access";
+import { NOTES_FAILED_FOR_VIEWERS } from "@/lib/transcriptErrors";
 import type { Recording } from "@/types";
 
 const ReadOnlyNotes = memo(RichTextEditor);
@@ -19,7 +20,6 @@ interface NotesSectionProps {
   recording: Recording;
   canExport?: boolean;
   inFlight?: boolean;
-  hasRetainedPublication?: boolean;
   isGenerating: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -39,12 +39,40 @@ interface NotesSectionProps {
   onExport: () => void;
 }
 
+const DOCUMENTS_CHANGED =
+  "A document or capture was added, a capture was removed, or a note's file was turned on or off for the notes, after these notes were written, so they do not reflect it yet.";
+const BACKGROUND_CHANGED =
+  "Speakers or lines were moved to or back from the background after these notes were written, so they do not reflect it yet.";
+const BOTH_CHANGED =
+  "Documents and background speakers or lines changed after these notes were written, so they do not reflect them yet.";
+
+/** Why the generated notes are out of date, or null while they are current. */
+function staleNotesReason(recording: Recording): string | null {
+  const documents = !!recording.transcript?.notes_stale_documents;
+  const background = !!recording.transcript?.notes_stale_background;
+  if (documents && background) return BOTH_CHANGED;
+  if (documents) return DOCUMENTS_CHANGED;
+  return background ? BACKGROUND_CHANGED : null;
+}
+
+/** What the notes are doing, for someone viewing, or null when nothing needs saying. */
+function notesLineForViewer(
+  recording: Recording,
+  isGenerating: boolean,
+  inFlight: boolean,
+): string | null {
+  if (isGenerating) return recording.transcript?.notes_progress ?? "Generating notes...";
+  // While the meeting processes, its notes are still to come.
+  return !inFlight && recording.transcript?.notes_status === "error"
+    ? NOTES_FAILED_FOR_VIEWERS
+    : null;
+}
+
 export default function NotesSection({
   active,
   recording,
   canExport = true,
   inFlight = false,
-  hasRetainedPublication = false,
   isGenerating,
   canUndo,
   canRedo,
@@ -57,18 +85,19 @@ export default function NotesSection({
   onExport,
 }: NotesSectionProps) {
   // Dismissal is local and deliberately not persisted: the banner is advice,
-  // not a task, and it reappears on reload while the notes remain stale.
-  const [dismissed, setDismissed] = useState(false);
-  const [primarySelected, setPrimarySelected] = useState(true);
+  // not a task, and it reappears on reload while the notes remain stale. A
+  // new reason brings it back.
+  const staleReason = staleNotesReason(recording);
+  const [dismissedReason, setDismissedReason] = useState<string | null>(null);
   // Editors generate notes too, on their own AI settings.
   const canGenerate = canEditRecording(recording);
+  const viewerLine = canGenerate ? null : notesLineForViewer(recording, isGenerating, inFlight);
   const showStaleBanner =
-    primarySelected &&
     canGenerate &&
     !inFlight &&
     !isGenerating &&
-    !dismissed &&
-    !!recording.transcript?.notes_stale_documents &&
+    staleReason !== null &&
+    dismissedReason !== staleReason &&
     !!recording.transcript?.notes;
 
   return (
@@ -82,9 +111,7 @@ export default function NotesSection({
         <div className="flex items-start gap-3 border-b border-status-warning-border bg-status-warning-bg px-4 py-3">
           <FileText className="mt-0.5 h-4 w-4 flex-shrink-0 text-status-warning-fg" />
           <p className="min-w-0 flex-1 text-sm text-status-warning-fg">
-            A document was added, or a note&apos;s file turned on or off for the
-            notes, after these notes were written, so they do not reflect it yet.
-            Regenerating will overwrite any edits you have made.
+            {staleReason} Regenerating will overwrite any edits you have made.
           </p>
           <ButtonBase
             data-ui-fill="status-warning"
@@ -97,12 +124,29 @@ export default function NotesSection({
           </ButtonBase>
           <ButtonBase
             type="button"
-            onClick={() => setDismissed(true)}
+            onClick={() => setDismissedReason(staleReason)}
             aria-label="Dismiss"
             className="flex-shrink-0 rounded-lg p-1 text-status-warning-fg transition-colors hover:bg-status-warning-bg"
           >
             <X className="h-4 w-4" />
           </ButtonBase>
+        </div>
+      )}
+      {/* Someone viewing has no Generate button to read the step from, so it is
+          a line here, and so is a failure they cannot retry. The region stays
+          mounted, so a screen reader hears the line appear as well as change. */}
+      {!canGenerate && (
+        <div role="status">
+          {viewerLine && (
+            <p className="flex items-start gap-2 border-b border-control-border px-3 py-3 text-sm text-contrast-helper md:px-6">
+              {isGenerating ? (
+                <Loader2 aria-hidden="true" className="mt-0.5 h-4 w-4 flex-shrink-0 animate-spin" />
+              ) : (
+                <AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 flex-shrink-0" />
+              )}
+              <span className="min-w-0 break-words">{viewerLine}</span>
+            </p>
+          )}
         </div>
       )}
       {inFlight ? <>
@@ -113,11 +157,13 @@ export default function NotesSection({
               isGenerating={isGenerating} step={recording.transcript?.notes_progress ?? null}
               notesRunId={recording.transcript?.notes_run_id} onGenerate={onGenerateNotes} onCancel={onCancelNotes} />
           </div>}
-        {hasRetainedPublication && recording.transcript?.notes ?
+        {/* A reprocess or a retry keeps the notes until it writes new ones, on
+            every recording (NOTES_KEPT_ON_REQUEUE in
+            backend/utils/reprocess_publication.py). */}
+        {recording.transcript?.notes ?
           <ReadOnlyNotes content={recording.transcript.notes} editable={false} onChange={ignoreChange} /> :
           <p className="m-auto p-6 text-center text-sm text-contrast-helper">Meeting notes will be available once processing finishes. Add your own notes beneath the transcript.</p>}
-      </> : <NotesOutputsView
-        onPrimarySelected={setPrimarySelected}
+      </> : <NotesView
         recordingId={recording.id}
         notes={recording.transcript?.notes || null}
         notesRevision={recording.transcript?.notes_revision}

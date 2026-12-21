@@ -32,7 +32,6 @@ from backend.tests.sqlite_schemas import (
     DIARIZATION_WINDOW_RESULTS_SCHEMA,
     DIARIZATION_WINDOW_TURNS_SCHEMA,
     GLOBAL_SPEAKERS_SCHEMA,
-    NOTES_OUTPUTS_SCHEMA,
     P_TAGS_SCHEMA,
     PEOPLE_TAGS_SCHEMA,
     PROCESSING_RUNS_SCHEMA,
@@ -83,7 +82,6 @@ async def session_maker():
             USERS_SCHEMA,
             RECORDINGS_SCHEMA,
             TRANSCRIPTS_SCHEMA,
-            NOTES_OUTPUTS_SCHEMA,
             GLOBAL_SPEAKERS_SCHEMA,
             RECORDING_SPEAKERS_SCHEMA,
             RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
@@ -123,23 +121,6 @@ async def client(session_maker, stub_meeting_edge_dispatch):
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as async_client:
         yield async_client
-
-
-@pytest.fixture(params=["canonical", "legacy"])
-def write_path(request, monkeypatch) -> str:
-    """Run a case through the canonical write path and the legacy JSON one."""
-    from backend.api.v1.endpoints import speakers as speakers_module
-
-    if request.param == "legacy":
-        original_get = speakers_module.config_manager.get
-
-        def _get(key, default=None):
-            if key == "enable_canonical_transcript_writes":
-                return False
-            return original_get(key, default)
-
-        monkeypatch.setattr(speakers_module.config_manager, "get", _get)
-    return request.param
 
 
 @pytest.fixture
@@ -508,7 +489,7 @@ def test_a_recording_voiceprint_that_replaces_a_stale_one_takes_its_speech() -> 
     ],
 )
 async def test_rename_founds_a_first_voiceprint_only_from_enough_speech(
-    client, session_maker, write_path, case
+    client, session_maker, case
 ) -> None:
     seconds, status, saved = case
     voice = _at_cosine(0.9)
@@ -535,7 +516,7 @@ async def test_rename_founds_a_first_voiceprint_only_from_enough_speech(
     ("cosine", "status"), [(0.65, "skipped_drift"), (0.75, "folded")]
 )
 async def test_rename_folds_into_a_voiceprint_only_past_the_drift_guard(
-    client, session_maker, write_path, cosine, status
+    client, session_maker, cosine, status
 ) -> None:
     voice = _at_cosine(cosine)
     await _seed(
@@ -568,7 +549,7 @@ async def test_rename_folds_into_a_voiceprint_only_past_the_drift_guard(
 
 @pytest.mark.anyio
 async def test_a_lock_blocks_a_fold_but_not_a_first_voiceprint(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     voice = _at_cosine(0.95)
     await _seed(
@@ -609,7 +590,7 @@ async def test_a_lock_blocks_a_fold_but_not_a_first_voiceprint(
     ],
 )
 async def test_a_rename_to_a_locked_person_still_gets_the_guards_verdict(
-    client, session_maker, write_path, case
+    client, session_maker, case
 ) -> None:
     """The lock keeps Dana's voiceprint as it is, whether or not the speaker
     sounds like her, and the guard still judges the link against it. A voice
@@ -641,7 +622,7 @@ async def test_a_rename_to_a_locked_person_still_gets_the_guards_verdict(
 
 @pytest.mark.anyio
 async def test_a_link_refused_under_a_lock_stays_out_of_the_rebuilt_voiceprint(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     """After an extraction-method change Dana's locked voiceprint is stale,
     and the rebuild pools her links without running the guard again.
@@ -692,7 +673,7 @@ async def _lock_and_voiceprint(session_maker, person_id: int) -> tuple[bool, Any
 
 @pytest.mark.anyio
 async def test_the_person_update_locks_and_unlocks_and_keeps_the_voiceprint(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     """Saving Dana's other details, or sending the lock as null, leaves her
     lock as it was. Unlocking keeps her voiceprint and lets a rename fold into
@@ -745,7 +726,7 @@ async def test_the_person_update_locks_and_unlocks_and_keeps_the_voiceprint(
     [(12.0, "skipped_insufficient_speech"), (25.0, "saved")],
 )
 async def test_promote_founds_a_new_persons_voiceprint_only_from_enough_speech(
-    client, session_maker, write_path, seconds, status
+    client, session_maker, seconds, status
 ) -> None:
     voice = _at_cosine(0.9)
     await _seed(
@@ -1097,7 +1078,7 @@ async def test_deleting_a_recording_voiceprint_forgets_its_measured_speech(
     "case", [(0.75, 22.0, "saved"), (0.65, 12.0, "skipped_insufficient_speech")]
 )
 async def test_merging_two_clusters_adds_their_speech_when_the_guard_lets_it_fold(
-    client, session_maker, write_path, case
+    client, session_maker, case
 ) -> None:
     cosine, merged_seconds, status = case
     source_voice = _at_cosine(cosine)
@@ -1144,7 +1125,7 @@ async def test_merging_two_clusters_adds_their_speech_when_the_guard_lets_it_fol
     ("target_seconds", "source_seconds"), [(None, None), (12.0, None), (None, 10.0)]
 )
 async def test_merging_an_unmeasured_speaker_leaves_the_result_unmeasured(
-    client, session_maker, write_path, target_seconds, source_seconds
+    client, session_maker, target_seconds, source_seconds
 ) -> None:
     """Speech from before measurement is grandfathered, so the merge is too.
 
@@ -1298,7 +1279,7 @@ async def test_merging_people_brings_back_a_refusal_for_the_target(
 
 @pytest.mark.anyio
 async def test_linking_a_speaker_back_without_a_verdict_keeps_its_refusal(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     """A refusal for Dana applies again when its speaker is hers again.
 
@@ -1341,7 +1322,7 @@ async def test_linking_a_speaker_back_without_a_verdict_keeps_its_refusal(
 
 @pytest.mark.anyio
 async def test_a_save_into_someone_else_keeps_the_refusal_for_a_return(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     """Refused for Dana, saved into Eli, renamed back to Dana: still refused.
 
@@ -2714,7 +2695,7 @@ async def test_a_split_gives_the_remainder_to_the_original_beside_a_merged_row(
 @pytest.mark.anyio
 @pytest.mark.parametrize("refused", [False, True], ids=["unrefused", "refused"])
 async def test_a_split_gives_the_remainder_to_the_original_beside_an_inactive_row(
-    client, session_maker, extraction, write_path, refused: bool
+    client, session_maker, extraction, refused: bool
 ) -> None:
     """Every line of Dana's second speaker had moved to Bob Sample before the split.
 
@@ -2903,7 +2884,7 @@ def _unit(vector: list[float]) -> list[float]:
     ],
 )
 async def test_a_merge_into_a_refused_speaker_gets_a_new_verdict(
-    client, session_maker, write_path, case
+    client, session_maker, case
 ) -> None:
     """SPEAKER_00 was refused for Dana. Merging SPEAKER_01 into it folds more
     speech into its voiceprint without offering it to anyone, so the guard
@@ -2947,7 +2928,7 @@ async def test_a_merge_into_a_refused_speaker_gets_a_new_verdict(
 
 @pytest.mark.anyio
 async def test_merging_into_a_speaker_without_a_voiceprint_keeps_what_it_gave(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     """The target takes the source's voiceprint and figure; the source row
     keeps that figure, so undoing the merge takes all of it back out."""

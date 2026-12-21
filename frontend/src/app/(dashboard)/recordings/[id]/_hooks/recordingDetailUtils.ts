@@ -32,17 +32,20 @@ export const hasInFlightPlayback = (recording: Recording) =>
  * transcript that a later step (speaker inference, notes) runs over. An import
  * has no transcript until processing makes one, and the utterances read
  * answers 404 until then; a reprocess resets its transcript to pending. Neither
- * has lines before its run publishes (#835).
+ * has lines before its run publishes (#835), except those a reprocess keeps.
  *
  * Only capture start creates a transcript as "processing"
  * (`routes_batch_init.py`), and only a finished run sets "completed".
  * A settled meeting's reprocess keeps its settled lines, flagged by the server's `settling_required`.
+ * A retry keeps the live lines of a first pass that failed before publishing,
+ * flagged by the server's `retry_keeps_lines` from the moment it starts (#1274).
  */
 export const hasInFlightTranscriptFeed = (recording: Recording | null | undefined) =>
   isLiveCaptureInProgress(recording) ||
   recording?.transcript?.transcript_status === "processing" ||
   recording?.transcript?.transcript_status === "completed" ||
-  recording?.transcript?.settling_required === true;
+  recording?.transcript?.settling_required === true ||
+  recording?.transcript?.retry_keeps_lines === true;
 
 // Processed, with audio a proxy can be made from, and no proxy yet.
 const isWaitingForProxy = (recording: Recording) =>
@@ -88,6 +91,7 @@ export const noteFilesBeingRead = (notes: readonly TimelineNote[] | null): boole
   !!notes?.some(
     ({ attachment }) =>
       attachment?.use_in_notes &&
+      !attachment.awaits_stop &&
       (attachment.status === "PENDING" || attachment.status === "PROCESSING"),
   );
 
@@ -200,6 +204,7 @@ export const hasPolledRecordingChanged = (current: Recording, polled: Recording)
   // Whether the live feed has anything to read (hasInFlightTranscriptFeed).
   polled.transcript?.transcript_status !== current.transcript?.transcript_status ||
   polled.transcript?.settling_required !== current.transcript?.settling_required ||
+  !!polled.transcript?.retry_keeps_lines !== !!current.transcript?.retry_keeps_lines ||
   polled.transcript?.notes_status !== current.transcript?.notes_status ||
   polled.transcript?.notes_run_id !== current.transcript?.notes_run_id ||
   polled.transcript?.notes_progress !== current.transcript?.notes_progress ||
@@ -238,17 +243,6 @@ export const sideColumnOpeningSize = (pageWidthPx: number, isCompact: boolean): 
   if (!(pageWidthPx > 0)) return share;
   const fits = Math.ceil((SIDE_COLUMN_OPENING_PX / pageWidthPx) * 100);
   return Math.min(Math.max(share, fits), SIDE_COLUMN_OPENING_MAX);
-};
-
-export const getAutoSpeakerReplacementName = (speakerName: string) => {
-  const trimmedName = speakerName.trim();
-  const nameParts = trimmedName.split(/\s+/).filter(Boolean);
-
-  if (nameParts.length > 1) {
-    return nameParts[0];
-  }
-
-  return trimmedName;
 };
 
 export interface TranscriptHistoryItem {

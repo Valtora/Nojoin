@@ -23,6 +23,12 @@ export interface CaptureMixer {
   /** Attaches a fresh microphone to the existing analyser, gain and PCM paths. */
   replaceMicrophone: (stream: MediaStream) => void;
   /**
+   * Attaches a fresh channel 0 source to the existing analyser, gain and PCM
+   * paths, replacing the shared audio: an audio device opened again after its
+   * input ended (issue #793).
+   */
+  replaceSharedAudio: (stream: MediaStream) => void;
+  /**
    * Asks a suspended or interrupted context to render again, waiting at most
    * `timeoutMs`. True once the context is running.
    */
@@ -31,6 +37,7 @@ export interface CaptureMixer {
 }
 
 export interface CreateCaptureMixerOptions {
+  /** Channel 0: a share's audio, or a loopback audio device (issue #793). */
   displayStream?: MediaStream | null;
   microphoneStream: MediaStream;
   systemGain?: number;
@@ -162,11 +169,13 @@ export const createCaptureMixer = async (
       typeof options.displayStream.getAudioTracks === "function" &&
       options.displayStream.getAudioTracks().length > 0,
   );
-  const systemSource = hasDisplayAudio
-    ? context.createMediaStreamSource(options.displayStream!)
-    : context.createGain();
-  if (!hasDisplayAudio && "gain" in systemSource) {
-    systemSource.gain.value = 0;
+  let systemSource: AudioNode;
+  if (hasDisplayAudio) {
+    systemSource = context.createMediaStreamSource(options.displayStream!);
+  } else {
+    const silence = context.createGain();
+    silence.gain.value = 0;
+    systemSource = silence;
   }
   let microphoneSource: MediaStreamAudioSourceNode | null = context.createMediaStreamSource(
     options.microphoneStream,
@@ -255,6 +264,14 @@ export const createCaptureMixer = async (
     microphoneSource = replacement;
   };
 
+  const replaceSharedAudio = (stream: MediaStream) => {
+    const replacement = context.createMediaStreamSource(stream);
+    replacement.connect(systemAnalyser);
+    replacement.connect(systemGainNode);
+    systemSource.disconnect();
+    systemSource = replacement;
+  };
+
   const updateAutomaticGain = () => {
     const systemMetrics = readAnalyserMetrics(systemAnalyser, systemSamples);
     const microphoneMetrics = readAnalyserMetrics(
@@ -316,6 +333,7 @@ export const createCaptureMixer = async (
       ),
     detachMicrophone,
     replaceMicrophone,
+    replaceSharedAudio,
     resumeContext,
     dispose: async () => {
       pcmSource.close();

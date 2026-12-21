@@ -36,10 +36,10 @@ def _load_delivery_utterances(session, recording_id: int) -> list:
         speaker_key,
         split_analysed_utterances,
     )
-    from backend.utils.canonical_pipeline import list_active_utterances
+    from backend.utils.canonical_pipeline.background import list_foreground_utterances
 
     utterances, _ = split_analysed_utterances(
-        list_active_utterances(session, recording_id)
+        list_foreground_utterances(session, recording_id)
     )
     rows = []
     for utterance in utterances:

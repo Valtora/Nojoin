@@ -22,6 +22,7 @@ from backend.processing.llm_backends import ollama_model_facts as ollama_facts_m
 from backend.processing.llm_backends.base import LLMBackend
 from backend.processing.llm_backends.failures import Failure, classify_failure
 from backend.processing.llm_backends.ollama import OllamaLLMBackend
+from backend.utils.capture_placement import MeetingCapture
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.meeting_analysis import (
     MeetingAnalysisRequest,
@@ -34,6 +35,7 @@ from backend.utils.meeting_brief import (
 )
 from backend.utils.meeting_edge import MeetingEdgeRequest, build_meeting_edge_prompt
 from backend.utils.meeting_intelligence import AutomaticMeetingIntelligenceRequest
+from backend.utils.meeting_notes import NotesPromptContext
 from backend.utils.notes_structure_generator import (
     build_notes_structure_generator_prompt,
     parse_generated_notes_structure,
@@ -142,6 +144,26 @@ def test_automatic_meeting_intelligence_completes(make_backend):
     assert result.speaker_mapping == {}
 
 
+@pytest.mark.parametrize("listed", [True, False])
+def test_only_notes_for_a_meeting_with_captures_hold_markers(make_backend, listed):
+    captures = [MeetingCapture(1, "id", 1_000, "The budget")] if listed else None
+    backend = make_backend()
+
+    automatic = backend.generate_meeting_intelligence(
+        AutomaticMeetingIntelligenceRequest(
+            resolved_transcript=TRANSCRIPT, unresolved_speakers=(), captures=captures
+        )
+    ).notes_markdown
+    regenerated = backend.generate_meeting_notes(
+        TRANSCRIPT, {}, notes_context=NotesPromptContext(captures=captures)
+    )
+
+    assert automatic == regenerated
+    assert automatic.count("[[capture:") == (3 if listed else 0)
+    if not listed:
+        assert automatic.endswith("view.\n- Check each screen capture appears once.")
+
+
 def test_live_meeting_brief_completes(make_backend):
     response = make_backend().generate_text(build_meeting_brief_prompt(TRANSCRIPT))
     title, gist = parse_meeting_brief_response(response)
@@ -244,6 +266,53 @@ def test_a_meeting_longer_than_the_window_is_written_in_parts(make_backend):
         long_transcript, {}, overflow=notes_refused.value
     )
     assert notes.startswith("## Summary")
+
+
+def test_glossary_suggestions_complete_whole_and_in_parts(make_backend):
+    """The tab's six terms, the person among them left out, at any window."""
+    from functools import partial
+
+    from backend.utils.glossary_suggestions import (
+        PROMPT_OPENING,
+        ask_for_suggestions,
+        build_prompt,
+        read_suggestions,
+    )
+
+    assert fake.GLOSSARY_PROMPT_OPENING == PROMPT_OPENING
+    line = "[00:01 - 00:05] Alice Example: The fake LLM server answers no join.\n"
+
+    def prompt(text, limit, part):
+        return build_prompt(
+            text,
+            limit=limit,
+            title="Weekly sync",
+            participants=["Alice Example"],
+            existing_glossary=None,
+            output_language_instruction=None,
+            part=part,
+        )
+
+    for window, lines in ((32768, 2), (4096, 600)):
+        backend = make_backend(context_window=window)
+        answers = ask_for_suggestions(
+            line * lines,
+            prompt,
+            partial(backend.generate_text, timeout=30),
+            backend.parts_budget,
+        )
+        suggestions = read_suggestions(
+            answers, exclude=set(), names={"alice example"}, limit=20
+        )
+        assert (len(answers) > 1) is (window == 4096)
+        assert [item.term for item in suggestions] == [
+            "Fake LLM server",
+            "FLS",
+            "Nojoin",
+            "Project Larkspur",
+            "Canned answer",
+            "Ollama",
+        ]
 
 
 def test_test_connection_passes_on_each_listed_model(make_backend):

@@ -1,7 +1,6 @@
 import logging
-from dataclasses import replace
+from collections.abc import Collection
 from typing import Annotated, Literal
-from urllib.parse import quote
 
 from fastapi import Depends, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
@@ -11,7 +10,7 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.params import RowId
+from backend.models.document import Document
 from backend.models.recording import Recording
 from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
@@ -24,6 +23,7 @@ from backend.services.exports import (
     render,
 )
 from backend.services.exports.builder import NoteFile
+from backend.services.exports.markdown_blocks import unix_newlines
 from backend.services.exports.speaker_colors import (
     analytics_speaker_colors,
     parse_client_colors,
@@ -40,19 +40,19 @@ from backend.services.timeline_note_service import (
     load_recording_timeline_notes_async,
 )
 from backend.utils.canonical_pipeline import build_transcript_segments_for_read
+from backend.utils.capture_markers import capture_marker_ids
 from backend.utils.config_defaults import EXPORT_BRANDING_KEY
 from backend.utils.config_manager import config_manager
-from backend.utils.note_attachments import is_image, render_for_export
+from backend.utils.note_attachments import (
+    RenderedImage,
+    is_image,
+    render_for_export,
+)
 from backend.utils.speaker_names.live import with_live_speaker_names
 from backend.utils.stored_paths import confined_document_path
 from backend.utils.timezones import get_user_timezone_name, utc_naive_to_timezone
 
-from .helpers import (
-    _build_speaker_map,
-    _get_notes_output,
-    _get_owned_recording,
-    _sanitize_filename,
-)
+from .helpers import _build_speaker_map, _get_owned_recording, _sanitize_filename
 from .router import router
 from .routes_analytics import read_recording_analytics
 
@@ -81,9 +81,9 @@ class ExportQuery(BaseModel):
     speaker_colors: str | None = Field(default=None, max_length=16_384)
     # The reader's own notes: in the transcript section, and the ``## User
     # Notes`` section that ends the generated notes. Off for a file shared
-    # without them.
+    # without them. The captures placed in the generated notes are part of
+    # those notes and stay either way.
     include_notes: bool = True
-    notes_output_id: RowId | None = None
 
     def requested_sections(self) -> tuple[str, ...]:
         if self.sections:
@@ -105,7 +105,6 @@ def _filename(
     sections: tuple[str, ...],
     export_format: str,
     timezone_name: str,
-    output_name: str | None = None,
 ) -> str:
     # The meeting's day in the reader's zone, as the file's own header gives it.
     created = utc_naive_to_timezone(recording.created_at, timezone_name)
@@ -117,8 +116,6 @@ def _filename(
         if len(sections) == len(FILE_LABELS)
         else "And".join(FILE_LABELS[section] for section in sections)
     )
-    if output_name and _sanitize_filename(output_name):
-        label = f"{label}_{_sanitize_filename(output_name)}"
     return f"{timestamp}_{_sanitize_filename(recording.name)}_{label}.{export_format}"
 
 
@@ -142,16 +139,34 @@ async def _load_recording(
     return recording
 
 
-def _note_files(loaded: RecordingTimelineNotes) -> dict[str, NoteFile]:
-    """Each note's file by the note's public id, images drawn at print size."""
+def _print_image(document: Document) -> RenderedImage | None:
+    """The document's picture at print size, or None for one that can't be drawn."""
+    path = confined_document_path(document.file_path)
+    if not path or not is_image(document):
+        return None
+    try:
+        return render_for_export(path)
+    except Exception:  # noqa: BLE001 -- boundary: a damaged image costs the export that picture, not the file; the traceback is logged
+        logger.exception("Could not draw document %s for an export", document.id)
+        return None
+
+
+def _note_files(
+    loaded: RecordingTimelineNotes, only: Collection[str] | None, *, draw: bool
+) -> dict[str, NoteFile]:
+    """Each note's file by the note's public id, images drawn at print size.
+
+    ``only`` names the notes whose files are wanted, or is None for every note.
+    Without ``draw`` a file is its name alone, all a text export prints.
+    """
     files: dict[str, NoteFile] = {}
     for note in loaded.notes:
         document = loaded.attachments.get(note.id)
-        if document is None:
+        if document is None or (only is not None and note.public_id not in only):
             continue
-        path = confined_document_path(document.file_path)
-        image = render_for_export(path) if path and is_image(document) else None
-        files[note.public_id] = NoteFile(title=document.title, image=image)
+        files[note.public_id] = NoteFile(
+            title=document.title, image=_print_image(document) if draw else None
+        )
     return files
 
 
@@ -177,15 +192,30 @@ async def _meeting_parts(
         if "analytics" in sections
         else None
     )
+    # A capture in the meeting notes is looked up among this recording's notes
+    # alone, so a marker that names any other note finds nothing.
+    placed = (
+        capture_marker_ids(unix_newlines(transcript.notes or ""))
+        if "notes" in sections
+        else []
+    )
+    in_transcript = query.include_notes and "transcript" in sections
     loaded = (
         await load_recording_timeline_notes_async(db, recording.id, with_files=True)
-        if query.include_notes and "transcript" in sections
+        if placed or in_transcript
         else None
     )
     # Scaling a screen-sized image takes a fraction of a second, so the files
     # are drawn off the event loop.
     note_files = (
-        await run_in_threadpool(_note_files, loaded) if loaded is not None else {}
+        await run_in_threadpool(
+            _note_files,
+            loaded,
+            None if in_transcript else set(placed),
+            draw=query.export_format != "txt",
+        )
+        if loaded is not None
+        else {}
     )
     label_colors = resolve_label_colors(
         [str(segment.get("speaker") or "Unknown") for segment in segments]
@@ -198,7 +228,10 @@ async def _meeting_parts(
         created_at=recording.created_at,
         timezone_name=get_user_timezone_name(user.settings),
         duration_seconds=recording.duration_seconds,
-        speaker_names=tuple(_speaker_name(speaker) for speaker in speakers),
+        # A speaker moved to the background is noise, not a participant (#1204).
+        speaker_names=tuple(
+            _speaker_name(speaker) for speaker in speakers if not speaker.is_background
+        ),
         notes=transcript.notes,
         segments=segments,
         speaker_names_by_label=speaker_names_by_label,
@@ -245,22 +278,12 @@ async def export_content(
     transcript = result.scalar_one_or_none()
     if not transcript:
         raise HTTPException(status_code=404, detail="Transcript not found")
-    output = None
-    if query.notes_output_id is not None:
-        if sections != ("notes",):
-            raise HTTPException(
-                status_code=400, detail="An extra output exports only its own notes."
-            )
-        output = await _get_notes_output(db, recording.id, query.notes_output_id)
-    notes = output.notes if output is not None else transcript.notes
-    if sections == ("notes",) and not (notes or "").strip():
+    if sections == ("notes",) and not (transcript.notes or "").strip():
         raise HTTPException(
             status_code=404, detail="No meeting notes available to export"
         )
 
     parts = await _meeting_parts(db, recording, transcript, query, current_user)
-    if output is not None:
-        parts = replace(parts, notes=output.notes)
     document = build_document(
         parts,
         sections,
@@ -274,20 +297,9 @@ async def export_content(
         logger.exception("Export generation failed for recording %s", recording_id)
         raise HTTPException(status_code=500, detail="Export generation failed")
 
-    filename = _filename(
-        recording,
-        sections,
-        query.export_format,
-        parts.timezone_name,
-        output.name if output is not None else None,
-    )
+    filename = _filename(recording, sections, query.export_format, parts.timezone_name)
     return Response(
         content=content,
         media_type=MEDIA_TYPES[query.export_format],
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="{filename.encode("ascii", "ignore").decode()}"; '
-                f"filename*=UTF-8''{quote(filename, safe='')}"
-            )
-        },
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

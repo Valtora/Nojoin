@@ -335,13 +335,14 @@ def test_the_label_pass_reads_a_line_a_person_edited_between_open_lines(
         assert [speakers[word] for word in ("so", "um", "we", "go")] == [P1, P1, P2, P2]
 
 
-def test_the_label_pass_reads_an_edited_line_its_one_open_line_spans(
+def test_the_label_pass_reads_an_edited_line_between_lines_it_grouped_itself(
     publication_engine: Engine,
 ) -> None:
     """The label step also runs when a settling step was skipped, so it reads
-    lines it grouped itself. While speaker 2 is unheard it leaves one open line
-    holding the words either side of "Yes."; the next pass hears speaker 2 and
-    must still find the edited line among that line's words."""
+    lines it grouped itself. While speaker 2 is unheard it gives the words
+    either side of "Yes." to speaker 1, on two lines the edited line still
+    separates (#1036); the next pass hears speaker 2 and must still find the
+    edited line between them."""
     recording_id = _seed(publication_engine)
     with Session(publication_engine) as session:
         evidence = _agreed_then_edited(session, recording_id)
@@ -354,8 +355,9 @@ def test_the_label_pass_reads_an_edited_line_its_one_open_line_spans(
         )
         session.commit()
         assert _speakers(session, recording_id) == [
-            (P1, "It is done. so um we go"),
+            (P1, "It is done."),
             (P3, "Yes, agreed."),
+            (P1, "so um we go"),
         ]
 
         apply_live_speaker_labels(
@@ -371,12 +373,6 @@ def test_the_label_pass_reads_an_edited_line_its_one_open_line_spans(
         assert [speakers[word] for word in ("so", "um", "we", "go")] == [P1, P1, P2, P2]
 
 
-# The label pass reads no locked line among its open lines as a line break
-# (``project_live_settling_speakers`` and ``_project`` in live_settling.py), so
-# it joins the lines either side of one (#1036). Remove the mark when it does.
-@pytest.mark.xfail(
-    strict=True, reason="#1036: the label pass joins open lines round an edited line"
-)
 @pytest.mark.parametrize(
     "correcting", [True, False], ids=["correction", "no correction"]
 )

@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Eye,
   Redo2,
   Search,
   Undo2,
@@ -50,6 +51,10 @@ interface TranscriptToolbarProps {
   isSubmitting: boolean;
   onReplaceCurrent: () => void;
   onReplaceAll: () => void;
+  /** Lines in the background; the Show background toggle appears only when there are some. */
+  backgroundCount?: number;
+  showBackground?: boolean;
+  onToggleBackground?: () => void;
 }
 
 /** The finished transcript's toolbar: undo, redo, export, and find/replace. */
@@ -70,6 +75,9 @@ export default function TranscriptToolbar({
   isSubmitting,
   onReplaceCurrent,
   onReplaceAll,
+  backgroundCount = 0,
+  showBackground = false,
+  onToggleBackground,
 }: TranscriptToolbarProps) {
   const {
     findText,
@@ -157,6 +165,24 @@ export default function TranscriptToolbar({
           from sm up. */}
       <div className="relative flex items-center justify-end overflow-x-auto px-2 py-1 sm:px-4 sm:py-1.5 md:px-5 md:py-2">
         <div className="flex items-center gap-0.5 sm:gap-1">
+          {backgroundCount > 0 && onToggleBackground ? (
+            <>
+              <Button
+                data-ui-fill={showBackground ? "action-tint" : undefined}
+                data-ui-hover={showBackground ? "action-tint" : "inset"}
+                size="sm"
+                variant="ghost"
+                aria-pressed={showBackground}
+                title={`${backgroundCount} ${backgroundCount === 1 ? "line is" : "lines are"} in the background`}
+                onClick={onToggleBackground}
+                iconLeft={<Eye aria-hidden="true" className="h-4 w-4" />}
+                className={`${TOUCH_TARGET_HEIGHT} ${showBackground ? PRESSED : ""}`}
+              >
+                Show background
+              </Button>
+              <div className="mx-0.5 h-4 w-px bg-surface-card sm:mx-1" />
+            </>
+          ) : null}
           <IconButton
             size="sm"
             aria-label="Undo"

@@ -3,8 +3,8 @@
 
 Run it in the version-bump pull request:
 
-    python3 scripts/cut_release_notes.py 3.2.0
-    python3 scripts/cut_release_notes.py 3.2.0 --date 2026-11-19
+    python3 scripts/cut_release_notes.py 4.0.0
+    python3 scripts/cut_release_notes.py 4.0.0 --date 2026-11-19
 
 It writes docs/releases/<version>.md from next.md, titled with the version and
 dated (today unless --date says otherwise), without the guidance comments or

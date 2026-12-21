@@ -9,7 +9,7 @@ writer wins the key it owns rather than the column.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 # Keys owned by each tier inside ``transcripts.analytics_payload``. The
 # delivery tier also carries its own metadata at the top level, which predates
@@ -17,6 +17,29 @@ from typing import Any, Mapping
 DELIVERY_KEY = "delivery"
 AI_KEY = "ai"
 AUDIO_OVERLAP_KEY = "audio_overlap"
+
+
+def delivery_for_speakers(
+    delivery: Mapping[str, Any] | None, speakers: Iterable[Mapping[str, Any]]
+) -> dict[str, Any] | None:
+    """Stored delivery figures for the speakers that hold speech now (#1205).
+
+    Delivery is measured once and keyed by speaker. A speaker merged away or
+    left with no lines since keeps an entry until the next measurement, and a
+    merge cannot fold one speaker's medians into another's, so that entry is
+    dropped here. ``speakers`` is the deterministic tier's list, each with its
+    ``speaker_key``.
+    """
+    if delivery is None:
+        return None
+    figures = delivery.get("speakers")
+    if not figures:
+        return dict(delivery)
+    current = {speaker.get("speaker_key") for speaker in speakers}
+    return {
+        **delivery,
+        "speakers": {key: value for key, value in figures.items() if key in current},
+    }
 
 
 def merge_analytics_payload(

@@ -218,3 +218,42 @@ def test_claim_once_admits_the_first_caller_per_window(monkeypatch):
         return [await rate_limit.claim_once("k", 60) for _ in range(3)]
 
     assert asyncio.run(run()) == [True, False, False]
+
+
+def test_stale_figures_leave_out_a_speaker_merged_away_since(api, monkeypatch):
+    # Measured with rs:1 and rs:2 holding speech; rs:2 has since been merged
+    # into rs:1, so only rs:1 holds lines now (#1205).
+    monkeypatch.setattr(
+        routes_analytics,
+        "_backfill_and_compute",
+        lambda _session, _recording: (
+            5,
+            {
+                "speakers": [{"speaker_key": "rs:1"}],
+                "metrics": {},
+                "attribution_warning": None,
+            },
+            {},
+        ),
+    )
+    measured = {
+        "delivery": {
+            "speakers": {"rs:1": {"speech_ms": 9000}, "rs:2": {"speech_ms": 2800}},
+            "cross_speaker_loudness_comparable": True,
+        },
+        "event_watermark": 3,
+    }
+
+    async def run():
+        recording = await api.setup(
+            settings={"auto_remeasure_delivery": False}, payload=measured
+        )
+        return await api.read(recording)
+
+    body = asyncio.run(run())
+
+    assert body["delivery_stale"] is True
+    assert body["delivery"] == {
+        "speakers": {"rs:1": {"speech_ms": 9000}},
+        "cross_speaker_loudness_comparable": True,
+    }

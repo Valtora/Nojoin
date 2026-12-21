@@ -3,6 +3,11 @@ import logging
 import re
 from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
 
+from backend.utils.capture_placement import (
+    capture_text_guard,
+    captures_prompt_section,
+    keep_known_captures,
+)
 from backend.utils.chat_prompt import (
     ChatTranscript,
     LiveChatTranscript,
@@ -364,6 +369,14 @@ class LLMBackend:
         """
         raise overflow
 
+    def parts_budget(
+        self, overflow: ContextWindowExceededError, refused_prompt: str
+    ) -> Any:
+        """A ``PartsBudget`` measured from ``generate_text``'s refusal of the prompt,
+        for glossary suggestions in parts. Only Ollama measures one; the rest raise it.
+        """
+        raise overflow
+
     def supports_vision(self) -> Optional[bool]:
         """Whether the configured model accepts images, if that is knowable.
 
@@ -661,38 +674,36 @@ class LLMBackend:
             return prompt_override
 
         context = notes_context or NotesPromptContext()
+        guard = capture_text_guard(context.captures)
         body = render_prompt_blocks(
             [
-                (
-                    None,
-                    "Analyse the meeting using the output contract below."
-                    if context.output_spec_override
-                    else LLMBackend.NOTES_INTRO,
-                ),
+                (None, LLMBackend.NOTES_INTRO),
                 (
                     "# Speaker Mapping",
-                    LLMBackend.mapping_to_markdown_table(speaker_mapping),
+                    guard(LLMBackend.mapping_to_markdown_table(speaker_mapping)),
                 ),
                 (
                     "# Recording Metadata",
-                    build_meeting_metadata_prompt_section(context.metadata),
+                    guard(build_meeting_metadata_prompt_section(context.metadata)),
                 ),
+                ("# Glossary", guard(build_glossary_prompt_section(context.glossary))),
                 (
-                    "# Glossary",
-                    build_glossary_prompt_section(
-                        context.glossary,
-                        for_notes=not bool(context.output_spec_override),
-                    ),
+                    "# User Notes Context",
+                    guard(build_user_notes_prompt_section(user_notes)),
                 ),
-                ("# User Notes Context", build_user_notes_prompt_section(user_notes)),
                 (
                     "# Meeting Context",
-                    build_meeting_context_prompt_section(meeting_context),
+                    guard(build_meeting_context_prompt_section(meeting_context)),
                 ),
                 (
                     "# Attached Documents",
-                    build_documents_prompt_section(context.documents),
+                    guard(
+                        build_documents_prompt_section(
+                            context.documents, context.captures
+                        )
+                    ),
                 ),
+                ("# Screen Captures", captures_prompt_section(context.captures)),
                 # Carries its own heading.
                 (
                     None,
@@ -702,16 +713,10 @@ class LLMBackend:
                 # this prompt and the unified one cannot drift.
                 (
                     "# Notes Format",
-                    context.output_spec_override
-                    or build_notes_body_spec(context.notes_sections),
+                    guard(build_notes_body_spec(context.notes_sections)),
                 ),
-                ("# Transcript to Analyze", transcript),
-                (
-                    None,
-                    "Return only the JSON array required by the output contract."
-                    if context.output_spec_override
-                    else LLMBackend.NOTES_CLOSING,
-                ),
+                ("# Transcript to Analyze", guard(transcript)),
+                (None, LLMBackend.NOTES_CLOSING),
             ]
         )
         return body
@@ -955,8 +960,9 @@ Preserve the same schema and do not invent facts not supported by the original t
                 saved = save_notes(
                     session,
                     recording_id,
-                    # The model's tool arguments: a NUL there cannot be stored.
-                    strip_nul(new_notes),
+                    # The model's tool arguments: a NUL there cannot be stored,
+                    # and a capture it made up is no capture of this meeting.
+                    keep_known_captures(strip_nul(new_notes), meeting_notes),
                     notes_revision(meeting_notes),
                 )
                 session.commit()

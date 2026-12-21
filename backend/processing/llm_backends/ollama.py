@@ -40,6 +40,7 @@ from backend.utils.vision import VisionImage, VisionUnsupportedError
 
 logger = logging.getLogger(__name__)
 
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.llm_backends.base import (
     JSON_CONTRACT_ERRORS,
     LLMBackend,
@@ -242,7 +243,8 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
         A full window keeps its type, so the caller can send a smaller request
         (notes in parts, chat from excerpts) once the secondary provider has had
         the whole one. Anything else is wrapped with the task it failed, its
-        reason carrying no server address.
+        reason carrying no server address, except Celery stopping the task, which
+        ``provider_call_error`` raises as it is.
         """
         if isinstance(error, (NotesRunCancelled, ContextWindowExceededError)):
             return error
@@ -274,6 +276,8 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
         try:
             return self._fetch_model_names()
         except Exception as e:  # noqa: BLE001 -- boundary: listing is advisory; an unreachable server lists nothing
+            if is_task_interruption(e):
+                raise
             logger.warning("Ollama API error (list models): %s", provider_reason(e))
             return []
 
@@ -499,7 +503,7 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
         self._raise_if_truncated(response_json)
         return response_json.get("message", {}).get("content", "")
 
-    def _parts_budget(
+    def parts_budget(
         self, overflow: ContextWindowExceededError, refused_prompt: str
     ) -> PartsBudget:
         """The window, and what a prompt byte costs, from the refusal of the whole.
@@ -552,7 +556,7 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
                 transcript,
                 context,
                 partial(self._complete, timeout=timeout),
-                self._parts_budget(overflow, refused),
+                self.parts_budget(overflow, refused),
             )
             return self.finalise_meeting_notes(self.parse_notes(notes))
         except Exception as e:  # noqa: BLE001 -- boundary: HTTP and parse errors share no base class; every failure becomes one actionable error
@@ -574,7 +578,7 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
             return generate_meeting_intelligence_in_parts(
                 request,
                 partial(self._complete, timeout=timeout),
-                self._parts_budget(overflow, refused),
+                self.parts_budget(overflow, refused),
             )
         except Exception as e:  # noqa: BLE001 -- boundary: HTTP and parse errors share no base class; every failure becomes one actionable error
             raise self._api_error("meeting intelligence in parts", e)
@@ -930,6 +934,8 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
             self._fetch_model_names()
             return True
         except Exception as e:  # noqa: BLE001 -- boundary: any failure means the server did not validate
+            if is_task_interruption(e):
+                raise
             raise ValueError(
                 f"Ollama API validation failed: {provider_reason(e)}"
             ) from e

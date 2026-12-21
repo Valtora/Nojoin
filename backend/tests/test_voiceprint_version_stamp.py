@@ -36,7 +36,6 @@ from backend.tests.sqlite_schemas import (
     DIARIZATION_WINDOW_RESULTS_SCHEMA,
     DIARIZATION_WINDOW_TURNS_SCHEMA,
     GLOBAL_SPEAKERS_SCHEMA,
-    NOTES_OUTPUTS_SCHEMA,
     P_TAGS_SCHEMA,
     PEOPLE_TAGS_SCHEMA,
     PROCESSING_RUNS_SCHEMA,
@@ -74,7 +73,6 @@ async def session_maker():
         for schema in (
             RECORDINGS_SCHEMA,
             TRANSCRIPTS_SCHEMA,
-            NOTES_OUTPUTS_SCHEMA,
             GLOBAL_SPEAKERS_SCHEMA,
             RECORDING_SPEAKERS_SCHEMA,
             RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
@@ -114,23 +112,6 @@ async def client(session_maker, stub_meeting_edge_dispatch):
         transport=ASGITransport(app=app), base_url="http://testserver"
     ) as async_client:
         yield async_client
-
-
-@pytest.fixture(params=["canonical", "legacy"])
-def write_path(request, monkeypatch) -> str:
-    """Run a case through the canonical write path and the legacy JSON one."""
-    from backend.api.v1.endpoints import speakers as speakers_module
-
-    if request.param == "legacy":
-        original_get = speakers_module.config_manager.get
-
-        def _get(key, default=None):
-            if key == "enable_canonical_transcript_writes":
-                return False
-            return original_get(key, default)
-
-        monkeypatch.setattr(speakers_module.config_manager, "get", _get)
-    return request.param
 
 
 @pytest.fixture
@@ -293,7 +274,7 @@ async def _identified(session_maker, name: str, voice: list[float]) -> bool:
 
 @pytest.mark.anyio
 async def test_a_person_founded_by_a_rename_is_identified(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     await _seed(
         session_maker,
@@ -312,7 +293,7 @@ async def test_a_person_founded_by_a_rename_is_identified(
 
 @pytest.mark.anyio
 async def test_a_person_founded_by_promoting_a_speaker_is_identified(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     await _seed(
         session_maker,
@@ -520,7 +501,7 @@ async def test_merging_a_person_into_one_without_a_voiceprint_keeps_it_identifie
 
 @pytest.mark.anyio
 async def test_a_person_promoted_from_merged_speakers_is_identified(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     await _seed(
         session_maker,
@@ -553,7 +534,7 @@ async def test_a_person_promoted_from_merged_speakers_is_identified(
 
 @pytest.mark.anyio
 async def test_linking_a_current_voiceprint_replaces_a_stale_one_rather_than_blending(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     await _seed(
         session_maker,
@@ -573,7 +554,7 @@ async def test_linking_a_current_voiceprint_replaces_a_stale_one_rather_than_ble
 
 @pytest.mark.anyio
 async def test_linking_a_stale_voiceprint_leaves_a_current_person_alone(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     # Close enough to the person to pass the drift guard, so only the version
     # keeps it out.
@@ -596,7 +577,7 @@ async def test_linking_a_stale_voiceprint_leaves_a_current_person_alone(
 
 @pytest.mark.anyio
 async def test_a_legacy_voiceprint_founding_a_person_stays_legacy(
-    client, session_maker, write_path
+    client, session_maker
 ) -> None:
     await _seed(
         session_maker,
@@ -621,7 +602,7 @@ async def test_a_legacy_voiceprint_founding_a_person_stays_legacy(
 # until the voiceprint rebuild replaces it.
 @pytest.mark.parametrize("version", [CURRENT, None], ids=["current", "stale"])
 async def test_a_rename_leaves_a_locked_voiceprint_alone(
-    client, session_maker, write_path, version
+    client, session_maker, version
 ) -> None:
     near = [0.8, 0.6]
     await _seed(
@@ -715,6 +696,10 @@ def test_segment_learning_stamps_the_current_version(
 
         def get(self, model, identifier):
             return rows.get((model, identifier))
+
+        def execute(self, statement):
+            """The task's one query: the segment is not in the background."""
+            return SimpleNamespace(scalar=lambda: False)
 
         def add(self, row) -> None:
             assert row in (speaker, person)
@@ -823,3 +808,92 @@ async def test_identification_loads_only_people_with_a_real_name(
         )
 
     assert [person.name for person in people] == ([name] if loaded else [])
+
+
+# The voiceprint dialog, extract-all and the People scan score only voiceprints
+# of one version (#1232). A stale person holds the very voice, so on a cosine
+# alone they would be the match.
+STALE_PERSON = {"id": 8, "name": "Robin", "embedding": VOICE, "version": None}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "endpoint",
+    ["speakers/SPEAKER_00/voiceprint/extract", "voiceprints/extract-all"],
+)
+@pytest.mark.parametrize(
+    "case",
+    [
+        ([STALE_PERSON], None),
+        (
+            [STALE_PERSON, {"id": 7, "name": "Dana", "embedding": [0.8, 0.6]}],
+            None,
+        ),
+        (
+            [
+                STALE_PERSON,
+                {"id": 7, "name": "Dana", "embedding": [0.8, 0.6], "version": CURRENT},
+            ],
+            "Dana",
+        ),
+    ],
+    ids=["stale-only", "both-stale", "current-beside-stale"],
+)
+async def test_extracting_offers_no_person_of_another_version(
+    client, session_maker, extraction, endpoint, case
+) -> None:
+    people, offered = case
+    await _seed(
+        session_maker,
+        speakers=[{"label": "SPEAKER_00", "embedding": None, "version": None}],
+        people=people,
+    )
+    extraction.append({"embedding": VOICE, "speech_seconds": SPEECH})
+
+    response = await client.post(f"/api/v1/speakers/recordings/{REC}/{endpoint}")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    match = (body["results"][0] if "results" in body else body)["matched_speaker"]
+    assert (match or {}).get("name") == offered
+
+
+async def _linked_person(session_maker) -> int | None:
+    async with session_maker() as session:
+        return (
+            await session.execute(
+                text("SELECT global_speaker_id FROM recording_speakers WHERE id = 1")
+            )
+        ).scalar_one()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("speaker_version", "rival", "linked"),
+    [
+        # The speaker's voiceprint is stale: no score against Dana's counts.
+        (None, None, None),
+        # A stale rival with the same voice is no runner-up.
+        (CURRENT, STALE_PERSON, 7),
+        # A current rival with the same voice makes the match ambiguous.
+        (CURRENT, {**STALE_PERSON, "version": CURRENT}, None),
+    ],
+    ids=["stale-speaker", "stale-rival", "current-rival"],
+)
+async def test_the_people_scan_scores_only_voiceprints_of_one_version(
+    client, session_maker, speaker_version, rival, linked
+) -> None:
+    dana = {"id": 7, "name": "Dana", "embedding": VOICE, "version": CURRENT}
+    await _seed(
+        session_maker,
+        speakers=[
+            {"label": "SPEAKER_00", "embedding": VOICE, "version": speaker_version}
+        ],
+        people=[dana, *([rival] if rival else [])],
+    )
+
+    response = await client.post("/api/v1/speakers/7/scan-matches")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["matches_found"] == (1 if linked else 0)
+    assert await _linked_person(session_maker) == linked

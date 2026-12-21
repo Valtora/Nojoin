@@ -20,7 +20,10 @@ from backend.models.transcript import Transcript
 from backend.utils.timezones import utc_naive_to_timezone
 
 # A meeting counts for a person only through a speaker that is neither merged
-# away nor inactive (every line reassigned to someone else). The status is an
+# away, nor inactive (every line reassigned to someone else), nor moved to the
+# background by the user (#1204), even when some of its lines were brought
+# back one at a time: its voice is noise, so it teaches no voiceprint either.
+# Lines moved to the background on their own add no speech. The status is an
 # allow-list, so a status added later counts nowhere until someone decides it
 # should. Every reader of a person's meetings shares it: the history and the
 # People list count here, the recordings list's person filter, the MCP
@@ -35,11 +38,12 @@ def counted_speaker() -> ColumnElement[bool]:
     """A ``RecordingSpeaker`` row through which its meeting counts for its person.
 
     The caller joins the recording and decides which recordings it reads; the
-    raw-SQL history query applies the same two tests to ``rs``.
+    raw-SQL history query applies the same three tests to ``rs``.
     """
     return and_(
         col(RecordingSpeaker.merged_into_id).is_(None),
         col(RecordingSpeaker.speaker_status) == COUNTED_SPEAKER_STATUS,
+        col(RecordingSpeaker.is_background).is_(False),
     )
 
 
@@ -73,10 +77,12 @@ def person_sample_sources(person_id: int, user_id: int, scan: int) -> Select:
 # none is this person's, so stale JSON never gives them reassigned speech.
 # Transcripts with no lines yet (the demo meeting until its lines are first
 # read, a restore still rebuilding) fall back to their JSON segments. A speaker
-# only becomes inactive while its meeting has lines, and keeps that status when
-# the lines go (a restore, every line deleted), so its JSON speech stays out as
-# the lines last had it; new lines set the status afresh. Only segments whose
-# times are numbers a transcript line could hold, seconds whose milliseconds fit
+# becomes inactive once its meeting has had lines and it holds no current one,
+# also when a final pass that finds no speech supersedes every line (#1267).
+# A meeting with no line rows at all, a restore still rebuilding or lines
+# deleted outright, leaves its speakers' status as the lines last had it, so
+# their JSON speech stays out; new lines set the status afresh. Only segments
+# whose times are numbers a transcript line could hold, seconds whose milliseconds fit
 # its bigint, are summed, in numeric so nothing overflows: a malformed or
 # out-of-range segment such as 1e400 counts as no speech instead of failing the
 # whole history. Each link's lines are summed through the index on
@@ -91,6 +97,7 @@ _MEETINGS = text("""
         JOIN recordings r ON r.id = rs.recording_id
         WHERE rs.global_speaker_id = :speaker_id
           AND rs.merged_into_id IS NULL AND rs.speaker_status = :counted_status
+          AND NOT rs.is_background
           AND r.user_id = :user_id AND NOT r.is_deleted
     ), meetings AS (
         SELECT r.id, r.public_id, r.name, r.created_at, r.duration_seconds
@@ -106,6 +113,7 @@ _MEETINGS = text("""
             FROM transcript_utterances u
             WHERE u.recording_speaker_id = l.id
               AND u.state IN ('provisional', 'stable', 'finalized')
+              AND u.background_override IS NOT TRUE
         ) AS spoken
         WHERE EXISTS (
             SELECT 1 FROM transcript_utterances a

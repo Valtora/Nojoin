@@ -10,25 +10,30 @@ docs/releases/<version>.md, which scripts/cut_release_notes.py makes from
 docs/releases/next.md. Docs validation caps the hand-written part at 350 words
 and What's new at five bullets of at most 40 words each
 (scripts/validate_docs.py). Everything else belongs in the full notes.
+
+A security release also has a section headed exactly `### Security update`, on
+a line of its own above Before you upgrade. The app reads that heading and
+warns the owners and admins of every older server. Word it neutrally, with no
+detail of the problem, and take it out again for the next release
+(docs/DEVELOPMENT.md, "Release Notes").
 -->
 
 ## Nojoin {{VERSION}}
 
+Nojoin 4.1.2 gets Proton Calendar working again, lets you rename and merge people linked to older meetings, puts every meeting's AI notes in search, and keeps notes and transcripts safe through retries and restores.
+
 ### Before you upgrade
 
-<!-- One line for each breaking change and each step an operator must take, from Breaking changes and Upgrade in the full notes. Write "Nothing to do before upgrading." when there are none. -->
-
-- **Each user accepts the terms of use.** Every account except the setup account accepts them once before it can record or import, and until then the API answers its new captures and imports with 403, so an API client acting for it needs that person to accept in the web app (#1007).
+- Nothing to change. This release has no database migration, and 4.1.1's images run against the same database if you need to go back.
+- A Proton account that shows **Reconnect required** after the upgrade needs **Connect** once more. One that shows an error syncs again by itself.
 
 ### What's new
 
-<!-- At most five bullets, one sentence each, with no issue numbers. -->
-
-- A name the AI suggests for a live speaker is withdrawn when the line it quoted moves to another speaker, and turning the suggestions off hides names already offered.
-- **Test connection** with no model selected says the provider is reachable and asks you to choose a model, where it read as a passed test.
-- On a Claude or ChatGPT subscription, the live naming ask stops after 90 s and **Generate structure** after 180 s, where both ran for up to 300 s.
-- **Max Speakers** keeps its hint behind an "i" beside the box in the live toolbar, the import dialog and the reprocess dialog.
-- An import the server refuses shows the server's message in the dialog, where the page fell to an error screen.
+- Proton Calendar connects and syncs again after Proton moved a request Nojoin relies on. If Proton changes something again, Nojoin says to check for an update instead of to try later.
+- Renaming or merging people works for meetings made by older versions, and a rename also updates the AI notes of every meeting they are in.
+- Renaming a speaker no longer changes the transcript or your own notes, and renames made while notes are being written reach those notes.
+- Search and Meeting Chat across tagged meetings now find every meeting's AI notes as they are now. Existing meetings are added in the background.
+- Retrying a failed meeting keeps its notes, and after a restore keeps its previous transcript until the new one is ready.
 
 ### Upgrade
 

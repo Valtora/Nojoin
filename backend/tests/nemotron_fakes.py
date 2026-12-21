@@ -63,3 +63,34 @@ class ObservedRuntime:
         )
         probabilities = np.full((frames, 8), 0.125, np.float32)
         return NativeWindowResult(probabilities, cache_with_token(previous + 1))
+
+
+# Speakers 1-8 found channels 0-7, six seconds each, which fills all eight by
+# 48 s. A ninth voice arrives on speaker 3's channel, as Nemotron puts one once
+# its channels are full.
+CHANNEL_OF = {**{k: k - 1 for k in range(1, 9)}, 9: 2}
+EIGHT = [(6 * k, 6 * k + 6, k + 1) for k in range(8)]
+
+
+class TrackRuntime(ObservedRuntime):
+    """Nemotron's output read from the speaker ids the fake audio carries.
+
+    The audio is ``live_label_fakes.speaker_audio``: each sample holds the id of
+    the speaker talking, so each 10 ms frame is active on that speaker's channel.
+    """
+
+    asset_fingerprint = "track-assets"
+    runtime_fingerprint = "track-runtime"
+
+    def infer_window(
+        self, audio_window: np.ndarray, **kwargs: Any
+    ) -> NativeWindowResult:
+        result = super().infer_window(audio_window, **kwargs)
+        offset = 0 if kwargs["is_first"] else NemotronGeometry().n_fft // 2
+        probabilities = np.full_like(result.probabilities, 0.01)
+        for frame in range(len(probabilities)):
+            sample = min(len(audio_window) - 1, offset + frame * 160 + 80)
+            speaker = int(round(float(audio_window[sample])))
+            if speaker:
+                probabilities[frame, CHANNEL_OF[speaker]] = 0.9
+        return NativeWindowResult(probabilities, result.speaker_cache)

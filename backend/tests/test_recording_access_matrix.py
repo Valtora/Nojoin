@@ -129,19 +129,22 @@ ROUTE_ACCESS = {
     ("GET", "/transcripts/{recording_id}/chat"): VIEW,
     ("POST", "/transcripts/{recording_id}/chat"): VIEW,
     ("GET", "/transcripts/{recording_id}/export"): VIEW,
+    # Everyone who can open a meeting asks for, dismisses and adds suggestions;
+    # each acts on their own AI settings, dismissals and glossary.
+    ("GET", "/transcripts/{recording_id}/glossary-suggestions"): VIEW,
+    ("POST", "/transcripts/{recording_id}/glossary-suggestions/add"): VIEW,
+    ("POST", "/transcripts/{recording_id}/glossary-suggestions/dismiss"): VIEW,
+    ("POST", "/transcripts/{recording_id}/glossary-suggestions/generate"): VIEW,
     ("PUT", "/transcripts/{recording_id}/meeting-edge-focus"): OWNER_ONLY,
     ("GET", "/transcripts/{recording_id}/notes"): VIEW,
     ("PUT", "/transcripts/{recording_id}/notes"): EDIT,
     ("POST", "/transcripts/{recording_id}/notes/cancel"): EDIT,
     ("POST", "/transcripts/{recording_id}/notes/generate"): EDIT,
-    ("GET", "/transcripts/{recording_id}/notes/outputs"): VIEW,
-    ("PUT", "/transcripts/{recording_id}/notes/outputs/{output_id}"): EDIT,
-    ("DELETE", "/transcripts/{recording_id}/notes/outputs/{output_id}"): EDIT,
-    ("POST", "/transcripts/{recording_id}/notes/outputs/{output_id}/cancel"): EDIT,
     ("POST", "/transcripts/{recording_id}/replace"): EDIT,
     ("PUT", "/transcripts/{recording_id}/segments"): EDIT,
     ("PUT", "/transcripts/{recording_id}/segments/{segment_index}"): EDIT,
     ("PUT", "/transcripts/{recording_id}/segments/{segment_index}/text"): EDIT,
+    ("POST", "/transcripts/{recording_id}/speakers/background"): EDIT,
     ("GET", "/transcripts/{recording_id}/timeline-notes"): VIEW,
     ("POST", "/transcripts/{recording_id}/timeline-notes"): EDIT,
     ("DELETE", "/transcripts/{recording_id}/timeline-notes/{note_id}"): EDIT,
@@ -150,6 +153,7 @@ ROUTE_ACCESS = {
     ("PATCH", "/transcripts/{recording_id}/timeline-notes/{note_id}/attachment"): EDIT,
     ("POST", "/transcripts/{recording_id}/timeline-notes/{note_id}/attachment"): EDIT,
     ("GET", "/transcripts/{recording_id}/utterances"): VIEW,
+    ("PATCH", "/transcripts/{recording_id}/utterances/{utterance_id}/background"): EDIT,
     ("DELETE", "/transcripts/{recording_id}/utterances/{utterance_id}/locks"): EDIT,
     ("PATCH", "/transcripts/{recording_id}/utterances/{utterance_id}/speaker"): EDIT,
     ("POST", "/transcripts/{recording_id}/utterances/{utterance_id}/split"): EDIT,
@@ -314,12 +318,6 @@ REQUESTS: dict[tuple[str, str], dict] = {
         "json": {"notes_run_id": "00000000-0000-4000-8000-000000000001"}
     },
     ("PUT", "/transcripts/{recording_id}/notes"): {"json": {"notes": "Notes"}},
-    ("PUT", "/transcripts/{recording_id}/notes/outputs/{output_id}"): {
-        "json": {"notes": "Notes"}
-    },
-    ("POST", "/transcripts/{recording_id}/notes/outputs/{output_id}/cancel"): {
-        "json": {"notes_run_id": "00000000-0000-4000-8000-000000000001"}
-    },
     ("POST", "/transcripts/{recording_id}/replace"): {
         "json": {"find_text": "a", "replace_text": "b"}
     },
@@ -329,6 +327,15 @@ REQUESTS: dict[tuple[str, str], dict] = {
     },
     ("PUT", "/transcripts/{recording_id}/segments/{segment_index}/text"): {
         "json": {"text": "Hello"}
+    },
+    ("POST", "/transcripts/{recording_id}/glossary-suggestions/add"): {
+        "json": {"entries": [{"line": "ARR: annual recurring revenue"}]}
+    },
+    ("POST", "/transcripts/{recording_id}/glossary-suggestions/dismiss"): {
+        "json": {"term": "ARR"}
+    },
+    ("POST", "/transcripts/{recording_id}/speakers/background"): {
+        "json": {"diarization_labels": ["SPEAKER_00"], "background": True}
     },
     ("POST", "/transcripts/{recording_id}/timeline-notes"): {
         "json": {"kind": "point", "body": "Note", "anchor_ms": 0}
@@ -342,6 +349,9 @@ REQUESTS: dict[tuple[str, str], dict] = {
     ): _UPLOAD,
     ("PATCH", "/transcripts/{recording_id}/timeline-notes/{note_id}/attachment"): {
         "json": {"use_in_notes": True}
+    },
+    ("PATCH", "/transcripts/{recording_id}/utterances/{utterance_id}/background"): {
+        "json": {"background": True}
     },
     ("PATCH", "/transcripts/{recording_id}/utterances/{utterance_id}/speaker"): {
         "json": {"new_speaker_name": "Ann"}

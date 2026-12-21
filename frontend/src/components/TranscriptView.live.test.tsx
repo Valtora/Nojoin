@@ -179,21 +179,21 @@ describe("LiveTranscriptPanel", () => {
     expect(chip).not.toHaveClass("italic");
   });
 
-  it("describes settling on the line without a visible caption and removes the description when locked", () => {
+  it("describes settling on the line with no caption or hint, and removes the description when locked", () => {
     const segment = buildSegment({ id: "a", text: "Words still changing", settling_required: true, locked: false });
     const { rerender } = renderPanel([segment]);
     const line = screen.getByTestId("live-transcript-line");
     expect(line).toHaveAccessibleDescription("Corrections open when this line locks, usually within half a minute.");
     expect(screen.queryByText("Settling…")).not.toBeInTheDocument();
-    expect(screen.getByText("Lines settle as the conversation continues. Your corrections are kept."))
-      .toBeInTheDocument();
+    // The lines show they are settling, so no hint says it above them (#1165).
+    expect(screen.queryByText(/Lines settle|Your corrections are kept|Provisional\./)).not.toBeInTheDocument();
     expect(line.querySelector("p[data-segment-id]")?.textContent).toBe("Words still changing");
 
     rerender(<LiveTranscriptPanel segments={[{ ...segment, locked: true }]} hasLoaded />);
     expect(line).not.toHaveAttribute("aria-describedby");
   });
 
-  it("stops saying lines settle once the capture has stopped", () => {
+  it("says the full transcript is being made once the capture has stopped", () => {
     render(
       <LiveTranscriptPanel
         segments={[buildSegment({ id: "a", text: "Settled words", settling_required: true, locked: true })]}
@@ -202,7 +202,6 @@ describe("LiveTranscriptPanel", () => {
       />,
     );
 
-    expect(screen.queryByText(/Lines settle as the conversation continues/)).not.toBeInTheDocument();
     expect(screen.getByText("The full transcript is being made. Your corrections are kept."))
       .toBeInTheDocument();
   });

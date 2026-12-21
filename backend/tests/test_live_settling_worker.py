@@ -13,6 +13,7 @@ import torch
 from backend.processing import live_settling as worker
 from backend.processing import transcribe
 from backend.processing.engines.errors import TranscriptionError
+from backend.processing.live_endpoint import ENDPOINT_CAPTURE
 from backend.processing.live_settling_audio import chunk_has_speech, rolling_audio_tail
 from backend.utils.transcript_settling import CapturePublicationToken
 
@@ -282,22 +283,48 @@ def test_cpu_and_actual_fallback_disable_repetition(
     assert not rolling_lane.observations
 
 
-@pytest.mark.parametrize("backend", ["whisper", "parakeet", "canary"])
-@pytest.mark.parametrize("alignment_failure", [False, True])
-def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
+def test_an_endpoint_capture_turns_settling_off_on_a_gpu_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rolling_lane: Any
+) -> None:
+    # Each settling step would be a request of its own (#1143).
+    disabled: list[int] = []
+    monkeypatch.setattr(
+        worker, "_disable_cpu_episode", lambda step: disabled.append(step.sequence)
+    )
+    monkeypatch.setattr(transcribe, "loaded_transcription_device", lambda _: "cuda")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        worker, "_decode_words", lambda *_: pytest.fail("settling decoded")
+    )
+
+    result = worker.run_settling_step(_step(tmp_path), {ENDPOINT_CAPTURE: True})
+
+    assert not result.handled
+    assert disabled == [6]
+    assert not rolling_lane.observations
+
+
+# Whisper with word timestamps off stands for an engine whose answers lack word
+# times: its segments keep their text as one untimed word.
+@pytest.mark.parametrize(
+    ("backend", "timed"),
+    [("whisper", True), ("parakeet", True), ("whisper", False)],
+    ids=["whisper", "parakeet", "whisper-untimed"],
+)
+def test_engine_dispatch_preserves_absolute_word_times_or_untimed_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     backend: str,
-    alignment_failure: bool,
+    timed: bool,
 ) -> None:
-    from backend.processing import forced_alignment, vad
+    from backend.processing import forced_aligner_model
 
     step = replace(_step(tmp_path, sequence=0), audio_end_ms=8000)
     source = {
         "text": "Hello, world!",
         "segments": [{"start": 0.0, "end": 2.0, "text": "Hello, world!"}],
     }
-    timed = [
+    words = [
         {"word": "Hello,", "start": 0.2, "end": 0.8},
         {"word": "world!", "start": 1.1, "end": 1.8},
     ]
@@ -305,33 +332,18 @@ def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
 
     def infer(path: str, _config: Any) -> Any:
         calls.append(sf.info(path).duration)
-        if backend == "canary":
+        if not timed:
             return source
-        return {**source, "segments": [{**source["segments"][0], "words": timed}]}
+        return {**source, "segments": [{**source["segments"][0], "words": words}]}
 
-    def align(result: Any, path: str, _config: Any) -> Any:
-        assert sf.info(path).duration == 2
-        segment = result["segments"][0]
-        return {
-            **result,
-            "segments": [
-                {
-                    **segment,
-                    **(
-                        {"alignment_error": "unavailable"}
-                        if alignment_failure
-                        else {"words": timed}
-                    ),
-                }
-            ],
-        }
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("A local engine's live decode requested forced alignment")
 
     engine = SimpleNamespace(transcribe=infer, loaded_device=lambda _: "cuda")
     monkeypatch.setattr(transcribe, "_ENGINE_REGISTRY", {backend: engine})
-    monkeypatch.setattr(forced_alignment, "align_transcription", align)
+    monkeypatch.setattr(forced_aligner_model, "align_audio", forbidden)
     monkeypatch.setattr(
-        vad.silero_vad,
-        "save_audio",
+        "backend.utils.audio.save_wav_pcm16",
         lambda path, audio, sampling_rate: sf.write(
             path, audio.squeeze(0).numpy(), sampling_rate
         ),
@@ -339,18 +351,18 @@ def test_engine_dispatch_preserves_absolute_word_times_and_alignment_failure(
     payload, device = worker._decode_words(
         step, {"transcription_backend": backend}, torch.ones(32000) * 0.1, 6000
     )
-    words = payload["asr_segments"][0]["words"]
+    decoded = payload["asr_segments"][0]["words"]
     assert calls == [2]
     assert device == "cuda"
     assert payload["source_channel_activity"]["channel_count"] == 2
     assert "source_channel_evidence" in payload
-    if backend == "canary" and alignment_failure:
-        assert payload["alignment_error"] == "unavailable"
-        assert words[0]["word"] == "Hello, world!"
-        assert words[0]["start_ms"] is None and words[0]["end_ms"] is None
+    assert "alignment_error" not in payload
+    if timed:
+        assert [word["start_ms"] for word in decoded] == [6200, 7100]
+        assert [word["end_ms"] for word in decoded] == [6800, 7800]
     else:
-        assert [word["start_ms"] for word in words] == [6200, 7100]
-        assert [word["end_ms"] for word in words] == [6800, 7800]
+        assert [word["word"] for word in decoded] == ["Hello, world!"]
+        assert decoded[0]["start_ms"] is None and decoded[0]["end_ms"] is None
     assert not list(step.live_dir.glob("settling-*.wav"))
 
 
@@ -439,7 +451,6 @@ def test_manifest_checkpoint_dispatches_intelligence_for_public_rolling_changes(
         sequence=0,
         run=[0],
         new_segments=[],
-        state={},
         live_config={"_settling_public_changed": public_changed},
         live_config_hash="config",
         live_model_name="model",
@@ -455,7 +466,6 @@ def test_manifest_checkpoint_dispatches_intelligence_for_public_rolling_changes(
 def test_redecoded_words_keep_their_own_audio_source_when_the_window_changes_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from backend.processing import vad
 
     step = _step(tmp_path, sequence=1)
     microphone = np.zeros((32000, 2), np.float32)
@@ -484,8 +494,7 @@ def test_redecoded_words_keep_their_own_audio_source_when_the_window_changes_sou
     )
     monkeypatch.setattr(transcribe, "loaded_transcription_device", lambda _: "cuda")
     monkeypatch.setattr(
-        vad.silero_vad,
-        "save_audio",
+        "backend.utils.audio.save_wav_pcm16",
         lambda path, audio, sampling_rate: sf.write(
             path, audio.squeeze(0).numpy(), sampling_rate
         ),

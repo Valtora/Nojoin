@@ -127,9 +127,9 @@ export function usesParakeet(settings: Settings): boolean {
  *  - theme is written by ThemeProvider into local storage, not through settings;
  *  - processing_tuning_install is read-only context the API supplies (the
  *    installation's tuning values) for validation, not a value anyone sets;
- *  - live_speaker_labels, live_speaker_labels_keep_nemotron, speaker_engine
- *    and sentence_start_correction are install-wide settings managed through
- *    config.json or the administrator API, without frontend controls;
+ *  - live_speaker_labels, speaker_engine and sentence_start_correction are
+ *    install-wide settings managed through config.json or the administrator
+ *    API, without frontend controls;
  *  - the rest are read by the backend and have never had a frontend control.
  */
 export const UNSURFACED_SETTINGS_KEYS = [
@@ -137,7 +137,6 @@ export const UNSURFACED_SETTINGS_KEYS = [
   "enable_auto_voiceprints",
   "enable_live_transcription",
   "live_speaker_labels",
-  "live_speaker_labels_keep_nemotron",
   "speaker_engine",
   "sentence_start_correction",
   "processing_device",
@@ -297,12 +296,12 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
   {
     id: "recording-source",
     label: "Recording source",
-    description: "What Start Meeting records in this browser: your microphone and system audio, your microphone only, or a choice at every Start.",
+    description: "What Start Meeting records in this browser: your microphone and system audio, your microphone and an audio device, your microphone only, or a choice at every Start.",
     category: "recording",
     access: "all",
     scope: "browser",
     defaultValue: DEFAULT_CAPTURE_SETTINGS.startMode,
-    keywords: ["recording source", "system audio", "share", "share picker", "screen share", "tab audio", "microphone only", "mic only", "in-room", "ask each time", "capture source"],
+    keywords: ["recording source", "system audio", "share", "share picker", "screen share", "tab audio", "microphone only", "mic only", "in-room", "ask each time", "capture source", "audio device", "loopback"],
   },
   {
     id: "recording-microphone",
@@ -313,6 +312,16 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     scope: "browser",
     defaultValue: DEFAULT_CAPTURE_SETTINGS.microphoneDeviceId,
     keywords: ["microphone", "mic", "device", "input", "capture", "browser capture"],
+  },
+  {
+    id: "recording-audio-device",
+    label: "Audio device",
+    description: "The input that carries what this computer plays, recorded as the meeting's audio with Microphone and an audio device.",
+    category: "recording",
+    access: "all",
+    scope: "browser",
+    defaultValue: DEFAULT_CAPTURE_SETTINGS.loopbackDeviceId,
+    keywords: ["audio device", "loopback", "monitor", "monitor source", "pipewire", "pulseaudio", "stereo mix", "vb-cable", "virtual cable", "blackhole", "system audio", "firefox", "safari", "native app"],
   },
   {
     id: "recording-release-microphone-on-pause",
@@ -337,7 +346,7 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
   {
     id: "recording-shared-audio-gain",
     label: "Shared-audio gain",
-    description: "The shared tab or system audio level relative to your microphone.",
+    description: "The shared tab, system audio or audio device level relative to your microphone.",
     category: "recording",
     access: "all",
     scope: "browser",
@@ -424,18 +433,6 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     settingsKeys: ["enable_vad"],
     defaultValue: true,
     keywords: ["vad", "voice activity detection", "silence", "filter", "processing", "quiet speech", "distant", "far-field", "mute non-speech", "unmuted"],
-  },
-  {
-    id: "recording-vad-mute-diarization",
-    label: "Faster speaker separation",
-    description:
-      "Speaker separation skips silence: long recordings finish sooner, but speakers are told apart less well.",
-    category: "recording",
-    access: "all",
-    advanced: "safe-default",
-    settingsKeys: ["vad_mute_diarization"],
-    defaultValue: false,
-    keywords: ["faster", "speed", "long recordings", "vad", "mute", "mute non-speech", "silence", "diarization", "speaker separation", "short replies"],
   },
   {
     id: "recording-remeasure-delivery",
@@ -573,7 +570,7 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     access: "admin",
     scope: "everyone",
     settingsKeys: ["transcription_backend"],
-    keywords: ["engine", "transcription", "speech to text", "asr", "whisper", "parakeet", "canary", "backend"],
+    keywords: ["engine", "transcription", "speech to text", "asr", "whisper", "parakeet", "backend"],
   },
   {
     id: "transcription-model",
@@ -583,20 +580,21 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     access: "admin",
     scope: "everyone",
     advanced: "can-degrade",
-    settingsKeys: ["whisper_model_size", "parakeet_model", "canary_model"],
-    keywords: ["whisper model", "model size", "tiny", "base", "small", "medium", "large", "turbo", "parakeet", "canary", "accuracy"],
+    settingsKeys: ["whisper_model_size", "parakeet_model"],
+    keywords: ["whisper model", "model size", "tiny", "base", "small", "medium", "large", "turbo", "parakeet", "accuracy"],
   },
   {
     id: "transcription-endpoint",
     label: "Transcription endpoint",
     description:
-      "Send recordings' audio to OVHcloud AI Endpoints, Cloudflare Workers AI or an OpenAI-compatible speech-to-text service for their final transcripts.",
+      "Send recordings' audio to OVHcloud AI Endpoints, Cloudflare Workers AI or an OpenAI-compatible speech-to-text service for their final transcripts or live captions.",
     category: "transcription",
     access: "admin",
     scope: "everyone",
     advanced: "external-credentials",
     settingsKeys: [
       "transcription_endpoint_enabled",
+      "transcription_endpoint_live_enabled",
       "transcription_endpoint_provider",
       "transcription_endpoint_url",
       "transcription_endpoint_model",
@@ -641,26 +639,6 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
   },
 
   // ------------------------------------------------------------------ notes
-  {
-    id: "notes-glossary-suggestions",
-    label: "Suggest glossary terms automatically",
-    description: "Create glossary suggestions after each meeting, ready to review in Notes.",
-    category: "notes",
-    access: "all",
-    settingsKeys: ["glossary_suggestions_enabled"],
-    defaultValue: false,
-    keywords: ["glossary", "suggestions", "terms", "automatic", "vocabulary"],
-  },
-  {
-    id: "notes-glossary-suggestions-limit",
-    label: "Maximum glossary suggestions",
-    description: "Suggest between 5 and 50 terms each time; the default is 15.",
-    category: "notes",
-    access: "all",
-    settingsKeys: ["glossary_suggestions_limit"],
-    defaultValue: 15,
-    keywords: ["glossary", "suggestions", "limit", "terms", "extract"],
-  },
   {
     id: "notes-structure",
     label: "Notes structure",

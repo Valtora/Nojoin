@@ -55,6 +55,14 @@ PAID_PLAN_MODEL = 5035
 
 WHO = "Cloudflare"
 
+# Recording needs segments, and Workers AI's ``whisper`` and ``whisper-tiny-en``
+# give only top-level ``words``. Test connection checks for segments itself: its
+# second of silence comes back without the text that makes ``_map`` look.
+NO_SEGMENTS = (
+    "the answer has no segments; choose a Whisper model that gives them, such as "
+    f"{DEFAULT_CLOUDFLARE_MODEL}"
+)
+
 
 def _body(response: Any) -> Any:
     try:
@@ -122,6 +130,7 @@ def _status_failure(
             f"code {PAID_PLAN_MODEL})",
             "Move the Cloudflare account to the Workers Paid plan, or choose "
             "another model in Settings > Transcription.",
+            kind="paid_plan",
         )
     if status == 429:
         # Only a used-up daily allowance is not retried.
@@ -129,24 +138,30 @@ def _status_failure(
             "the free daily Workers AI allowance is used up (HTTP 429)",
             "It resets at 00:00 UTC. Retry processing then, or move the "
             "Cloudflare account to the Workers Paid plan.",
+            kind="allowance",
         )
     if status in (401, 403):
         return EndpointFailure(
             f"{WHO} refused the request (HTTP {status}){suffix}",
             f"Check {settings.key_env} in .env, that the token has Workers AI "
             "Read and Edit, and that the account ID is the token's account.",
+            kind="auth",
         )
     if status == 404:
         return EndpointFailure(
             f"{WHO} does not know the account or the model (HTTP {status}){suffix}",
             "Check the account ID and model in Settings > Transcription.",
+            kind="unknown_model",
         )
     if status == 413:
         return EndpointFailure(
             f"{WHO} refused a {upload_bytes / 1_000_000:.1f} MB request as too "
-            "large (HTTP 413)"
+            "large (HTTP 413)",
+            kind="refused",
         )
-    return EndpointFailure(f"{WHO} refused the request (HTTP {status}){suffix}")
+    return EndpointFailure(
+        f"{WHO} refused the request (HTTP {status}){suffix}", kind="refused"
+    )
 
 
 def unwrap(body: Any, api_key: str | None) -> dict[str, Any]:
@@ -163,7 +178,9 @@ def unwrap(body: Any, api_key: str | None) -> dict[str, Any]:
     ):
         detail = short_detail(_errors_detail(body), api_key)
         suffix = f": {detail}" if detail else ""
-        raise EndpointFailure(f"{WHO} could not transcribe the audio{suffix}")
+        raise EndpointFailure(
+            f"{WHO} could not transcribe the audio{suffix}", kind="refused"
+        )
     result = body.get("result", body)
     if not isinstance(result, dict) or not isinstance(result.get("text"), str):
         raise EndpointResponseError("the answer is not a transcription")
@@ -216,7 +233,7 @@ class _CloudflareClient:
             )
         body = _body(response)
         if body is None:
-            raise EndpointFailure(f"{WHO}'s answer is not JSON")
+            raise EndpointFailure(f"{WHO}'s answer is not JSON", kind="bad_response")
         return as_verbose_json(unwrap(body, self.settings.api_key))
 
 
@@ -254,13 +271,16 @@ class CloudflareEngine(WindowedEndpointEngine):
 
     def _map(self, payload: Any, offset_s: float, duration_s: float) -> WindowResult:
         if payload["text"].strip() and not isinstance(payload.get("segments"), list):
-            raise EndpointResponseError(
-                "the answer has no segments; choose a Whisper model that gives "
-                f"them, such as {DEFAULT_CLOUDFLARE_MODEL}"
-            )
+            raise EndpointResponseError(NO_SEGMENTS)
         return super()._map(payload, offset_s, duration_s)
 
     def _judge_probe(self, client: _CloudflareClient, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload.get("segments"), list):
+            return {
+                "ok": False,
+                "message": f"{self.label} answered, but {NO_SEGMENTS}.",
+                "word_timestamps": None,
+            }
         if has_word_list(payload):
             return {
                 "ok": True,

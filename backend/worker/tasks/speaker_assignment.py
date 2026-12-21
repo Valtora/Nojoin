@@ -21,6 +21,9 @@ from sqlmodel import col
 
 from backend.models.pipeline import TranscriptUtterance
 from backend.models.speaker_name_event import SpeakerNameEvent
+from backend.utils.canonical_pipeline.background_carry import (
+    speakers_ending_in_background,
+)
 from backend.utils.canonical_pipeline.constants import (
     SPEAKER_ASSIGNMENT_AUTHORITY_MANUAL,
     SPEAKER_ASSIGNMENT_SOURCE_MANUAL,
@@ -47,7 +50,6 @@ from .speaker_name_carryover import (
     CarriedNames,
     apply_pending_names,
     carry_names_to_final_speakers,
-    follow_merge_chain,
     surviving_speaker,
 )
 
@@ -114,15 +116,39 @@ class _LabelWork:
     existing_speaker: RecordingSpeaker | None
 
 
-def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) -> dict:
-    """Extract a measured voiceprint per diarized speaker, if enabled."""
+def _voiceprints_wanted(ctx, diarization_result) -> bool:
+    if not ctx.merged_config.get("enable_auto_voiceprints", True):
+        logger.info("Skipping voiceprint extraction (enable_auto_voiceprints=False)")
+        return False
+    return bool(diarization_result)
+
+
+def extract_run_voiceprints(ctx, diarization_result) -> dict:
+    """Extract a measured voiceprint per diarized speaker, if enabled.
+
+    Writes no progress and commits nothing: before the merge
+    (``line_voices.py``), a first-time recording's text is not published yet,
+    and a failed write there would lose it.
+    """
     from backend.processing.embedding_core import extract_embeddings
 
-    merged_config = ctx.merged_config
-    if not merged_config.get("enable_auto_voiceprints", True):
-        logger.info("Skipping voiceprint extraction (enable_auto_voiceprints=False)")
+    if not _voiceprints_wanted(ctx, diarization_result):
         return {}
-    if not diarization_result:
+    logger.info("Extracting speaker voiceprints (enable_auto_voiceprints=True)")
+    return extract_embeddings(
+        ctx.diarization_audio_path,
+        diarization_result,
+        device_str=ctx.merged_config.get("processing_device", "cpu"),
+        config=ctx.merged_config,
+    )
+
+
+def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) -> dict:
+    """The run's voiceprints: the ones taken before the merge
+    (``line_voices.py``), or extracted now, showing the step as progress."""
+    if getattr(ctx, "speaker_voiceprints", None) is not None:
+        return ctx.speaker_voiceprints
+    if not _voiceprints_wanted(ctx, diarization_result):
         return {}
 
     session = ctx.session
@@ -133,39 +159,20 @@ def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) 
     recording.processing_progress = 90
     session.add(recording)
     session.commit()
-    logger.info("Extracting speaker voiceprints (enable_auto_voiceprints=True)")
-
-    return extract_embeddings(
-        ctx.diarization_audio_path,
-        diarization_result,
-        device_str=merged_config.get("processing_device", "cpu"),
-        config=merged_config,
-    )
+    return extract_run_voiceprints(ctx, diarization_result)
 
 
 def _identity_from_existing_row(
-    session, existing_speaker: RecordingSpeaker | None, label: str
+    existing_speaker: RecordingSpeaker | None, label: str
 ) -> _ResolvedIdentity | None:
     """Recover an identity the user (or a previous run) already established.
 
     Returns ``None`` when the row carries no such authority, leaving the caller
-    free to fall through to voiceprint matching.
+    free to fall through to voiceprint matching. A merged row never gets here
+    (``_keep_merge``).
     """
     if not existing_speaker:
         return None
-
-    if existing_speaker.merged_into_id:
-        logger.info("Speaker %s is merged. Resolving target...", label)
-        target = follow_merge_chain(session, existing_speaker, label)
-        resolved_name = target.name or target.local_name or target.diarization_label
-        logger.info("Resolved %s (Merged) -> %s", label, resolved_name)
-        # Identified either way: a global link is honoured, and a purely local
-        # merge still represents a decision that must not be re-litigated.
-        return _ResolvedIdentity(
-            name=resolved_name,
-            global_speaker_id=target.global_speaker_id,
-            is_identified=True,
-        )
 
     if existing_speaker.local_name:
         logger.info(
@@ -211,6 +218,7 @@ def _learn_from_confident_match(session, best_match, embedding, best_score) -> N
         embedding_version_of,
         merge_embeddings,
     )
+    from backend.processing.engines.errors import is_task_interruption
 
     if best_match.is_voiceprint_locked:
         return
@@ -231,6 +239,8 @@ def _learn_from_confident_match(session, best_match, embedding, best_score) -> N
         best_match.embedding_version = embedding_version_of(best_match)
         session.add(best_match)
     except Exception as e:  # noqa: BLE001 -- boundary: embedding update is best-effort
+        if is_task_interruption(e):
+            raise
         logger.warning(f"Failed to update embedding for {best_match.name}: {e}")
 
 
@@ -308,10 +318,6 @@ def _identity_from_voiceprint(
         return None
 
     logger.info(f"Identified {label} as {best_match.name} (Score: {best_score:.2f})")
-    # Nobody has confirmed the match, even when it is strong enough to show
-    # a plain name, so by default it teaches the person's voiceprint nothing.
-    if library_learns_automatically(owner_settings(session, recording.user_id)):
-        _learn_from_confident_match(session, best_match, embedding, best_score)
     return _ResolvedIdentity(
         name=best_match.name,
         global_speaker_id=best_match.id,
@@ -336,6 +342,81 @@ def _rewrite_segment_labels(
             )
 
 
+def _merge_survivor(session, row: RecordingSpeaker) -> RecordingSpeaker | None:
+    """The unmerged speaker a row's merges end on, the row itself if it has none.
+
+    None where they loop, break off or leave the recording, as rows a run
+    made before #1293 can.
+    """
+    current, seen = row, {row.id}
+    while current.merged_into_id is not None:
+        nxt = session.get(RecordingSpeaker, current.merged_into_id)
+        if nxt is None or nxt.id in seen or nxt.recording_id != row.recording_id:
+            return None
+        seen.add(nxt.id)
+        current = nxt
+    return current
+
+
+def _identifying_name(session, speaker: RecordingSpeaker) -> str | None:
+    """The name a later label would resolve to for this speaker, if any.
+
+    Its own name, else its person's. A sequential "Speaker N" identifies no
+    one: this run numbers its unnamed speakers afresh.
+    """
+    names = [speaker.local_name]
+    if speaker.global_speaker_id is not None:
+        person = session.get(GlobalSpeaker, speaker.global_speaker_id)
+        names.append(person.name if person is not None else None)
+    return next(
+        (name for name in names if name and not is_placeholder_speaker_name(name)),
+        None,
+    )
+
+
+def _keep_merge(
+    session,
+    label: str,
+    row: RecordingSpeaker | None,
+    final_segments: list[dict],
+    resolved_names_map: dict,
+) -> dict | None:
+    """Send a merged speaker's speech to the speaker its merges end on.
+
+    A run that keeps the recording's rows (a settled reprocess, a requeued
+    run) reuses them by diarisation label. A row merged into another, by hand
+    or by an earlier run, stays merged: a merge is a decision this run does
+    not re-litigate, and the label's speech is the survivor's, under its name.
+    Persisting the row instead, still merged, would let the survivor join it
+    by that name later in the run, each merged into the other (#1293).
+
+    Returns where the label landed, or None for a row that is not merged. A
+    row whose merges loop has no survivor, so it is unmerged instead, to stand
+    for the label's speech.
+    """
+    if row is None or not row.merged_into_id:
+        return None
+    survivor = _merge_survivor(session, row)
+    if survivor is None:
+        logger.warning("Speaker %s's merges loop: unmerging it", label)
+        row.merged_into_id = None
+        session.add(row)
+        return None
+    name = survivor.name or survivor.local_name or survivor.diarization_label
+    logger.info(
+        "Speaker %s is merged: its speech goes to %s (%s)",
+        label,
+        survivor.diarization_label,
+        name,
+    )
+    _rewrite_segment_labels(final_segments, label, survivor.diarization_label)
+    entry = {"id": survivor.id, "label": survivor.diarization_label}
+    identifying = _identifying_name(session, survivor)
+    if identifying is not None:
+        resolved_names_map.setdefault(identifying, entry)
+    return {**entry, "name": name}
+
+
 def _absorb_into_existing_name(
     session,
     work: _LabelWork,
@@ -343,17 +424,38 @@ def _absorb_into_existing_name(
     target_id: int,
     target_label: str,
     final_segments: list[dict],
-) -> None:
-    """Merge this label into the earlier label that already holds its name."""
+) -> tuple[int, str] | None:
+    """Merge this label into the earlier label that already holds its name.
+
+    It goes to the speaker that label's merges end on, so a merge never points
+    at a merged row, and returns that speaker's id and label. None, merging
+    nothing, where those merges loop or end on this label's own row, which a
+    merge would close into a loop.
+    """
     from backend.processing.embedding_core import EMBEDDING_METHOD_VERSION
 
+    survivor_id, survivor_label = target_id, target_label
+    target = session.get(RecordingSpeaker, target_id)
+    if target is not None:
+        survivor = _merge_survivor(session, target)
+        if survivor is None or (
+            work.existing_speaker is not None
+            and survivor.id == work.existing_speaker.id
+        ):
+            logger.warning(
+                "Not merging %s into %s: their merges would loop",
+                work.label,
+                target_label,
+            )
+            return None
+        survivor_id, survivor_label = survivor.id, survivor.diarization_label
     logger.info(
         f"Auto-Merge: '{work.identity.name}' already assigned to {target_label}. "
-        f"Merging {work.label} into {target_label}."
+        f"Merging {work.label} into {survivor_label}."
     )
 
     if work.existing_speaker:
-        work.existing_speaker.merged_into_id = target_id
+        work.existing_speaker.merged_into_id = survivor_id
         work.existing_speaker.name = work.identity.name
         work.existing_speaker.local_name = None
         session.add(work.existing_speaker)
@@ -369,13 +471,14 @@ def _absorb_into_existing_name(
                 ),
                 embedding_speech_seconds=work.speech_seconds,
                 global_speaker_id=work.identity.global_speaker_id,
-                merged_into_id=target_id,
+                merged_into_id=survivor_id,
             )
         )
     session.flush()
 
     # Keep the transcript coherent with the merge that just happened.
-    _rewrite_segment_labels(final_segments, work.label, target_label)
+    _rewrite_segment_labels(final_segments, work.label, survivor_label)
+    return survivor_id, survivor_label
 
 
 def _apply_name_provenance(row: RecordingSpeaker, identity: _ResolvedIdentity) -> None:
@@ -435,8 +538,10 @@ def _persist_speaker(session, work: _LabelWork) -> int | None:
 
         # This run's voiceprint was offered to no one, so the guard judges it
         # against the person the speaker ends up linked to. Only a speaker
-        # already there reaches this (named during capture, or a requeued
-        # run): reprocessing deletes the recording's speakers first.
+        # already there reaches this (named during capture, a requeued run, or
+        # a retry on a recording made with Refine live words, which reuses its
+        # speaker rows): an ordinary reprocess deletes the recording's
+        # speakers first.
         person_id = work.existing_speaker.global_speaker_id
         judge_drift(
             work.existing_speaker,
@@ -458,6 +563,7 @@ def _run_duplicate_merge_pass(
     transcript, but it is reported to the metric stream rather than swallowed.
     """
     from backend.processing.diarization_stats import speech_seconds_by_label
+    from backend.processing.engines.errors import is_task_interruption
 
     try:
         from backend.processing.speaker_merge import merge_duplicate_speakers
@@ -470,6 +576,8 @@ def _run_duplicate_merge_pass(
             # imported recording, so speech duration is the only survivor
             # evidence available on that path.
             speech_seconds=speech_seconds_by_label(diarization_result),
+            # A reused recording's rows the run gave no speech stay out.
+            labels=_collect_ordered_final_speaker_labels(final_segments),
         )
         if merge_pairs:
             logger.info(
@@ -478,6 +586,8 @@ def _run_duplicate_merge_pass(
                 ctx.recording_id,
             )
     except Exception as e:  # noqa: BLE001 -- boundary: merge pass is best-effort
+        if is_task_interruption(e):
+            raise
         logger.warning("[SpeakerMerge] Merge pass failed, continuing: %s", e)
         # A swallowed failure must still be visible in the metric stream,
         # otherwise it is indistinguishable from a pass that merged nothing.
@@ -530,13 +640,14 @@ def _record_voiceprint_match(
 
 
 def _identity_from_carried_name(
-    carried: CarriedNames, label: str, existing_speaker: RecordingSpeaker | None
+    carried: CarriedNames, label: str
 ) -> _ResolvedIdentity | None:
-    """A name a user gave for this label's speech, unless a hand merge decided it."""
+    """A name a user gave for this label's speech.
+
+    A merged row never gets here: its merge decides (``_keep_merge``).
+    """
     name = carried.held.get(label)
-    if name is None or (
-        existing_speaker is not None and existing_speaker.merged_into_id
-    ):
+    if name is None:
         return None
     logger.info("Carrying %s's name for %s from a naming act", name.name, label)
     return _ResolvedIdentity(
@@ -557,7 +668,7 @@ def _resolve_identity(
     existing_speaker: RecordingSpeaker | None,
 ) -> _ResolvedIdentity:
     """Resolve one label, preferring established identity over inference."""
-    identity = _identity_from_existing_row(session, existing_speaker, label)
+    identity = _identity_from_existing_row(existing_speaker, label)
     if identity:
         return identity
 
@@ -652,6 +763,39 @@ def _fold_live_merges(  # noqa: PLR0913 - the loop's state, handed over whole
         )
 
 
+def _learn_from_matches(
+    session,
+    recording: Recording,
+    matched: list[_LabelWork],
+    final_segments: list[dict],
+) -> None:
+    """Let each voiceprint match teach its person, where the owner allows it.
+
+    Nobody has confirmed a match, even when it is strong enough to show a
+    plain name, so by default it teaches the person's voiceprint nothing.
+    Nor does a speaker that ends the run in the background, known only once
+    the merges are done (#1254).
+    """
+    if not matched or not library_learns_automatically(
+        owner_settings(session, recording.user_id)
+    ):
+        return
+    background = speakers_ending_in_background(session, recording.id, final_segments)
+    for work in matched:
+        speaker = surviving_speaker(session, recording.id, work.label)
+        if speaker is not None and speaker.id in background:
+            logger.info(
+                "Not learning from %s: its speaker stays in the background",
+                work.label,
+            )
+            continue
+        person = session.get(GlobalSpeaker, work.identity.global_speaker_id)
+        if person is not None:
+            _learn_from_confident_match(
+                session, person, work.embedding, work.identity.confidence
+            )
+
+
 def assign_and_identify_speakers(
     ctx,
     recording: Recording,
@@ -687,6 +831,7 @@ def assign_and_identify_speakers(
     # Final speakers a live merge folds into another, made once the loop is
     # done, so they take no "Speaker N" of their own.
     folded: list[str] = []
+    matched: list[_LabelWork] = []
 
     for label in ordered_speakers:
         if label in carried.folds:
@@ -697,14 +842,18 @@ def assign_and_identify_speakers(
             .where(RecordingSpeaker.recording_id == recording.id)
             .where(RecordingSpeaker.diarization_label == label)
         ).first()
+        kept = _keep_merge(
+            session, label, existing_speaker, final_segments, resolved_names_map
+        )
+        if kept is not None:
+            landed[label] = kept
+            continue
 
         voiceprint = speaker_voiceprints.get(label)
         embedding = voiceprint.embedding if voiceprint is not None else None
         # A user's name for this speech outranks the row's own name and any
-        # voiceprint match; only a merge decided by hand comes before it.
-        identity = _identity_from_carried_name(
-            carried, label, existing_speaker
-        ) or _resolve_identity(
+        # voiceprint match; only a merge the row carries comes before it.
+        identity = _identity_from_carried_name(carried, label) or _resolve_identity(
             session,
             recording=recording,
             label=label,
@@ -726,9 +875,16 @@ def assign_and_identify_speakers(
             ),
             existing_speaker=existing_speaker,
         )
+        if identity.name_source == SOURCE_VOICEPRINT:
+            matched.append(work)
 
-        target = resolved_names_map.get(identity.name)
-        if target and target["label"] != label:
+        # A placeholder names nobody, so two that match are not one speaker.
+        target = (
+            None
+            if is_placeholder_speaker_name(identity.name)
+            else resolved_names_map.get(identity.name)
+        )
+        survivor = (
             _absorb_into_existing_name(
                 session,
                 work,
@@ -736,7 +892,15 @@ def assign_and_identify_speakers(
                 target_label=target["label"],
                 final_segments=final_segments,
             )
-            landed[label] = {**target, "name": identity.name}
+            if target and target["label"] != label
+            else None
+        )
+        if survivor is not None:
+            landed[label] = {
+                "id": survivor[0],
+                "label": survivor[1],
+                "name": identity.name,
+            }
             continue
 
         logger.info("Mapped %s -> %s", label, identity.name)
@@ -752,9 +916,37 @@ def assign_and_identify_speakers(
     _run_duplicate_merge_pass(ctx, recording, final_segments, diarization_result)
     apply_pending_names(session, recording, carried.pending)
     _move_live_lines(session, recording, carried.live_lines)
+    _learn_from_matches(session, recording, matched, final_segments)
+
+
+def number_speakers(session, recording_id: int, final_segments: list[dict]) -> None:
+    """Give each label without a speaker row an unnamed one, "Speaker 1" onwards.
+
+    What a run falls back to when its speakers could not be assigned: the
+    labels still tell the voices apart.
+    """
+    known = set(
+        session.exec(
+            select(RecordingSpeaker.diarization_label).where(
+                RecordingSpeaker.recording_id == recording_id
+            )
+        ).all()
+    )
+    labels = _collect_ordered_final_speaker_labels(final_segments)
+    for number, label in enumerate(labels, start=1):
+        if label not in known:
+            session.add(
+                RecordingSpeaker(
+                    recording_id=recording_id,
+                    diarization_label=label,
+                    name=f"Speaker {number}",
+                )
+            )
+    session.flush()
 
 
 __all__ = [
     "assign_and_identify_speakers",
+    "number_speakers",
     "_collect_ordered_final_speaker_labels",
 ]

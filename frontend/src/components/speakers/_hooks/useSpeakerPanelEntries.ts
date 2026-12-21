@@ -30,6 +30,8 @@ export interface SpeakerPanelEntry {
   pendingName: SpeakerPanelPendingName | null;
   /** Pending names and unlocked voice matches: Not {name} decides these members. */
   dismissibleNameLabels: string[];
+  /** Every member was moved to the background (#1204): listed apart, with Restore. */
+  background: boolean;
 }
 
 export interface SpeakerPanelPendingName {
@@ -154,6 +156,7 @@ export function useSpeakerPanelEntries(
           dismissibleNameLabels: sortedMembers
             .filter(nameCanBeDismissed)
             .map((speaker) => speaker.diarization_label),
+          background: sortedMembers.every((speaker) => speaker.is_background === true),
         } satisfies SpeakerPanelEntry;
       })
       .sort((left, right) => {

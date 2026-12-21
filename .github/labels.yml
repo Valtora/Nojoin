@@ -99,6 +99,9 @@
 - name: "held-pin"
   color: "b60205"
   description: "A deliberately held dependency pin can now move"
+- name: "ffmpeg-pin"
+  color: "b60205"
+  description: "FFmpeg has a newer point release than the images' pin"
 
 # --- Type: applied by the issue templates (GitHub defaults, kept as created) ---
 - name: "bug"

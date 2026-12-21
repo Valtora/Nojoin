@@ -31,6 +31,7 @@ import { isAdministrator } from "@/lib/roles";
 import { ChatMessage, CliOAuthStatus, RecordingId, Tag } from "@/types";
 import Link from "next/link";
 import MarkdownBubble from "./MarkdownBubble";
+import { withoutCaptureMarkers } from "@/lib/notes/captureMarker";
 import { useNotificationStore } from "@/lib/notificationStore";
 import { useStickToBottom } from "@/lib/useStickToBottom";
 import ConfirmationModal from "./ConfirmationModal";
@@ -390,7 +391,7 @@ export default function ChatPanel({
                     <div className="w-full">
                       {msg.content ? (
                         <>
-                          <MarkdownBubble content={msg.content} />
+                          <MarkdownBubble content={withoutCaptureMarkers(msg.content)} />
                           {isStreaming && index === messages.length - 1 && (
                             <span className="inline-block w-2 h-4 ml-1 bg-surface-card animate-pulse align-middle"></span>
                           )}

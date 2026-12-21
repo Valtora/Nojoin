@@ -17,6 +17,7 @@ from backend.core.backup import runtime
 from backend.core.backup.paths import _build_runtime_document_path
 from backend.core.backup.restore.context import RowOutcome, _RowContext
 from backend.core.backup.restore.identity import _claim_unique_public_id
+from backend.utils.capture_markers import replace_capture_ids
 
 logger = logging.getLogger(__name__)
 
@@ -31,34 +32,28 @@ def _resolve_calendar_provider_configs(ctx: "_RowContext") -> "RowOutcome":
     ).first()
 
     if existing_config:
-        if ctx.state.overwrite_existing:
+        # Only gaps are filled. Whether the provider and its push notifications
+        # are on stays as this installation set them: push needs this
+        # installation reachable from the internet, which the archive cannot say.
+        updated = False
+        if not existing_config.client_id and candidate.client_id:
             existing_config.client_id = candidate.client_id
+            updated = True
+        if (
+            not existing_config.client_secret_encrypted
+            and candidate.client_secret_encrypted
+        ):
             existing_config.client_secret_encrypted = candidate.client_secret_encrypted
+            updated = True
+        if (
+            candidate.provider == runtime.CalendarProvider.MICROSOFT.value
+            and not existing_config.tenant_id
+            and candidate.tenant_id
+        ):
             existing_config.tenant_id = candidate.tenant_id
-            existing_config.enabled = candidate.enabled
+            updated = True
+        if updated:
             ctx.session.add(existing_config)
-        else:
-            updated = False
-            if not existing_config.client_id and candidate.client_id:
-                existing_config.client_id = candidate.client_id
-                updated = True
-            if (
-                not existing_config.client_secret_encrypted
-                and candidate.client_secret_encrypted
-            ):
-                existing_config.client_secret_encrypted = (
-                    candidate.client_secret_encrypted
-                )
-                updated = True
-            if (
-                candidate.provider == runtime.CalendarProvider.MICROSOFT.value
-                and not existing_config.tenant_id
-                and candidate.tenant_id
-            ):
-                existing_config.tenant_id = candidate.tenant_id
-                updated = True
-            if updated:
-                ctx.session.add(existing_config)
 
         if ctx.old_id is not None:
             ctx.state.id_map["calendar_provider_configs"][ctx.old_id] = (
@@ -73,6 +68,45 @@ def _keep_live_proton_connection(ctx: "_RowContext", existing: Any) -> "RowOutco
     if ctx.old_id is not None:
         ctx.state.id_map["calendar_connections"][ctx.old_id] = existing.id
     return RowOutcome.HANDLED
+
+
+def _merge_calendar_connection_fields(existing_connection, candidate) -> bool:
+    """Fill a connection's gaps from the archive; its tokens stay as they are here.
+
+    Sync state moves only when the archive's sync is at least as recent as the
+    target's. Returns whether anything changed.
+    """
+    updated = False
+    for field in (
+        "email",
+        "display_name",
+        "access_token_encrypted",
+        "refresh_token_encrypted",
+        "token_expires_at",
+    ):
+        if not getattr(existing_connection, field) and getattr(candidate, field):
+            setattr(existing_connection, field, getattr(candidate, field))
+            updated = True
+
+    if not existing_connection.granted_scopes and candidate.granted_scopes:
+        existing_connection.granted_scopes = candidate.granted_scopes
+        updated = True
+
+    existing_sync_marker = (
+        existing_connection.last_synced_at or existing_connection.last_sync_completed_at
+    )
+    candidate_sync_marker = candidate.last_synced_at or candidate.last_sync_completed_at
+    if candidate_sync_marker and (
+        existing_sync_marker is None or candidate_sync_marker >= existing_sync_marker
+    ):
+        existing_connection.sync_status = candidate.sync_status
+        existing_connection.sync_error = candidate.sync_error
+        existing_connection.last_sync_started_at = candidate.last_sync_started_at
+        existing_connection.last_sync_completed_at = candidate.last_sync_completed_at
+        existing_connection.last_synced_at = candidate.last_synced_at
+        updated = True
+
+    return updated
 
 
 def _resolve_calendar_connections(ctx: "_RowContext") -> "RowOutcome":
@@ -92,72 +126,8 @@ def _resolve_calendar_connections(ctx: "_RowContext") -> "RowOutcome":
         return _keep_live_proton_connection(ctx, existing_connection)
 
     if existing_connection:
-        if ctx.state.overwrite_existing:
-            existing_connection.email = candidate.email
-            existing_connection.display_name = candidate.display_name
-            existing_connection.access_token_encrypted = (
-                candidate.access_token_encrypted
-            )
-            existing_connection.refresh_token_encrypted = (
-                candidate.refresh_token_encrypted
-            )
-            existing_connection.granted_scopes = candidate.granted_scopes
-            existing_connection.token_expires_at = candidate.token_expires_at
-            existing_connection.sync_status = candidate.sync_status
-            existing_connection.sync_error = candidate.sync_error
-            existing_connection.last_sync_started_at = candidate.last_sync_started_at
-            existing_connection.last_sync_completed_at = (
-                candidate.last_sync_completed_at
-            )
-            existing_connection.last_synced_at = candidate.last_synced_at
+        if _merge_calendar_connection_fields(existing_connection, candidate):
             ctx.session.add(existing_connection)
-        else:
-            updated = False
-            for field in (
-                "email",
-                "display_name",
-                "access_token_encrypted",
-                "refresh_token_encrypted",
-                "token_expires_at",
-            ):
-                if not getattr(existing_connection, field) and getattr(
-                    candidate, field
-                ):
-                    setattr(
-                        existing_connection,
-                        field,
-                        getattr(candidate, field),
-                    )
-                    updated = True
-
-            if not existing_connection.granted_scopes and candidate.granted_scopes:
-                existing_connection.granted_scopes = candidate.granted_scopes
-                updated = True
-
-            existing_sync_marker = (
-                existing_connection.last_synced_at
-                or existing_connection.last_sync_completed_at
-            )
-            candidate_sync_marker = (
-                candidate.last_synced_at or candidate.last_sync_completed_at
-            )
-            if candidate_sync_marker and (
-                existing_sync_marker is None
-                or candidate_sync_marker >= existing_sync_marker
-            ):
-                existing_connection.sync_status = candidate.sync_status
-                existing_connection.sync_error = candidate.sync_error
-                existing_connection.last_sync_started_at = (
-                    candidate.last_sync_started_at
-                )
-                existing_connection.last_sync_completed_at = (
-                    candidate.last_sync_completed_at
-                )
-                existing_connection.last_synced_at = candidate.last_synced_at
-                updated = True
-
-            if updated:
-                ctx.session.add(existing_connection)
 
         if ctx.old_id is not None:
             ctx.state.id_map["calendar_connections"][ctx.old_id] = (
@@ -194,6 +164,9 @@ def _merge_calendar_source_fields(existing_source, candidate) -> bool:
             setattr(existing_source, flag, True)
             updated = True
 
+    # The sending address is refreshed on every sync, so it moves with the sync
+    # state, and otherwise only fills a gap.
+    sender_email = getattr(candidate, "sender_email", None)
     if candidate.last_synced_at and (
         existing_source.last_synced_at is None
         or candidate.last_synced_at >= existing_source.last_synced_at
@@ -202,6 +175,11 @@ def _merge_calendar_source_fields(existing_source, candidate) -> bool:
         existing_source.last_synced_at = candidate.last_synced_at
         existing_source.sync_window_start = candidate.sync_window_start
         existing_source.sync_window_end = candidate.sync_window_end
+        if sender_email:
+            existing_source.sender_email = sender_email
+        updated = True
+    elif sender_email and not getattr(existing_source, "sender_email", None):
+        existing_source.sender_email = sender_email
         updated = True
 
     return updated
@@ -220,28 +198,61 @@ def _resolve_calendar_sources(ctx: "_RowContext") -> "RowOutcome":
     ).first()
 
     if existing_source:
-        if ctx.state.overwrite_existing:
-            existing_source.name = candidate.name
-            existing_source.description = candidate.description
-            existing_source.time_zone = candidate.time_zone
-            existing_source.colour = candidate.colour
-            existing_source.user_colour = candidate.user_colour
-            existing_source.is_primary = candidate.is_primary
-            existing_source.is_read_only = candidate.is_read_only
-            existing_source.is_selected = candidate.is_selected
-            existing_source.sync_cursor = candidate.sync_cursor
-            existing_source.last_synced_at = candidate.last_synced_at
-            existing_source.sync_window_start = candidate.sync_window_start
-            existing_source.sync_window_end = candidate.sync_window_end
+        if _merge_calendar_source_fields(existing_source, candidate):
             ctx.session.add(existing_source)
-        else:
-            if _merge_calendar_source_fields(existing_source, candidate):
-                ctx.session.add(existing_source)
 
         if ctx.old_id is not None:
             ctx.state.id_map["calendar_sources"][ctx.old_id] = existing_source.id
         return RowOutcome.HANDLED
     return RowOutcome.INSERT
+
+
+# Never copied onto an event already here: its identity, and the timestamps
+# this installation keeps for its own row.
+_EVENT_KEPT_COLUMNS = frozenset(
+    {"id", "calendar_id", "provider_event_id", "created_at", "updated_at"}
+)
+
+# What a newer copy here may still lack and the archive can fill: what the
+# event says, not the provider's sync state (revision, series, recurrence,
+# the user's response), which must stay as the provider last sent it.
+_EVENT_GAP_FILLED_COLUMNS = (
+    "location_text",
+    "meeting_url",
+    "source_url",
+    "description",
+    "attendees",
+    "organiser",
+    "start_time_zone",
+    "end_time_zone",
+)
+
+
+def _merge_calendar_event_fields(ctx: "_RowContext", existing_event, candidate) -> bool:
+    """Take the archive's copy of an event when it is at least as new, else fill gaps.
+
+    Every column the archive carries is taken, so a column added to events
+    later comes across without a change here. A column an older archive lacks
+    keeps the value here. Returns whether anything changed.
+    """
+    archive_is_newer = candidate.external_updated_at is not None and (
+        existing_event.external_updated_at is None
+        or candidate.external_updated_at >= existing_event.external_updated_at
+    )
+    if archive_is_newer:
+        for column in ctx.item_data:
+            if column not in _EVENT_KEPT_COLUMNS:
+                setattr(existing_event, column, getattr(candidate, column))
+        return True
+
+    updated = False
+    for column in _EVENT_GAP_FILLED_COLUMNS:
+        if column not in ctx.item_data:
+            continue
+        if not getattr(existing_event, column) and getattr(candidate, column):
+            setattr(existing_event, column, getattr(candidate, column))
+            updated = True
+    return updated
 
 
 def _resolve_calendar_events(ctx: "_RowContext") -> "RowOutcome":
@@ -254,43 +265,8 @@ def _resolve_calendar_events(ctx: "_RowContext") -> "RowOutcome":
     ).first()
 
     if existing_event:
-        should_replace_event = ctx.state.overwrite_existing or (
-            candidate.external_updated_at is not None
-            and (
-                existing_event.external_updated_at is None
-                or candidate.external_updated_at >= existing_event.external_updated_at
-            )
-        )
-
-        if should_replace_event:
-            existing_event.title = candidate.title
-            existing_event.status = candidate.status
-            existing_event.is_all_day = candidate.is_all_day
-            existing_event.starts_at = candidate.starts_at
-            existing_event.ends_at = candidate.ends_at
-            existing_event.start_date = candidate.start_date
-            existing_event.end_date = candidate.end_date
-            existing_event.location_text = candidate.location_text
-            existing_event.meeting_url = candidate.meeting_url
-            existing_event.source_url = candidate.source_url
-            existing_event.external_updated_at = candidate.external_updated_at
+        if _merge_calendar_event_fields(ctx, existing_event, candidate):
             ctx.session.add(existing_event)
-        else:
-            updated = False
-            for field in (
-                "location_text",
-                "meeting_url",
-                "source_url",
-            ):
-                if not getattr(existing_event, field) and getattr(candidate, field):
-                    setattr(
-                        existing_event,
-                        field,
-                        getattr(candidate, field),
-                    )
-                    updated = True
-            if updated:
-                ctx.session.add(existing_event)
 
         if ctx.old_id is not None:
             ctx.state.id_map["calendar_events"][ctx.old_id] = existing_event.id
@@ -307,54 +283,37 @@ def _resolve_global_speakers(ctx: "_RowContext") -> "RowOutcome":
     ).first()
 
     if existing_speaker:
-        if ctx.state.overwrite_existing:
-            # Updates existing speaker details from backup.
-            existing_speaker.title = ctx.item_data.get("title")
-            existing_speaker.company = ctx.item_data.get("company")
-            existing_speaker.email = ctx.item_data.get("email")
-            existing_speaker.phone_number = ctx.item_data.get("phone_number")
-            existing_speaker.notes = ctx.item_data.get("notes")
-            existing_speaker.color = ctx.item_data.get("color")
-            if ctx.item_data.get("embedding"):
-                existing_speaker.embedding = ctx.item_data.get("embedding")
-                existing_speaker.embedding_version = ctx.item_data.get(
-                    "embedding_version"
-                )
+        # Fill in missing fields only, in every conflict mode: what the person
+        # here already has stays, their voiceprint included.
+        updated = False
 
-            ctx.session.add(existing_speaker)
-        else:
-            # INTELLIGENT MERGE: Fill in missing fields only
-            updated = False
-
-            # CRM Fields
-            for field in [
-                "title",
-                "company",
-                "email",
-                "phone_number",
-                "notes",
-                "color",
-            ]:
-                if not getattr(existing_speaker, field) and ctx.item_data.get(field):
-                    setattr(
-                        existing_speaker,
-                        field,
-                        ctx.item_data.get(field),
-                    )
-                    updated = True
-
-            # Voice Embedding: Restore only if missing locally
-            if (
-                not existing_speaker.embedding or len(existing_speaker.embedding) == 0
-            ) and ctx.item_data.get("embedding"):
-                existing_speaker.embedding = ctx.item_data.get("embedding")
-                existing_speaker.embedding_version = ctx.item_data.get(
-                    "embedding_version"
+        # CRM Fields
+        for field in [
+            "title",
+            "company",
+            "email",
+            "phone_number",
+            "notes",
+            "color",
+        ]:
+            if not getattr(existing_speaker, field) and ctx.item_data.get(field):
+                setattr(
+                    existing_speaker,
+                    field,
+                    ctx.item_data.get(field),
                 )
                 updated = True
 
-            if updated:
-                ctx.session.add(existing_speaker)
+        # Voice Embedding: Restore only if missing locally
+        if (
+            not existing_speaker.embedding or len(existing_speaker.embedding) == 0
+        ) and ctx.item_data.get("embedding"):
+            existing_speaker.embedding = ctx.item_data.get("embedding")
+            existing_speaker.embedding_version = ctx.item_data.get("embedding_version")
+            updated = True
+
+        if updated:
+            ctx.session.add(existing_speaker)
 
         if ctx.old_id is not None:
             ctx.state.id_map["global_speakers"][ctx.old_id] = existing_speaker.id
@@ -458,7 +417,7 @@ def _resolve_timeline_notes(ctx: "_RowContext") -> "RowOutcome":
     second copy), or by the tombstone of a note deleted since the backup, is
     minted afresh: a public id names one note while its recording exists, so
     a write still in flight for the deleted note cannot land on the restored
-    one.
+    one. The meeting's notes place a capture by that id, so they follow it.
     """
     public_id = ctx.item_data.get("public_id")
     existing = ctx.session.exec(
@@ -475,9 +434,32 @@ def _resolve_timeline_notes(ctx: "_RowContext") -> "RowOutcome":
             f"restoring it as {new_pid}."
         )
         ctx.item_data["public_id"] = new_pid
-        return RowOutcome.INSERT
-    _claim_unique_public_id(ctx)
+    else:
+        _claim_unique_public_id(ctx)
+    _follow_note_id_in_notes(ctx, public_id)
     return RowOutcome.INSERT
+
+
+def _follow_note_id_in_notes(ctx: "_RowContext", archived_id: Any) -> None:
+    """Point the marker of a capture whose note id changed at the new id.
+
+    Transcripts are restored before timeline notes. Only the transcript this
+    restore inserted can hold the archived id: a recording kept from the target
+    skips its rows, and the note of one listed twice keeps the id it has.
+    """
+    new_id = ctx.item_data.get("public_id")
+    if not archived_id or new_id == archived_id:
+        return
+    transcript = ctx.session.exec(
+        select(runtime.Transcript).where(
+            runtime.Transcript.recording_id == ctx.item_data["recording_id"]
+        )
+    ).first()
+    if transcript is not None and transcript.notes:
+        transcript.notes = replace_capture_ids(
+            transcript.notes, {str(archived_id): str(new_id)}
+        )
+        ctx.session.add(transcript)
 
 
 def _resolve_documents(ctx: "_RowContext") -> "RowOutcome":

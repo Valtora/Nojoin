@@ -29,12 +29,13 @@ _live_capture_check_cache: tuple[float, bool] | None = None
 
 
 def _has_active_live_capture() -> bool:
-    """Return True while any live capture is uploading segments.
+    """Return True while any live capture is recording.
 
-    Reloading the live ASR model on every segment costs ~9s (observed in worker
-    logs), so while a capture is in flight the per-task cache release is skipped
-    to keep Whisper resident. The result is cached briefly so this does not issue
-    a DB query after every task on busy workers.
+    Reloading the live models on every segment costs ~9s (observed in worker
+    logs), so while a capture is recording, not paused, the per-task cache
+    release is skipped and every cached model stays resident. The result is
+    cached briefly so this does not issue a DB query after every task on busy
+    workers.
     """
     global _live_capture_check_cache
 
@@ -73,7 +74,7 @@ def _has_active_live_capture() -> bool:
 def _should_release_model_caches() -> bool:
     """Whether the per-task model-cache release should run.
 
-    Skipped while a live capture is in flight, to keep the live ASR model warm
+    Skipped while a live capture is recording, to keep every cached model warm
     across segments.
     """
     return not _has_active_live_capture()
@@ -227,8 +228,8 @@ TASK_ROUTES = {
     # provider but local Ollama, so it belongs with the rest of the meeting
     # intelligence rather than on a lane a live meeting is waiting for.
     "backend.worker.tasks.compute_meeting_analysis_task": {"queue": IO_QUEUE},
+    "backend.worker.tasks.generate_glossary_suggestions_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.generate_notes_task": {"queue": IO_QUEUE},
-    "backend.worker.tasks.generate_notes_output_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.generate_meeting_intelligence_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.generate_live_title_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.infer_speakers_task": {"queue": IO_QUEUE},
@@ -244,6 +245,8 @@ TASK_ROUTES = {
     "backend.worker.tasks.rebuild_recording_index_task": {"queue": PARSE_QUEUE},
     "backend.worker.tasks.index_transcript_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.index_missing_transcripts_task": {"queue": IO_QUEUE},
+    "backend.worker.tasks.index_notes_task": {"queue": IO_QUEUE},
+    "backend.worker.tasks.index_outdated_notes_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.get_text_embedding_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.sync_calendar_connection_task": {"queue": IO_QUEUE},
     "backend.worker.tasks.sync_calendar_connections_task": {"queue": IO_QUEUE},
@@ -314,6 +317,13 @@ celery_app.conf.update(
         "index-missing-transcripts-every-15m": {
             "task": "backend.worker.tasks.index_missing_transcripts_task",
             "schedule": 900.0,
+        },
+        # Bounds how long search can hold AI notes that were edited, renamed
+        # in, restored or never indexed. Each tick hashes every finished
+        # meeting's notes in PostgreSQL, about 0.15 ms a meeting.
+        "index-outdated-notes-every-5m": {
+            "task": "backend.worker.tasks.index_outdated_notes_task",
+            "schedule": 300.0,
         },
         "sync-calendar-connections-every-15m": {
             "task": "backend.worker.tasks.sync_calendar_connections_task",

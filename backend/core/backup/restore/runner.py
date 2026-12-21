@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict
 
+from sqlmodel import select
+
 from backend.core.backup import runtime
 from backend.core.backup.format import (
     RESTORE_FOREIGN_KEYS,
@@ -22,7 +24,11 @@ from backend.core.backup.format import (
     SKIP_REASON_INSERT_FAILED,
     SKIP_REASON_UNRESOLVED_OWNER,
 )
-from backend.core.backup.live_transcripts import restore_transcript_name_anchors
+from backend.core.backup.live_transcripts import (
+    archived_name_anchors,
+    restore_archived_name_anchors,
+    restore_transcript_name_anchors,
+)
 from backend.core.backup.paths import _get_recording_match_keys
 from backend.core.backup.records import (
     _adapt_record,
@@ -79,13 +85,115 @@ def _apply_foreign_keys(
     return None
 
 
+# The ids a transcript's JSON holds, by where they are and the table they name.
+_SEGMENT_ID_TARGETS = {"recording_speaker_id": "recording_speakers"}
+_SUGGESTION_ID_TARGETS = {
+    "recording_speaker_id": "recording_speakers",
+    "suggested_global_speaker_id": "global_speakers",
+    "resolution_actor_user_id": "users",
+}
+
+
+def _remap_json_ids(
+    entries: Any, targets: Dict[str, str], id_map: Dict[str, Dict[int, int]]
+) -> Any:
+    """Point the ids in a list of JSON objects at the restored rows.
+
+    An id whose row did not come across is nulled, as an unresolvable
+    enrichment link is: left alone it would name an unrelated row here.
+    """
+    if not isinstance(entries, list):
+        return entries
+    remapped = []
+    for entry in entries:
+        if isinstance(entry, dict):
+            entry = dict(entry)
+            for key, table in targets.items():
+                if entry.get(key) is not None:
+                    entry[key] = id_map.get(table, {}).get(entry[key])
+        remapped.append(entry)
+    return remapped
+
+
+_OVERLAP_IDS_KEY = "overlapping_recording_speaker_ids"
+
+
+def _restored_id(value: Any, ids: Dict[int, int]) -> int | None:
+    try:
+        return ids.get(int(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _remap_overlap_speaker_ids(segments: Any, speaker_ids: Dict[int, int]) -> Any:
+    """Point the overlap speakers in each segment's evidence at the restored speakers.
+
+    Rolling diarisation, removed in #427, stored them by id in older recordings'
+    ``confidence_payload``, and overlap labels are still read from them
+    (``segmentation._stored_overlap_labels``, which skips a null).
+    """
+    if not isinstance(segments, list):
+        return segments
+    remapped = []
+    for segment in segments:
+        payload = (
+            segment.get("confidence_payload") if isinstance(segment, dict) else None
+        )
+        rolling = (
+            payload.get("rolling_diarization") if isinstance(payload, dict) else None
+        )
+        ids = rolling.get(_OVERLAP_IDS_KEY) if isinstance(rolling, dict) else None
+        if isinstance(ids, list):
+            rolling = {
+                **rolling,
+                _OVERLAP_IDS_KEY: [_restored_id(value, speaker_ids) for value in ids],
+            }
+            payload = {**payload, "rolling_diarization": rolling}
+            segment = {**segment, "confidence_payload": payload}
+        remapped.append(segment)
+    return remapped
+
+
+def _prepare_transcript_row(
+    item_data: Dict[str, Any], id_map: Dict[str, Dict[int, int]]
+) -> Dict[str, Any]:
+    # Imported here: it reaches the config manager, whose import creates the data
+    # directories, and the storage scan's command must run without writing any.
+    from backend.core.backup.restore.run_state import kept_run_state
+
+    # Runtime publication state belongs to this installation. Retain only
+    # recording-level provenance alongside the archived text and segments.
+    prepared = {
+        **item_data,
+        "change_sequence": 0,
+        "settling_state": kept_run_state(item_data),
+    }
+    # Speakers, people and users are restored before transcripts, so their
+    # maps are complete here.
+    for column, targets in (
+        ("segments", _SEGMENT_ID_TARGETS),
+        ("speaker_name_suggestions", _SUGGESTION_ID_TARGETS),
+    ):
+        if column in prepared:
+            prepared[column] = _remap_json_ids(prepared[column], targets, id_map)
+    if "segments" in prepared:
+        prepared["segments"] = _remap_overlap_speaker_ids(
+            prepared["segments"], id_map.get("recording_speakers", {})
+        )
+    return prepared
+
+
 def _prepare_row(
-    table_name: str, model_cls, item_data: Dict[str, Any]
+    table_name: str,
+    model_cls,
+    item_data: Dict[str, Any],
+    id_map: Dict[str, Dict[int, int]] | None = None,
 ) -> Dict[str, Any]:
     """Turn a raw archive row into something this schema can accept.
 
     Calendar rows carry their secrets decrypted, so they are re-encrypted here with the
-    target installation's key. Every row is then filtered to the columns the model still
+    target installation's key. A transcript's JSON names speakers, people and users by
+    id, which are remapped. Every row is then filtered to the columns the model still
     has, which is what lets an archive from an older schema restore.
     """
     if table_name == "calendar_provider_configs":
@@ -93,28 +201,7 @@ def _prepare_row(
     elif table_name == "calendar_connections":
         item_data = _prepare_calendar_connection_for_restore(item_data)
     elif table_name == "transcripts":
-        from backend.utils.transcript_settling import durable_settling_state
-
-        # Runtime publication state belongs to this installation. Retain only
-        # recording-level provenance alongside the archived text and segments.
-        item_data = {
-            **item_data,
-            "change_sequence": 0,
-            "settling_state": durable_settling_state(item_data.get("settling_state")),
-        }
-    elif table_name == "notes_outputs":
-        interrupted = item_data.get("notes_status") == "generating"
-        item_data = {
-            **item_data,
-            "notes_run_id": None,
-            "notes_progress": None,
-            "notes_status": "error" if interrupted else item_data.get("notes_status"),
-            "error_message": (
-                "Notes generation was interrupted by the backup. Regenerate this set."
-                if interrupted
-                else item_data.get("error_message")
-            ),
-        }
+        item_data = _prepare_transcript_row(item_data, id_map or {})
 
     return _adapt_record(model_cls, item_data)
 
@@ -174,24 +261,40 @@ def _record_restored_recording(ctx: _RowContext, instance) -> None:
         logger.warning("Could not size restored audio %s", audio_source)
 
 
+# Children of a meeting that follow it when the safe merge keeps the copy here:
+# a task's link names the meeting, not what the archive held of it.
+_FOLLOWS_KEPT_RECORDING = frozenset({"user_task_recordings"})
+
+
 def _belongs_to_skipped_recording(ctx: _RowContext) -> bool:
     """Whether this row hangs off a recording the safe merge kept as it was.
 
     Under the safe-merge strategy a conflicting recording is kept as it already exists
     in the target, and its children are not merged in, nor are the drift refusals of
-    its speakers: the existing speakers keep their own. This has to be checked against
-    the backup's own ids, so it runs before the remap rewrites them.
+    its speakers or the pages of its documents: the existing rows keep their own. This
+    has to be checked against the backup's own ids, so it runs before the remap
+    rewrites them. A task's link to the meeting is kept, on the copy here.
     """
     state = ctx.state
+    if ctx.table_name in _FOLLOWS_KEPT_RECORDING:
+        return False
     if ctx.item_data.get("recording_speaker_id") in state.skipped_recording_speaker_ids:
+        return True
+    if (
+        ctx.table_name == "document_pages"
+        and ctx.item_data.get("document_id") in state.skipped_document_ids
+    ):
         return True
     if (
         ctx.item_data.get("recording_id") not in state.skipped_recording_ids
         or ctx.table_name == "recordings"
     ):
         return False
-    if ctx.table_name == "recording_speakers" and ctx.old_id is not None:
-        state.skipped_recording_speaker_ids.add(ctx.old_id)
+    if ctx.old_id is not None:
+        if ctx.table_name == "recording_speakers":
+            state.skipped_recording_speaker_ids.add(ctx.old_id)
+        elif ctx.table_name == "documents":
+            state.skipped_document_ids.add(ctx.old_id)
     return True
 
 
@@ -241,22 +344,36 @@ def _resolve_and_insert_row(ctx: _RowContext) -> bool:
     if ctx.old_id is not None:
         state.id_map[ctx.table_name][ctx.old_id] = instance.id
 
-    if (
+    _record_inserted_row(ctx, instance)
+    return True
+
+
+def _record_inserted_row(ctx: _RowContext, instance) -> None:
+    """Note what later stages need to know about a row just inserted."""
+    state = ctx.state
+    if ctx.table_name == "users":
+        state.inserted_user_ids.add(instance.id)
+    elif (
         ctx.table_name == "recording_speakers"
         and ctx.old_recording_speaker_merge_id is not None
     ):
         state.pending_recording_speaker_merges.append(
             (instance.id, ctx.old_recording_speaker_merge_id)
         )
-
-    if ctx.table_name == "recordings" and getattr(instance, "audio_path", None):
+    elif ctx.table_name == "recordings" and getattr(instance, "audio_path", None):
         _record_restored_recording(ctx, instance)
-    if ctx.table_name == "transcripts" and (
-        ctx.item_data.get("settling_state") or {}
-    ).get("name_anchors"):
-        state.recordings_with_name_anchors.add(instance.recording_id)
+    elif ctx.table_name == "transcripts":
+        from backend.core.backup.restore.run_state import holds_run_state
 
-    return True
+        settling_state = ctx.item_data.get("settling_state") or {}
+        if settling_state.get("name_anchors"):
+            state.recordings_with_name_anchors.add(instance.recording_id)
+        elif ctx.archived_name_anchors and settling_state.get("settled") is not True:
+            state.archived_name_anchors[instance.recording_id] = (
+                ctx.archived_name_anchors
+            )
+        if holds_run_state(settling_state):
+            state.recordings_with_run_state.add(instance.recording_id)
 
 
 def _restore_table(
@@ -281,9 +398,9 @@ def _restore_table(
 
     count = 0
     for raw_row in data:
-        # Read before _prepare_row drops the field this schema no longer has.
+        # Read before _prepare_row drops the fields this schema has no column for.
         archived_user_notes = legacy_user_notes(table_name, raw_row)
-        item_data = _prepare_row(table_name, model_cls, raw_row)
+        item_data = _prepare_row(table_name, model_cls, raw_row, state.id_map)
         ctx = _RowContext(
             session=session,
             state=state,
@@ -291,6 +408,7 @@ def _restore_table(
             model_cls=model_cls,
             item_data=item_data,
             old_id=item_data.get("id"),
+            archived_name_anchors=archived_name_anchors(table_name, raw_row),
         )
         if _restore_row(ctx):
             count += 1
@@ -314,6 +432,8 @@ class _RestoreRequest:
     clear_existing: bool = False
     overwrite_existing: bool = False
     progress_callback: Any = None
+    # Where uploads keep recordings, if not recordings_dir (manager.py).
+    upload_recordings_dir: Path | None = None
 
 
 def _apply_deferred_speaker_merges(session, state: _RestoreState) -> None:
@@ -336,25 +456,34 @@ def _apply_deferred_speaker_merges(session, state: _RestoreState) -> None:
 
 
 def _remap_user_notes_template_settings(session, state: _RestoreState) -> None:
-    """Repoint each restored user's default notes template at the restored row.
+    """Repoint each inserted user's default notes template at the restored row.
 
     ``settings.notes_template_id`` holds a primary key from the source
     installation, and restore reassigns ids. Left alone it would either dangle or,
     worse, match an unrelated template here and quietly change how that user's
     notes are written. Unmappable values are removed, which falls back to the
     install default and then to the built-in structure.
+
+    A user already here keeps their settings, whose id names a template here.
+    Only a clearing restore deletes templates, and it deletes all of them, so
+    then a kept user's id names none and is removed. It is not looked up: the
+    restore may have reused the id for another template.
     """
     template_map = state.id_map.get("notes_templates", {})
-    for old_user_id, new_user_id in state.id_map.get("users", {}).items():
-        del old_user_id
-        user = session.get(runtime.User, new_user_id)
-        if user is None or not isinstance(user.settings, dict):
+    for user in session.exec(select(runtime.User)).all():
+        settings = user.settings if isinstance(user.settings, dict) else None
+        if not settings or "notes_template_id" not in settings:
             continue
-        if "notes_template_id" not in user.settings:
+        template_id = settings.get("notes_template_id")
+        if user.id in state.inserted_user_ids:
+            remapped = template_map.get(template_id)
+        elif state.clear_existing:
+            remapped = None
+        else:
             continue
-
-        settings = dict(user.settings)
-        remapped = template_map.get(settings.get("notes_template_id"))
+        if remapped == template_id:
+            continue
+        settings = dict(settings)
         if remapped is None:
             settings.pop("notes_template_id", None)
         else:
@@ -412,6 +541,7 @@ def _restore_backup_sync(request: _RestoreRequest):
         user_data_dir=request.user_data_dir,
         documents_dir=request.documents_dir,
         id_map={name: {} for name, _ in runtime.MODELS},
+        upload_recordings_dir=request.upload_recordings_dir,
         staging_dir=os.path.join(
             os.fspath(request.user_data_dir), RESTORE_STAGING_DIRNAME, request.job_id
         ),
@@ -438,9 +568,15 @@ def _restore_backup_sync(request: _RestoreRequest):
 
                 _apply_deferred_speaker_merges(session, state)
                 _remap_user_notes_template_settings(session, state)
+                stages._relink_replaced_task_links(session, state)
                 restore_transcript_name_anchors(
                     session,
                     state.recordings_with_name_anchors,
+                    state.id_map.get("global_speakers", {}),
+                )
+                restore_archived_name_anchors(
+                    session,
+                    state.archived_name_anchors,
                     state.id_map.get("global_speakers", {}),
                 )
 
@@ -458,7 +594,7 @@ def _restore_backup_sync(request: _RestoreRequest):
             if state.clear_existing:
                 # The clear deleted every recording and document row, so the files
                 # they named go too. Staged files move in below, after the wipe.
-                for directory in (recordings_dir, Path(request.documents_dir)):
+                for directory in stages._directories_to_clear(state):
                     if directory.exists():
                         shutil.rmtree(directory)
                     directory.mkdir(parents=True, exist_ok=True)

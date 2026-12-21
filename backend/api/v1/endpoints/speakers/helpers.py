@@ -1,15 +1,15 @@
 import json
 import logging
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import select
 
-import backend.api.v1.endpoints.speakers as speakers_module
 from backend.api.params import RowId
 from backend.models.recording import (
     LEGACY_RECORDING_REPROCESS_REQUIRED_DETAIL,
@@ -35,6 +35,7 @@ from backend.processing.embedding import (
     lift_drift_refusal,
     refuse_drift,
 )
+from backend.services.recording_access import Access, note_caller_access
 from backend.services.recording_identity_service import get_recording_by_public_id
 from backend.utils.canonical_pipeline import (
     apply_compatibility_segment_replace,
@@ -42,10 +43,16 @@ from backend.utils.canonical_pipeline import (
     merge_recording_speakers_by_label,
     recording_ready_for_canonical_backfill,
 )
+from backend.utils.canonical_pipeline.background import (
+    mark_notes_stale_for_background,
+)
 from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.live_compatibility import (
     has_deferred_live_projection,
     prepare_live_compatibility_mutation,
+)
+from backend.utils.canonical_pipeline.notes_propagation import (
+    propagate_speaker_merge_to_notes,
 )
 from backend.utils.canonical_pipeline.public_ids import SegmentIdConflictError
 from backend.utils.reprocess_publication import (
@@ -56,12 +63,66 @@ from backend.utils.speaker_name_suggestions import (
     supersede_pending_transcript_speaker_suggestions,
 )
 
+from .split_voiceprints import background_speaker_ids, spans_that_teach
+
 logger = logging.getLogger(__name__)
 
 # The worker task that extracts a voiceprint and measures the speech behind it.
 # The older extract_embedding_task still answers with a bare vector, for an API
 # older than its worker.
 MEASURED_EXTRACTION_TASK = "backend.worker.tasks.extract_measured_embedding_task"
+
+
+async def _speaker_is_background(
+    db: AsyncSession, recording_id: int, diarization_label: str
+) -> bool:
+    """Whether the recording's speaker with this label is in the background.
+
+    Linking a background speaker to a person names it without offering its
+    voice to the person's voiceprint (#1204).
+    """
+    flags = await db.execute(
+        select(RecordingSpeaker.is_background).where(
+            RecordingSpeaker.recording_id == recording_id,
+            RecordingSpeaker.diarization_label == diarization_label,
+        )
+    )
+    return any(flags.scalars())
+
+
+async def _flag_notes_if_lines_cross_background(
+    db: AsyncSession, recording_id: int, diarization_labels: List[str]
+) -> None:
+    """Mark the notes out of date when a merge or unmerge is about to carry lines
+    between a background speaker and one in the foreground.
+
+    Called before the change, while a merged speaker still names its target.
+    """
+    speakers = (
+        (
+            await db.execute(
+                select(RecordingSpeaker).where(
+                    RecordingSpeaker.recording_id == recording_id,
+                    RecordingSpeaker.diarization_label.in_(diarization_labels),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    flags = {bool(speaker.is_background) for speaker in speakers}
+    targets = [s.merged_into_id for s in speakers if s.merged_into_id is not None]
+    if targets:
+        target_flags = await db.execute(
+            select(RecordingSpeaker.is_background).where(
+                RecordingSpeaker.id.in_(targets)
+            )
+        )
+        flags |= {bool(flag) for flag in target_flags.scalars()}
+    if len(flags) > 1:
+        await db.run_sync(
+            lambda session: mark_notes_stale_for_background(session, recording_id)
+        )
 
 
 async def _get_owned_recording(
@@ -72,14 +133,9 @@ async def _get_owned_recording(
     )
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")
+    # Its owner reads every field a sharee's read leaves out (#1289).
+    note_caller_access(Access.OWNER)
     return recording
-
-
-def _canonical_transcript_writes_enabled() -> bool:
-    # Read through speakers_module so tests can monkeypatch config_manager.
-    return bool(
-        speakers_module.config_manager.get("enable_canonical_transcript_writes", True)
-    )
 
 
 async def _require_recording_speaker_mutations_supported(
@@ -154,21 +210,17 @@ async def _load_segments_for_speaker_work(
 ) -> list[dict]:
     if transcript is None:
         return []
-    if (
-        _canonical_transcript_writes_enabled() or settling_required(transcript)
-    ) and has_deferred_live_projection(transcript):
+    if has_deferred_live_projection(transcript):
         await db.run_sync(prepare_live_compatibility_mutation, recording.id)
     if (
         settling_required(transcript)
-        or _canonical_transcript_writes_enabled()
-        and (
-            has_deferred_live_projection(transcript)
-            or recording_ready_for_canonical_backfill(recording.status)
-        )
+        or has_deferred_live_projection(transcript)
+        or recording_ready_for_canonical_backfill(recording.status)
     ):
+        # Speaker work writes every line back, those in the background too.
         return await db.run_sync(
             lambda sync_session: build_transcript_segments_for_read(
-                sync_session, recording.id
+                sync_session, recording.id, include_background=True
             )
         )
     return _copy_transcript_segments(getattr(transcript, "segments", None))
@@ -185,11 +237,8 @@ async def _persist_segments_for_speaker_work(
         return
     if (
         settling_required(transcript)
-        or _canonical_transcript_writes_enabled()
-        and (
-            has_deferred_live_projection(transcript)
-            or recording_ready_for_canonical_backfill(recording.status)
-        )
+        or has_deferred_live_projection(transcript)
+        or recording_ready_for_canonical_backfill(recording.status)
     ):
         try:
             await db.run_sync(
@@ -265,21 +314,25 @@ async def _recording_transcript(
     ).scalar_one_or_none()
 
 
-async def _settling_recordings(
-    db: AsyncSession, speakers: list[RecordingSpeaker]
-) -> set[int]:
-    """Recordings whose canonical lines lead even before they finish processing."""
-    recording_ids = {speaker.recording_id for speaker in speakers}
-    transcripts = (
-        await db.execute(
-            select(Transcript).where(Transcript.recording_id.in_(recording_ids))
-        )
-    ).scalars()
-    return {
-        transcript.recording_id
-        for transcript in transcripts
-        if settling_required(transcript)
-    }
+def _merge_by_label_into_notes(
+    sync_session: Session,
+    recording_id: int,
+    source_label: str,
+    target_label: str,
+    actor_user_id: int | None,
+) -> None:
+    """The canonical merge, carried into the meeting notes as well (#1197)."""
+    merged, survivor = merge_recording_speakers_by_label(
+        sync_session,
+        recording_id=recording_id,
+        source_diarization_label=source_label,
+        target_diarization_label=target_label,
+        actor_user_id=actor_user_id,
+        source="api",
+    )
+    propagate_speaker_merge_to_notes(
+        sync_session, recording_id=recording_id, source=merged, target=survivor
+    )
 
 
 async def _merge_local_speakers(
@@ -292,29 +345,30 @@ async def _merge_local_speakers(
     """
     Helper to merge two local speakers (by diarization label) within a single recording.
     Updates transcript segments, merges embeddings, and deletes source recording speaker.
+
+    The recording may come from any pipeline: merging two people joins their
+    speakers in every meeting they share. The route that merges speakers inside
+    one meeting refuses an older one itself
+    (``_require_recording_speaker_mutations_supported``). A merge the canonical
+    pipeline refuses changes nothing.
     """
     recording = await db.get(Recording, recording_id)
-    if recording is not None and not recording_supports_unified_mutations(recording):
-        raise RuntimeError(LEGACY_RECORDING_REPROCESS_REQUIRED_DETAIL)
     transcript = await _recording_transcript(db, recording_id)
     if recording is not None and (
         settling_required(transcript)
-        or (
-            _canonical_transcript_writes_enabled()
-            and recording_ready_for_canonical_backfill(recording.status)
-        )
+        or recording_ready_for_canonical_backfill(recording.status)
     ):
         try:
-            await db.run_sync(
-                lambda sync_session: merge_recording_speakers_by_label(
-                    sync_session,
-                    recording_id=recording_id,
-                    source_diarization_label=source_label,
-                    target_diarization_label=target_label,
-                    actor_user_id=actor_user_id,
-                    source="api",
+            async with db.begin_nested():
+                await db.run_sync(
+                    lambda sync_session: _merge_by_label_into_notes(
+                        sync_session,
+                        recording_id,
+                        source_label,
+                        target_label,
+                        actor_user_id,
+                    )
                 )
-            )
         except (LookupError, ValueError):
             return
         return
@@ -397,6 +451,14 @@ async def _merge_local_speakers(
     source_speaker.embedding = None
     source_speaker.embedding_speech_seconds = added_seconds
     db.add(source_speaker)
+    await db.run_sync(
+        lambda sync_session: propagate_speaker_merge_to_notes(
+            sync_session,
+            recording_id=recording_id,
+            source=source_speaker,
+            target=target_speaker,
+        )
+    )
 
 
 async def _carry_drift_refusals(
@@ -419,6 +481,27 @@ async def _carry_drift_refusals(
         lift_drift_refusal(link, source_id)
         refuse_drift(link, target_id)
         db.add(link)
+
+
+async def _spans_to_learn_from(
+    db: AsyncSession, recording: Recording, selections: List[Any]
+) -> List[tuple[float, float]]:
+    """A recording's selected spans that take no line in the background.
+
+    A voiceprint never learns from the background (#1283), however a span was
+    chosen; the sample lists offer none, so this guards the server.
+    """
+    transcript = (
+        await db.execute(
+            select(Transcript).where(Transcript.recording_id == recording.id)
+        )
+    ).scalar_one_or_none()
+    lines = await _load_segments_for_speaker_work(
+        db, recording=recording, transcript=transcript
+    )
+    return spans_that_teach(
+        selections, lines, await background_speaker_ids(db, recording.id)
+    )
 
 
 async def _sampled_speakers(

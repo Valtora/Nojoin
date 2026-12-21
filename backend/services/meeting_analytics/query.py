@@ -14,8 +14,8 @@ from sqlmodel import col, select
 
 from backend.models.pipeline import TranscriptUtterance, TranscriptUtteranceState
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
+from backend.utils.canonical_pipeline.background import split_background_utterances
 from backend.utils.canonical_pipeline.constants import UNKNOWN_SPEAKER
-from backend.utils.canonical_pipeline.queries import list_active_utterances
 from backend.utils.live_speaker_labels import live_speaker_display_name
 from backend.utils.speaker_names.live import live_speaker_names
 
@@ -146,6 +146,15 @@ def _describe_unlisted_key(
     }
 
 
+def _line_totals(utterances: list[TranscriptUtterance]) -> dict[str, int]:
+    return {
+        "utterance_count": len(utterances),
+        "speech_ms": sum(
+            max(0, int(u.end_ms or 0) - int(u.start_ms or 0)) for u in utterances
+        ),
+    }
+
+
 def compute_recording_analytics(session, recording) -> dict[str, Any]:
     """Compute the deterministic analytics tier for one recording.
 
@@ -153,9 +162,10 @@ def compute_recording_analytics(session, recording) -> dict[str, Any]:
     what makes it correct on every historical recording without a backfill and
     immune to going stale after a transcript edit.
     """
-    utterances, left_out = split_analysed_utterances(
-        list_active_utterances(session, recording.id)
-    )
+    # Lines the user moved to the background are noise, not unattributed
+    # speech (#1204), so they are counted apart from both.
+    foreground, background = split_background_utterances(session, recording.id)
+    utterances, left_out = split_analysed_utterances(foreground)
     rows = [
         UtteranceRow(
             speaker_key=speaker_key(utterance),
@@ -167,12 +177,8 @@ def compute_recording_analytics(session, recording) -> dict[str, Any]:
 
     duration_ms = int(round((recording.duration_seconds or 0) * 1000))
     metrics = compute_deterministic_metrics(rows, duration_ms)
-    metrics["unattributed"] = {
-        "utterance_count": len(left_out),
-        "speech_ms": sum(
-            max(0, int(u.end_ms or 0) - int(u.start_ms or 0)) for u in left_out
-        ),
-    }
+    metrics["unattributed"] = _line_totals(left_out)
+    metrics["background"] = _line_totals(background)
 
     directory = _build_speaker_directory(session, recording.id)
     live_names = live_speaker_names(session, recording.id)

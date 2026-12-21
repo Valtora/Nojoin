@@ -1,6 +1,11 @@
 """Speaker assignment targets, segment speakers, and utterance states."""
 
 from backend.utils.live_speaker_labels import live_speaker_display_name
+from backend.utils.speaker_names.events import (
+    UserNameAct,
+    adopt_speaker,
+    speaker_to_adopt,
+)
 
 from .constants import *
 from .speaker import *
@@ -22,7 +27,8 @@ def _live_assignment_target(
 
     Gated as live names are: only while the capture runs or is paused, checked
     under the Transcript fence the correction already holds. A live speaker
-    takes single lines only, since nothing merges live speakers yet.
+    takes single lines only; a whole live speaker joins another by a live merge
+    (#866).
     """
     if live_speaker_display_name(label) is None:
         return False
@@ -51,6 +57,64 @@ def _live_assignment_target(
     return True
 
 
+def _person_assignment_target(
+    session,
+    *,
+    recording_id: int,
+    recording: Recording,
+    recording_speakers: list[RecordingSpeaker],
+    global_speaker_id: int,
+    actor_user_id: int | None,
+    source: str,
+) -> RecordingSpeaker:
+    """The speaker a line moved to a person from People goes to."""
+    global_speaker = session.execute(
+        select(GlobalSpeaker)
+        .where(GlobalSpeaker.id == global_speaker_id)
+        .where(GlobalSpeaker.user_id == recording.user_id)
+    ).scalar_one_or_none()
+    if global_speaker is None:
+        raise LookupError("Global speaker not found")
+
+    # Merged rows keep their global_speaker_id but are hidden by
+    # filter_recording_speakers_for_public_read, so returning one pins the
+    # utterance to a speaker the transcript cannot render and the UI falls
+    # back to the raw diarization label. Skipping them lands on the survivor
+    # when it holds the same identity, and otherwise falls through to a
+    # fresh manual row below. Following the merge chain would be wrong here:
+    # it leads to whoever the row was merged into, not the person asked for.
+    for recording_speaker in recording_speakers:
+        if (
+            recording_speaker.merged_into_id is None
+            and recording_speaker.global_speaker_id == global_speaker.id
+        ):
+            return recording_speaker
+
+    # A speaker already reading as the person, such as a pending "Alex?",
+    # becomes theirs rather than standing beside a new one (#683, #1222).
+    adopted = speaker_to_adopt(recording_speakers, global_speaker.name)
+    if adopted is not None:
+        act = UserNameAct(global_speaker.name, global_speaker.id, actor_user_id, source)
+        adopt_speaker(session, adopted, global_speaker, act)
+        adopted.global_speaker = global_speaker
+        ensure_recording_speaker_aliases_for_speaker(session, adopted)
+        return adopted
+
+    label = f"MANUAL_{uuid4().hex[:8]}"
+    recording_speaker = RecordingSpeaker(
+        recording_id=recording_id,
+        diarization_label=label,
+        global_speaker_id=global_speaker.id,
+        name=None,
+        speaker_kind="manual",
+    )
+    session.add(recording_speaker)
+    session.flush()
+    recording_speaker.global_speaker = global_speaker
+    ensure_recording_speaker_aliases_for_speaker(session, recording_speaker)
+    return recording_speaker
+
+
 def resolve_assignment_target(
     session,
     *,
@@ -61,6 +125,8 @@ def resolve_assignment_target(
     diarization_label: str | None,
     source_speaker: RecordingSpeaker | None = None,
     scope: SpeakerCorrectionScope = SpeakerCorrectionScope.UTTERANCE_ONLY,
+    actor_user_id: int | None = None,
+    source: str = "api",
 ) -> RecordingSpeaker | None:
     if _live_assignment_target(session, recording_id, diarization_label, scope):
         return None
@@ -81,41 +147,15 @@ def resolve_assignment_target(
         raise LookupError("Speaker not found in recording")
 
     if global_speaker_id is not None:
-        global_speaker = session.execute(
-            select(GlobalSpeaker)
-            .where(GlobalSpeaker.id == global_speaker_id)
-            .where(GlobalSpeaker.user_id == recording.user_id)
-        ).scalar_one_or_none()
-        if global_speaker is None:
-            raise LookupError("Global speaker not found")
-
-        # Merged rows keep their global_speaker_id but are hidden by
-        # filter_recording_speakers_for_public_read, so returning one pins the
-        # utterance to a speaker the transcript cannot render and the UI falls
-        # back to the raw diarization label. Skipping them lands on the survivor
-        # when it holds the same identity, and otherwise falls through to a
-        # fresh manual row below. Following the merge chain would be wrong here:
-        # it leads to whoever the row was merged into, not the person asked for.
-        for recording_speaker in recording_speakers:
-            if (
-                recording_speaker.merged_into_id is None
-                and recording_speaker.global_speaker_id == global_speaker.id
-            ):
-                return recording_speaker
-
-        label = f"MANUAL_{uuid4().hex[:8]}"
-        recording_speaker = RecordingSpeaker(
+        return _person_assignment_target(
+            session,
             recording_id=recording_id,
-            diarization_label=label,
-            global_speaker_id=global_speaker.id,
-            name=None,
-            speaker_kind="manual",
+            recording=recording,
+            recording_speakers=recording_speakers,
+            global_speaker_id=global_speaker_id,
+            actor_user_id=actor_user_id,
+            source=source,
         )
-        session.add(recording_speaker)
-        session.flush()
-        recording_speaker.global_speaker = global_speaker
-        ensure_recording_speaker_aliases_for_speaker(session, recording_speaker)
-        return recording_speaker
 
     recording_speaker = _find_matching_recording_speaker(
         session,

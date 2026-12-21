@@ -27,6 +27,11 @@ const TOUR_IDLE_MS = 1500;
 // model), so a click that means to close it still does.
 const TOUR_CLICK_GRACE_MS = 1000;
 
+// Whether a modal dialog is on the page. Headless UI marks the one Modal
+// renders aria-modal until it has animated closed and gone. driver.js's own
+// popover is a dialog too, but not a modal one.
+const dialogOpen = () => document.querySelector('[aria-modal="true"]') !== null;
+
 function useTourUserId(enabled = true) {
   const [userId, setUserId] = useState<number | null>(null);
   useEffect(() => {
@@ -71,19 +76,45 @@ function useScheduledTour(
     };
     window.addEventListener('keydown', onEscape, true);
     window.addEventListener('keyup', onEscape, true);
+    // The tour is drawn above everything, dialogs included (--z-tour), so it
+    // never shares the page with an open one (#1162). One that comes due over
+    // a dialog, opened by a click as the page loaded say, waits for it and
+    // opens TOUR_IDLE_MS after it has gone. A dialog
+    // opened during the tour, from the element a step points at such as Start
+    // Meeting, ends it. The page is watched only while the tour is open or
+    // held back by a dialog.
+    let heldByDialog = false;
+    const dialogs = new MutationObserver(() => {
+      if (activeDriver) {
+        if (dialogOpen()) end(false);
+      } else if (heldByDialog && !dialogOpen()) {
+        heldByDialog = false;
+        dialogs.disconnect();
+        cancelOpen = whenNotTyping(open, TOUR_IDLE_MS, TOUR_IDLE_MS);
+      }
+    });
+    const watchDialogs = () => {
+      dialogs.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-modal'] });
+    };
     // Ends the tour once. Only a person closing it marks it seen: a route or
-    // state change leaves it for a later visit.
+    // state change, a dialog opening included, leaves it for a later visit.
     const end = (seen: boolean) => {
       const ending = activeDriver;
       if (!ending) return;
       activeDriver = null;
+      dialogs.disconnect();
       ending.destroy();
       onEnd?.();
       if (seen) onSeen();
     };
     // driver.js takes focus, so a tour waits while someone types (#918). Its
     // steps are read when it opens, since the page may have changed by then.
-    const cancelOpen = whenNotTyping(() => {
+    function open() {
+      if (dialogOpen()) {
+        heldByDialog = true;
+        watchDialogs();
+        return;
+      }
       const validSteps = steps.filter(step =>
         typeof step.element !== 'string' || document.querySelector(step.element),
       );
@@ -110,9 +141,12 @@ function useScheduledTour(
         },
       });
       activeDriver.drive();
-    }, TOUR_DELAY_MS, TOUR_IDLE_MS);
+      watchDialogs();
+    }
+    let cancelOpen = whenNotTyping(open, TOUR_DELAY_MS, TOUR_IDLE_MS);
     return () => {
       cancelOpen();
+      dialogs.disconnect();
       window.removeEventListener('keydown', onEscape, true);
       window.removeEventListener('keyup', onEscape, true);
       end(false);

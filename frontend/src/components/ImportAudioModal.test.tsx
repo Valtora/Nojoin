@@ -82,7 +82,8 @@ describe("ImportAudioModal", () => {
 
     finish();
     await screen.findByText(/success/i);
-    expect(before()).toBe(false);
+    // The listener goes in the effect cleanup, which can run after the commit that renders the result.
+    await vi.waitFor(() => expect(before()).toBe(false));
   });
 
   it("still rejects a format the backend cannot import", () => {
@@ -171,14 +172,13 @@ describe("ImportAudioModal", () => {
     const registry: LanguageRegistry = {
       transcription_languages: [
         { code: "auto", label: "Auto-detect", forced_engines: [] },
-        { code: "fr", label: "French", forced_engines: ["whisper", "canary"] },
+        { code: "fr", label: "French", forced_engines: ["whisper"] },
       ],
       notes_languages: [],
       custom_instruction_max_length: 300,
       engine_capabilities: {
-        whisper: { forced_language: true, auto_detect: true, guidance: "" },
-        canary: { forced_language: true, auto_detect: false, guidance: "" },
-        parakeet: { forced_language: false, auto_detect: true, guidance: "" },
+        whisper: { forced_language: true, guidance: "" },
+        parakeet: { forced_language: false, guidance: "" },
       },
     };
     vi.mocked(getLanguageOptions).mockResolvedValue(registry);
@@ -528,7 +528,7 @@ describe("ImportAudioModal with several files (#993)", () => {
     finish();
 
     await screen.findByRole("button", { name: "Done" });
-    expect(before()).toBe(false);
+    await vi.waitFor(() => expect(before()).toBe(false));
     expect(onClose).not.toHaveBeenCalled();
   });
 });

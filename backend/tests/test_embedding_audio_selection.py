@@ -76,6 +76,10 @@ def test_update_speaker_embedding_task_prefers_proxy_for_browser_capture(
                 return recording_speaker
             return None
 
+        def execute(self, statement):
+            """The task's one query: the segment is not in the background."""
+            return SimpleNamespace(scalar=lambda: False)
+
         def add(self, value):
             self._added.append(value)
 

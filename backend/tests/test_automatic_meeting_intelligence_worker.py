@@ -16,8 +16,11 @@ from backend.models.timeline_note import TimelineNote
 from backend.models.transcript import Transcript
 from backend.services.timeline_note_service import RecordingTimelineNotes
 from backend.tests.sqlite_schemas import (
+    DOCUMENT_PAGES_SCHEMA,
+    DOCUMENTS_SCHEMA,
     RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA,
     SPEAKER_NAME_EVENTS_SCHEMA,
+    TIMELINE_NOTES_SCHEMA,
     TRANSCRIPT_UTTERANCES_SCHEMA,
     USERS_SCHEMA,
 )
@@ -69,6 +72,7 @@ CREATE TABLE recordings (
     is_deleted BOOLEAN NOT NULL,
     last_activity_at DATETIME,
     capture_epoch INTEGER NOT NULL DEFAULT 0,
+    capture_provenance JSON,
     transcription_language VARCHAR(16),
     user_id INTEGER,
     calendar_event_id INTEGER
@@ -97,6 +101,7 @@ CREATE TABLE transcripts (
     notes_progress VARCHAR(255),
     notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN DEFAULT 0,
+    notes_stale_background BOOLEAN NOT NULL DEFAULT 0,
     transcript_status VARCHAR NOT NULL,
     error_message TEXT,
     analytics_payload JSON,
@@ -144,6 +149,8 @@ CREATE TABLE recording_speakers (
     local_name VARCHAR,
     name VARCHAR,
     speaker_status VARCHAR NOT NULL DEFAULT 'active',
+    is_background BOOLEAN NOT NULL DEFAULT 0,
+    background_edit_source VARCHAR(32),
     speaker_kind VARCHAR NOT NULL DEFAULT 'automated',
     snippet_start FLOAT,
     snippet_end FLOAT,
@@ -202,6 +209,9 @@ def _create_worker_ai_database(tmp_path: Path) -> Any:
             connection.execute(text(statement))
         connection.execute(text(RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA))
         for schema in (
+            DOCUMENTS_SCHEMA,
+            DOCUMENT_PAGES_SCHEMA,
+            TIMELINE_NOTES_SCHEMA,
             USERS_SCHEMA,
             TRANSCRIPT_UTTERANCES_SCHEMA,
             SPEAKER_NAME_EVENTS_SCHEMA,
@@ -761,6 +771,74 @@ def test_a_meeting_too_long_for_one_call_gets_its_notes_in_parts(
         assert recording.name == "Written in Parts"
         assert transcript.notes_status == "completed"
         assert transcript.notes == "## Summary\nCombined notes."
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("in_parts", [False, True], ids=["one-call", "in-parts"])
+def test_a_label_the_model_left_unmapped_reads_as_the_transcript_shows_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, in_parts: bool
+) -> None:
+    """The prompt shows SPEAKER_00 by its label; the transcript says "Speaker 1".
+
+    Left as the label, the notes and the transcript disagree, and a later
+    rename, which matches the old name, would never find it (#1197). The
+    user's own notes keep their words.
+    """
+    engine = _create_worker_ai_database(tmp_path)
+    answer = AutomaticMeetingIntelligenceResult(
+        speaker_mapping={},
+        title="Rollout Review",
+        notes_markdown="## Summary\nSPEAKER_00 opened; Dana and SPEAKER_00 agreed.",
+    )
+
+    class FakeLLM:
+        def generate_meeting_intelligence(self, request, timeout: int = 60):
+            if in_parts:
+                raise ContextWindowExceededError(
+                    "refused", prompt_tokens=40_000, window=8192
+                )
+            return answer
+
+        def generate_meeting_intelligence_in_parts(self, request, *, overflow, timeout):
+            return answer
+
+    monkeypatch.setattr(
+        tasks_module, "_llm_backend_from_config", lambda config: FakeLLM()
+    )
+
+    try:
+        with Session(engine) as session:
+            result = tasks_module._run_automatic_meeting_intelligence_stage(
+                session=session,
+                task=None,
+                recording=session.get(Recording, 1),
+                transcript=session.exec(
+                    select(Transcript).where(Transcript.recording_id == 1)
+                ).first(),
+                speakers=session.exec(
+                    select(RecordingSpeaker).where(RecordingSpeaker.recording_id == 1)
+                ).all(),
+                transcript_text="[00:00:00 - 00:00:04] SPEAKER_00: Opening update.",
+                unresolved_speakers=("SPEAKER_00",),
+                llm_config=_sample_llm_config(),
+                prefer_short_titles=True,
+                device_suffix=" (CPU)",
+                timeline_notes=RecordingTimelineNotes(
+                    notes=[_note("head", "Ask SPEAKER_00 about QA")]
+                ),
+            )
+
+        with Session(engine) as verification_session:
+            transcript = verification_session.exec(
+                select(Transcript).where(Transcript.recording_id == 1)
+            ).first()
+
+        assert result is not None
+        assert transcript.notes == (
+            "## Summary\nSpeaker 1 opened; Dana and Speaker 1 agreed.\n\n"
+            "## User Notes\n- [User] Ask SPEAKER_00 about QA"
+        )
     finally:
         engine.dispose()
 

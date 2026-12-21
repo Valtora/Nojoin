@@ -2,7 +2,7 @@
 
 The repo and file names are restated in backend/utils/onnx_asr_cache.py because
 the API cannot import onnx-asr; the first tests pin them to the installed
-onnx-asr and to the ids the engines load. The rest run on a real hub cache
+onnx-asr and to the ids the engine loads. The rest run on a real hub cache
 layout (blobs, snapshot symlinks, refs) in a tmp directory.
 """
 
@@ -16,7 +16,6 @@ import pytest
 from onnx_asr.loader import create_asr_resolver
 
 from backend import preload_models
-from backend.processing.engines.canary_engine import CanaryEngine
 from backend.processing.engines.parakeet_engine import ParakeetEngine
 from backend.tests.hf_cache_layout import (
     onnx_asr_files,
@@ -26,7 +25,7 @@ from backend.tests.hf_cache_layout import (
 from backend.utils.onnx_asr_cache import ONNX_ASR_MODELS, ONNX_ASR_QUANTIZATIONS
 from backend.utils.transcription_models import ENGINE_OVERRIDE_CHOICES
 
-ENGINES = {"parakeet": ParakeetEngine, "canary": CanaryEngine}
+ENGINES = {"parakeet": ParakeetEngine}
 
 
 @pytest.fixture
@@ -129,12 +128,12 @@ def test_hf_hub_cache_takes_precedence_over_hf_home(hub, monkeypatch, tmp_path):
 
 def test_a_download_still_in_progress_is_missing(hub):
     """huggingface_hub links a file into the snapshot only once it completes."""
-    repo = write_hf_repo(hub, ONNX_ASR_MODELS["canary"].repo_id, {"vocab.txt": b"v"})
+    repo = write_hf_repo(hub, ONNX_ASR_MODELS["parakeet"].repo_id, {"vocab.txt": b"v"})
     (repo / "blobs" / "0f1e2d.incomplete").write_bytes(b"half an encoder")
 
     status = preload_models.check_model_status(whisper_model_size="turbo")
 
-    assert status["canary"]["downloaded"] is False
+    assert status["parakeet"]["downloaded"] is False
 
 
 def _fp32_without_its_weights(status_key: str) -> dict[str, bytes]:
@@ -170,15 +169,14 @@ def test_an_fp32_download_cut_off_before_its_weights_is_missing(status_key, hub)
 def test_a_partial_download_keeps_even_a_complete_precision_missing(hub):
     """A partial blob cannot be traced to a file, so any one counts.
 
-    Here int8 is complete while the fp32 weights a GPU lane loads are still
-    arriving.
+    Here fp32 is complete while an int8 graph nothing loads is still arriving.
     """
-    repo = write_onnx_asr_repo(hub, "canary", "int8")
+    repo = write_onnx_asr_repo(hub, "parakeet", None)
     (repo / "blobs" / "a1711a0b.incomplete").write_bytes(b"the first 700 MB")
 
     status = preload_models.check_model_status(whisper_model_size="turbo")
 
-    assert status["canary"]["downloaded"] is False
+    assert status["parakeet"]["downloaded"] is False
 
 
 def test_a_download_missing_one_file_is_missing(hub):
@@ -193,18 +191,18 @@ def test_a_download_missing_one_file_is_missing(hub):
 
 def test_int8_and_fp32_halves_do_not_make_a_model(hub):
     """onnx-asr loads one precision; half of each loads in neither."""
-    int8 = onnx_asr_files("canary", "int8")
-    fp32 = onnx_asr_files("canary", None)
+    int8 = onnx_asr_files("parakeet", "int8")
+    fp32 = onnx_asr_files("parakeet", None)
     mixed = {
         "encoder-model.int8.onnx": int8["encoder-model.int8.onnx"],
-        "decoder-model.onnx": fp32["decoder-model.onnx"],
+        "decoder_joint-model.onnx": fp32["decoder_joint-model.onnx"],
         "vocab.txt": int8["vocab.txt"],
     }
-    write_hf_repo(hub, ONNX_ASR_MODELS["canary"].repo_id, mixed)
+    write_hf_repo(hub, ONNX_ASR_MODELS["parakeet"].repo_id, mixed)
 
     status = preload_models.check_model_status(whisper_model_size="turbo")
 
-    assert status["canary"]["downloaded"] is False
+    assert status["parakeet"]["downloaded"] is False
 
 
 def test_a_snapshot_without_refs_main_is_missing(hub):
@@ -219,10 +217,7 @@ def test_a_snapshot_without_refs_main_is_missing(hub):
 
 @pytest.mark.parametrize(
     ("status_key", "nemo_repo"),
-    [
-        ("canary", "nvidia/canary-1b-v2"),
-        ("parakeet", "nvidia/parakeet-tdt-0.6b-v3"),
-    ],
+    [("parakeet", "nvidia/parakeet-tdt-0.6b-v3")],
 )
 def test_nvidias_nemo_checkpoint_is_neither_reported_nor_deleted(
     status_key, nemo_repo, hub

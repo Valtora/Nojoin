@@ -97,7 +97,7 @@ export const attachFileToNote = vi.fn(
       title: file.name,
       file_type: file.type,
       status: "PENDING",
-      use_in_notes: false,
+      use_in_notes: file.type.startsWith("image/"),
       readable: true,
       is_image: file.type.startsWith("image/"),
     };

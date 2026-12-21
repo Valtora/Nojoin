@@ -8,14 +8,42 @@ its result through ``drop_unheard_words`` before anything reads it.
 
 import logging
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from backend.processing.final_run_record import counting_word_passes
+from backend.processing.overlap_words import NativeVotes
 from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.processing.processing_tuning import LINE_BREAK_PAUSE_KEY, resolve_tuning
 from backend.utils.capture_resume import RESUME_BOUNDARIES, with_resume_boundaries
 from backend.utils.transcript_resume_segments import resume_segment_groups
 
+if TYPE_CHECKING:
+    from backend.processing.unattributed_lines import LineVoices
+
 logger = logging.getLogger(__name__)
+
+# The passes counted in final_word_speaker_passes: words given another
+# speaker by the contested-word steps (overlap_neighbours, overlap_nemotron),
+# the gap-word, flip-smoothing and sentence-start passes, short segments found
+# and the segments their fold removed.
+_WORD_LEVEL_PASSES = frozenset(
+    {
+        "overlap_neighbours",
+        "overlap_nemotron",
+        "gap_words",
+        "flip_smoothing",
+        "sentence_start",
+    }
+)
+_COUNTED_PASSES = (
+    "overlap_neighbours",
+    "overlap_nemotron",
+    "gap_words",
+    "flip_smoothing",
+    "sentence_start",
+    "short_segments",
+    "short_segment_fold",
+)
 
 
 def drop_unheard_words(result: dict, audio_path: str, recording_id: int) -> dict:
@@ -105,13 +133,55 @@ def final_merge_config(
     }
 
 
-def combine_and_consolidate_segments(
+def _place_unattributed_lines(
+    final_segments: list[dict],
+    line_break_pause_s: float | None,
+    resume_boundaries_ms: list[int],
+    recording_id: int,
+    line_voices: "LineVoices | None" = None,
+) -> dict[str, Any] | None:
+    """Give lines the diariser missed the speaker whose voice they match (#1206)
+    or that they run on from (#1205).
+
+    ``line_break_pause_s`` is None when no line came from diarisation, and
+    then there is no speaker to give. ``line_voices`` is None where no
+    voiceprints were taken before the merge, and then timing alone decides.
+    Returns the placement's counts, or None when it did not run.
+    """
+    from backend.processing.unattributed_lines import place_unattributed_lines
+
+    if line_break_pause_s is None:
+        return None
+    placement = place_unattributed_lines(
+        final_segments,
+        line_break_pause_s=line_break_pause_s,
+        resume_boundaries_ms=resume_boundaries_ms,
+        voices=line_voices,
+    )
+    if (
+        placement.bridged_lines
+        or placement.run_on_lines
+        or placement.voice_lines
+        or placement.left_lines
+    ):
+        record_pipeline_metric(
+            stage="final_unattributed_lines",
+            recording_id=recording_id,
+            payload=placement.as_payload(),
+            log=logger,
+        )
+    return placement.as_payload()
+
+
+def combine_and_consolidate_segments(  # noqa: PLR0913 - keyword-only merge inputs
     transcription_result: dict,
     diarization_result,
     *,
     enable_diarization: bool,
     recording_id: int,
     config: Mapping[str, Any] | None = None,
+    native_votes: NativeVotes | None = None,
+    line_voices: "LineVoices | None" = None,
 ) -> list[dict]:
     """Merge ASR + diarization into consolidated final segments.
 
@@ -122,13 +192,20 @@ def combine_and_consolidate_segments(
     settings) supplies the single-word flip smoothing limits and diarised pause
     boundaries, including short-segment folding. Raw ASR fallback keeps the
     default consolidation policy. Its ``resume_boundaries_ms`` (the capture
-    resume cuts) are breaks that no line or short-segment fold crosses.
+    resume cuts) are breaks that no line or short-segment fold crosses. A line
+    the merge leaves ``UNKNOWN`` then takes the speaker its voice matches in
+    ``line_voices``, or one from the attributed speech next to it
+    (``backend/processing/unattributed_lines.py``). ``native_votes``
+    (Nemotron's probabilities, on the union routes) settles the contested
+    words their neighbours leave open (``backend/processing/overlap_words.py``).
     """
     from backend.utils.transcript_utils import (
         combine_transcription_diarization,
         consolidate_diarized_transcript,
     )
 
+    # How many words or segments each word-to-speaker pass changed (#1216).
+    pass_counts: dict[str, int] = {}
     combined_segments = []
     if diarization_result:
         line_break_pause_s = resolve_tuning(config, LINE_BREAK_PAUSE_KEY)
@@ -136,9 +213,13 @@ def combine_and_consolidate_segments(
             **(config or {}),
             LINE_BREAK_PAUSE_KEY: line_break_pause_s,
         }
-        combined_segments = combine_transcription_diarization(
-            transcription_result, diarization_result, combination_config
-        )
+        with counting_word_passes(pass_counts):
+            combined_segments = combine_transcription_diarization(
+                transcription_result,
+                diarization_result,
+                combination_config,
+                native_votes,
+            )
     else:
         logger.info("Diarization result missing or disabled. Skipping combination.")
 
@@ -174,17 +255,37 @@ def combine_and_consolidate_segments(
                 fallback_segment["alignment_error"] = seg["alignment_error"]
             combined_segments.append(fallback_segment)
 
-    final_segments = [
-        segment
-        for group in resume_segment_groups(
-            combined_segments, (config or {}).get(RESUME_BOUNDARIES, [])
-        )
-        for segment in consolidate_diarized_transcript(group, **consolidation_options)
-    ]
+    resume_boundaries_ms = (config or {}).get(RESUME_BOUNDARIES, [])
+    with counting_word_passes(pass_counts):
+        final_segments = [
+            segment
+            for group in resume_segment_groups(combined_segments, resume_boundaries_ms)
+            for segment in consolidate_diarized_transcript(
+                group, **consolidation_options
+            )
+        ]
+    placement = _place_unattributed_lines(
+        final_segments,
+        consolidation_options.get("line_break_pause_s"),
+        resume_boundaries_ms,
+        recording_id,
+        line_voices,
+    )
+    record_pipeline_metric(
+        stage="final_word_speaker_passes",
+        recording_id=recording_id,
+        payload={
+            "word_level": bool(pass_counts.keys() & _WORD_LEVEL_PASSES),
+            **{name: pass_counts.get(name, 0) for name in _COUNTED_PASSES},
+            "unattributed_lines": placement,
+        },
+        log=logger,
+    )
 
-    # The cluster label the diariser gave each line. Speaker assignment and the
-    # merge pass rewrite ``speaker`` to the survivor's label; this one is kept
-    # on the utterance so an automatic merge can be undone.
+    # The cluster label the diariser gave each line, or the one a line the
+    # diariser missed was placed with. Speaker assignment and the merge pass
+    # rewrite ``speaker`` to the survivor's label; this one is kept on the
+    # utterance so an automatic merge can be undone.
     for segment in final_segments:
         label = str(segment.get("speaker") or "").strip()
         if label and label.upper() != "UNKNOWN":

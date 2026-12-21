@@ -477,3 +477,55 @@ def test_a_null_leaves_the_stored_value_alone(tmp_path, monkeypatch):
     saved = _saved(config)
     assert saved[endpoint.URL_KEY] == LAN
     assert saved[endpoint.MODEL_KEY] == "whisper-1"
+
+
+# --- live captions (#1143) ----------------------------------------------------
+
+
+def test_live_captions_have_their_own_switch_off_by_default(tmp_path, monkeypatch):
+    manager = _config(tmp_path, monkeypatch, {})
+
+    assert endpoint.LIVE_ENABLED_KEY in endpoint.SETTING_KEYS
+    assert manager.get(endpoint.LIVE_ENABLED_KEY) is False
+    assert manager.validate_config_value(endpoint.LIVE_ENABLED_KEY, True) is True
+    assert manager.validate_config_value(endpoint.LIVE_ENABLED_KEY, "yes") is False
+    assert endpoint.endpoint_live_enabled({endpoint.LIVE_ENABLED_KEY: True})
+    for value in (False, None, "true", 1):
+        assert not endpoint.endpoint_live_enabled({endpoint.LIVE_ENABLED_KEY: value})
+
+
+def test_live_captions_cannot_be_turned_on_half_set_either():
+    with pytest.raises(endpoint.EndpointConfigError, match="address and model"):
+        endpoint.check_endpoint_updates(
+            {endpoint.LIVE_ENABLED_KEY: True}, {endpoint.URL_KEY: LAN}
+        )
+
+
+def test_an_admin_turns_on_live_captions_alone(tmp_path, monkeypatch):
+    config = _config(
+        tmp_path,
+        monkeypatch,
+        {endpoint.URL_KEY: LAN, endpoint.MODEL_KEY: "whisper-1"},
+    )
+
+    status, body, row = _save({endpoint.LIVE_ENABLED_KEY: True})
+
+    assert status == 200, body
+    saved = _saved(config)
+    assert saved[endpoint.LIVE_ENABLED_KEY] is True
+    assert saved.get(endpoint.ENABLED_KEY) is not True
+    assert endpoint.LIVE_ENABLED_KEY not in row
+
+
+def test_a_member_cannot_turn_on_live_captions(tmp_path, monkeypatch):
+    config = _config(
+        tmp_path,
+        monkeypatch,
+        {endpoint.URL_KEY: LAN, endpoint.MODEL_KEY: "whisper-1"},
+    )
+
+    status, body, row = _save({endpoint.LIVE_ENABLED_KEY: True}, role="user")
+
+    assert status == 200, body
+    assert endpoint.LIVE_ENABLED_KEY not in _saved(config)
+    assert endpoint.LIVE_ENABLED_KEY not in row

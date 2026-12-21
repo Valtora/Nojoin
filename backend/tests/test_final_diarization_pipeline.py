@@ -8,6 +8,7 @@ from concurrent.futures import CancelledError
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
 from pyannote.core import Annotation, Segment
@@ -15,6 +16,7 @@ from pyannote.core import Annotation, Segment
 from backend import preload_models
 from backend.processing import final_diarization as final
 from backend.processing import nemotron_model, pipeline_metrics
+from backend.processing.overlap_words import NativeVotes
 from backend.tests.test_final_diarization import lane as lane
 from backend.tests.test_pipeline_stages import (
     _FakeRecording,
@@ -93,23 +95,26 @@ def test_stage_records_route_and_keeps_phantom_filter_after_wrapper(
     session = _FakeSession(recording, _FakeTranscript(42))
     community = Annotation()
     community[Segment(0, 1)] = "N:L1"
+    probabilities = np.zeros((101, 8), dtype=np.float32)
     observed: list[Any] = []
 
-    def wrap(
+    def wrap(  # noqa: PLR0913 - diarize_final_audio's signature
         path: str,
         config: dict,
         max_speakers: int | None,
         *,
         status: dict,
         recording_id: int | None,
+        native: dict,
     ) -> Annotation:
         observed.append(max_speakers)
         status.update(route="union", reason="channel_7_inactive")
+        native["votes"] = NativeVotes.for_union(probabilities, community.labels())
         return community
 
     def phantom(ctx: Any, annotation: Annotation, path: str) -> Annotation:
         observed.append(annotation)
-        return annotation
+        return annotation.rename_labels({"N:L1": "N:L0"})
 
     monkeypatch.setattr(final, "diarize_final_audio", wrap)
     monkeypatch.setattr(pipeline, "run_phantom_filter", phantom)
@@ -132,7 +137,11 @@ def test_stage_records_route_and_keeps_phantom_filter_after_wrapper(
         recording_id=42,
         device_suffix="",
     )
-    assert pipeline._run_final_diarization_stage(ctx, recording, "a.wav") is community
+    filtered = pipeline._run_final_diarization_stage(ctx, recording, "a.wav")
+    assert filtered.labels() == ["N:L0"]
+    # The phantom filter's reassignment carries the channel with it.
+    assert ctx.native_votes.channels == {"N:L0": (1,)}
+    assert ctx.native_votes.probabilities is probabilities
     assert observed[0] == 0
     assert observed[1]["speaker_pass"] == {
         "route": "union",

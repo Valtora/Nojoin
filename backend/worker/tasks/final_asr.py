@@ -2,9 +2,8 @@
 
 The engines raise ``TranscriptionError`` instead of returning ``None`` (see
 ``backend/processing/engines/errors.py``). This module holds what the pipeline
-does with that: retry a GPU out-of-memory once, persist a failure that survives
-the retry as a failed transcript rather than an empty, completed one, and clear
-such a failure when a later run finds no speech at all.
+does with that: retry a GPU out-of-memory once, and persist a failure that
+survives the retry as a failed transcript rather than an empty, completed one.
 """
 
 import logging
@@ -15,6 +14,7 @@ from sqlmodel import select
 
 from backend.models.transcript import Transcript
 from backend.processing.engines.errors import TranscriptionError
+from backend.processing.final_run_record import note_final_asr
 from backend.utils.transcription_endpoint import (
     ENDPOINT_ENGINES,
     SETTING_KEYS,
@@ -83,22 +83,29 @@ def transcribe_with_gpu_oom_retry(
 
     Raises:
         TranscriptionError: The engine failed, or ran out of GPU memory twice.
+
+    What the engine ran with goes on the run's record (#1216).
     """
     from backend.processing.transcribe import transcribe_audio
 
     try:
-        return transcribe_audio(audio_path, config=config)
+        result = transcribe_audio(audio_path, config=config)
     except TranscriptionError as exc:
         if not exc.gpu_out_of_memory:
             raise
         oom = exc
+    else:
+        note_final_asr(config)
+        return result
     logger.warning("%s Freeing GPU memory and retrying once.", oom)
     try:
         free_gpu()
     except (ImportError, OSError, RuntimeError) as free_exc:
         logger.error("Could not free GPU memory for the retry: %s", free_exc)
         raise oom from free_exc
-    return transcribe_audio(audio_path, config=config)
+    result = transcribe_audio(audio_path, config=config)
+    note_final_asr(config)
+    return result
 
 
 def mark_transcript_failed(session, recording_id: int, message: str) -> None:
@@ -120,16 +127,3 @@ def mark_transcript_failed(session, recording_id: int, message: str) -> None:
     transcript.fail_transcription(message)
     session.add(transcript)
     session.commit()
-
-
-def mark_transcript_without_speech(transcript: Transcript) -> None:
-    """Complete a transcript as empty because the audio held no speech.
-
-    A previous transcription failure is cleared; a notes error is not
-    (``Transcript.complete_transcription``). ``notes_status`` is left alone:
-    there is nothing to summarise, so no notes run follows, which is also what
-    the success path does when meeting intelligence skips an empty transcript.
-    """
-    transcript.text = ""
-    transcript.segments = []
-    transcript.complete_transcription()

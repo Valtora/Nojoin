@@ -23,6 +23,7 @@ from backend.celery_app import celery_app
 from backend.core.db import get_sync_session
 from backend.models.recording import Recording
 from backend.models.transcript import Transcript
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.pipeline_metrics import pipeline_metric_timer
 from backend.utils.analytics_payload import AI_KEY, merge_analytics_payload
 from backend.utils.generation_claim import claim_generation
@@ -79,7 +80,7 @@ def _build_analysis_inputs(session, recording) -> dict[str, Any]:
         speaker_key,
         split_analysed_utterances,
     )
-    from backend.utils.canonical_pipeline import list_active_utterances
+    from backend.utils.canonical_pipeline.background import list_foreground_utterances
 
     analytics = compute_recording_analytics(session, recording)
     allowlist = build_speaker_allowlist(analytics["speakers"])
@@ -88,7 +89,7 @@ def _build_analysis_inputs(session, recording) -> dict[str, Any]:
     }
 
     utterances, _ = split_analysed_utterances(
-        list_active_utterances(session, recording.id)
+        list_foreground_utterances(session, recording.id)
     )
     lines: list[str] = []
     texts: list[str] = []
@@ -286,6 +287,8 @@ def compute_meeting_analysis_task(
                     }
                 )
         except Exception as exc:  # noqa: BLE001 -- boundary: analytics must never fail a meeting
+            if is_task_interruption(exc):
+                raise
             logger.warning(
                 "Meeting analysis failed for recording %s: %s",
                 recording_id,

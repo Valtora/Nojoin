@@ -8,7 +8,7 @@ from fastapi import Depends, Header, HTTPException, Query, Request, Response, st
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 from sqlmodel import col, select
 from starlette.concurrency import run_in_threadpool
 
@@ -35,6 +35,7 @@ from backend.models.tag import RecordingTag, TagRead
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing.live_ai_backoff import live_ai_notices
+from backend.processing.live_endpoint import live_caption_notices
 from backend.services.calendar_link_service import (
     CANDIDATE_WINDOW_PADDING,
     score_event_match,
@@ -44,6 +45,8 @@ from backend.services.recording_access import (
     RecordingGrant,
     access_levels_for,
     accessible_recordings_filter,
+    caller_access,
+    caller_can_edit,
     directly_shared,
     owned_filter,
     owner_reads,
@@ -73,6 +76,10 @@ from backend.utils.live_audio_clock import (
 )
 from backend.utils.notes_templates import is_admin_role
 from backend.utils.processing_eta import estimate_processing_eta
+from backend.utils.reprocess_publication import (
+    holds_unpublished_live_lines,
+    reprocess_publication_pending,
+)
 from backend.utils.stored_paths import confined_recording_path
 from backend.utils.time import utc_now
 from backend.utils.timezones import (
@@ -224,16 +231,29 @@ async def list_recordings(
     if tag_ids:
         query = query.where(has_any_tag(tag_ids))
 
+    # The list carries no transcript, and its notifications say when one is
+    # ready and when notes are written or fail, so each row takes these two
+    # statuses with the page (#1281). An alias keeps the search's own
+    # transcript subquery correlated to the recording alone.
+    listed = aliased(Transcript)
     # The id breaks a tie in created_at, so offset pages never overlap or
     # leave a meeting out between them.
     query = (
-        query.order_by(col(Recording.created_at).desc(), col(Recording.id).desc())
+        query.outerjoin(listed, listed.recording_id == Recording.id)
+        .add_columns(listed.transcript_status, listed.notes_status, listed.updated_at)
+        .order_by(col(Recording.created_at).desc(), col(Recording.id).desc())
         .offset(skip)
         .limit(limit)
     )
 
-    result = await db.execute(query)
-    recordings = result.scalars().all()
+    rows = (await db.execute(query)).all()
+    recordings = [row[0] for row in rows]
+    # The notes status the detail read reports: a lost claim reads as failed.
+    statuses = {
+        recording.id: (transcript_status, reported_generation_status(notes, updated))
+        for recording, transcript_status, notes, updated in rows
+        if transcript_status is not None
+    }
     # Every tag the caller put on the meeting, not only those a tag filter
     # matched. Tags are personal, so a shared meeting shows the viewer's own.
     tags_by_recording = await load_tags_by_recording(
@@ -246,18 +266,25 @@ async def list_recordings(
         [r.id for r in recordings if r.id is not None and levels[r.id] < Access.OWNER],
         current_user,
     )
-    return [
-        serialize_recording(
-            recording,
-            has_proxy=_recording_has_proxy(recording),
-            has_audio=_recording_has_audio(recording),
-            tags_override=tags_by_recording.get(recording.id, []),
-            access=levels[recording.id].label,
-            owner=owners.get(recording.user_id),
-            can_leave=recording.id in leavable,
-        )
-        for recording in recordings
-    ]
+    reads = []
+    for recording in recordings:
+        # Each recording is read at the caller's level on it, so a failed
+        # run's step reaches only those who can edit it (#1289).
+        with caller_access(levels[recording.id]):
+            read = serialize_recording(
+                recording,
+                has_proxy=_recording_has_proxy(recording),
+                has_audio=_recording_has_audio(recording),
+                tags_override=tags_by_recording.get(recording.id, []),
+                access=levels[recording.id].label,
+                owner=owners.get(recording.user_id),
+                can_leave=recording.id in leavable,
+            )
+            read.transcript_status, read.notes_status = statuses.get(
+                recording.id, (None, None)
+            )
+            reads.append(read)
+    return reads
 
 
 @router.get(
@@ -375,8 +402,44 @@ async def get_recordings_calendar(
 
 
 # A capture in progress, when live AI runs; only then does the detail read
-# carry live_ai_notices.
+# carry live_ai_notices, and only for a caller who can edit the recording.
 _LIVE_AI_STATUSES = frozenset({RecordingStatus.UPLOADING, RecordingStatus.PAUSED})
+
+
+# A retry waits in the queue, then runs.
+_RETRY_RUN_STATUSES = frozenset({RecordingStatus.QUEUED, RecordingStatus.PROCESSING})
+
+
+async def _retry_keeps_lines(
+    db: AsyncSession, recording: Recording, transcript: Transcript | None
+) -> bool:
+    """Whether Retry Processing keeps the transcript's lines (#1274).
+
+    It keeps the lines of a first pass that failed before publishing, as
+    ``_reset_generated_recording_state`` decides (#1263). A completed
+    transcript or a retained reprocess is a publication the retry replaces.
+    The page polls this read, so the check, one query that loads no line, runs
+    only where the answer is used: on a failed recording, for the retry
+    dialog, and while a retry runs, for the page's feed. A retry resets the
+    transcript to "pending".
+    """
+    if (
+        transcript is None
+        or transcript.transcript_status == "completed"
+        or reprocess_publication_pending(transcript)
+    ):
+        return False
+    failed = recording.status == RecordingStatus.ERROR
+    retrying = (
+        recording.status in _RETRY_RUN_STATUSES
+        and transcript.transcript_status == "pending"
+    )
+    if not (failed or retrying):
+        return False
+    recording_id = recording.id
+    return await db.run_sync(
+        lambda session: holds_unpublished_live_lines(session, recording_id)
+    )
 
 
 def _recording_etag(
@@ -563,18 +626,25 @@ async def get_recording(
     transcript_text_override: str | None = None
     speakers_override = None
     if recording.transcript is not None:
-        transcript_segments_override = await db.run_sync(
-            lambda sync_session: build_transcript_segments_for_read(
-                sync_session, recording.id
+        if _should_hide_in_flight_transcript_content(recording):
+            # The page polls this read while the recording is in flight and
+            # reads the lines from the utterances endpoint, so none is built.
+            transcript_segments_override = []
+            transcript_text_override = ""
+        else:
+            # The transcript view offers "Show background", so it reads every line.
+            transcript_segments_override = await db.run_sync(
+                lambda sync_session: build_transcript_segments_for_read(
+                    sync_session, recording.id, include_background=True
+                )
             )
-        )
-        transcript_text_override = await db.run_sync(
-            lambda sync_session: build_transcript_text_for_read(
-                sync_session,
-                recording.id,
-                segments=transcript_segments_override,
+            transcript_text_override = await db.run_sync(
+                lambda sync_session: build_transcript_text_for_read(
+                    sync_session,
+                    recording.id,
+                    segments=transcript_segments_override,
+                )
             )
-        )
         speakers_override = await db.run_sync(
             lambda sync_session: (
                 recordings_module.filter_recording_speakers_for_public_read(
@@ -584,10 +654,6 @@ async def get_recording(
                 )
             )
         )
-
-        if _should_hide_in_flight_transcript_content(recording):
-            transcript_segments_override = []
-            transcript_text_override = ""
 
     transcript = recording.transcript
     has_proxy = _recording_has_proxy(recording)
@@ -616,6 +682,9 @@ async def get_recording(
         calendar_event=linked_event,
         transcript_segments_override=transcript_segments_override,
         transcript_text_override=transcript_text_override,
+        transcript_retry_keeps_lines=await _retry_keeps_lines(
+            db, recording, transcript
+        ),
         speakers_override=speakers_override,
         captured_audio_seconds=captured_audio_seconds,
         live_audio_ms=live_audio_ms,
@@ -631,9 +700,18 @@ async def get_recording(
         can_leave=not grant.is_owner
         and recording.id in await directly_shared(db, [recording.id], current_user),
     )
-    if recording.status in _LIVE_AI_STATUSES:
+    # A notice names the provider and model of the owner's AI settings, and
+    # who can fix them. Someone who can only view can fix none of it, and the
+    # Meeting Edge tab already tells them it could not be updated (#1289).
+    if recording.status in _LIVE_AI_STATUSES and caller_can_edit():
         notices = await run_in_threadpool(
             live_ai_notices,
+            recording.id,
+            viewer_is_admin=is_admin_role(current_user),
+            viewer_is_owner=grant.is_owner,
+        )
+        notices += await run_in_threadpool(
+            live_caption_notices,
             recording.id,
             viewer_is_admin=is_admin_role(current_user),
         )

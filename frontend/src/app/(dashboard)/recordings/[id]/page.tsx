@@ -23,6 +23,7 @@ import { useCallback, useRef, useState } from "react";
 import { useNavigationStore } from "@/lib/store";
 import { useCapture } from "@/lib/capture/CaptureProvider";
 import { isLiveCaptureInProgress } from "@/lib/liveCapture";
+import { withoutCaptureMarkers } from "@/lib/notes/captureMarker";
 
 import { useRecordingDetail } from "./_hooks/useRecordingDetail";
 import { sideColumnOpeningSize } from "./_hooks/recordingDetailUtils";
@@ -120,7 +121,6 @@ export default function RecordingPage({ params }: PageProps) {
     handleUpdateSegmentSpeaker,
     handleUpdateSegmentText,
     handleGlobalFindAndReplace,
-    handleSpeakerRenamed,
     handleTitleSubmit,
     handleColorChange,
     handleGenerateNotes,
@@ -178,7 +178,6 @@ export default function RecordingPage({ params }: PageProps) {
     onResume={handleResume}
     onRefresh={refreshRecordingView}
     globalSpeakers={globalSpeakers}
-    onSpeakerRenamed={handleSpeakerRenamed}
     onPeopleChanged={refreshPeople}
     onShowTranscript={showTranscript}
     readOnly={!canEditRecording(recording) || (!isLiveCaptureInProgress(recording) && (showCaptureSlot ||
@@ -265,8 +264,7 @@ export default function RecordingPage({ params }: PageProps) {
       onColorChange={handleColorChange}
       onRefresh={refreshRecordingView}
       onRefreshMetadata={refreshRecordingMetadata}
-      onSpeakerRenamed={handleSpeakerRenamed}
-      onUpdateSegmentSpeaker={handleUpdateSegmentSpeaker}
+        onUpdateSegmentSpeaker={handleUpdateSegmentSpeaker}
       onUpdateSegmentText={handleUpdateSegmentText}
       onFindAndReplace={handleGlobalFindAndReplace}
       onUndo={handleUndo}
@@ -286,11 +284,14 @@ export default function RecordingPage({ params }: PageProps) {
     />
   );
 
+  const meetingNotes = recording?.transcript?.notes ?? "";
+
   return (
     // Notes' files open one viewer, from a note's line or the Captures tab.
     <SpeakerTurnHighlightProvider key={recording.id}>
     <NoteFilesProvider
       recordingId={recording.id}
+      access={recording.access}
       notes={timelineNotes}
       noteEdits={noteEdits}
       onPlay={canPlayback ? (seconds) => handlePlaySegment(seconds) : undefined}
@@ -419,6 +420,7 @@ export default function RecordingPage({ params }: PageProps) {
         onExport={handleExport}
         hasNotes={!!recording?.transcript?.notes}
         hasTimelineNotes={(timelineNotes?.length ?? 0) > 0}
+        notesShowImages={withoutCaptureMarkers(meetingNotes) !== meetingNotes}
         hasAnalytics={recording?.status === RecordingStatus.PROCESSED}
         hasAudio={recording?.has_audio !== false}
       />}

@@ -27,9 +27,6 @@ from backend.utils.config_defaults import (
     EXPORT_BRANDING_KEY as _EXPORT_BRANDING_KEY,
 )
 from backend.utils.config_defaults import (
-    LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_KEY as _KEEP_NEMOTRON_KEY,
-)
-from backend.utils.config_defaults import (
     MEETING_EDGE_CONTEXT_LEVEL_DEFAULT as _MEETING_EDGE_CONTEXT_LEVEL_DEFAULT,
 )
 from backend.utils.languages import (
@@ -52,6 +49,9 @@ from backend.utils.transcription_endpoint import (
 )
 from backend.utils.transcription_endpoint import (
     KEY_SETTINGS as TRANSCRIPTION_ENDPOINT_KEY_SETTINGS,
+)
+from backend.utils.transcription_endpoint import (
+    LIVE_ENABLED_KEY as TRANSCRIPTION_ENDPOINT_LIVE_ENABLED_KEY,
 )
 from backend.utils.transcription_endpoint import (
     NORMALISERS as TRANSCRIPTION_ENDPOINT_NORMALISERS,
@@ -119,8 +119,24 @@ LEGACY_AUTOMATIC_AI_SETTING_KEYS = frozenset(
 # asr_word_length_cap_s with a new meaning, so a stored value is not carried
 # over. vad_mute_transcription (#961) is fixed at its old default, on: the worker
 # no longer reads it, so a user who had turned it off gets the default.
+# vad_mute_diarization, Faster speaker separation (#1211), is fixed at its old
+# default, off: speaker separation always hears the unmuted audio. No key here is
+# on the settings API's model, so a client that still sends one is ignored.
+# enable_canonical_transcript_writes (#1213) was install-wide only, never on a
+# user's row: config.json drops it on load like any key outside those tables, so
+# an install that had set it false gets the canonical store, the old default.
+# canary_model went with the Canary engine (#1210).
+# live_speaker_labels_keep_nemotron (#1212) was install-wide only too, dropped
+# on load like enable_canonical_transcript_writes, so an install that had set it
+# true hands live labels to clustering at the channel cap. A settings save that
+# still sends it ignores it, as any unknown field.
 RETIRED_USER_SETTING_KEYS = frozenset(
-    {"asr_word_end_padding_s", "vad_mute_transcription"}
+    {
+        "asr_word_end_padding_s",
+        "canary_model",
+        "vad_mute_diarization",
+        "vad_mute_transcription",
+    }
 )
 
 # The transcription engine and its model. An administrator picks them under
@@ -129,7 +145,6 @@ TRANSCRIPTION_SETTING_KEYS = (
     "transcription_backend",
     "whisper_model_size",
     "parakeet_model",
-    "canary_model",
 )
 
 
@@ -178,7 +193,6 @@ INSTALL_WIDE_AI_SETTING_KEYS = (
     # Not an AI setting: listed for the same admin-only, install-wide handling.
     _EXPORT_BRANDING_KEY,
     "live_speaker_labels",
-    _KEEP_NEMOTRON_KEY,
     SENTENCE_START_CORRECTION_KEY,
     *LIVE_SETTLING_KEYS,
     "speaker_engine",
@@ -205,8 +219,20 @@ ENV_OVERRIDES = {
 }
 
 WHISPER_MODEL_SIZES = ["turbo", "tiny", "base", "small", "medium", "large"]
-TRANSCRIPTION_BACKENDS = ["whisper", "parakeet", "canary"]
+TRANSCRIPTION_BACKENDS = ["whisper", "parakeet"]
+# Engines a release has removed, and the engine that runs wherever one is still
+# stored: config.json, a reprocess queued before the upgrade, or an owner's row
+# from before the engine was install-wide. Parakeet covers Canary's languages
+# (#1210).
+RETIRED_TRANSCRIPTION_BACKENDS = {"canary": "parakeet"}
 APP_THEMES = ["dark", "light"]  # Available UI themes
+
+
+def current_transcription_backend(value: Any) -> Any:
+    """``value``, or the engine that replaced it when it names a removed one."""
+    if isinstance(value, str):
+        return RETIRED_TRANSCRIPTION_BACKENDS.get(value, value)
+    return value
 
 
 def get_available_whisper_model_sizes():
@@ -288,6 +314,7 @@ class ConfigManager:
             config_path = CONFIG_PATH
         self.config_path = config_path
         self._loaded_stat = None
+        self._retired_backend_logged = False
         self.config = self._load_config()
 
     def _config_stat(self):
@@ -332,6 +359,7 @@ class ConfigManager:
                     }
 
                     config.update(filtered_config)
+                    self._replace_retired_backend(config)
                     logger.info(f"Configuration loaded from {self.config_path}")
             else:
                 logger.info(
@@ -394,6 +422,27 @@ class ConfigManager:
             config["llm_provider"] = provider_of_only_llm_key() or _DEFAULT_LLM_PROVIDER
 
         return config
+
+    def _replace_retired_backend(self, config: dict) -> None:
+        """Replace a removed engine that config.json still names.
+
+        The file keeps the old name until an administrator next saves an
+        install-wide setting, so every load replaces it; it is logged once per
+        process.
+        """
+        stored = config.get("transcription_backend")
+        replacement = current_transcription_backend(stored)
+        if replacement == stored:
+            return
+        config["transcription_backend"] = replacement
+        if not getattr(self, "_retired_backend_logged", False):
+            self._retired_backend_logged = True
+            logger.warning(
+                "config.json names the transcription engine %r, which this "
+                "release no longer has; %r transcribes instead.",
+                stored,
+                replacement,
+            )
 
     def save_config(self, config_data):
         """Public method to save configuration."""
@@ -489,12 +538,11 @@ class ConfigManager:
             "enable_meeting_edge",
             "auto_remeasure_delivery",
             "auto_analyse_meetings",
-            "enable_canonical_transcript_writes",
             TRANSCRIPTION_ENDPOINT_ENABLED_KEY,
+            TRANSCRIPTION_ENDPOINT_LIVE_ENABLED_KEY,
             "telemetry_enabled",
             "telemetry_notice_acknowledged",
             _EXPORT_BRANDING_KEY,
-            _KEEP_NEMOTRON_KEY,
             SENTENCE_START_CORRECTION_KEY,
         }:
             return isinstance(value, bool)

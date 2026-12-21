@@ -43,14 +43,10 @@ files = [
     "backend/utils/env_comments.py",
     "backend/utils/time.py",
     "backend/utils/time_units.py",
-    "backend/utils/notes_output_run.py",
-    "backend/utils/notes_output_generation.py",
-    "backend/worker/tasks/glossary_outputs.py",
-    "backend/utils/glossary_suggestions.py",
-    "backend/worker/tasks/notes_outputs.py",
     "backend/utils/primary_owner.py",
     "backend/utils/url_redaction.py",
     "backend/utils/nul_chars.py",
+    "backend/utils/security_release.py",
     "backend/core/exceptions.py",
     "backend/core/security.py",
     "backend/core/encryption.py",
@@ -82,8 +78,6 @@ files = [
     "backend/models/recording_import_file.py",
     "backend/models/analytics_public.py",
     "backend/models/notes_public.py",
-    "backend/models/notes_output.py",
-    "backend/models/notes_output_public.py",
     "backend/models/speaker.py",
     "backend/models/transcript.py",
     "backend/models/user.py",
@@ -98,6 +92,8 @@ files = [
     # Processing contracts.
     "backend/processing/engines/errors.py",
     "backend/processing/engines/onnx_asr_backstop.py",
+    "backend/processing/final_run_record.py",
+    "backend/utils/final_run_records.py",
     "backend/processing/onnx_threads.py",
     "backend/processing/processing_tuning.py",
     "backend/processing/vad_muting.py",
@@ -110,8 +106,10 @@ files = [
     "backend/utils/canonical_pipeline/live_labels.py",
     "backend/utils/canonical_pipeline/manual_speaker_parts.py",
     "backend/utils/live_speaker_labels.py",
+    "backend/utils/notes_speaker_labels.py",
     "backend/utils/speaker_names/live.py",
     "backend/utils/word_text.py",
+    "backend/worker/tasks/live_between_stages.py",
 ]
 
 [tool.ruff]
@@ -187,7 +185,6 @@ max-complexity = 10
 "backend/core/security.py" = ["PLR0913"]
 "backend/models/recording_public.py" = ["PLR0913"]
 "backend/preload_models.py" = ["C901", "PLR0912", "PLR0913", "PLR0915"]
-"backend/processing/diarize.py" = ["C901", "PLR0915"]
 "backend/processing/embedding_core.py" = ["C901"]
 "backend/processing/engines/onnx_asr_engine.py" = ["C901", "PLR0912"]
 "backend/processing/engines/whisper_engine.py" = ["C901"]

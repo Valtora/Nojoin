@@ -50,8 +50,8 @@ from typing import Any
 from backend.models.pipeline import TranscriptUtterance
 from backend.models.speaker import RecordingSpeaker
 from backend.utils.live_speaker_labels import live_speaker_display_name
-from backend.utils.speaker_names.anchors import Span, lines_from_final_segments
-from backend.utils.speaker_names.resolve import NameEvent, place_event
+from backend.utils.speaker_names.anchors import Line, Span, lines_from_final_segments
+from backend.utils.speaker_names.resolve import NameEvent, Placement, place_event
 from backend.utils.speaker_names.sources import AUTHORITY, KIND_NAME, SOURCE_USER
 from backend.utils.word_text import reconstruct_text_from_words
 from backend.utils.word_times import has_word_timing
@@ -122,9 +122,10 @@ def _disjoint(spans: Iterable[Span]) -> tuple[Span, ...]:
     return tuple(merged)
 
 
-def _surviving(
+def surviving_speaker(
     speaker: RecordingSpeaker, by_id: Mapping[int, RecordingSpeaker]
 ) -> RecordingSpeaker:
+    """The speaker a merge chain ends at."""
     seen = {speaker.id}
     while speaker.merged_into_id and speaker.merged_into_id not in seen:
         target = by_id.get(speaker.merged_into_id)
@@ -133,6 +134,30 @@ def _surviving(
         seen.add(target.id)
         speaker = target
     return speaker
+
+
+def place_speech(spans: Iterable[Span], final_lines: Sequence[Line]) -> Placement:
+    """Where an earlier run's speech lands among this run's final speakers.
+
+    It goes as a user's name does (``place_event``): to the final speaker
+    holding most of it. A chosen speaker follows its speech this way, and so
+    does a speaker moved to the background (``carry_background_choices``).
+    """
+    disjoint = _disjoint(spans)
+    return place_event(
+        NameEvent(
+            event_id=0,
+            kind=KIND_NAME,
+            name="",
+            global_speaker_id=None,
+            source=SOURCE_USER,
+            authority=AUTHORITY[SOURCE_USER],
+            anchor_start_ms=disjoint[0][0],
+            anchor_end_ms=disjoint[-1][1],
+            anchor_spans=disjoint,
+        ),
+        final_lines,
+    )
 
 
 def follow_chosen_speakers(
@@ -172,24 +197,10 @@ def follow_chosen_speakers(
     }
     moved: dict[int, RecordingSpeaker] = {}
     for speaker_id, spans in speech.items():
-        disjoint = _disjoint(spans)
-        label = place_event(
-            NameEvent(
-                event_id=0,
-                kind=KIND_NAME,
-                name="",
-                global_speaker_id=None,
-                source=SOURCE_USER,
-                authority=AUTHORITY[SOURCE_USER],
-                anchor_start_ms=disjoint[0][0],
-                anchor_end_ms=disjoint[-1][1],
-                anchor_spans=disjoint,
-            ),
-            final_lines,
-        ).label
+        label = place_speech(spans, final_lines).label
         holder = by_label.get(label or "")
         if holder is not None:
-            moved[speaker_id] = _surviving(holder, by_id)
+            moved[speaker_id] = surviving_speaker(holder, by_id)
     for line in lines:
         target = moved.get(line.recording_speaker_id or 0)
         if carries_manual_speaker(line) and target is not None:
@@ -369,6 +380,8 @@ __all__ = [
     "final_speaker_value",
     "follow_chosen_speakers",
     "manual_speaker_key",
+    "place_speech",
     "split_for_manual_speakers",
+    "surviving_speaker",
     "unplaced_live_pick",
 ]

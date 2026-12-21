@@ -86,17 +86,86 @@ def test_union_keeps_fresh_names_and_releases_in_order(lane: SimpleNamespace) ->
     assert lane.community.labels() == ["SPEAKER_00"]
 
 
+def test_the_union_hands_the_merge_nemotrons_probabilities(
+    lane: SimpleNamespace,
+) -> None:
+    lane.probabilities[:5, 2] = 0.9
+    native: dict = {}
+    result, _ = _run(lane, native=native)
+    votes = native["votes"]
+    assert isinstance(votes.probabilities, np.ndarray)
+    assert votes.probabilities is lane.probabilities
+    assert votes.channels == {label: (2,) for label in result.labels()}
+
+
+def test_a_failed_native_pass_hands_over_no_probabilities(
+    lane: SimpleNamespace,
+) -> None:
+    lane.failure = RuntimeError("boom")
+    native: dict = {}
+    _run(lane, native=native)
+    assert native == {}
+
+
+def fill_slots(
+    lane: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, seconds: list[float]
+) -> None:
+    """Nemotron hears each slot for its seconds, all from the start of the audio."""
+    frames = round(max(seconds) * 100) + 1
+    lane.probabilities = np.zeros((frames, 8), dtype=np.float32)
+    for slot, held in enumerate(seconds):
+        lane.probabilities[: round(held * 100), slot] = 0.9
+    monkeypatch.setattr(
+        final, "_read_audio", lambda path: np.zeros((frames - 1) * 160, np.float32)
+    )
+
+
 @pytest.mark.parametrize(
     ("probability", "expected"),
-    [(0.5, "union"), (0.50001, "union"), (0.5005, "community_channel_7")],
+    [
+        (0.5, "channel_7_slots_free"),
+        (0.50001, "channel_7_slots_free"),
+        (0.5005, "channel_7_active"),
+    ],
 )
 def test_route_uses_float16_threshold_on_final_frame(
-    lane: SimpleNamespace, probability: float, expected: str
+    lane: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    probability: float,
+    expected: str,
 ) -> None:
+    # Every slot is full but the eighth, one frame short until the final frame.
+    full = final.FULL_SLOT_SECONDS
+    fill_slots(lane, monkeypatch, [full] * 7 + [full - 0.01])
     lane.probabilities[-1, 7] = probability
-    result, status = _run(lane)
-    assert status["route"] == expected
-    assert (result is lane.community) == (expected == "community_channel_7")
+    native: dict = {}
+    result, status = _run(lane, native=native)
+    assert status["reason"] == expected
+    # A full Nemotron keeps community-1, which gets no votes.
+    assert ("votes" in native) == (expected != "channel_7_active")
+    assert (result is lane.community) == (expected == "channel_7_active")
+    assert status["route"] == (
+        "community_channel_7" if expected == "channel_7_active" else "union"
+    )
+    assert status["slot_seconds"][:7] == [full] * 7
+
+
+def test_a_blip_in_one_slot_keeps_the_union_when_channel_7_fires(
+    lane: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Six voices, a 0.6 s blip that took slot 5, and the last voice in slot 7.
+    held = [60.0, 40.0, 30.0, 20.0, 15.0, 0.6, 12.0, 25.0]
+    fill_slots(lane, monkeypatch, held)
+    native: dict = {}
+    result, status = _run(lane, native=native)
+    assert status == {
+        "route": "union",
+        "reason": "channel_7_slots_free",
+        "slot_seconds": held,
+    }
+    assert native["votes"].channels["N:L7"] == (7,)
+    assert result is not lane.community
+    assert "N:L7" in result.labels()
 
 
 @pytest.mark.parametrize(

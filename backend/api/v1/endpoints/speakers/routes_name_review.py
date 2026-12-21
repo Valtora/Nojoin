@@ -38,7 +38,6 @@ from backend.utils.speaker_names.sources import SOURCE_VOICEPRINT, name_is_pendi
 
 from .helpers import (
     SpeakerUpdate,
-    _canonical_transcript_writes_enabled,
     _get_owned_recording,
     _require_recording_speaker_mutations_supported,
     _serialize_recording_speakers,
@@ -192,9 +191,7 @@ async def dismiss_speaker_name(
     # The dismissal is anchored on the speaker's canonical lines, which a
     # recording from before the canonical transcript gets here, as a rename
     # gives it.
-    backfill = _canonical_transcript_writes_enabled() and (
-        speakers_module.recording_ready_for_canonical_backfill(recording.status)
-    )
+    backfill = speakers_module.recording_ready_for_canonical_backfill(recording.status)
 
     def _dismiss(sync_session) -> None:
         if backfill:

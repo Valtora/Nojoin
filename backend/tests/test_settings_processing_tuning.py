@@ -175,51 +175,32 @@ def test_an_out_of_range_value_is_rejected(body) -> None:
     assert row == {"vad_threshold": 0.4}
 
 
-def test_faster_speaker_separation_defaults_off_and_saves() -> None:
-    """#486: speaker separation hears the unmuted audio until set."""
-    (before, diar_on, after), row = _run(
-        [
-            ("GET", None),
-            ("POST", {"vad_mute_diarization": True}),
-            ("GET", None),
-        ]
-    )
-
-    assert before.json()["vad_mute_diarization"] is False
-    assert diar_on.status_code == 200
-    assert after.json()["vad_mute_diarization"] is True
-    assert row["vad_mute_diarization"] is True
-
-
-def test_a_retired_transcription_mute_is_hidden_and_dropped_on_save(
-    fake_config,
+@pytest.mark.parametrize(
+    ("key", "stored"),
+    [("vad_mute_transcription", False), ("vad_mute_diarization", True)],
+)
+def test_a_retired_vad_mute_switch_is_hidden_ignored_and_dropped_on_save(
+    fake_config, key, stored
 ) -> None:
-    """#961: a row that turned transcription muting off loads without it, an
-    older page that still sends it is ignored, and the next save drops it."""
-    fake_config.config = {"vad_mute_transcription": False}
-    (before, saved), row = _run(
+    """#961, #1211: a row that still holds a retired switch loads without it,
+    an older page that still sends it is ignored, whatever the value, and the
+    next save drops it from the row."""
+    fake_config.config = {key: stored}
+    (before, saved, odd), row = _run(
         [
             ("GET", None),
-            ("POST", {"vad_mute_transcription": False, "enable_vad": True}),
+            ("POST", {key: stored, "enable_vad": True}),
+            ("POST", {key: [1]}),
         ],
-        stored={"vad_mute_transcription": False, "vad_mute_diarization": True},
+        stored={key: stored},
     )
 
     assert before.status_code == 200
-    assert "vad_mute_transcription" not in before.json()
-    assert before.json()["vad_mute_diarization"] is True
+    assert key not in before.json()
     assert saved.status_code == 200
-    assert "vad_mute_transcription" not in saved.json()
-    assert "vad_mute_transcription" not in row
-    assert row["vad_mute_diarization"] is True
-    assert row["enable_vad"] is True
-
-
-def test_faster_speaker_separation_must_be_a_bool() -> None:
-    (response,), row = _run([("POST", {"vad_mute_diarization": [1]})])
-
-    assert response.status_code == 422
-    assert row == {}
+    assert key not in saved.json()
+    assert odd.status_code == 200
+    assert row == {"enable_vad": True}
 
 
 def test_null_resets_a_value_to_inherit() -> None:

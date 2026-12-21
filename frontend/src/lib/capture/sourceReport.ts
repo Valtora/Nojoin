@@ -20,9 +20,14 @@ export interface CaptureSourceReportSnapshot {
   requested_microphone_device_id: string | null;
   requested_microphone_label: string | null;
   available_microphones: CaptureDeviceReport[];
+  /** The loopback input asked for, under Microphone and an audio device (issue #793). */
+  requested_loopback_device_id: string | null;
+  requested_loopback_label: string | null;
   browser_microphone_track: CaptureTrackReport | null;
   browser_display_audio_track: CaptureTrackReport | null;
   browser_display_video_track: CaptureTrackReport | null;
+  browser_loopback_track: CaptureTrackReport | null;
+  /** Channel 0 has a source: a share's audio or a loopback input. */
   shared_audio_available: boolean;
   configured_microphone_gain: number;
   configured_system_gain: number;
@@ -32,12 +37,33 @@ export interface CaptureSourceReportSnapshot {
   notes: string[];
 }
 
+/** A source a paused page opens again when it resumes. */
+export type ReopenedCaptureSource = "microphone" | "audio_device";
+
+/**
+ * What a successful resume did to the capture's sources, which the server
+ * keeps with the recording (issue #1215). Sources are named, never a device.
+ */
+export interface CaptureSourceChanges {
+  /** Every source was picked afresh, in a new audio context. */
+  new_audio_context: boolean;
+  /**
+   * The sources the page that paused opened again, and whether the browser
+   * reports a different device for each (null when it does not say).
+   */
+  reopened: { source: ReopenedCaptureSource; device_changed: boolean | null }[];
+}
+
 export interface CaptureSourceReportPayload
   extends CaptureSourceReportSnapshot {
   attempt_kind: "start" | "resume";
   outcome: "success" | "failure";
   failure_code: string | null;
   failure_message: string | null;
+  /** The capture's audio context rate, once a start or resume succeeded. */
+  audio_context_sample_rate: number | null;
+  /** Null on a start and on a failure. */
+  source_changes: CaptureSourceChanges | null;
 }
 
 const TRACK_SETTING_KEYS = [
@@ -142,6 +168,8 @@ export const buildCaptureSourceReportPayload = (
     failure_code?: string | null;
     failure_message?: string | null;
     notes?: string[];
+    audio_context_sample_rate?: number | null;
+    source_changes?: CaptureSourceChanges | null;
   },
 ): CaptureSourceReportPayload => ({
   ...snapshot,
@@ -150,7 +178,63 @@ export const buildCaptureSourceReportPayload = (
   outcome: options.outcome,
   failure_code: options.failure_code ?? null,
   failure_message: options.failure_message ?? null,
+  audio_context_sample_rate: options.audio_context_sample_rate ?? null,
+  source_changes: options.source_changes ?? null,
 });
+
+/** The rate a capture's audio context renders at, when it can be read. */
+export const audioContextSampleRate = (
+  mixer: { context?: { sampleRate?: number } } | null | undefined,
+): number | null => {
+  const rate = mixer?.context?.sampleRate;
+  return typeof rate === "number" && Number.isFinite(rate) && rate > 0 ? rate : null;
+};
+
+const deviceChanged = (
+  before: CaptureTrackReport | null,
+  after: CaptureTrackReport | null,
+): boolean | null => {
+  // groupId too: a track opened as "default" keeps that deviceId when the
+  // system's default input becomes another device.
+  let known = false;
+  for (const key of ["deviceId", "groupId"] as const) {
+    const was = before?.settings[key];
+    const now = after?.settings[key];
+    if (typeof was !== "string" || !was || typeof now !== "string" || !now) {
+      continue;
+    }
+    if (was !== now) {
+      return true;
+    }
+    known = true;
+  }
+  return known ? false : null;
+};
+
+/**
+ * What a resume in the page that paused opened again, comparing the granted
+ * tracks before and after. Only whether a device changed leaves the page.
+ */
+export const describeReopenedSources = (
+  before: CaptureSourceReportSnapshot,
+  after: CaptureSourceReportSnapshot,
+  reopened: readonly ReopenedCaptureSource[],
+): CaptureSourceChanges => ({
+  new_audio_context: false,
+  reopened: reopened.map((source) => ({
+    source,
+    device_changed:
+      source === "microphone"
+        ? deviceChanged(before.browser_microphone_track, after.browser_microphone_track)
+        : deviceChanged(before.browser_loopback_track, after.browser_loopback_track),
+  })),
+});
+
+/** A resume that picked every source afresh, in a new audio context. */
+export const SOURCES_PICKED_AFRESH: CaptureSourceChanges = {
+  new_audio_context: true,
+  reopened: [],
+};
 
 export const logCaptureSourceReport = (
   report: CaptureSourceReportPayload,

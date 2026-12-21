@@ -7,9 +7,8 @@ live recording.
 
 Two properties make an unbounded parse survivable:
 
-* Pages are persisted as they complete, so a worker restart resumes from the
-  first missing page rather than repeating vision calls that were already paid
-  for.
+* Pages are persisted as they complete, so progress is real and a document
+  whose worker died shows as stalled, for its user to have parsed again.
 * Vision calls fan out a few at a time, which cuts wall-clock on a long document
   without tripping provider rate limits or burning a subscription window.
 """
@@ -19,6 +18,7 @@ import logging
 import os
 from typing import List, Optional
 
+from sqlalchemy import func, or_, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import select
@@ -39,8 +39,9 @@ from backend.processing.documents.vision import (
     merge_page_content,
     transcribe_page,
 )
+from backend.processing.engines.errors import is_task_interruption
 from backend.processing.text_embedding_version import TEXT_EMBEDDING_VERSION
-from backend.utils.note_attachments import feeds_notes
+from backend.utils.note_attachments import feeds_notes, feeds_notes_clause
 from backend.utils.nul_chars import strip_nul, without_nul
 from backend.utils.vision import VisionUnsupportedError
 
@@ -157,6 +158,8 @@ def _resolve_backend_for_document(
             None,
         )
     except Exception as e:  # noqa: BLE001 -- boundary: a bad config must not fail the parse
+        if is_task_interruption(e):
+            raise
         logger.warning(
             "Could not build an LLM backend for document parsing: %s", e, exc_info=True
         )
@@ -205,41 +208,64 @@ def _transcribe_batch(  # noqa: PLR0913 - one callback per thing the writer coun
         return results
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=VISION_FAN_OUT) as pool:
-        futures = {
-            pool.submit(
-                transcribe_page, backend, page, is_rendered_page=is_rendered
-            ): page
-            for page in pages
-        }
-        unsupported: Optional[VisionUnsupportedError] = None
-        for future in concurrent.futures.as_completed(futures):
-            page = futures[future]
-            try:
-                transcription = future.result()
-            except VisionUnsupportedError as exc:
-                unsupported = exc
-                continue
-            except Exception as e:  # noqa: BLE001 -- boundary: one page failing is survivable
-                logger.warning(
-                    "Vision transcription failed for page %s: %s", page.page_number, e
-                )
-                if on_page_failed is not None:
-                    on_page_failed(page.page_number)
-                continue
-            finally:
-                if on_page_done is not None:
-                    on_page_done(page.page_number)
-            _record_transcription(
-                page.page_number,
-                transcription,
-                results,
-                on_page_failed,
-                on_pictures_missed,
+        try:
+            futures = {
+                pool.submit(
+                    transcribe_page, backend, page, is_rendered_page=is_rendered
+                ): page
+                for page in pages
+            }
+            unsupported = _settle_pages(
+                futures, results, on_page_done, on_page_failed, on_pictures_missed
             )
+        except Exception as e:
+            if is_task_interruption(e):
+                # Leaving the pool would still run every page queued: drop
+                # them. Calls already running may finish; nothing new starts.
+                pool.shutdown(wait=False, cancel_futures=True)
+            raise
 
     if unsupported is not None:
         raise unsupported
     return results
+
+
+def _settle_pages(
+    futures, results, on_page_done, on_page_failed, on_pictures_missed
+) -> Optional[VisionUnsupportedError]:
+    """File each page of ``_transcribe_batch`` as its call settles.
+
+    Returns a ``VisionUnsupportedError`` a page raised, if any, for the caller
+    to raise once every call has settled.
+    """
+    unsupported: Optional[VisionUnsupportedError] = None
+    for future in concurrent.futures.as_completed(futures):
+        page = futures[future]
+        try:
+            transcription = future.result()
+        except VisionUnsupportedError as exc:
+            unsupported = exc
+            continue
+        except Exception as e:  # noqa: BLE001 -- boundary: one page failing is survivable
+            if is_task_interruption(e):
+                raise
+            logger.warning(
+                "Vision transcription failed for page %s: %s", page.page_number, e
+            )
+            if on_page_failed is not None:
+                on_page_failed(page.page_number)
+            continue
+        finally:
+            if on_page_done is not None:
+                on_page_done(page.page_number)
+        _record_transcription(
+            page.page_number,
+            transcription,
+            results,
+            on_page_failed,
+            on_pictures_missed,
+        )
+    return unsupported
 
 
 def _record_transcription(
@@ -324,6 +350,18 @@ def _clear_previous_parse(session, document: Document) -> None:
     session.commit()
 
 
+def _claim_read(session, document_id: int) -> bool:
+    """Whether this task is the one that takes the document from PENDING."""
+    claimed = session.execute(
+        update(Document)
+        .where(Document.id == document_id)
+        .where(Document.status == DocumentStatus.PENDING)
+        .values(status=DocumentStatus.PROCESSING)
+    )
+    session.commit()
+    return claimed.rowcount == 1
+
+
 @celery_app.task(  # noqa: F405
     name="backend.worker.tasks.process_document_task",
     base=DatabaseTask,  # noqa: F405
@@ -338,7 +376,9 @@ def process_document_task(
     """Parse an uploaded document into pages, then embed those pages.
 
     ``force_reparse`` discards any previous result first; without it the task
-    resumes, skipping pages already stored. Visual analysis runs on the AI
+    reads only a document still waiting for it. A second message for one file,
+    as from its switch turned off and on while it was queued, then does nothing:
+    two reads at once would each fail on the other's pages. Visual analysis runs on the AI
     settings of ``requested_by_user_id``, who uploaded or reparsed it.
     """
     session = self.session
@@ -352,6 +392,9 @@ def process_document_task(
         document.parse_stage = None
         session.add(document)
         session.commit()
+        return
+    if not force_reparse and not _claim_read(session, document_id):
+        logger.info("Document %s is already read or being read.", document_id)
         return
 
     try:
@@ -371,6 +414,9 @@ def process_document_task(
         _parse_document(session, document, file_path, requested_by_user_id)
 
     except Exception as e:  # noqa: BLE001 -- boundary: any parse failure marks the document
+        if is_task_interruption(e):
+            # Not a parse failure: left PROCESSING, as a lost worker leaves it.
+            raise
         _record_parse_failure(session, document, document_id, e)
 
 
@@ -600,14 +646,19 @@ def _flag_notes_stale(session, document: Document) -> None:
     session.refresh(document)
     if not feeds_notes(document):
         return
+    # Locked, so notes being published now are waited for and flagged: those
+    # published after this saw the document as they were (``files_notes_read``).
     transcript = session.exec(
-        select(Transcript).where(  # noqa: F405
-            Transcript.recording_id == document.recording_id  # noqa: F405
-        )
+        select(Transcript)  # noqa: F405
+        .where(Transcript.recording_id == document.recording_id)  # noqa: F405
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).first()
     if transcript is None or transcript.notes_status != "completed":
+        session.rollback()
         return
     if not (transcript.notes or "").strip():
+        session.rollback()
         return
     transcript.notes_stale_documents = True
     session.add(transcript)
@@ -808,8 +859,11 @@ def rebuild_recording_index_task(self, recording_id: int):
         ).all()
 
         if not pages:
-            if not feeds_notes(document):
-                # A note's file switched off was never parsed: nothing to embed.
+            if not feeds_notes(document) or (
+                document.note_id and document.status == DocumentStatus.PENDING
+            ):
+                # A note's file switched off, or waiting for its recording to
+                # stop, was never parsed: nothing to embed.
                 continue
             # Parsed before pages were stored, so there is no text to re-embed.
             # Structural only: a silent re-run of visual parsing on upgrade
@@ -838,26 +892,54 @@ def rebuild_recording_index_task(self, recording_id: int):
     logger.info("Rebuilt RAG index for recording %s", recording_id)
 
 
+def recordings_with_outdated_documents():
+    """Recordings with a parsed document that search holds no current vectors of."""
+    current = (
+        select(ContextChunk.id)
+        .where(ContextChunk.document_id == Document.id)
+        .where(ContextChunk.embedding_version == TEXT_EMBEDDING_VERSION)
+        .exists()
+    )
+    pages = select(DocumentPage.id).where(DocumentPage.document_id == Document.id)
+    with_text = pages.where(
+        func.length(func.btrim(func.coalesce(DocumentPage.content, ""))) > 0
+    )
+    return (
+        select(Document.recording_id)
+        .where(Document.status == DocumentStatus.READY)
+        .where(
+            or_(
+                with_text.exists() & ~current,
+                # Parsed before pages were stored: parsed again structurally.
+                ~pages.exists() & feeds_notes_clause(),
+            )
+        )
+    )
+
+
 @celery_app.task(  # noqa: F405
     name="backend.worker.tasks.rebuild_text_embeddings_task",
     base=DatabaseTask,  # noqa: F405
     bind=True,
 )
 def rebuild_text_embeddings_task(self):
-    """Find recordings with no current-version vectors and re-index them.
+    """Re-index the documents left without current-version vectors.
 
-    Idempotent and re-entrant: it selects only recordings that still lack
-    chunks at ``TEXT_EMBEDDING_VERSION``, so repeated ticks converge and a
-    partially-completed sweep resumes where it left off.
+    Each corpus is judged on its own (#1316). A recording counts while one of
+    its parsed documents has text but no chunk at ``TEXT_EMBEDDING_VERSION``,
+    or was parsed before pages were stored, whatever its transcript and notes
+    already hold: their own sweeps (``index_missing_transcripts_task``,
+    ``index_outdated_notes_task``) can index those first after a model change.
+    Only parsed documents count, and one whose rebuild finds no text leaves the
+    list, so repeated ticks converge and a partial sweep resumes where it left
+    off. ``rebuild_recording_index_task`` queues the transcript too.
     """
     session = self.session
 
-    indexed = select(ContextChunk.recording_id).where(  # noqa: F405
-        ContextChunk.embedding_version == TEXT_EMBEDDING_VERSION
-    )
     pending = session.exec(
         select(Recording.id)  # noqa: F405
-        .where(Recording.id.not_in(indexed))  # noqa: F405
+        .where(Recording.id.in_(recordings_with_outdated_documents()))  # noqa: F405
+        .order_by(Recording.id)  # noqa: F405
         .limit(REBUILD_BATCH_LIMIT)
     ).all()
 

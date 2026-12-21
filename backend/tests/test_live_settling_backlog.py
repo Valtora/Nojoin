@@ -12,7 +12,7 @@ from sqlalchemy import Engine
 from sqlmodel import Session
 
 from backend.models.recording import RecordingStatus
-from backend.processing import forced_aligner_model, live_transcribe, transcribe, vad
+from backend.processing import forced_aligner_model, live_transcribe, transcribe
 from backend.processing import live_settling as worker
 from backend.processing.live_diarization import step as labels_worker
 from backend.processing.live_persistence import LivePublicationResult
@@ -35,7 +35,6 @@ from backend.utils.transcript_settling import (
     resolve_capture_settling_policy,
     update_capture_settling_state,
 )
-from backend.utils.word_text import reconstruct_text_from_words
 
 
 @pytest.mark.parametrize("settling", [False, True])
@@ -368,10 +367,12 @@ def test_paused_disabled_episode_drains_queued_legacy_speech(
 
 
 @pytest.mark.parametrize("labels", [False, True])
-def test_canary_settling_off_repeated_words_agree_after_live_task(
+def test_untimed_whisper_with_settling_off_publishes_after_live_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, labels: bool
 ) -> None:
-    """Keep the real Canary dispatcher and forced text-to-word mapping."""
+    """Keep the real dispatcher for Whisper with word timestamps off, whose
+    segments have no words. The line drops the repeated wording; nothing is
+    aligned."""
     dispatcher = transcribe.transcribe_audio
     store = _patch_live_deps(monkeypatch, speech_map=lambda _: [{"start": 0, "end": 1}])
     _make_segment_wav(tmp_path, 0, 2, store)
@@ -383,7 +384,7 @@ def test_canary_settling_off_repeated_words_agree_after_live_task(
     )
     live_config = {
         **live_transcribe._build_live_config(),
-        "transcription_backend": "canary",
+        "transcription_backend": "whisper",
         "processing_device": "cpu",
         "context_window_s": 0,
     }
@@ -403,32 +404,31 @@ def test_canary_settling_off_repeated_words_agree_after_live_task(
         transcribe,
         "_ENGINE_REGISTRY",
         {
-            "canary": SimpleNamespace(
+            "whisper": SimpleNamespace(
                 transcribe=lambda *_a: source, loaded_device=lambda _: "cpu"
             )
         },
     )
     monkeypatch.setattr(transcribe, "transcribe_audio", dispatcher)
-    monkeypatch.setattr(
-        forced_aligner_model,
-        "align_audio",
-        lambda *_a, **_k: [
-            {"text": token, "start_time": i * 0.2, "end_time": i * 0.2 + 0.15}
-            for i, token in enumerate(source["text"].split())
-        ],
-    )
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("A live decode requested forced alignment")
+
+    monkeypatch.setattr(forced_aligner_model, "align_audio", forbidden)
 
     def save(path: str, audio: Any, *, sampling_rate: int) -> None:
         sf.write(path, audio.squeeze(0).numpy(), sampling_rate, subtype="FLOAT")
 
-    monkeypatch.setattr(vad.silero_vad, "save_audio", save)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", save)
     transcript = SimpleNamespace(segments=[], settling_state=None)
     session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, transcript))
     _run_live_task(monkeypatch, 42, 0, session)
     assert live_transcribe.read_live_state(tmp_path / "live")["next_expected"] == 1
     assert len(label_runs) == int(labels)
     line = transcript.segments[0]
-    evidence = line["confidence_payload"]["asr_segments"][0]
-    assert line["text"] == evidence["text"] == "yes please"
-    assert reconstruct_text_from_words(evidence["words"]) == "yes please"
-    assert [word["word"].strip() for word in evidence["words"]] == ["yes", "please"]
+    payload = line["confidence_payload"]
+    assert line["text"] == "yes please"
+    assert payload["asr_segments"][0]["text"] == "yes yes yes please"
+    assert not payload["asr_segments"][0].get("words")
+    assert payload["asr_word_timestamps_available"] is False
+    assert "alignment_error" not in payload

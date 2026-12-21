@@ -66,6 +66,7 @@ SCHEMA_STATEMENTS = [
         is_deleted BOOLEAN NOT NULL,
         last_activity_at DATETIME,
         capture_epoch INTEGER NOT NULL DEFAULT 0,
+        capture_provenance JSON,
         transcription_language VARCHAR(16),
         user_id INTEGER,
         calendar_event_id INTEGER
@@ -85,6 +86,8 @@ SCHEMA_STATEMENTS = [
         name VARCHAR(255),
         local_name VARCHAR(255),
         speaker_status VARCHAR(32) NOT NULL DEFAULT 'active',
+        is_background BOOLEAN NOT NULL DEFAULT 0,
+        background_edit_source VARCHAR(32),
         speaker_kind VARCHAR(32) NOT NULL DEFAULT 'automated',
         processing_run_id INTEGER,
         last_speaker_correction_event_id INTEGER,

@@ -65,8 +65,7 @@ def test_the_final_vad_stage_reuses_the_live_model(
     import soundfile
 
     monkeypatch.setattr(
-        vad.silero_vad,
-        "save_audio",
+        "backend.utils.audio.save_wav_pcm16",
         lambda path, audio, sampling_rate: soundfile.write(
             path, audio.squeeze(0).numpy(), sampling_rate
         ),

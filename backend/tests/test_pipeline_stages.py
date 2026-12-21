@@ -35,10 +35,13 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 import soundfile
+
+# Before any test patches os.path.exists, which torch and matplotlib read on
+# import. The task imports torch lazily, so without this the first test to run
+# it imports torch under the patch.
+import torch  # noqa: F401
 from billiard.exceptions import Terminated
 from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
-
-# Before any test patches os.path.exists, which matplotlib reads on import.
 from pyannote.core import Annotation, Segment
 
 from backend.models.recording import ClientStatus, RecordingStatus
@@ -127,6 +130,8 @@ class _FakeSession:
         self.added: list = []
         self.committed = 0
         self.speaker_rows: list = []
+        # What the stub canonical finaliser was last given; None before it runs.
+        self.published: list[dict] | None = None
         self._speaker_seq = 9000
         self.no_autoflush = nullcontext()
 
@@ -164,6 +169,45 @@ class _FakeSession:
     scalars = exec
 
 
+def _stub_canonical_store_for_fake_sessions(monkeypatch) -> None:
+    """Give a stand-in session the canonical publication it cannot run.
+
+    A database session publishes through the real canonical writer. The
+    stand-in has no utterance table, so its final segments come back as the
+    rebuilt projection, which is what canonical rows read back as, and it
+    holds no background choices for the finaliser.
+    """
+    from backend.utils import canonical_pipeline
+    from backend.worker.tasks import final_publication
+
+    hold = final_publication.hold_background_choices
+
+    def hold_choices(session, recording_id):
+        if hasattr(session, "execute"):
+            hold(session, recording_id)
+
+    def finalize(session, *, recording_id, segments, **kwargs):
+        if hasattr(session, "execute"):
+            return canonical_pipeline.finalize_utterances_from_segments(
+                session, recording_id=recording_id, segments=segments, **kwargs
+            )
+        session.published = [dict(segment) for segment in segments]
+        return None
+
+    def refresh(session, recording_id, *args, **kwargs):
+        if hasattr(session, "execute"):
+            return canonical_pipeline.refresh_transcript_projection_from_canonical(
+                session, recording_id, *args, **kwargs
+            )
+        return session.published or []
+
+    monkeypatch.setattr(final_publication, "hold_background_choices", hold_choices)
+    monkeypatch.setattr(tasks_module, "finalize_utterances_from_segments", finalize)
+    monkeypatch.setattr(
+        tasks_module, "refresh_transcript_projection_from_canonical", refresh
+    )
+
+
 def _install_happy_path_modules(monkeypatch, *, diarization_result=None, segments=None):
     """Install the heavy-import stubs shared by the success-path tests."""
     # First-use native speakers can request preparation on GPU hosts. Keep
@@ -175,7 +219,6 @@ def _install_happy_path_modules(monkeypatch, *, diarization_result=None, segment
         monkeypatch,
         "backend.processing.audio_preprocessing",
         cleanup_temp_file=lambda *a, **k: None,
-        convert_wav_to_mp3=lambda *a, **k: None,
         preprocess_audio_for_vad=lambda path: "/tmp/recording_vad.wav",
         repair_audio_file=lambda *a, **k: None,
         validate_audio_file=lambda *a, **k: None,
@@ -249,15 +292,10 @@ def _install_happy_path_modules(monkeypatch, *, diarization_result=None, segment
 
     monkeypatch.setattr("os.path.exists", lambda path: True)
 
-    def _config_get(key, default=None):
-        # Drive the legacy (non-canonical) path so these seam tests exercise
-        # combine/consolidate + speaker assignment rather than the
-        # canonical-write branch.
-        if key == "enable_canonical_transcript_writes":
-            return False
-        return default
-
-    monkeypatch.setattr(tasks_module.config_manager, "get", _config_get)
+    monkeypatch.setattr(
+        tasks_module.config_manager, "get", lambda key, default=None: default
+    )
+    _stub_canonical_store_for_fake_sessions(monkeypatch)
     monkeypatch.setattr(tasks_module.pipeline, "_release_pipeline_vram", lambda: None)
     monkeypatch.setattr(tasks_module, "auto_link_recording", lambda *a, **k: None)
     monkeypatch.setattr(tasks_module, "update_recording_status", lambda *a, **k: None)
@@ -286,6 +324,12 @@ def _install_happy_path_modules(monkeypatch, *, diarization_result=None, segment
         tasks_module,
         "index_transcript_task",
         types.SimpleNamespace(delay=lambda *a, **k: index_calls.append(a)),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        tasks_module,
+        "index_notes_task",
+        types.SimpleNamespace(delay=lambda *a, **k: None),
         raising=False,
     )
     # Same shape, same reason: the measured-analytics dispatches are resolved
@@ -365,8 +409,8 @@ def test_success_path_persists_consolidated_segments_and_completes(monkeypatch):
 
 
 def test_no_speech_short_circuits_to_processed_with_empty_transcript(monkeypatch):
-    """The VAD stage's <1s speech short-circuit yields PROCESSED with an empty
-    transcript (empty string + empty segments) and never invokes ASR."""
+    """The VAD stage's <1s speech short-circuit yields PROCESSED, publishes a pass
+    with no final segments and never invokes ASR."""
     recording = _FakeRecording(702)
     transcript = _FakeTranscript(702)
     session = _FakeSession(recording, transcript)
@@ -394,8 +438,7 @@ def test_no_speech_short_circuits_to_processed_with_empty_transcript(monkeypatch
     assert recording.status == RecordingStatus.PROCESSED
     assert recording.client_status == ClientStatus.IDLE
     assert recording.processing_step == "Completed (No speech detected)"
-    assert transcript.text == ""
-    assert transcript.segments == []
+    assert session.published == []
     assert transcript.transcript_status == "completed"
 
 
@@ -1208,7 +1251,7 @@ def test_combine_stage_receives_the_owners_merged_settings(monkeypatch):
 
     seen: dict = {}
 
-    def _capture_combine(transcription, diarization, config=None):
+    def _capture_combine(transcription, diarization, config=None, native_votes=None):
         seen["config"] = config
         return []
 
@@ -1302,7 +1345,6 @@ def test_nothing_downstream_sees_a_word_placed_in_the_muted_silence(
         monkeypatch,
         "backend.processing.audio_preprocessing",
         cleanup_temp_file=lambda *a, **k: None,
-        convert_wav_to_mp3=lambda *a, **k: None,
         preprocess_audio_for_vad=lambda path: vad_input,
         repair_audio_file=lambda *a, **k: None,
         validate_audio_file=lambda *a, **k: None,
@@ -1421,52 +1463,30 @@ def _capture_stage_audio(monkeypatch) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("stored_transcription", "mute_diarization"),
-    [(None, True), (None, False), (False, True), (False, False)],
+    "retired",
+    [
+        {},
+        {"vad_mute_diarization": True},
+        {"vad_mute_diarization": "yes"},
+        {"vad_mute_transcription": False},
+        {"vad_mute_transcription": False, "vad_mute_diarization": True},
+    ],
 )
-def test_each_stage_reads_the_audio_its_own_switch_picks(
-    monkeypatch, stored_transcription, mute_diarization
+def test_speaker_separation_reads_the_unmuted_file_and_asr_the_union(
+    monkeypatch, retired
 ):
-    """Diarisation, the phantom filter and voiceprints follow the "Faster
-    speaker separation" switch. Transcription is always muted: it reads the
-    union of VAD speech and the turns found on the unmuted file, or the
-    VAD-muted file when diarisation heard that file itself (#670). A retired
-    vad_mute_transcription still on a user's row changes nothing (#961)."""
+    """Diarisation, the phantom filter and voiceprints hear the whole
+    recording, and transcription hears VAD speech plus the turns diarisation
+    found there (#670). A retired switch still on a user's row changes
+    nothing: vad_mute_transcription (#961), or vad_mute_diarization, Faster
+    speaker separation (#1211), whatever it holds."""
     recording = _FakeRecording(724)
     session = _FakeSession(recording, _FakeTranscript(724))
     _install_happy_path_modules(monkeypatch)
     seen = _capture_stage_audio(monkeypatch)
-    retired = {} if stored_transcription is None else {"vad_mute_transcription": False}
-    llm_config = _tuned_llm_config(
-        enable_auto_voiceprints=True,
-        vad_mute_diarization=mute_diarization,
-        **retired,
-    )
+    llm_config = _tuned_llm_config(enable_auto_voiceprints=True, **retired)
 
     _run_task(monkeypatch, session, recording_id=724, llm_config=llm_config)
-
-    speaker_side = _MUTED if mute_diarization else _UNMUTED
-    transcribed = _MUTED if mute_diarization else _UNION
-    assert seen["asr"] == transcribed
-    assert ("union" in seen) is (transcribed == _UNION)
-    assert seen["vad_muted_input"] is True
-    assert seen["diarize"] == speaker_side
-    assert seen["phantom"] == speaker_side
-    assert seen["voiceprints"] == speaker_side
-
-
-def test_a_user_with_neither_switch_stored_diarises_the_unmuted_file(monkeypatch):
-    """The upgrade path: the worker's merge applies no user defaults, so the
-    switches arrive unset. The speaker side hears the whole recording, and
-    transcription hears VAD speech plus the turns diarisation found there."""
-    recording = _FakeRecording(728)
-    session = _FakeSession(recording, _FakeTranscript(728))
-    _install_happy_path_modules(monkeypatch)
-    seen = _capture_stage_audio(monkeypatch)
-    llm_config = _tuned_llm_config(enable_auto_voiceprints=True)
-    assert "vad_mute_diarization" not in llm_config.merged_config
-
-    _run_task(monkeypatch, session, recording_id=728, llm_config=llm_config)
 
     assert seen["asr"] == _UNION
     assert seen["union"] == (_UNMUTED, _MUTED, [(5.0, 6.0)])
@@ -1474,7 +1494,7 @@ def test_a_user_with_neither_switch_stored_diarises_the_unmuted_file(monkeypatch
     assert seen["diarize"] == seen["phantom"] == seen["voiceprints"] == _UNMUTED
 
 
-def test_vad_off_unmutes_both_stages_whatever_the_switch_holds(monkeypatch):
+def test_vad_off_unmutes_both_stages(monkeypatch):
     recording = _FakeRecording(725)
     session = _FakeSession(recording, _FakeTranscript(725))
     _install_happy_path_modules(monkeypatch)
@@ -1484,11 +1504,7 @@ def test_vad_off_unmutes_both_stages_whatever_the_switch_holds(monkeypatch):
         raise AssertionError("VAD must not run when it is off")
 
     _install(monkeypatch, "backend.processing.vad", mute_non_speech_segments=_no_mute)
-    llm_config = _tuned_llm_config(
-        enable_vad=False,
-        enable_auto_voiceprints=True,
-        vad_mute_diarization=True,
-    )
+    llm_config = _tuned_llm_config(enable_vad=False, enable_auto_voiceprints=True)
 
     _run_task(monkeypatch, session, recording_id=725, llm_config=llm_config)
 
@@ -1498,8 +1514,8 @@ def test_vad_off_unmutes_both_stages_whatever_the_switch_holds(monkeypatch):
 
 
 def test_no_speech_still_completes_empty_with_the_speaker_side_unmuted(monkeypatch):
-    """VAD runs whichever audio speaker separation hears, so its short-circuit
-    holds."""
+    """VAD runs though speaker separation reads the unmuted file, so its
+    short-circuit holds."""
     recording = _FakeRecording(726)
     transcript = _FakeTranscript(726)
     session = _FakeSession(recording, transcript)
@@ -1519,13 +1535,12 @@ def test_no_speech_still_completes_empty_with_the_speaker_side_unmuted(monkeypat
         "backend.processing.vad",
         mute_non_speech_segments=lambda *a, **k: (True, 0.0),
     )
-    llm_config = _tuned_llm_config(vad_mute_diarization=False)
 
-    result = _run_task(monkeypatch, session, recording_id=726, llm_config=llm_config)
+    result = _run_task(monkeypatch, session, recording_id=726)
 
     assert result is None
     assert recording.processing_step == "Completed (No speech detected)"
-    assert transcript.text == ""
+    assert session.published == []
 
 
 @pytest.mark.parametrize(
@@ -1555,7 +1570,6 @@ def test_the_zero_run_drop_reads_the_file_transcription_heard(
         monkeypatch,
         "backend.processing.audio_preprocessing",
         cleanup_temp_file=lambda *a, **k: None,
-        convert_wav_to_mp3=lambda *a, **k: None,
         preprocess_audio_for_vad=lambda path: vad_input,
         repair_audio_file=lambda *a, **k: None,
         validate_audio_file=lambda *a, **k: None,
@@ -1618,7 +1632,6 @@ def _install_real_vad_files(
         monkeypatch,
         "backend.processing.audio_preprocessing",
         cleanup_temp_file=seen["cleaned"].append,
-        convert_wav_to_mp3=lambda *a, **k: None,
         preprocess_audio_for_vad=lambda path: unmuted,
         repair_audio_file=lambda *a, **k: None,
         validate_audio_file=lambda *a, **k: None,
@@ -1672,21 +1685,20 @@ def _install_real_vad_files(
     [
         ({}, "union", "Morning. Over here."),
         ({"enable_diarization": False}, "muted", "Morning."),
-        # Retired by #961: a stored value is not read.
+        # Retired by #961 and #1211: a stored value is not read.
         ({"vad_mute_transcription": False}, "union", "Morning. Over here."),
+        ({"vad_mute_diarization": True}, "union", "Morning. Over here."),
         ({"enable_vad": False}, "unmuted", "Morning. Over here."),
-        ({"vad_mute_diarization": True}, "muted", "Morning."),
     ],
 )
 def test_muted_transcription_hears_the_turns_diarisation_found(
     monkeypatch, tmp_path, settings, reads, text
 ):
-    """With transcription muted and diarisation on, ASR and the zero-run drop
-    read the muted file opened inside every turn, so a word VAD muted but a turn
-    covers is kept, and the engine is still told its audio is VAD-muted. With
-    diarisation off, or diarisation that heard the muted file, it is the
-    VAD-muted file; with VAD off, the unmuted one, as before. The union file is
-    cleaned up."""
+    """With VAD and diarisation on, ASR and the zero-run drop read the muted
+    file opened inside every turn, so a word VAD muted but a turn covers is
+    kept, and the engine is still told its audio is VAD-muted. With diarisation
+    off it is the VAD-muted file; with VAD off, the unmuted one, as before. The
+    union file is cleaned up."""
     recording = _FakeRecording(730)
     transcript = _FakeTranscript(730)
     session = _FakeSession(recording, transcript)

@@ -34,7 +34,7 @@ run() {
 run -i "$work/in.wav" -c:a flac "$work/a.flac"
 run -i "$work/a.flac" -c:a libopus -b:a 160k "$work/a.webm"
 run -i "$work/a.webm" -c:a libmp3lame -b:a 128k "$work/a.mp3"
-run -i "$work/a.mp3" -af loudnorm -ar 16000 -ac 1 -c:a pcm_s16le "$work/a.wav"
+run -i "$work/a.mp3" -ar 16000 -ac 1 -c:a pcm_s16le "$work/a.wav"
 
 # Whisper reads raw samples from ffmpeg's stdout: 1 s at 16 kHz is 32000 bytes.
 bytes="$(ffmpeg -nostdin -v error -i "$work/a.webm" -f s16le -ac 1 -ar 16000 - | wc -c)"

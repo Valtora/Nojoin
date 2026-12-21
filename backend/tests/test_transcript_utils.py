@@ -49,49 +49,6 @@ def test_consolidate_merges_consecutive_speakers():
     assert result[0]["end"] == 4.0
 
 
-def test_consolidate_preserves_live_reuse_alignment_metadata():
-    segments = [
-        {
-            "id": "live-1",
-            "start": 0.0,
-            "end": 1.0,
-            "speaker": "LIVE_01",
-            "text": "Hello",
-            "live_reuse_alignment": {
-                "status": "matched",
-                "reason": "time_overlap",
-                "matched_live_utterance_ids": ["live-1"],
-            },
-        },
-        {
-            "id": "live-2",
-            "start": 1.0,
-            "end": 2.0,
-            "speaker": "LIVE_01",
-            "text": "World",
-            "text_manually_edited": True,
-            "live_reuse_alignment": {
-                "status": "matched",
-                "reason": "time_overlap",
-                "matched_live_utterance_ids": ["live-2"],
-                "manual_override_reasons": ["manual_text_locked"],
-            },
-        },
-    ]
-
-    result = consolidate_diarized_transcript(segments)
-
-    assert len(result) == 1
-    assert result[0]["text"] == "Hello World"
-    assert result[0]["text_manually_edited"] is True
-    assert result[0]["source_public_ids"] == ["live-1", "live-2"]
-    assert result[0]["live_reuse_alignment"]["status"] == "merged"
-    assert result[0]["live_reuse_alignment"]["matched_live_utterance_ids"] == [
-        "live-1",
-        "live-2",
-    ]
-
-
 def test_consolidate_splits_long_segments():
     """Test that segments are split if they exceed max_duration_s."""
     # Assume max_duration_s=10.0 (default)
@@ -299,10 +256,11 @@ def test_a_word_sharing_exactly_the_overlap_ratio_decides_the_same_wherever_it_f
     offset_s,
 ):
     """Speaker A holds 140 ms of the 400 ms middle word: exactly the 35% a
-    secondary speaker needs to count as overlapping, so the word is not an
-    isolated flip and keeps B. In float seconds that share measures
-    0.3499999999999998 at the start of a meeting and 0.35000000000000037
-    1.2 s in, and the decision used to follow the rounding."""
+    secondary speaker needs to count as overlapping, so the word is contested
+    and goes to A, the speaker of the words either side (#1235). Short of the
+    limit it would keep B, with flip smoothing off as here. In float seconds that share measures 0.3499999999999998 at the start of a
+    meeting and 0.35000000000000037 1.2 s in, and the decision used to follow
+    the rounding."""
 
     def at(seconds: float) -> float:
         return seconds + offset_s
@@ -329,9 +287,11 @@ def test_a_word_sharing_exactly_the_overlap_ratio_decides_the_same_wherever_it_f
         ]
     )
 
-    result = combine_transcription_diarization(transcription, diarization)
+    result = combine_transcription_diarization(
+        transcription, diarization, {"word_flip_max_duration_s": 0.0}
+    )
 
-    assert [segment["speaker"] for segment in result] == ["A", "B", "A"]
+    assert [segment["speaker"] for segment in result] == ["A"]
 
 
 def _flip_transcription(gap_s: float = 0.0) -> dict:

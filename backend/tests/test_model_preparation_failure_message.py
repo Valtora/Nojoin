@@ -78,7 +78,8 @@ def test_a_failure_after_whisper_names_the_speaker_models(
     ("stage", "subject"),
     [
         ("parakeet", "the Parakeet transcription model"),
-        ("canary", "the Canary transcription model"),
+        # A stage an earlier release left in Redis names a removed engine (#1210).
+        ("canary", "the transcription and speaker models"),
         (None, "the transcription and speaker models"),
         ("queued", "the transcription and speaker models"),
     ],

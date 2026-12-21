@@ -42,13 +42,16 @@ from backend.utils.canonical_pipeline import (
 from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.public_ids import SegmentIdConflictError
 from backend.utils.config_manager import is_meeting_edge_enabled
-from backend.utils.notes_revision import notes_revision, save_notes
 from backend.utils.speaker_assignment import (
     matches_speaker_name,
     reconcile_segment_assignment,
     segment_references_label,
 )
-from backend.utils.speaker_names.events import UserNameAct, record_user_link
+from backend.utils.speaker_names.events import (
+    UserNameAct,
+    adopt_speaker,
+    speaker_to_adopt,
+)
 from backend.utils.transcript_change import change_sequence_bump
 
 from .helpers import (
@@ -57,8 +60,6 @@ from .helpers import (
     TranscriptSegmentsUpdate,
     TranscriptSegmentTextUpdate,
     _apply_find_replace,
-    _apply_find_replace_to_notes_outputs,
-    _canonical_transcript_writes_enabled,
     _dispatch_meeting_edge_refresh,
     _get_owned_recording,
     _get_recording_speaker_display_name,
@@ -142,11 +143,8 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
 
     if (
         settling_required(transcript)
-        or _canonical_transcript_writes_enabled()
-        and (
-            transcript.segments[segment_index].get("id")
-            or recording_ready_for_canonical_backfill(recording.status)
-        )
+        or transcript.segments[segment_index].get("id")
+        or recording_ready_for_canonical_backfill(recording.status)
     ):
         await db.run_sync(
             lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
@@ -326,34 +324,19 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
             target_label = target_recording_speaker.diarization_label
             target_speaker_id = target_recording_speaker.id
         else:
-            target_recording_speaker = next(
-                (
-                    recording_speaker
-                    for recording_speaker in recording_speakers
-                    if recording_speaker.global_speaker_id is None
-                    and (
-                        matches_speaker_name(
-                            recording_speaker.local_name, new_speaker_name
-                        )
-                        or matches_speaker_name(
-                            recording_speaker.name, new_speaker_name
-                        )
-                    )
-                ),
-                None,
+            target_recording_speaker = speaker_to_adopt(
+                recording_speakers, global_speaker.name
             )
 
             if target_recording_speaker:
                 adopted = target_recording_speaker
-                adopted.global_speaker_id = global_speaker.id
-                adopted.name = None
                 # Moving a line to the person adopts the speaker of that name:
                 # the user's link, as a rename's is.
                 act = UserNameAct(
                     global_speaker.name, global_speaker.id, current_user.id, "api"
                 )
                 await db.run_sync(
-                    lambda session: record_user_link(session, adopted, act)
+                    lambda session: adopt_speaker(session, adopted, global_speaker, act)
                 )
                 await db.flush()
                 target_label = target_recording_speaker.diarization_label
@@ -518,11 +501,8 @@ async def update_transcript_segment_text(  # noqa: PLR0913 - FastAPI dependencie
 
     if (
         settling_required(transcript)
-        or _canonical_transcript_writes_enabled()
-        and (
-            transcript.segments[segment_index].get("id")
-            or recording_ready_for_canonical_backfill(recording.status)
-        )
+        or transcript.segments[segment_index].get("id")
+        or recording_ready_for_canonical_backfill(recording.status)
     ):
         await db.run_sync(
             lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
@@ -642,12 +622,11 @@ async def find_and_replace(
     if not find_text:
         raise HTTPException(status_code=400, detail="Find text cannot be empty")
 
-    base_notes_revision = notes_revision(transcript.notes)
-    staged = Transcript(
-        segments=copy.deepcopy(transcript.segments),
-        notes=transcript.notes,
-        text=transcript.text,
-    )
+    staged = transcript
+    if settling_required(transcript):
+        staged = Transcript(
+            segments=copy.deepcopy(transcript.segments), notes=transcript.notes
+        )
     before = [segment.get("text") for segment in staged.segments or []]
     _apply_find_replace(staged, find_text, replace_text, case_sensitive, use_regex)
     # The lines this changed are the person's own edit, so they go through the
@@ -658,14 +637,11 @@ async def find_and_replace(
         if segment.get("id") and segment.get("text") != text
     }
 
-    canonical_write = (
+    if (
         settling_required(transcript)
-        or _canonical_transcript_writes_enabled()
-        and (
-            live_projection or recording_ready_for_canonical_backfill(recording.status)
-        )
-    )
-    if canonical_write:
+        or live_projection
+        or recording_ready_for_canonical_backfill(recording.status)
+    ):
         await db.run_sync(
             lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
         )
@@ -676,11 +652,8 @@ async def find_and_replace(
             text_edit_ids=replaced_ids,
         )
 
-    else:
-        transcript.segments = staged.segments
-        transcript.text = staged.text
-    await db.run_sync(save_notes, recording.id, staged.notes or "", base_notes_revision)
-    await _apply_find_replace_to_notes_outputs(db, recording.id, replace_request)
+    if staged is not transcript:
+        transcript.notes = staged.notes
 
     db.add(transcript)
     await db.execute(change_sequence_bump(recording.id))
@@ -729,12 +702,9 @@ async def update_transcript_segments(
 
     if (
         settling_required(transcript)
-        or _canonical_transcript_writes_enabled()
-        and (
-            live_projection
-            or any(segment.get("id") for segment in update.segments)
-            or recording_ready_for_canonical_backfill(recording.status)
-        )
+        or live_projection
+        or any(segment.get("id") for segment in update.segments)
+        or recording_ready_for_canonical_backfill(recording.status)
     ):
         await db.run_sync(
             lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)

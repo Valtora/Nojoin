@@ -175,6 +175,7 @@ class BackupManager:
                 user_data_dir=path_manager.user_data_directory,
                 documents_dir=runtime.documents_directory(path_manager),
                 progress_callback=progress_callback,
+                upload_recordings_dir=runtime.upload_recordings_directory(),
             )
         )
 

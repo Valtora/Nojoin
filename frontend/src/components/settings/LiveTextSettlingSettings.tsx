@@ -65,7 +65,11 @@ export default function LiveTextSettlingSettings({ settings, isAdmin, onPersist 
         id="transcription-live-settling"
         label="Refine live words"
         controlId="live-text-settling"
-        description="Shows each word as it is heard and corrects the newest ones as more speech arrives, then fixes them. Off shows the live transcript a line at a time. On with a GPU also shows whole lines on a server without one; the heavy option refines words there too, at a high CPU and RAM cost. Takes effect when a recording starts or resumes."
+        description={`Shows each word as it is heard and corrects the newest ones as more speech arrives, then fixes them. Off shows the live transcript a line at a time. On with a GPU also shows whole lines on a server without one; the heavy option refines words there too, at a high CPU and RAM cost. Takes effect when a recording starts or resumes.${
+          settings.transcription_endpoint_live_enabled === true
+            ? " While live captions go to the transcription endpoint, new meetings show whole lines whatever this is set to."
+            : ""
+        }`}
       >
         <SelectBase
           id="live-text-settling"

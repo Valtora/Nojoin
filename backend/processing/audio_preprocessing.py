@@ -112,25 +112,6 @@ def repair_audio_file(file_path: str) -> Optional[str]:
         return None
 
 
-def preprocess_audio_for_diarization(input_path: str) -> str | None:
-    """
-    Converts the input audio file (typically MP3) to mono, 16kHz WAV for diarization/transcription.
-    Writes to a temporary file and returns its path. Caller is responsible for cleanup.
-    Returns None on failure.
-    """
-    try:
-        temp_fd, temp_path = tempfile.mkstemp(suffix="_preprocessed.wav")
-        os.close(temp_fd)
-
-        convert_to_mono_16k(input_path, temp_path)
-
-        logger.info(f"Preprocessed audio saved to temp file: {temp_path}")
-        return temp_path
-    except Exception as e:
-        logger.error(f"Audio preprocessing failed for {input_path}: {e}", exc_info=True)
-        return None
-
-
 def cleanup_temp_file(temp_path: str):
     """Deletes the specified temp file, logging any errors."""
     try:
@@ -158,7 +139,8 @@ _STRANDED_ANALYSIS_WAV_AGE_HOURS = 6
 def soundfile_readable_audio(audio_path: str, *, mono: bool = False) -> Iterator[str]:
     """Yield a path to ``audio_path``'s audio that soundfile can open.
 
-    A browser-captured recording is stored in the container MediaRecorder
+    A browser capture is a FLAC master, which libsndfile opens. One made
+    before FLAC capture (#418) is stored in the container MediaRecorder
     produced (WebM/Opus, or MP4/AAC on older Safari), and an import keeps its
     own container; libsndfile opens neither WebM nor MP4/AAC. A file soundfile
     reads is yielded as it is; anything else is decoded with ffmpeg to a
@@ -279,6 +261,8 @@ def cleanup_stale_pipeline_temp_files(
 def preprocess_audio_for_vad(input_path: str) -> str | None:
     """
     Converts the input audio file (typically MP3) to mono, 16kHz WAV for VAD processing.
+    The level is left as recorded: loudness normalisation measured slightly worse
+    speaker separation on AMI and was removed (#1233).
     Writes to a temporary file and returns its path. Caller is responsible for cleanup.
     Returns None on failure.
     """
@@ -292,8 +276,6 @@ def preprocess_audio_for_vad(input_path: str) -> str | None:
 
         convert_to_mono_16k(input_path, temp_path)
 
-        normalize_audio_levels(temp_path, temp_path)
-
         logger.info(f"[Audio Preprocessing] VAD preprocessing completed: {temp_path}")
 
         return temp_path
@@ -302,33 +284,6 @@ def preprocess_audio_for_vad(input_path: str) -> str | None:
             f"Audio preprocessing for VAD failed for {input_path}: {e}", exc_info=True
         )
         return None
-
-
-def convert_wav_to_mp3(input_wav_path: str, output_mp3_path: str) -> bool:
-    """
-    Converts a mono, 16kHz WAV file to MP3 format. Returns True on success, raises AudioFormatError on failure.
-    """
-    import subprocess
-
-    try:
-        logger.info(
-            f"[Audio Conversion] Converting WAV to MP3: {input_wav_path} -> {output_mp3_path}"
-        )
-
-        cmd = [*FFMPEG, "-y", "-i", input_wav_path, "-b:a", "128k", output_mp3_path]
-
-        subprocess.run(cmd, check=True, capture_output=True)
-
-        logger.info("[Audio Conversion] Conversion completed successfully")
-        return True
-    except subprocess.CalledProcessError as e:
-        logger.error(
-            f"Failed to convert {input_wav_path} to MP3: {e.stderr}", exc_info=True
-        )
-        raise AudioFormatError(f"FFmpeg conversion failed: {e.stderr}")
-    except Exception as e:
-        logger.error(f"Failed to convert {input_wav_path} to MP3: {e}", exc_info=True)
-        raise AudioFormatError(f"Audio conversion failed: {str(e)}")
 
 
 def analyze_audio_file(file_path: str) -> Optional[Dict]:
@@ -378,85 +333,3 @@ def analyze_audio_file(file_path: str) -> Optional[Dict]:
     except Exception as e:  # noqa: BLE001 -- boundary: analysis is advisory; any failure answers None
         logger.error(f"Failed to analyze audio file {file_path}: {e}")
         return None
-
-
-def normalize_audio_levels(
-    input_path: str, output_path: str, target_dBFS: float = -20.0
-) -> bool:
-    """
-    Normalize audio levels to improve VAD accuracy.
-    Uses ffmpeg's loudnorm filter for EBU R128 normalization.
-    """
-    from backend.utils.audio import ensure_ffmpeg_in_path
-
-    ensure_ffmpeg_in_path()
-
-    try:
-        logger.info(f"Normalizing audio: {input_path} -> {output_path}")
-
-        # If input and output are the same, we need a temp file
-        temp_path = None
-        target_out = output_path
-
-        if os.path.abspath(input_path) == os.path.abspath(output_path):
-            fd, temp_path = tempfile.mkstemp(suffix="_norm.wav")
-            os.close(fd)
-            target_out = temp_path
-
-        # loudnorm targets for speech:
-        # I: integrated loudness target
-        # TP: true peak target
-        # LRA: loudness range target
-        cmd = [
-            *FFMPEG,
-            "-y",
-            "-i",
-            input_path,
-            "-af",
-            f"loudnorm=I={target_dBFS}:TP=-1.5:LRA=11",
-            "-ar",
-            "16000",
-            target_out,
-        ]
-
-        subprocess.run(cmd, check=True, capture_output=True)
-
-        if temp_path:
-            import shutil
-
-            shutil.move(temp_path, output_path)
-
-        return True
-    except subprocess.CalledProcessError as e:
-        logger.error(
-            f"Failed to normalize audio: {e.stderr.decode() if e.stderr else str(e)}"
-        )
-        if temp_path and os.path.exists(temp_path):
-            os.remove(temp_path)
-        return False
-    except Exception as e:  # noqa: BLE001 -- boundary: any other ffmpeg failure is cleaned up and reported as failed
-        logger.error(f"Unexpected error normalizing audio: {e}")
-        if temp_path and os.path.exists(temp_path):
-            os.remove(temp_path)
-        return False
-
-
-def get_audio_quality_metrics(file_path: str) -> Dict:
-    """
-    Get audio quality metrics that might affect VAD performance.
-    Returns metrics dictionary or empty dict on failure.
-    """
-    try:
-        data = analyze_audio_file(file_path)
-        if not data:
-            return {}
-
-        return {
-            "sample_rate": data.get("sample_rate"),
-            "channels": data.get("channels"),
-            "bitrate": data.get("bitrate"),
-            "format": data.get("format"),
-        }
-    except Exception as e:  # noqa: BLE001 -- boundary: metrics are advisory; any failure answers an empty dict
-        logger.error(f"Failed to get audio metrics: {e}")
-        return {}

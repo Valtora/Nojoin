@@ -41,6 +41,10 @@ const button = (name: string) =>
   screen.getByRole("button", { name }) as HTMLButtonElement;
 const type = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const finalSwitch = () =>
+  screen.getByRole("switch", { name: "Send final transcripts to the endpoint" });
+const liveSwitch = () =>
+  screen.getByRole("switch", { name: "Send live captions to the endpoint" });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -65,7 +69,7 @@ describe("TranscriptionEndpointSection", () => {
   it("will not turn on without an address and a model", () => {
     renderSection();
 
-    fireEvent.click(screen.getByRole("switch"));
+    fireEvent.click(finalSwitch());
 
     expect(screen.getByText("Add an address and a model to turn the endpoint on.")).toBeTruthy();
     expect(button("Save").disabled).toBe(true);
@@ -76,7 +80,7 @@ describe("TranscriptionEndpointSection", () => {
 
     type("Address", "  http://stt.example.test/v1/ ");
     type("Model", " whisper-1 ");
-    fireEvent.click(screen.getByRole("switch"));
+    fireEvent.click(finalSwitch());
     expect(onPersist).not.toHaveBeenCalled();
     expect(screen.getByText("Unsaved changes")).toBeTruthy();
     fireEvent.click(button("Save"));
@@ -85,6 +89,7 @@ describe("TranscriptionEndpointSection", () => {
     expect(onPersist).toHaveBeenCalledWith({
       transcription_backend: "whisper",
       transcription_endpoint_enabled: true,
+      transcription_endpoint_live_enabled: false,
       transcription_endpoint_provider: "openai_compatible",
       transcription_endpoint_url: "http://stt.example.test/v1",
       transcription_endpoint_model: "whisper-1",
@@ -193,7 +198,7 @@ describe("TranscriptionEndpointSection", () => {
     expect(screen.getByText(/CF_WORKERS_AI_TOKEN/)).toBeTruthy();
     expect(screen.getByText("Set (cf-...abcd)")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("switch"));
+    fireEvent.click(finalSwitch());
     expect(
       screen.getByText("Add the account ID and a model to turn the endpoint on."),
     ).toBeTruthy();
@@ -218,7 +223,7 @@ describe("TranscriptionEndpointSection", () => {
     expect(screen.getByText(/OVH_AI_ENDPOINTS_TOKEN/)).toBeTruthy();
     expect(screen.getByText("Not set")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("switch"));
+    fireEvent.click(finalSwitch());
 
     expect(screen.getByText("Add a model to turn the endpoint on.")).toBeTruthy();
     expect(button("Save").disabled).toBe(true);
@@ -280,7 +285,7 @@ describe("TranscriptionEndpointSection", () => {
       renderSection({ transcription_endpoint_provider: provider, ...keys });
       expect(screen.queryByRole("alert")).toBeNull();
 
-      fireEvent.click(screen.getByRole("switch"));
+      fireEvent.click(finalSwitch());
 
       const alert = screen.queryByRole("alert");
       if (warning) {
@@ -291,6 +296,56 @@ describe("TranscriptionEndpointSection", () => {
       }
     },
   );
+
+  it("saves live captions on their own switch", async () => {
+    const { onPersist } = renderSection({
+      ...SAVED,
+      transcription_endpoint_enabled: false,
+    });
+    expect(screen.getByText("Off")).toBeTruthy();
+
+    fireEvent.click(liveSwitch());
+    fireEvent.click(button("Save"));
+
+    await waitFor(() => expect(onPersist).toHaveBeenCalledTimes(1));
+    expect(onPersist).toHaveBeenCalledWith(
+      expect.objectContaining({
+        transcription_endpoint_enabled: false,
+        transcription_endpoint_live_enabled: true,
+      }),
+    );
+  });
+
+  it("shows the endpoint on while only live captions use it", () => {
+    renderSection({
+      ...SAVED,
+      transcription_endpoint_enabled: false,
+      transcription_endpoint_live_enabled: true,
+    });
+
+    expect(screen.getByText("On")).toBeTruthy();
+    expect((finalSwitch() as HTMLButtonElement).getAttribute("aria-checked")).toBe("false");
+    expect((liveSwitch() as HTMLButtonElement).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("will not send live captions without the provider's settings", () => {
+    renderSection();
+
+    fireEvent.click(liveSwitch());
+
+    expect(screen.getByText("Add an address and a model to turn the endpoint on.")).toBeTruthy();
+    expect(button("Save").disabled).toBe(true);
+  });
+
+  it("warns that live captions alone could not use the endpoint without its token", () => {
+    renderSection({ transcription_endpoint_provider: "ovh" });
+
+    fireEvent.click(liveSwitch());
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("OVH_AI_ENDPOINTS_TOKEN is not set");
+    expect(alert.textContent).toContain("live captions could not use the endpoint");
+  });
 
   it("follows the saved values when they change and drops a stale result", async () => {
     mocks.checkTranscriptionEndpoint.mockResolvedValue({

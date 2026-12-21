@@ -13,6 +13,7 @@ from backend.models.pipeline import (
     DiarizationWindowResult,
     DiarizationWindowTurn,
     ProcessingRun,
+    ProcessingRunKind,
     RecordingSpeakerAlias,
     SpeakerCorrectionEvent,
     TranscriptUtterance,
@@ -144,12 +145,19 @@ def publication_snapshot(engine: Engine) -> Snapshot:
 
 
 def assert_retired(before: Snapshot, after: Snapshot) -> None:
-    """Old IDs must disappear even when canonical publication creates new rows."""
+    """Old IDs must disappear even when canonical publication creates new rows.
+
+    The latest final run is the exception: it stays, with its record, and
+    without the idempotency key that would let it stand in for the new run
+    (#1216).
+    """
     for model in RETIRED_MODELS:
         table = model.__tablename__
         old = before[table]
         if model is ContextChunk:
             old = {key: row for key, row in old.items() if row["document_id"] is None}
+        if model is ProcessingRun:
+            old = _without_kept_final_run(old, after[table])
         assert old, f"Missing seed for {table}"
         assert old.keys().isdisjoint(after[table]), (
             f"Old {table} IDs survived publication"
@@ -162,3 +170,20 @@ def assert_retired(before: Snapshot, after: Snapshot) -> None:
         }
         assert protected
         assert {key: after[table][key] for key in protected} == protected
+
+
+def _without_kept_final_run(
+    old: dict[tuple[Any, ...], dict[str, Any]],
+    after: dict[tuple[Any, ...], dict[str, Any]],
+) -> dict[tuple[Any, ...], dict[str, Any]]:
+    """The old runs a reprocess retires, having checked the one it keeps."""
+    finals = [
+        key for key, row in old.items() if row["run_kind"] == ProcessingRunKind.FINALIZE
+    ]
+    if not finals:
+        return old
+    kept = max(finals, key=lambda key: old[key]["id"])
+    assert kept in after, "The latest final run did not survive the reprocess"
+    assert after[kept]["idempotency_key"] is None
+    assert after[kept]["metrics"] == old[kept]["metrics"]
+    return {key: row for key, row in old.items() if key != kept}

@@ -2,7 +2,7 @@ from typing import TYPE_CHECKING, Any, List, Optional
 from uuid import uuid4
 
 from pydantic import computed_field
-from sqlalchemy import BigInteger, Column, ForeignKey, String, event
+from sqlalchemy import BigInteger, Boolean, Column, ForeignKey, String, event, false
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
@@ -158,6 +158,20 @@ class RecordingSpeaker(BaseDBModel, table=True):
     name: Optional[str] = None
 
     speaker_status: str = Field(default="active")
+    # Demoted to background noise by the user (#1204): its lines leave the
+    # transcript, notes, chat, search, analytics, exports and People unless a
+    # line says otherwise (TranscriptUtterance.background_override). Kept out
+    # of speaker_status, which the pipeline recomputes from line usage.
+    is_background: bool = Field(
+        default=False,
+        sa_column=Column(
+            Boolean, nullable=False, server_default=false(), default=False
+        ),
+    )
+    # "api" or "mcp": the surface that last demoted or restored the speaker.
+    background_edit_source: Optional[str] = Field(
+        default=None, sa_column=Column(String(32))
+    )
     speaker_kind: str = Field(default="automated")
     processing_run_id: Optional[int] = Field(
         default=None,

@@ -9,6 +9,7 @@ from backend.mcp_server.server import (
     _require_write_scope,
     mcp_tool,
 )
+from backend.utils.analytics_payload import delivery_for_speakers
 from backend.utils.generation_claim import reported_generation_status
 
 logger = logging.getLogger(__name__)
@@ -415,6 +416,9 @@ async def get_meeting_analytics(recording_id: str) -> dict[str, Any]:
     metrics = analytics["metrics"]
     names = _name_lookup(analytics["speakers"])
 
+    # A speaker merged away since the measurement keeps no figures of its own.
+    delivery = delivery_for_speakers(stored.get("delivery"), analytics["speakers"])
+
     if not analytics["speakers"]:
         raise ToolError(
             f"Recording {recording_id} has no attributed speech, so there is "
@@ -429,6 +433,8 @@ async def get_meeting_analytics(recording_id: str) -> dict[str, Any]:
         "utterance_count": metrics["utterance_count"],
         # UNKNOWN lines the transcript view hides, left out of every figure.
         "unattributed_utterance_count": metrics["unattributed"]["utterance_count"],
+        # Lines the user moved to the background as noise, also left out.
+        "background_utterance_count": metrics["background"]["utterance_count"],
         "speakers": _speaker_rows(analytics),
         "timeline": _timeline_rows(analytics, names),
         "conversation": {
@@ -458,7 +464,9 @@ async def get_meeting_analytics(recording_id: str) -> dict[str, Any]:
         },
         "attribution_warnings": _warning_rows(analytics, names),
         "overlap": _overlap_rows(stored),
-        "delivery": _delivery_rows(stored, names, delivery_status, baselines),
+        "delivery": _delivery_rows(
+            {**stored, "delivery": delivery}, names, delivery_status, baselines
+        ),
         "ai_analysis": _ai_rows(stored, names, ai_status, ai_stale),
     }
 

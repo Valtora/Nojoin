@@ -1,9 +1,14 @@
-import html as html_converter
 import logging
-import os
-import re
+from itertools import groupby
+from typing import Any, Dict, List, Optional
 
 from backend.processing.live_limits import DEFAULT_MAX_SEGMENT_S
+from backend.processing.overlap_words import (
+    NativeVotes,
+    contested_words,
+    settle_by_native_votes,
+    settle_by_neighbours,
+)
 from backend.processing.processing_tuning import (
     LINE_BREAK_PAUSE_KEY,
     TUNING_SPECS,
@@ -17,7 +22,17 @@ from backend.utils.partial_word_segments import (
     normalise_partial_word_segments,
     timed_word_groups,
 )
+from backend.utils.short_segment_fold import (
+    CONTIGUOUS_GAP_TOLERANCE_S,
+    fold_short_segments,
+)
 from backend.utils.word_text import reconstruct_text_from_words
+from backend.utils.word_times import (
+    exceeds,
+    falls_short,
+    has_untimed_words,
+    has_word_timing,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,77 +45,11 @@ ISOLATED_WORD_FLIP_MAX_DURATION_S = TUNING_SPECS[WORD_FLIP_MAX_DURATION_KEY].def
 ISOLATED_WORD_FLIP_MAX_GAP_S = TUNING_SPECS[WORD_FLIP_MAX_GAP_KEY].default
 
 
-def render_transcript(transcript_path, label_to_name, output_format="plain"):
-    """
-    Render a diarized transcript with mapped speaker names/roles.
-    Args:
-        transcript_path (str): Path to the diarized transcript file.
-        label_to_name (dict): Mapping from diarization label to name/role.
-        output_format (str): 'plain' for plaintext, 'html' for HTML output.
-    Returns:
-        str: Rendered transcript in the requested format.
-    """
-    if not os.path.exists(transcript_path):
-        return "Transcript file not found."
-    display_lines = []
-    with open(transcript_path, "r", encoding="utf-8") as f:
-        for line in f:
-            m = re.match(r"(\[.*?\]\s*-\s*)(.+?)(\s*-\s*)(.*)", line)
-            if m:
-                prefix = m.group(1)
-                diarization_label = m.group(2).strip()
-                sep = m.group(3)
-                text_content = m.group(4)
-                speaker_name = label_to_name.get(
-                    diarization_label, label_to_name.get("Unknown", "Unknown")
-                )
-                if output_format == "html":
-                    escaped_text_content = html_converter.escape(text_content)
-                    html_line = (
-                        f'<span style="color:#888;font-size:12px;">{prefix}</span> '
-                        f'<b style="color:#ff9800;">{speaker_name}</b>'
-                        f'<span style="color:#888;font-size:12px;">{sep}</span>'
-                        f'<span style="color:#eaeaea;">{escaped_text_content}</span>'
-                    )
-                    display_lines.append(html_line)
-                else:
-                    display_lines.append(
-                        f"{prefix}{speaker_name}{sep}{text_content.strip()}"
-                    )
-            else:
-                if output_format == "html":
-                    escaped_line = html_converter.escape(line.rstrip("\n"))
-                    display_lines.append(
-                        f'<span style="color:#eaeaea;">{escaped_line}</span>'
-                    )
-                else:
-                    display_lines.append(line.rstrip("\n"))
-    if output_format == "html":
-        return "<br>".join(display_lines)
-    else:
-        return "\n".join(display_lines)
-
-
-from itertools import groupby
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
-
-from backend.utils.short_segment_fold import (
-    CONTIGUOUS_GAP_TOLERANCE_S,
-    fold_short_segments,
-)
-from backend.utils.word_times import (
-    exceeds,
-    falls_short,
-    has_untimed_words,
-    has_word_timing,
-)
-
-if TYPE_CHECKING:
-    pass
-
-
 def combine_transcription_diarization(
-    transcription: dict, diarization: Any, config: Optional[dict] = None
+    transcription: dict,
+    diarization: Any,
+    config: Optional[dict] = None,
+    native_votes: Optional[NativeVotes] = None,
 ) -> Optional[List[Dict]]:
     """Combines Whisper segments with Pyannote diarization.
 
@@ -115,6 +64,9 @@ def combine_transcription_diarization(
         diarization: The pyannote.core.Annotation object from diarization.
         config: The recording owner's merged settings; supplies the
             word_flip_* smoothing limits (word-level path only).
+        native_votes: Nemotron's probabilities and each label's channels,
+            when the speaker route kept the union; they settle contested
+            words the neighbours do not (``backend/processing/overlap_words.py``).
 
     Returns:
         A list of dictionaries, each representing a segment with start, end,
@@ -141,7 +93,9 @@ def combine_transcription_diarization(
             key=lambda seg: bool(seg.get("words")),
         ):
             if has_words:
-                combined.extend(_combine_word_level(list(run), speaker_turns, config))
+                combined.extend(
+                    _combine_word_level(list(run), speaker_turns, config, native_votes)
+                )
             else:
                 combined.extend(_combine_segment_level(list(run), speaker_turns))
         return combined
@@ -221,9 +175,14 @@ def _combine_segment_level(segments, speaker_turns):
     return final_segments
 
 
-def _combine_word_level(segments, speaker_turns, config=None):
+def _combine_word_level(segments, speaker_turns, config=None, native_votes=None):
     """High-precision logic: Align individual words to speakers."""
     from pyannote.core import Segment
+
+    from backend.processing.final_run_record import (
+        count_speaker_changes,
+        speakers_before,
+    )
 
     groups = [
         group for seg in segments for group in timed_word_groups(seg.get("words", []))
@@ -269,12 +228,7 @@ def _combine_word_level(segments, speaker_turns, config=None):
         overlapping_speakers = [
             spk
             for spk, duration in sorted_speakers[1:]
-            if _speaker_overlap_is_significant(
-                duration,
-                word_duration,
-                min_duration_s=WORD_OVERLAP_MIN_DURATION_S,
-                min_ratio=WORD_OVERLAP_MIN_RATIO,
-            )
+            if word_overlap_is_significant(duration, word_duration)
         ]
         return [primary_speaker, *overlapping_speakers]
 
@@ -291,12 +245,23 @@ def _combine_word_level(segments, speaker_turns, config=None):
             }
         )
 
+    # Each pass's changes are counted for the final run's record (#1216).
+    speakers = speakers_before(word_assignments)
+    # A word two speakers' turns both cover (#1235).
+    open_contests = settle_by_neighbours(
+        word_assignments, contested_words(word_assignments, speaker_turns)
+    )
+    speakers = count_speaker_changes("overlap_neighbours", word_assignments, speakers)
+    settle_by_native_votes(word_assignments, open_contests, native_votes)
+    speakers = count_speaker_changes("overlap_nemotron", word_assignments, speakers)
     _attribute_gap_words(word_assignments, speaker_turns)
+    speakers = count_speaker_changes("gap_words", word_assignments, speakers)
     _smooth_isolated_word_speaker_flips(
         word_assignments,
         max_duration_s=resolve_tuning(config, WORD_FLIP_MAX_DURATION_KEY),
         max_gap_s=resolve_tuning(config, WORD_FLIP_MAX_GAP_KEY),
     )
+    speakers = count_speaker_changes("flip_smoothing", word_assignments, speakers)
     line_config = {LINE_BREAK_PAUSE_KEY: resolve_tuning(config, LINE_BREAK_PAUSE_KEY)}
     correct_word_assignments(
         word_assignments,
@@ -305,6 +270,7 @@ def _combine_word_level(segments, speaker_turns, config=None):
         config,
         line_config[LINE_BREAK_PAUSE_KEY],
     )
+    count_speaker_changes("sentence_start", word_assignments, speakers)
 
     for i, assignment in enumerate(word_assignments):
         word_data = assignment["word"]
@@ -328,7 +294,7 @@ def _combine_word_level(segments, speaker_turns, config=None):
         if speaker != current_segment["speaker"] or line_break_pause_exceeded(
             gap, line_config
         ):
-            final_segments.append(_with_word_source_public_ids(current_segment))
+            final_segments.append(_with_text_from_source_words(current_segment))
             current_segment = {
                 "start": w_start,
                 "end": w_end,
@@ -346,7 +312,7 @@ def _combine_word_level(segments, speaker_turns, config=None):
             current_segment["end"] = w_end
             current_segment["words"].extend(grouped_words)
 
-    final_segments.append(_with_word_source_public_ids(current_segment))
+    final_segments.append(_with_text_from_source_words(current_segment))
 
     # Pass 2: Re-evaluate overlapping speakers for each consolidated segment using segment-level thresholds
     for segment in final_segments:
@@ -483,21 +449,11 @@ def _gap_word_speaker(word: dict, turns: list, shared: str | None) -> str:
     )[1]
 
 
-def _with_word_source_public_ids(segment: dict) -> dict:
+def _with_text_from_source_words(segment: dict) -> dict:
+    """Take a line's text from its words when they carry a ``source_id``."""
     next_segment = dict(segment)
     if any(word.get("source_id") for word in segment.get("words", [])):
         next_segment["text"] = reconstruct_text_from_words(segment["words"])
-    source_ids = sorted(
-        {
-            str(word.get("source_public_id") or "").strip()
-            for word in next_segment.get("words", [])
-            if str(word.get("source_public_id") or "").strip()
-        }
-    )
-    if len(source_ids) == 1:
-        next_segment["id"] = source_ids[0]
-    elif len(source_ids) > 1:
-        next_segment["live_utterance_ids"] = source_ids
     return next_segment
 
 
@@ -522,53 +478,19 @@ def _merge_consolidation_metadata(source_segments: list[dict]) -> dict:
         if any(segment.get(key) is True for segment in source_segments):
             metadata[key] = True
 
-    for key in ("speaker_state", "speaker_state_source", "live_source_speaker"):
-        values = _ordered_metadata_values(
-            segment.get(key) for segment in source_segments
-        )
-        if len(values) == 1:
-            metadata[key] = values[0]
-        elif key == "live_source_speaker" and values:
-            metadata["live_source_speakers"] = values
+    speaker_states = _ordered_metadata_values(
+        segment.get("speaker_state") for segment in source_segments
+    )
+    if len(speaker_states) == 1:
+        metadata["speaker_state"] = speaker_states[0]
 
     public_ids = _ordered_metadata_values(
         segment.get("id") for segment in source_segments
     )
-    for segment in source_segments:
-        for public_id in segment.get("live_utterance_ids") or []:
-            public_id_value = str(public_id or "").strip()
-            if public_id_value and public_id_value not in public_ids:
-                public_ids.append(public_id_value)
     if len(public_ids) == 1:
         metadata["id"] = public_ids[0]
     elif public_ids:
         metadata["source_public_ids"] = public_ids
-
-    alignments = [
-        segment.get("live_reuse_alignment")
-        for segment in source_segments
-        if isinstance(segment.get("live_reuse_alignment"), dict)
-    ]
-    if len(alignments) == 1:
-        metadata["live_reuse_alignment"] = alignments[0]
-    elif alignments:
-        matched_ids: list[str] = []
-        rejection_reasons: list[str] = []
-        for alignment in alignments:
-            for public_id in alignment.get("matched_live_utterance_ids") or []:
-                public_id_value = str(public_id or "").strip()
-                if public_id_value and public_id_value not in matched_ids:
-                    matched_ids.append(public_id_value)
-            if alignment.get("status") == "rejected" and alignment.get("reason"):
-                reason = str(alignment["reason"])
-                if reason not in rejection_reasons:
-                    rejection_reasons.append(reason)
-        metadata["live_reuse_alignment"] = {
-            "status": "merged",
-            "matched_live_utterance_ids": matched_ids,
-            "rejection_reasons": rejection_reasons,
-            "source_alignments": alignments,
-        }
     return metadata
 
 
@@ -579,6 +501,16 @@ def _ordered_metadata_values(values) -> list[str]:
         if value_text and value_text not in ordered_values:
             ordered_values.append(value_text)
     return ordered_values
+
+
+def word_overlap_is_significant(overlap_s: float, word_s: float) -> bool:
+    """Whether another speaker's overlap of a word makes it contested (50 ms and 35%)."""
+    return _speaker_overlap_is_significant(
+        overlap_s,
+        word_s,
+        min_duration_s=WORD_OVERLAP_MIN_DURATION_S,
+        min_ratio=WORD_OVERLAP_MIN_RATIO,
+    )
 
 
 def _speaker_overlap_is_significant(
@@ -912,6 +844,9 @@ def consolidate_diarized_transcript(
 
         i = j
 
+    from backend.processing.final_run_record import count_word_pass
+
+    built = len(consolidated)
     consolidated = fold_short_segments(
         list(zip(consolidated, sources)),
         short_indices,
@@ -919,6 +854,10 @@ def consolidate_diarized_transcript(
         _merge_consolidation_metadata,
         max_gap_s=line_break_pause_s,
     )
+    # The short segments found and the segments their fold removed, folded
+    # into a neighbour or dropped, for the final run's record (#1216).
+    count_word_pass("short_segments", len(short_indices))
+    count_word_pass("short_segment_fold", built - len(consolidated))
 
     speaker_counts = {}
     for seg in consolidated:

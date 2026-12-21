@@ -20,9 +20,11 @@ from backend.services.meeting_analytics.live import compute_live_recording_analy
 from backend.services.recording_access import (
     Access,
     RecordingGrant,
+    ai_failure_for_caller,
     require_recording,
     resolve_grant,
 )
+from backend.utils.analytics_payload import delivery_for_speakers
 from backend.utils.analytics_preferences import is_auto_remeasure_delivery_enabled
 from backend.utils.canonical_pipeline import (
     ensure_canonical_backfill,
@@ -100,6 +102,10 @@ class AnalyticsAiGenerateResponse(BaseModel):
 # cover the queue wait and the measurement itself on a busy CPU lane, short
 # enough that a dispatch the worker never picked up is retried on a later open.
 AUTO_REMEASURE_CLAIM_WINDOW_S = 300
+
+
+# What someone viewing a shared meeting reads in place of the stored reason.
+AI_ANALYSIS_FAILED_LINE = "This meeting could not be analysed."
 
 
 def _require_final_analytics(recording: Recording) -> None:
@@ -205,8 +211,12 @@ async def read_recording_analytics(db: AsyncSession, recording, transcript) -> d
     await db.commit()
 
     payload = transcript.analytics_payload or {}
-    delivery = payload.get("delivery")
+    # A speaker merged away since the measurement keeps no figures of its own.
+    delivery = delivery_for_speakers(payload.get("delivery"), analytics["speakers"])
     ai = payload.get("ai")
+    ai_status = reported_generation_status(
+        transcript.analytics_ai_status, transcript.updated_at
+    )
     audio_overlap = payload.get("audio_overlap")
     return {
         "recording_id": recording.public_id,
@@ -226,13 +236,15 @@ async def read_recording_analytics(db: AsyncSession, recording, transcript) -> d
         ),
         "delivery_stale": _is_stale(delivery, payload.get("event_watermark"), revision),
         "ai": ai,
-        "ai_status": reported_generation_status(
-            transcript.analytics_ai_status, transcript.updated_at
-        ),
-        "ai_error_message": reported_generation_error(
-            transcript.analytics_ai_status,
-            transcript.updated_at,
-            transcript.analytics_ai_error_message,
+        "ai_status": ai_status,
+        "ai_error_message": ai_failure_for_caller(
+            ai_status,
+            reported_generation_error(
+                transcript.analytics_ai_status,
+                transcript.updated_at,
+                transcript.analytics_ai_error_message,
+            ),
+            AI_ANALYSIS_FAILED_LINE,
         ),
         # Each tier carries its own watermark, so editing the transcript after
         # measuring delivery but before analysing does not mark the analysis

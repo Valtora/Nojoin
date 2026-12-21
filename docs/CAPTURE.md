@@ -6,29 +6,40 @@ Nojoin records live meetings in the browser. This guide covers which browsers ca
 
 | Browser | Live capture |
 | --- | --- |
-| Chrome on Windows, Linux or macOS | Microphone and system audio, or microphone only |
-| Edge, Brave, Arc or another Chromium-family browser on Windows or Linux | Microphone and system audio, or microphone only |
-| Other Chromium-family browsers on macOS | Microphone and system audio, best-effort, or microphone only |
-| Firefox on Windows, Linux or macOS, or Safari on macOS | Microphone only |
+| Chrome on Windows, Linux or macOS | Microphone and system audio, microphone and an audio device, or microphone only |
+| Edge, Brave, Arc or another Chromium-family browser on Windows or Linux | Microphone and system audio, microphone and an audio device, or microphone only |
+| Other Chromium-family browsers on macOS | Microphone and system audio, best-effort, microphone and an audio device, or microphone only |
+| Firefox on Windows, Linux or macOS, or Safari on macOS | Microphone and an audio device, or microphone only |
 | Chrome, Firefox, Safari or another browser on Android or iOS | Microphone only |
 
-Shared-audio capture records the tab, window or screen you share plus your microphone. On Linux it needs PipeWire screen capture. Firefox, Safari and mobile browsers cannot share another tab's or app's audio, so they record only what the microphone hears and never open the share picker. Recording needs microphone access and AudioWorklet support, which current versions of these browsers all have.
+Shared-audio capture records the tab, window or screen you share plus your microphone. On Linux it needs PipeWire screen capture. Firefox, Safari and mobile browsers cannot share another tab's or app's audio. On a desktop, Firefox and Safari can instead record an audio device that carries what the computer plays, set up once ([Recording An Audio Device](#recording-an-audio-device)). Recording needs microphone access and AudioWorklet support, which current versions of these browsers all have.
 
-In desktop Chromium, **Recording source** in **Settings > Recording** sets what **Start Meeting** records in this browser:
+In a desktop browser, **Recording source** in **Settings > Recording** sets what **Start Meeting** records in this browser:
 
-- **Microphone and system audio**, the default, opens the browser's share picker as soon as you select **Start Meeting**.
-- **Microphone only** records what your selected microphone hears without opening the share picker. Use it for an in-room meeting, a call on speaker or a voice memo.
-- **Ask each time** opens a short chooser before the picker, with **Microphone and system audio** selected and **Microphone only** beside it.
+- **Microphone and system audio**, the default in desktop Chromium, opens the browser's share picker as soon as you select **Start Meeting**. Chromium only.
+- **Microphone and an audio device** records the **Audio device** chosen beside **Microphone** with no share picker, so the meeting's sound and your voice stay on separate channels in any desktop browser.
+- **Microphone only**, the default in Firefox and Safari, records what your selected microphone hears without opening the share picker. Use it for an in-room meeting, a call on speaker or a voice memo.
+- **Ask each time** opens a short chooser before the picker, with **Microphone and system audio** selected and the other sources beside it. Chromium only.
 
-Whichever you set, cancelling the share picker, a share that the browser or your computer refuses, or a share with no sound asks again rather than failing ([Starting A Recording](#starting-a-recording)). Firefox, Safari and phones always record the microphone alone, ask nothing, and show **Recording source** as **Microphone only**.
+Whichever you set, cancelling the share picker, a share that the browser or your computer refuses, a share with no sound, or an audio device that is not chosen or not connected asks again rather than failing ([Starting A Recording](#starting-a-recording)). Phones always record the microphone alone, ask nothing, and show **Recording source** as **Microphone only**. A setting a browser cannot offer, such as system audio in Firefox, records the microphone only.
 
 On macOS, tab audio is the most reliable choice. Window and entire-screen audio work on current Chrome and current macOS when the share picker offers an audio toggle; older versions may share video with no audio. Other Chromium-family browsers on macOS are best-effort because their picker can lag Chrome's.
 
 Browsers that cannot record can still play recordings, edit transcripts, manage speakers, search and administer Nojoin.
 
+## Recording An Audio Device
+
+**Microphone and an audio device** records a second audio input as the meeting's channel, beside your microphone. The input has to carry what the computer plays, which the operating system provides as a loopback or virtual device: VB-CABLE or Stereo Mix on Windows, BlackHole on a Mac, or a PipeWire or PulseAudio monitor on Linux. Each is set up once per computer, and [AUDIO_DEVICE.md](AUDIO_DEVICE.md) walks through it step by step for each system, including how to keep hearing the meeting and a test recording. Nojoin opens the device with echo cancellation, noise suppression and auto gain off, since those would remove or distort the far side of the meeting.
+
+In **Settings > Recording**, the input is chosen as **Audio device**, with **Recording source** set to **Microphone and an audio device**. A browser lists its inputs by name only once Nojoin may use the microphone, so in Firefox, in Safari, and in Chromium before you have allowed the microphone, **Microphone** offers only **System default** and **Audio device** only **None**. Select **Refresh devices** and allow the microphone: Nojoin opens it for a moment, lists the inputs and closes it again. Firefox names inputs only after the page has opened the microphone, whatever it remembers, so on a later visit the two lists hold only your chosen **Microphone** and **Audio device**, under the names they had when you chose them; select **Refresh devices** again to change either. Tick **Remember this decision** in its prompt and **Refresh devices** lists them without asking again. A device you have chosen stays chosen, and is recorded, without being listed again.
+
+Choose a different input from the microphone: Nojoin refuses the same one, which would record the room twice. It also refuses to start when a microphone left at **System default** opens the audio device's input, as it does when the computer's default input is the virtual cable. Use headphones, or a meeting app's own echo cancellation, so the meeting's sound does not also reach your microphone.
+
+Everything the device carries is recorded, notifications and other apps included, so route only the meeting through it where the system lets you. Screen captures need a shared picture, so with an audio device they behave as with **Microphone only**.
+
 ## What Nojoin Captures
 
-Nojoin records two channels: the shared tab, window or screen audio, and your microphone. It uploads them as you record, in two-second lossless segments, using about 0.15 Mbit/s while one source carries sound and 0.3 Mbit/s while both do. The finished recording is a FLAC file exactly as long as the audio captured.
+Nojoin records two channels: the shared tab, window or screen audio, or the audio device, and your microphone. It uploads them as you record, in two-second lossless segments, using about 0.15 Mbit/s while one source carries sound and 0.3 Mbit/s while both do. The finished recording is a FLAC file exactly as long as the audio captured.
 
 With **Microphone only**, the shared channel is silent and everyone is recorded through the microphone. Remote participants are recorded only if the microphone can hear them, on desktop as on a phone. Sharing a picture without its audio also leaves the shared audio channel silent.
 
@@ -38,12 +49,12 @@ Nojoin keeps none of the shared video. While you record, it reads one still from
 
 Microphone-only recording has no shared picture: the camera button is hidden and the shortcut does nothing. In desktop Chromium, a hint explains that screen captures need a shared tab, window or screen. You can still attach files to notes.
 
-A segment the server cannot decode is set aside and leaves a two-second gap instead of stopping the meeting. The API logs it as a `segment_corrupt_skipped` pipeline metric.
+A segment the server cannot decode is set aside and left out instead of stopping the meeting, so the audio after it moves two seconds earlier. The API logs it as a `segment_corrupt_skipped` pipeline metric.
 
 ## Starting A Recording
 
-1. Select **Start Meeting** on the dashboard's **Meet Now** card, in the recordings list or on the collapsed rail. With **Ask each time**, choose **Microphone and system audio** or **Microphone only** first.
-2. For system audio, choose the meeting tab, window or entire screen in the browser's share picker, turn on its audio option, and select **Share**. **Microphone only** skips this picker.
+1. Select **Start Meeting** on the dashboard's **Meet Now** card, in the recordings list or on the collapsed rail. With **Ask each time**, choose the source first.
+2. For system audio, choose the meeting tab, window or entire screen in the browser's share picker, turn on its audio option, and select **Share**. **Microphone and an audio device** and **Microphone only** skip this picker.
 3. Allow microphone access if asked.
 4. Keep the Nojoin tab open and the device awake until you stop.
 
@@ -55,9 +66,11 @@ When the share does not happen, Nojoin starts nothing and asks what to do instea
 - A share the browser or your computer refuses, such as macOS without screen recording permission for the browser, asks the same with the reason. Allow it in **System Settings > Privacy & Security**, then share again.
 - A share with no sound, a tab without **Also share tab audio** or a screen without **Also share system audio**, says **Your share has no sound** before anything records. **Share again** opens the picker, and **Record microphone only** records without it.
 
+With **Microphone and an audio device**, an audio device that is not chosen asks **Choose an audio device first** and starts nothing. One that is not connected says **Your audio device isn't available**, with **Try again** and **Record microphone only**. Nojoin never records another input in its place.
+
 Selecting **Cancel** in that dialog returns you to where you were with no recording started.
 
-In Firefox, Safari or on a phone, select **Start Meeting**; no share picker appears. Allow microphone access and keep the device near the meeting audio. On a phone, keep Nojoin in the foreground and stop the phone locking.
+In Firefox, Safari or on a phone, select **Start Meeting**; no share picker appears. Allow microphone access and, under **Microphone only**, keep the device near the meeting audio. On a phone, keep Nojoin in the foreground and stop the phone locking.
 
 ## Choosing Tab, Window, Or Entire Screen
 
@@ -69,13 +82,15 @@ Brave may need its shields or site settings relaxed before it shows capture prom
 
 ## Pause, Resume, Stop, And Discard
 
-- **Pause** stops capturing and keeps everything recorded so far. The controls read **Paused** as soon as capture stops. By default, the microphone stays open. Turn on **Release the microphone while paused** in **Settings > Recording**, beside **Microphone**, to free it for another application while the recording is paused. Shared tab or screen audio stays open, although none is recorded while paused. If Nojoin cannot reach the server, it says so, keeps the recording paused in this tab, and tells the server once the connection returns. If the server refuses the pause, this tab stays paused and shows the server's reason.
-- **Resume** continues the same recording. After a pause in the live controls it keeps any shared tab. If the microphone was released, Nojoin opens the microphone chosen in Settings again, and the browser may ask for permission ([Capture Settings](#capture-settings) covers a chosen microphone that has gone). A microphone that is busy, unavailable or refused permission leaves the recording paused with an explanation: reconnect it, close the application using it or allow microphone access, then choose **Resume** again. The same happens if the browser has not restarted audio for the tab within a couple of seconds, which a phone can hold back during a call. Recorded and queued audio stays safe. After a reload, the tab resumes with the source the meeting was recording from: a microphone-only meeting asks nothing, and one with system audio asks you to share again. After the tab was closed, or in another tab or browser, Nojoin does not know the meeting's source and follows **Recording source**. A share that is cancelled, refused or silent on Resume asks again, as at Start, and the recording stays paused until you choose.
+- **Pause** stops capturing and keeps everything recorded so far. The controls read **Paused** as soon as capture stops. By default, the microphone stays open. Turn on **Release the microphone while paused** in **Settings > Recording**, beside **Microphone**, to free it for another application while the recording is paused. Shared tab or screen audio, and any audio device, stays open, although none is recorded while paused. If Nojoin cannot reach the server, it says so, keeps the recording paused in this tab, and tells the server once the connection returns. If the server refuses the pause, this tab stays paused and shows the server's reason.
+- **Resume** continues the same recording. After a pause in the live controls it keeps any shared tab. If the microphone was released, Nojoin opens the microphone chosen in Settings again, and the browser may ask for permission ([Capture Settings](#capture-settings) covers a chosen microphone that has gone). A microphone that is busy, unavailable or refused permission leaves the recording paused with an explanation: reconnect it, close the application using it or allow microphone access, then choose **Resume** again. The same happens if the browser has not restarted audio for the tab within a couple of seconds, which a phone can hold back during a call. Recorded and queued audio stays safe. After a reload, the tab resumes with the source the meeting was recording from: a microphone-only meeting asks nothing, one with an audio device opens the device chosen in Settings again, and one with system audio asks you to share again. After the tab was closed, or in another tab or browser, Nojoin does not know the meeting's source and follows **Recording source**. A share that is cancelled, refused or silent on Resume asks again, as at Start, and the recording stays paused until you choose.
 - Speech after **Resume** starts a new transcript line, live and after processing, even when the same person continues a sentence. Paused time is excluded from the audio timeline.
 - **Stop** releases the microphone and shared tab, uploads any audio still queued, and queues the recording for processing. While queued audio uploads, the controls read **Uploading** and show how much is left, and the meeting button names the current stage. Stop also works on a paused recording, including one whose tab was closed.
 - **Discard** permanently deletes an unfinished recording, whether it is recording, paused, queued or processing: its audio, any attached documents, any processing under way and the meeting itself. Nojoin asks you to confirm first. A meeting that has finished processing once is not offered it, even while its notes regenerate or it is reprocessed; **Move to Bin** removes it instead. Discard is in the live controls, the recording bar, the resume-or-discard dialog and the recordings list's context menu (**Discard Recording**).
 
 Selecting the browser's own **Stop sharing** button, or closing its sharing indicator, stops and saves the recording with everything captured so far, and Nojoin tells you it did.
+
+An audio device that stops, because it was unplugged or the system removed it, pauses the recording instead, with everything recorded so far kept, and Nojoin says why. Reconnect it, or choose another in **Settings > Recording**, then select **Resume**, which opens it again. If it is still missing, **Resume** asks as at Start, and **Resume microphone only** carries on without it.
 
 The recording keeps the same header and tabs through every stage. Its header shows the waveform and transport only in the tab capturing that recording, and in a tab reloaded during that capture while it offers the recording for recovery ([Closing Or Reloading The Tab](#closing-or-reloading-the-tab)). There **Stop**, **Discard** and **Resume** work as they do in the dialog, and **Resume** asks you to share again. Opening another recording cannot control the capture from that recording's header; the recording bar above it remains available. Any other tab, and a second device, sees the server's state, **Live** or **Paused** with the length of audio the server has received, and the transcript, notes and documents, with recovery actions in the global dialog.
 
@@ -121,7 +136,7 @@ Use the camera button beside the composer or the screen-capture shortcut to take
 
 ## Live Word Settling
 
-[Live word settling](USAGE.md#live-transcription), the **Refine live words** setting, defaults to **On with a GPU**, with **3 matching checks** and **10 s of audio checked again**, and revises only recent transcript words and speaker boundaries. Administrators can turn it off; a stored Off stays off on upgrade. Under **On with a GPU** CPU processing keeps ordinary whole-line transcription; **On, also without a GPU (heavy)** settles there too, at a high CPU and RAM cost. Pause and Stop lock the last accepted words without another decode, and the partial segment uploaded at Pause is still transcribed while paused, then locked; Resume starts a fresh settling episode; a capture that started with settling Off stays whole-line until it ends. This changes neither recorded audio nor upload cadence. When uploads fall behind, settling skips intermediate decoding passes while retaining the uploaded audio for final processing.
+[Live word settling](USAGE.md#live-transcription), the **Refine live words** setting, defaults to **On with a GPU**, with **3 matching checks** and **10 s of audio checked again**, and revises only recent transcript words and speaker boundaries. Administrators can turn it off; a stored Off stays off on upgrade. Under **On with a GPU** CPU processing keeps ordinary whole-line transcription; **On, also without a GPU (heavy)** settles there too, at a high CPU and RAM cost. Pause and Stop lock the last accepted words without another decode, and the partial segment uploaded at Pause is still transcribed while paused, then locked; Resume starts a fresh settling episode; a capture that started with settling Off stays whole-line until it ends. This changes neither recorded audio nor upload cadence. When live transcription falls behind, settling catches up through the waiting audio in window-sized steps, so the live transcript keeps what was said meanwhile; those words are checked fewer times before they lock. The uploaded audio is kept for final processing either way.
 
 A live transcription pass that Pause interrupts still lands, and with settling its words lock while paused. A pass running when Resume starts a new settling episode, or when another device takes the capture over, is dropped instead, and the next upload after Resume drains its retained audio. Live text continues on the recording's audio clock, including a partial segment uploaded at Pause.
 
@@ -176,12 +191,14 @@ Nojoin offers the audio only while the browser is signed in as the account that 
 
 **Settings > Recording** holds the capture settings for this browser:
 
-- **Recording source**: **Microphone and system audio** (the default), **Microphone only** or **Ask each time** ([Supported Environments](#supported-environments)). A browser that cannot share audio shows **Microphone only** with no choice.
-- **Microphone**, the input mixed with shared audio (**System default** unless you pick one).
-- **Release the microphone while paused**, off by default. Frees the microphone after a pause so another application can use it; shared audio stays open. Resume opens the microphone again. A change applies at the next pause, including during a recording.
-- **Microphone gain** and **Shared-audio gain**. Nojoin also balances the two levels automatically while recording.
+- **Recording source**: **Microphone and system audio** (the default in desktop Chromium), **Microphone and an audio device**, **Microphone only** (the default in Firefox and Safari) or **Ask each time** ([Supported Environments](#supported-environments)). A phone shows **Microphone only** with no choice.
+- **Microphone**, the input recorded on its own channel beside the shared audio (**System default** unless you pick one).
+- **Audio device**, in desktop browsers: the input **Microphone and an audio device** records as the meeting's audio, **None** until you choose one ([Recording An Audio Device](#recording-an-audio-device)). It never falls back to another input; a chosen device that is not connected stays chosen and is listed as such.
+- **Refresh devices** lists the inputs again. Where the browser has not named them yet, it opens the chosen microphone, or the default one, lists the inputs while it is open and closes it. Until then a saved microphone or audio device stays selected under the name it had when you chose it, which does not mean it is connected now. A choice saved before Nojoin kept these names shows as **Chosen microphone** or **Chosen device** until the inputs are listed once. Once the browser names its inputs, a chosen one it does not list shows its name followed by **(not connected)**.
+- **Release the microphone while paused**, off by default. Frees the microphone after a pause so another application can use it; shared audio and any audio device stay open. Resume opens the microphone again. A change applies at the next pause, including during a recording.
+- **Microphone gain** and **Shared-audio gain**, which also sets the audio device's level. Nojoin also balances the two levels automatically, but only while the Nojoin tab is visible: a hidden tab keeps the levels where they were.
 - **Live microphone input test**, which shows raw and gain-adjusted levels.
-- Under **Advanced**, the browser's echo cancellation, noise suppression and auto gain, and the **Quiet audio warnings** reset.
+- Under **Advanced**, the microphone's echo cancellation, noise suppression and auto gain, and the **Quiet audio warnings** reset. These three switches apply to the microphone only. Chrome reports the same three as on for shared tab, window and screen audio, and no setting controls that. An audio device is opened with all three off.
 
 Noise suppression is off by default: in a room it makes speaker labels less accurate and doesn't improve the transcript. Turn it on for a noisy space. Echo cancellation and auto gain stay on. A browser that saved these settings before noise suppression defaulted off has it turned off once, because those saves stored the old default rather than a choice, and if you turn it back on it stays on.
 
@@ -189,7 +206,15 @@ These settings are stored in the browser, so they do not follow you to another b
 
 If the microphone you chose is unavailable when a recording starts or resumes, Nojoin stops with an error instead of falling back to the system default. Pick another microphone first. The exception is **Resume** in the tab that released its microphone during the pause: if the chosen microphone is missing, Nojoin falls back to the system default microphone, shows a warning and keeps your saved choice. With the microphone released, a **Microphone** chosen in Settings while paused is used by the next Resume.
 
-Each start and resume writes a `Capture source report` line to the API log with the requested and granted microphone and whether shared audio was granted. Browsers do not reveal which speaker or headset sits behind shared system audio.
+Each start and resume writes a `Capture source report` line to the API log with the requested and granted microphone, the requested and granted audio device, and whether shared audio was granted. Browsers do not reveal which speaker or headset sits behind shared system audio.
+
+Nojoin also keeps a record of how each browser recording was captured, for measuring how capture conditions affect transcripts and speaker labels (issue #1215). Nothing reads it yet, and no page, API response, export or assistant tool shows it. For each successful start and resume it holds:
+
+- the capture mode, and the audio context's sample rate
+- for each channel, its source (shared audio and what was shared, an audio device, the microphone, or none), its gain, and the echo cancellation, noise suppression, auto gain, channel count and sample rate the browser granted
+- on a resume, which sources were opened again, whether the browser reports a different device for each, and where the resumed audio starts in the recording
+
+It holds no device ids and no device names. Imports, recordings made before this record existed, and recordings whose browser sent no report have none. The record goes into backups with its recording. The code is in [backend/utils/capture_provenance.py](../backend/utils/capture_provenance.py).
 
 ## Troubleshooting
 
@@ -199,7 +224,7 @@ The browser shared the screen or tab without audio, and Nojoin is recording your
 
 ### Live waveform is quiet
 
-Check that the meeting is making sound, that the picker's audio option was on, and the gain in **Settings > Recording**. The input test there shows whether the microphone level is high enough. If only your microphone moves the waveform, shared audio was not granted.
+Check that the meeting is making sound, that the picker's audio option was on, and the gain in **Settings > Recording**. The input test there shows whether the microphone level is high enough. If only your microphone moves the waveform, shared audio was not granted. With an audio device, check that the meeting app plays through the output the device carries: its speaker setting, the system output, or the Multi-Output Device on a Mac.
 
 After 20 seconds without sound or new live transcript text, Nojoin shows an "Audio has been quiet for a bit" hint. Soft speech can stay under the meter's threshold and still be transcribed, so text arriving holds the hint off. **Don't show again** turns these hints off in this browser; turn them back on under **Settings > Recording**, **Advanced**, **Quiet audio warnings**.
 
@@ -211,11 +236,23 @@ Open the **Meeting Edge** tab in the desktop side column or the phone's main tab
 
 ### The Transcript tab stays empty
 
-Text appears a few seconds behind speech. If the waveform is flat too, the problem is capture, not transcription. Live transcription can fall behind, for example while the server processes another recording; once about 20 seconds of uploaded audio is waiting, the tab says so. Nothing is lost: the full transcript is made after the meeting ends. Imported files have no browser capture feed; wait for upload and transcription to finish.
+Text appears a few seconds behind speech. If the waveform is flat too, the problem is capture, not transcription. Live transcription can fall behind, for example while the server processes another recording, and catches up between that recording's processing steps; once about 20 seconds of uploaded audio is waiting, the tab says so. Nothing is lost: the full transcript is made after the meeting ends. Imported files have no browser capture feed; wait for upload and transcription to finish.
 
 ### Linux screen audio does not work
 
-Use a recent Chromium-family browser in a desktop session with PipeWire screen capture. PulseAudio-only systems cannot capture screen or system audio.
+Use a recent Chromium-family browser in a desktop session with PipeWire screen capture. PulseAudio-only systems cannot capture screen or system audio, but can record the output's monitor as an audio device ([AUDIO_DEVICE.md](AUDIO_DEVICE.md#linux-pipewire-or-pulseaudio)).
+
+### The audio device is not listed, or records nothing
+
+The browser lists inputs by name only once Nojoin may use the microphone: select **Refresh devices** in **Settings > Recording** and allow the microphone. If the page says the microphone was not allowed, the browser has blocked it for this site: allow it from the address bar, then select **Refresh devices** again. In Firefox, tick **Remember this decision** so it stops asking. On Windows, an input turned off under **Sound settings > More sound settings > Recording** is not listed. Firefox on Linux lists PipeWire and PulseAudio monitors as ordinary inputs; if one is missing, check that the output it belongs to exists and is not suspended. Chromium browsers on Linux list no monitors, so they need the virtual input that [AUDIO_DEVICE.md](AUDIO_DEVICE.md#when-the-browser-lists-no-monitor) creates. A device chosen in another browser is not chosen here, since the setting belongs to each browser, and Firefox private windows forget the choice. If the device records but the meeting is silent, the meeting app plays through another output: point it at the one the device carries. [AUDIO_DEVICE.md](AUDIO_DEVICE.md#troubleshooting) has more checks for each system.
+
+### The microphone opened the same input as the audio device
+
+The microphone is at **System default** and the computer's default input is the audio device itself, so both channels would record the meeting and neither would record you. Choose your microphone in **Settings > Recording**, or set the computer's default input back to it, on Windows under **Settings > System > Sound**, **Input**.
+
+### The audio device stopped and the recording paused
+
+The device was unplugged, the virtual cable or BlackHole was removed, or the system switched audio hardware. Reconnect it and select **Resume**, or choose another in **Settings > Recording** first. Nothing recorded before the pause is lost.
 
 ### macOS shared audio does not work
 
@@ -286,13 +323,13 @@ The usual cause is a browser with no working sound output. Check that the device
 
 ### Browser recording unavailable
 
-The meeting button reads **Unsupported browser** when the browser offers no microphone access or no AudioWorklet support. Open Nojoin in a browser from [Supported Environments](#supported-environments). The recovery dialog in the unsupported browser offers **Stop and process** and **Discard recording** but not **Resume recording**, which needs capture. Firefox and Safari record the microphone only; for the meeting's shared audio, use Chrome or another Chromium-family browser on desktop.
+The meeting button reads **Unsupported browser** when the browser offers no microphone access or no AudioWorklet support. Open Nojoin in a browser from [Supported Environments](#supported-environments). The recovery dialog in the unsupported browser offers **Stop and process** and **Discard recording** but not **Resume recording**, which needs capture. Firefox and Safari cannot share a tab's audio; for that, use Chrome or another Chromium-family browser on desktop, or record an audio device ([Recording An Audio Device](#recording-an-audio-device)).
 
 If the browser is already supported, check the address. Browsers allow capture only on a secure origin, so a supported browser reaching Nojoin over plain HTTP on any address other than `localhost` reports as unsupported. See [HTTPS Is Required for Live Capture](DEPLOYMENT.md#https-is-required-for-live-capture).
 
 ## Privacy Notes
 
-The browser decides what Nojoin receives: the microphone you allow and, in shared-audio mode, the tab, window or screen you pick. Firefox, Safari and phones always use the microphone only. To end capture, stop the meeting in Nojoin or, when sharing, stop sharing from the browser's indicator.
+The browser decides what Nojoin receives: the microphone you allow and, in shared-audio mode, the tab, window or screen you pick. An audio device is recorded under the same microphone permission, and carries whatever the computer routes to it. Phones always use the microphone only. To end capture, stop the meeting in Nojoin or, when sharing, stop sharing from the browser's indicator.
 
 ## Related Docs
 

@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import weakref
 from typing import Any
@@ -39,6 +40,11 @@ WRITE_OPERATIONS = frozenset(
     {"create_event", "update_event", "cancel_event", "respond", "send_itip"}
 )
 _HELPERS_AT_ONCE = 4
+# Proton's codes for an item that does not exist. A 404 with any other code is
+# a route Proton no longer serves, which no retry mends (#1322).
+_ITEM_MISSING_CODES = frozenset({2061, 2501})
+# The refused request as the helper names it: a method and a route template.
+_REQUEST_NAME = re.compile(r"[A-Z]{3,7} /[A-Za-z0-9/{}_.-]{0,200}")
 # One semaphore per event loop: a Celery task runs each job in a loop of its
 # own, and an asyncio primitive cannot be shared across loops.
 _semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
@@ -63,6 +69,7 @@ class HelperError(Exception):
         retryable: bool = False,
         provider_code: int | None = None,
         http_status: int | None = None,
+        provider_request: str | None = None,
         field: str | None = None,
         details: dict[str, Any] | None = None,
     ) -> None:
@@ -72,8 +79,23 @@ class HelperError(Exception):
         self.retryable = retryable
         self.provider_code = provider_code
         self.http_status = http_status
+        # The refused request, "GET /calendar/v1/{id}/events"; None from a
+        # helper older than the field.
+        self.provider_request = provider_request
         self.field = field
         self.details = details or {}
+
+    @property
+    def route_gone(self) -> bool:
+        """Proton answered 404 for the route itself, not for a missing item."""
+        return self.http_status == 404 and self.provider_code not in _ITEM_MISSING_CODES
+
+
+def _request_name(value: Any) -> str | None:
+    """The helper's ``provider_request``, kept only when it is a route template."""
+    if isinstance(value, str) and _REQUEST_NAME.fullmatch(value):
+        return value
+    return None
 
 
 def helper_path() -> str:
@@ -174,6 +196,7 @@ async def call_helper(
         retryable=bool(error.get("retryable")),
         provider_code=error.get("provider_code"),
         http_status=error.get("http_status"),
+        provider_request=_request_name(error.get("provider_request")),
         field=error.get("field"),
         details=error.get("details") if isinstance(error.get("details"), dict) else {},
     )

@@ -3,13 +3,11 @@ import logging
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
 from backend.api.params import RowId
 from backend.core.task_dispatch import dispatch_task
 from backend.models.calendar import CalendarEvent
-from backend.models.notes_output import NotesOutput
 from backend.models.recording import (
     SPEAKER_INFERENCE_STEP,
     Recording,
@@ -38,6 +36,7 @@ from backend.utils.document_storage import (
     recording_document_paths,
 )
 from backend.utils.generation_claim import generation_active
+from backend.utils.held_processing_step import hold_processing_step
 from backend.utils.languages import validate_transcription_language
 from backend.utils.recording_storage import delete_recording_artifacts_after_commit
 from backend.utils.reprocess_publication import (
@@ -171,7 +170,6 @@ class ReprocessRequest(BaseModel):
     transcription_backend: str
     whisper_model_size: str | None = None
     parakeet_model: str | None = None
-    canary_model: str | None = None
     # Three states, distinguished via model_fields_set: absent leaves the
     # recording's existing cap alone, null clears it back to auto-detect, and an
     # integer sets it. Omitting the field must not silently wipe a cap the user
@@ -266,13 +264,6 @@ async def reprocess_recording(
         lambda session: _load_transcript(session, recording.id, lock=True)
     )
     _ensure_reprocessable(recording, transcript)
-    outputs = await db.execute(
-        select(NotesOutput.notes_status, NotesOutput.updated_at).where(
-            NotesOutput.recording_id == recording.id
-        )
-    )
-    if any(generation_active(status, updated_at) for status, updated_at in outputs):
-        raise HTTPException(status_code=409, detail=REPROCESS_NOTES_GENERATING_MESSAGE)
 
     engine_name = body.transcription_backend
     if body.transcription_backend in ENDPOINT_ENGINES:
@@ -294,7 +285,7 @@ async def reprocess_recording(
         )
 
     engine_override: dict = {"transcription_backend": body.transcription_backend}
-    for key in ("whisper_model_size", "parakeet_model", "canary_model"):
+    for key in ("whisper_model_size", "parakeet_model"):
         value = getattr(body, key)
         if value is None:
             continue
@@ -471,8 +462,12 @@ async def infer_speakers_for_recording(
         )
 
     recording.status = RecordingStatus.PROCESSING
+    # The hand-back puts back a step that says the last run failed (#1281).
+    hold_processing_step(transcript, recording)
     recording.processing_step = SPEAKER_INFERENCE_STEP
     db.add(recording)
+    if transcript is not None:
+        db.add(transcript)
     await db.commit()
     await db.refresh(recording)
 

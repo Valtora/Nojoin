@@ -137,8 +137,11 @@ const openTab = () =>
     </CaptureProvider>,
   );
 
-const saveRecordingSource = (startMode: string) =>
-  window.localStorage.setItem("nojoin.capture.settings", JSON.stringify({ startMode, version: 2 }));
+const saveRecordingSource = (startMode: string, settings: Record<string, unknown> = {}) =>
+  window.localStorage.setItem(
+    "nojoin.capture.settings",
+    JSON.stringify({ startMode, ...settings, version: 2 }),
+  );
 
 const clickStart = () => fireEvent.click(screen.getByRole("button", { name: "Start Meeting" }));
 
@@ -423,5 +426,107 @@ describe("Recording source and the capture dialog (issue #958)", () => {
     expect(media.getUserMedia).toHaveBeenCalledTimes(2);
     expect(media.getDisplayMedia).not.toHaveBeenCalled();
     reloaded.unmount();
+  });
+
+  describe("Microphone and an audio device (issue #793)", () => {
+    const LOOPBACK = {
+      audio: {
+        deviceId: { exact: "monitor-1" },
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    };
+    const input = (deviceId: string) =>
+      ({ kind: "audioinput", deviceId, label: deviceId, groupId: deviceId }) as MediaDeviceInfo;
+
+    afterEach(() => {
+      media.enumerateDevices.mockReset();
+      media.enumerateDevices.mockImplementation(async () => []);
+    });
+
+    it.each([
+      { name: "Firefox", userAgent: DESKTOP_FIREFOX },
+      { name: "Chrome", userAgent: DESKTOP_CHROME },
+    ])("records the device and the microphone in desktop $name, and reopens the device after a reload", async ({ userAgent }) => {
+      saveRecordingSource("loopback_device", { loopbackDeviceId: "monitor-1" });
+      useBrowser(userAgent);
+      const tab = openTab();
+
+      await startFromTheButton();
+      expect(media.getDisplayMedia).not.toHaveBeenCalled();
+      expect(media.getUserMedia).toHaveBeenCalledTimes(2);
+      expect(media.getUserMedia).toHaveBeenNthCalledWith(1, LOOPBACK);
+      expect(capture.captureMode("rec-1")).toBe("loopback_device");
+
+      const reloaded = await pauseAndReload(tab);
+      await resumeThePausedRecording();
+      expect(media.getDisplayMedia).not.toHaveBeenCalled();
+      expect(media.getUserMedia).toHaveBeenCalledTimes(4);
+      expect(media.getUserMedia).toHaveBeenNthCalledWith(3, LOOPBACK);
+      reloaded.unmount();
+    });
+
+    it("offers it in the Ask each time chooser", async () => {
+      saveRecordingSource("ask", { loopbackDeviceId: "monitor-1" });
+      useBrowser(DESKTOP_CHROME);
+      openTab();
+
+      clickStart();
+      await sourceDialog("Choose what to record");
+      fireEvent.click(screen.getByRole("button", { name: "Microphone and an audio device" }));
+
+      await waitFor(() => expect(capture.status).toBe("recording"));
+      expect(media.getDisplayMedia).not.toHaveBeenCalled();
+      expect(media.getUserMedia).toHaveBeenNthCalledWith(1, LOOPBACK);
+    });
+
+    it("asks for a device, starting nothing, when none is chosen", async () => {
+      saveRecordingSource("loopback_device");
+      useBrowser(DESKTOP_FIREFOX);
+      openTab();
+
+      clickStart();
+      const dialog = await sourceDialog("Choose an audio device first");
+      expect(dialog).toHaveTextContent("Settings > Recording");
+      expect(api.initRecording).not.toHaveBeenCalled();
+      expect(media.getUserMedia).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Record microphone only" }));
+      await waitFor(() => expect(capture.status).toBe("recording"));
+      expect(media.getUserMedia).toHaveBeenCalledOnce();
+      expect(capture.captureMode("rec-1")).toBe("microphone_only");
+    });
+
+    it("says when the chosen device is not connected, and Try again records it", async () => {
+      saveRecordingSource("loopback_device", { loopbackDeviceId: "monitor-1" });
+      media.enumerateDevices.mockResolvedValueOnce([input("mic-a")]);
+      useBrowser(DESKTOP_FIREFOX);
+      openTab();
+
+      clickStart();
+      await sourceDialog("Your audio device isn't available");
+      expect(media.getUserMedia).not.toHaveBeenCalled();
+      expect(api.discardRecordingCapture).toHaveBeenCalledWith(
+        "rec-1", "loopback_device_unavailable", { epoch: 0 },
+      );
+      const microphoneOnly = screen.getByRole("button", { name: "Record microphone only" });
+      await waitFor(() => expect(microphoneOnly).toHaveFocus());
+
+      media.enumerateDevices.mockResolvedValue([input("mic-a"), input("monitor-1")]);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(capture.status).toBe("recording"));
+      expect(media.getUserMedia).toHaveBeenNthCalledWith(1, LOOPBACK);
+    });
+
+    it("keeps a phone on its microphone under the setting", async () => {
+      saveRecordingSource("loopback_device", { loopbackDeviceId: "monitor-1" });
+      useBrowser(ANDROID_CHROME);
+      openTab();
+
+      await startFromTheButton();
+      expect(media.getUserMedia).toHaveBeenCalledOnce();
+      expect(media.getUserMedia).not.toHaveBeenCalledWith(LOOPBACK);
+    });
   });
 });

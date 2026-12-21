@@ -18,6 +18,7 @@ from backend.tests.sqlite_schemas import (
     RECORDING_TAGS_SCHEMA,
     SHARING_SCHEMAS,
     TAGS_SCHEMA,
+    TRANSCRIPTS_SCHEMA,
 )
 
 TEST_TIMESTAMP = datetime(2026, 4, 12, 12, 0, 0)
@@ -51,6 +52,7 @@ CREATE TABLE recordings (
     is_deleted BOOLEAN NOT NULL,
     last_activity_at DATETIME,
     capture_epoch INTEGER NOT NULL DEFAULT 0,
+    capture_provenance JSON,
     transcription_language VARCHAR(16),
     user_id INTEGER,
     calendar_event_id INTEGER
@@ -166,11 +168,13 @@ async def test_session_maker() -> sessionmaker:
     session_maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
     async with engine.begin() as connection:
-        # The list reads each page's tags as well as its recordings.
+        # The list reads each page's tags as well as its recordings, and each
+        # recording's transcript and notes status with the page.
         for schema in (
             RECORDINGS_SCHEMA,
             RECORDING_TAGS_SCHEMA,
             TAGS_SCHEMA,
+            TRANSCRIPTS_SCHEMA,
             *SHARING_SCHEMAS,
         ):
             await connection.execute(text(schema))

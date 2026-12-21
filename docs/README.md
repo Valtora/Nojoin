@@ -4,6 +4,7 @@
 
 - [GETTING_STARTED.md](GETTING_STARTED.md): First install, the setup wizard, and your first recording.
 - [CAPTURE.md](CAPTURE.md): Supported browsers, sharing audio, pause and resume, and capture troubleshooting.
+- [AUDIO_DEVICE.md](AUDIO_DEVICE.md): Setting up VB-CABLE on Windows, BlackHole on a Mac or a PipeWire or PulseAudio monitor on Linux, so any desktop browser records the meeting's sound beside your microphone.
 - [DEPLOYMENT.md](DEPLOYMENT.md): Docker, `.env`, GPU and CPU workers, [remote access](DEPLOYMENT.md#remote-access-and-trusted-public-origin), [reverse proxies](DEPLOYMENT.md#reverse-proxy-requirements), upgrades, and image verification.
 - [USAGE.md](USAGE.md): Using Nojoin day to day.
 - [DEVELOPMENT.md](DEVELOPMENT.md): Development setup, coding conventions, required checks, and the release workflow.

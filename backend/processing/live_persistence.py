@@ -18,7 +18,7 @@ from backend.utils.audio_windows import (
 )
 from backend.utils.canonical_pipeline import append_utterances_from_segments
 from backend.utils.capture_resume import load_resume_boundaries, mark_capture_intervals
-from backend.utils.config_manager import config_manager, is_meeting_edge_enabled
+from backend.utils.config_manager import is_meeting_edge_enabled
 from backend.utils.meeting_brief import get_live_title_delay_minutes
 from backend.utils.recording_audio_sync import lock_recording_audio
 from backend.utils.speaker_names.live_suggestions import has_unnamed_live_labels
@@ -85,7 +85,6 @@ def _persist_live_run(
     sequence: int,
     run: list[int],
     new_segments: list[dict],
-    state: dict,
     live_config: dict,
     live_config_hash: str,
     live_model_name: str,
@@ -113,10 +112,11 @@ def _persist_live_run(
             resolve_capture_settling_policy(
                 transcript, device=live_config.get("_settling_device")
             )
-            use_canonical_live_writes = (
-                bool(config_manager.get("enable_canonical_transcript_writes", True))
-                and hasattr(session, "exec")
-                and hasattr(session, "execute")
+            # A database session writes canonical lines. The lightweight stand-in
+            # sessions some tests pass have no canonical store, so their lines
+            # go to the projection.
+            use_canonical_live_writes = hasattr(session, "exec") and hasattr(
+                session, "execute"
             )
             if new_segments:
                 mark_capture_intervals(
@@ -205,7 +205,6 @@ def _persist_live_run(
                             max(segment["end"] for segment in new_segments),
                             3,
                         ),
-                        "last_speaker_label": state.get("last_speaker_label"),
                     },
                     log=logger,
                 )

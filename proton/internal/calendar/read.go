@@ -184,7 +184,7 @@ func ListCalendars(ctx context.Context, c *papi.Client) (SettingsOut, []Calendar
 	var settings struct {
 		CalendarUserSettings UserSettings `json:"CalendarUserSettings"`
 	}
-	if err := c.Get(ctx, "/settings/calendar", nil, &settings); err != nil {
+	if err := c.Get(ctx, "/calendar/v1/user-settings", nil, &settings); err != nil {
 		return SettingsOut{}, nil, err
 	}
 	var list struct {

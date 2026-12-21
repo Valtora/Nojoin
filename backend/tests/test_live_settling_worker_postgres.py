@@ -40,7 +40,6 @@ def worker_db(
     settling_engine: Engine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> Any:
     from backend.core import db
-    from backend.processing import vad
 
     recording_id = _seed(settling_engine)
     with Session(settling_engine) as session:
@@ -51,8 +50,7 @@ def worker_db(
     monkeypatch.setattr(transcribe, "loaded_transcription_device", lambda _: "cuda")
     monkeypatch.setattr(worker, "_speaker_evidence", lambda _: None)
     monkeypatch.setattr(
-        vad.silero_vad,
-        "save_audio",
+        "backend.utils.audio.save_wav_pcm16",
         lambda path, audio, sampling_rate: sf.write(
             path, audio.squeeze(0).numpy(), sampling_rate
         ),
@@ -145,21 +143,21 @@ def test_actual_cpu_fallback_closes_last_successful_words_before_legacy_lane(
         assert transcript.segments[0]["text"] == "hello"
 
 
-@pytest.mark.usefixtures("download_progress_in_memory")
-def test_unprepared_aligner_still_locks_canary_lines_and_queues_it_once(
+def test_whisper_without_word_times_locks_untimed_lines_without_the_aligner(
     worker_db: Any,
     settling_engine: Engine,
     monkeypatch: pytest.MonkeyPatch,
     stub_celery_dispatch: list,
 ) -> None:
-    """Canary keeps its text untimed while the aligner downloads elsewhere."""
+    """Whisper with word timestamps off returns segments without words. Its
+    text settles untimed, and nothing asks for the word timing aligner."""
     from backend.processing import forced_aligner_model
 
     def forbidden(*_args: Any, **_kwargs: Any) -> None:
-        pytest.fail("Live alignment must not fetch or hash aligner assets")
+        pytest.fail("Live settling must not align or prepare the aligner")
 
     monkeypatch.setattr(transcribe, "transcribe_audio", REAL_TRANSCRIBE_AUDIO)
-    canary = SimpleNamespace(
+    untimed = SimpleNamespace(
         transcribe=lambda *_args: {
             "text": "hello",
             "language": "en",
@@ -167,26 +165,25 @@ def test_unprepared_aligner_still_locks_canary_lines_and_queues_it_once(
         },
         loaded_device=lambda _: "cuda",
     )
-    monkeypatch.setattr(transcribe, "_ENGINE_REGISTRY", {"canary": canary})
+    monkeypatch.setattr(transcribe, "_ENGINE_REGISTRY", {"whisper": untimed})
+    monkeypatch.setattr(forced_aligner_model, "align_audio", forbidden)
     assets = forced_aligner_model.assets
     monkeypatch.setattr(assets, "prepare_forced_aligner_model", forbidden)
     monkeypatch.setattr(assets, "verify_forced_aligner_model", forbidden)
     for sequence in range(6):
         result = worker.run_settling_step(
-            worker_db.step(sequence), {"transcription_backend": "canary"}
+            worker_db.step(sequence), {"transcription_backend": "whisper"}
         )
         assert result.handled and result.accepted
     with Session(settling_engine) as session:
         rows = _active(session, worker_db.recording_id)
         words = [word for row in rows for word in row_words(row)]
-    # The window end locks untimed text, as after any alignment failure; the
-    # fake engine hears "hello" again in the audio after it.
+    # The window end locks untimed text; the fake engine hears "hello" again
+    # in the audio after it.
     assert {(word["word"], word["start_ms"]) for word in words} == {("hello", None)}
     assert words[0]["locked"] and words[0]["lock_reason"] == "expiry"
-    assert "not prepared" in rows[0].confidence_payload["alignment_error"]
-    assert [kwargs for _name, _args, kwargs in stub_celery_dispatch] == [
-        {"pinned_model": "forced_aligner", "include_core": False}
-    ]
+    assert "alignment_error" not in rows[0].confidence_payload
+    assert stub_celery_dispatch == []
 
 
 def _lifecycle(engine: Engine, recording_id: int, phase: str) -> Any:

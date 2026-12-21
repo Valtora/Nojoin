@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from uuid import UUID
 
-from sqlalchemy import JSON, BigInteger, Column, ForeignKey, Text
+from sqlalchemy import JSON, BigInteger, Boolean, Column, ForeignKey, Text, false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, Relationship
 
@@ -83,6 +83,15 @@ class Transcript(BaseDBModel, table=True):
     # prompt to regenerate: regenerating costs a real LLM call on the user's
     # own quota and overwrites any hand edits, so it is never automatic.
     notes_stale_documents: bool = Field(default=False)
+    # Set when lines move to or back from the background after the notes were
+    # written (#1204). Only a prompt to regenerate, as above, so several
+    # demotions cost one regeneration.
+    notes_stale_background: bool = Field(
+        default=False,
+        sa_column=Column(
+            Boolean, nullable=False, server_default=false(), default=False
+        ),
+    )
     transcript_status: str = Field(
         default="pending"
     )  # pending, processing, completed, error

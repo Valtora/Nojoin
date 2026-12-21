@@ -11,12 +11,12 @@ NUL is dropped rather than replaced with U+FFFD. It has no glyph, so dropping it
 loses no readable text. Its commonest source was a UTF-16 file read as UTF-8,
 where every other byte is NUL. Text and CSV documents now decode UTF-16 they
 can recognise (``backend/processing/documents/text_encoding.py``), but one they
-cannot is still read as UTF-8: dropping leaves its ASCII words readable, while
-U+FFFD would put a visible mark after every letter, in search, in the
-embeddings, in the notes prompt and in any passage a citation quotes. A
-document's text layer also goes to the vision model in its prompt, so prompt and
-stored page agree. U+FFFD stays what it already means here, a byte that could
-not be decoded.
+cannot is still read as UTF-8, or as Windows-1252 when it is not valid UTF-8:
+dropping leaves its ASCII words readable, while U+FFFD would put a visible mark
+after every letter, in search, in the embeddings, in the notes prompt and in any
+passage a citation quotes. A document's text layer also goes to the vision model
+in its prompt, so prompt and stored page agree. U+FFFD stays what it already
+means here, a byte that could not be decoded.
 """
 
 from __future__ import annotations

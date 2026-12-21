@@ -1,5 +1,5 @@
 # Pinned by digest for reproducible builds; Dependabot keeps the tag comment current.
-FROM node:26-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS base
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS base
 
 # Install dependencies only when needed
 FROM base AS deps
@@ -47,9 +47,12 @@ COPY --from=builder /app/public ./public
 # https://nextjs.org/docs/advanced-features/output-file-tracing
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+# Next exits 143 after a clean stop on SIGTERM; this preload makes that exit 0,
+# so `docker stop` does not leave the container looking failed (#1182).
+COPY scripts/stop-exit-code.mjs ./stop-exit-code.mjs
 
 USER nextjs
 
 EXPOSE 14141
 
-CMD ["node", "server.js"]
+CMD ["node", "--import", "./stop-exit-code.mjs", "server.js"]

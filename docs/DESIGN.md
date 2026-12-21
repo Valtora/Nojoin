@@ -49,6 +49,15 @@ browser draws native controls (a `<select>` popup, checkboxes, radios, range thu
 pickers) and no selector reaches inside them, so without `color-scheme` they render light in
 dark mode.
 
+**The browser's own chrome continues the rail.** The root layout sets `theme-color` to
+`--rail-bg` for the system's light or dark setting, so an installed app's title bar and a
+phone's address bar run into the rail and the phone header below them. The app manifest
+(`frontend/public/manifest.webmanifest`) takes the light `--rail-bg` as its theme colour and
+the light `--background` as the window's colour before the page paints. These follow the
+operating system, not the in-app **Theme**, palette or style, and `appManifest.test.tsx` fails
+if they drift from `tokens.css`. The app icons in `frontend/public/assets/app-icons/` come from
+the logo: run `node scripts/generate-app-icons.mjs` in `frontend/` again after the logo changes.
+
 **A vendor's colours are overridden through the vendor's own selectors.** react-datepicker
 colours its time column and popover arrow through long selectors, and a shorter override loses
 to them, which left the time list white in dark mode. `globals.css` repeats the library's
@@ -352,6 +361,11 @@ page in dark.
 | `--rail-item-active` | `--action-tint` | `--action-tint` |
 | `--rail-item-active-fg` | `--action-tint-fg` | `--action-tint-fg` |
 
+An item that has to stand out, such as **Update to X** while the server is behind, takes `tone` on
+`NavItem`: the `info` or `warning` status fill and text, with an outline in the tone's `-fg`, since
+its `-border` disappears against a light rail. Hover thickens the outline. The icon and the words
+carry the meaning, never the tone alone.
+
 ### Status
 
 Five tones, `neutral`, `info`, `success`, `warning` and `danger`, each with `-bg`, `-fg` and
@@ -391,6 +405,10 @@ Anything that overlays other content takes its z-index from a token, through a p
 | `--z-toast` | 52 | toasts: over a dialog, under a menu someone has opened |
 | `--z-popover` | 55 | a context menu or popover that can open from inside a dialog |
 | `--z-tour` | 10001 | the guided tour, above driver.js's own overlay at 10000 |
+
+The tour sits above dialogs, so it never shares the page with one (#1162). `TourGuide` holds a tour
+back while a modal dialog is open and ends a tour when a dialog opens during it. It finds a dialog by
+the `aria-modal` that Headless UI gives every `Modal`.
 
 Toasts rest at the bottom right, across the bottom on a phone. A bar docked at the foot of the
 screen, such as the recordings list's batch bar, takes its ref from `useToastClearance`

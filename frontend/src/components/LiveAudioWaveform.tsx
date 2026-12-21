@@ -16,6 +16,8 @@ const ACTIVITY_HINT_COPY = {
     "That can be normal during a quiet stretch. If the meeting should be active, check the microphone selection and the browser share picker.",
   microphoneOnlyMessage:
     "That can be normal during a quiet stretch. If the meeting should be active, check the microphone permission and keep the microphone near the speaker.",
+  audioDeviceMessage:
+    "That can be normal during a quiet stretch. If the meeting should be active, check that its sound plays through the audio device chosen in Settings > Recording.",
 };
 
 const AUDIO_BAR_CLASS_NAME =
@@ -99,9 +101,12 @@ export default function LiveAudioWaveform({
   compact = false,
   liveTextMark = null,
 }: LiveAudioWaveformProps) {
-  const { controller, runtimeActive, support, displayVideoTrack } = useCapture();
-  const microphoneOnly = (support.supported && support.mode === "microphone_only") ||
-    (runtimeActive && displayVideoTrack?.(recordingId) === null);
+  const { controller, runtimeActive, support, displayVideoTrack, captureMode } = useCapture();
+  const audioDevice = runtimeActive && captureMode?.(recordingId) === "loopback_device";
+  const microphoneOnly = !audioDevice && (
+    (support.supported && support.mode === "microphone_only") ||
+    (runtimeActive && displayVideoTrack?.(recordingId) === null)
+  );
   const [showQuietHint, setShowQuietHint] = useState(false);
   const barRefs = useRef<(HTMLDivElement | null)[]>([]);
   const historyRef = useRef<number[]>(zeroHistory());
@@ -227,9 +232,11 @@ export default function LiveAudioWaveform({
             {ACTIVITY_HINT_COPY.title}
           </p>
           <p className="mt-1 text-xs leading-5 text-action-text">
-            {microphoneOnly
-              ? ACTIVITY_HINT_COPY.microphoneOnlyMessage
-              : ACTIVITY_HINT_COPY.message}
+            {audioDevice
+              ? ACTIVITY_HINT_COPY.audioDeviceMessage
+              : microphoneOnly
+                ? ACTIVITY_HINT_COPY.microphoneOnlyMessage
+                : ACTIVITY_HINT_COPY.message}
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             <ButtonBase

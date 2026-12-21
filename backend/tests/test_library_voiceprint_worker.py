@@ -162,6 +162,10 @@ class _FakeSession:
     def get(self, model, identity):
         return self._rows.get(getattr(model, "__name__", ""))
 
+    def execute(self, statement):
+        """The task's one query: the segment is not in the background."""
+        return SimpleNamespace(scalar=lambda: False)
+
     def add(self, value):
         pass
 
@@ -759,6 +763,47 @@ def test_a_name_taken_as_given_links_but_teaches_no_voiceprint_by_default(
     assert linked == [7, 8]
     assert session.get(GlobalSpeaker, 7).embedding == PERSON
     assert session.get(GlobalSpeaker, 8).embedding is None
+
+
+def test_a_name_taken_as_given_for_a_background_speaker_teaches_no_voiceprint(
+    session,
+) -> None:
+    """A television the user moved to the background can introduce itself too.
+
+    The name links the person, as a rename of a background speaker does, but
+    its voice stays out of their voiceprint (#1254).
+    """
+    _add_person(session, 7, PERSON)
+    _add_person(session, 8, PERSON)
+    _add_speaker(session, 1, _at_cosine(0.9), 40.0)
+    _add_speaker(session, 2, _at_cosine(0.9), 40.0)
+    session.execute(
+        text("UPDATE recording_speakers SET is_background = 1 WHERE id = 1")
+    )
+    session.commit()
+
+    _apply_suggestions(
+        session,
+        (1, 2),
+        [
+            {
+                "suggested_name": f"Person {person_id}",
+                "recording_speaker_id": speaker_id,
+                "suggested_global_speaker_id": person_id,
+                "confidence": 0.9,
+            }
+            for speaker_id, person_id in ((1, 7), (2, 8))
+        ],
+        confirm=True,
+        learning="automatic",
+    )
+
+    linked = [session.get(RecordingSpeaker, i).global_speaker_id for i in (1, 2)]
+    assert linked == [7, 8]
+    assert session.get(GlobalSpeaker, 7).embedding == PERSON
+    assert session.get(GlobalSpeaker, 8).embedding == pytest.approx(
+        _blend(PERSON, _at_cosine(0.9), 0.3)
+    )
 
 
 def test_a_pending_name_links_no_one_and_teaches_no_voiceprint(session) -> None:

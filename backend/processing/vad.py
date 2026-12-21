@@ -120,7 +120,7 @@ def mute_non_speech_segments(
         sampling_rate: Audio sampling rate (default: 16000)
         threshold: VAD threshold for speech detection (default: 0.5)
         window_size_samples: Window size for VAD processing (default: 512)
-        min_speech_duration_ms: Minimum speech segment duration to keep (default: 300ms)
+        min_speech_duration_ms: Minimum speech segment duration to keep (default: 250ms)
         min_silence_duration_ms: Minimum silence gap to preserve (default: 100ms)
         fade_duration_ms: Fade duration for smooth transitions (default: 50ms)
         silence_method: Method for handling non-speech ("mute" or "fade")
@@ -236,7 +236,9 @@ def mute_non_speech_segments(
         if processed_audio_tensor.ndim == 1:
             processed_audio_tensor = processed_audio_tensor.unsqueeze(0)
 
-        silero_vad.save_audio(
+        from backend.utils.audio import save_wav_pcm16
+
+        save_wav_pcm16(
             output_wav_path, processed_audio_tensor, sampling_rate=sampling_rate
         )
 

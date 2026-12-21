@@ -32,6 +32,7 @@ from backend.models.recording_public import serialize_transcript
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.services import ai_analysis_budget
+from backend.services.recording_access import Access, caller_access
 from backend.tests.sqlite_schemas import (
     AI_ANALYSIS_RUNS_SCHEMA,
     GLOBAL_SPEAKERS_SCHEMA,
@@ -103,7 +104,9 @@ def test_the_page_sees_a_lost_notes_claim_as_failed() -> None:
         updated_at=_ago(LOST),
     )
 
-    read = serialize_transcript(transcript, recording_public_id="rec-1")
+    # Read as the owner's page reads it; a viewer gets a fixed line.
+    with caller_access(Access.OWNER):
+        read = serialize_transcript(transcript, recording_public_id="rec-1")
 
     assert read.notes_status == "error"
     assert read.error_message == LOST_GENERATION_MESSAGE
@@ -119,7 +122,8 @@ def test_a_failed_transcription_keeps_its_own_message() -> None:
         updated_at=_ago(LOST),
     )
 
-    read = serialize_transcript(transcript, recording_public_id="rec-1")
+    with caller_access(Access.OWNER):
+        read = serialize_transcript(transcript, recording_public_id="rec-1")
 
     assert read.error_message == "Transcription failed: no speech model"
 

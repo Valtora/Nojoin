@@ -2,10 +2,6 @@
 
 from backend.processing.live_limits import DEFAULT_MAX_SEGMENT_S
 from backend.processing.processing_tuning import PHANTOM_FILTER_OFF_KEY, TUNING_KEYS
-from backend.processing.vad_muting import (
-    VAD_MUTE_DEFAULTS,
-    VAD_MUTE_DIARIZATION_KEY,
-)
 from backend.utils.languages import AUTO_TRANSCRIPTION_LANGUAGE, DEFAULT_NOTES_LANGUAGE
 from backend.utils.live_settling_settings import LIVE_SETTLING_DEFAULTS
 from backend.utils.sentence_start_settings import (
@@ -26,28 +22,19 @@ AI_ANALYSIS_DAILY_LIMIT_KEY = "ai_analysis_daily_limit"
 # whether a deployment's documents advertise Nojoin is the operator's call.
 EXPORT_BRANDING_KEY = "export_branding"
 
-# Past eight voices, keep Nemotron finding where speakers change while
-# clustering names them (#888); False hands the capture to clustering. Off by
-# default: on our replay it did not lower settled wrong-speaker words. Install-wide
-# and admin-only, read when a capture's labels start.
-LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_KEY = "live_speaker_labels_keep_nemotron"
-LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_DEFAULT = False
-
 
 MEETING_EDGE_CONTEXT_LEVEL_DEFAULT = 2
 
 DEFAULT_SYSTEM_CONFIG = {
     "worker_url": "redis://localhost:6379/0",  # Default Redis URL for Celery worker
     "web_app_url": "https://localhost:14443",
-    "enable_canonical_transcript_writes": True,
     "recordings_directory": "recordings",  # Relative to user data directory
     "processing_device": "auto",  # Resolve hardware in the worker, never the API.
     "default_input_device_index": None,  # None means system default
     "default_output_device_index": None,  # None means system default
     "whisper_model_size": "turbo",  # Default model size (e.g., tiny, base, small, medium, large)
-    "transcription_backend": "whisper",  # "whisper" | "parakeet" | "canary"
+    "transcription_backend": "whisper",  # "whisper" | "parakeet"
     "parakeet_model": "parakeet-tdt-0.6b-v3",
-    "canary_model": "nemo-canary-1b-v2",
     # The transcription endpoint (#1086, #1150): off, on the OpenAI-compatible
     # provider with no address or model. The named providers' models default to
     # their Whisper large-v3 turbo. Each provider's key comes from .env only.
@@ -69,7 +56,6 @@ DEFAULT_SYSTEM_CONFIG = {
     # Provisional speaker labels in the live transcript: "off", or "auto" to run
     # them when the live lane is on CUDA. See docs/DEPLOYMENT.md.
     "live_speaker_labels": "auto",
-    LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_KEY: LIVE_SPEAKER_LABELS_KEEP_NEMOTRON_DEFAULT,
     **LIVE_SETTLING_DEFAULTS,
     "speaker_engine": "auto",
     "vad_parameters": {
@@ -169,13 +155,7 @@ DEFAULT_USER_SETTINGS = {
     # tiers are merged (personal wins on conflict), never replaced.
     "glossary_terms": "",
     "install_glossary_terms": "",
-    "glossary_suggestions_enabled": False,
-    "glossary_suggestions_limit": 15,
     "enable_vad": True,  # Enable Voice Activity Detection (silence filtering)
-    # With VAD on, whether speaker separation hears the muted audio, the
-    # "Faster speaker separation" setting (backend/processing/vad_muting.py).
-    # Transcription always does.
-    VAD_MUTE_DIARIZATION_KEY: VAD_MUTE_DEFAULTS[VAD_MUTE_DIARIZATION_KEY],
     "enable_diarization": True,  # Enable Speaker Diarization (who said what)
     # Processing tuning (backend/processing/processing_tuning.py). None means
     # inherit: the install's config.json value if set, else the shipped default.

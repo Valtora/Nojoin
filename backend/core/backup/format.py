@@ -172,16 +172,21 @@ RESTORE_FOREIGN_KEYS: Dict[str, Tuple[_ForeignKeySpec, ...]] = {
         # text itself, so losing the link costs a label, never the notes.
         _enrich("notes_template_id", "notes_templates"),
     ),
-    "notes_outputs": (
-        _own("recording_id", "recordings"),
-        _enrich("notes_template_id", "notes_templates"),
-    ),
     # The author is attribution only; reads are scoped by the recording's owner.
     "timeline_notes": (
         _own("recording_id", "recordings"),
         _enrich("created_by_user_id", "users"),
     ),
     "chat_messages": (_own("recording_id", "recordings"), _own("user_id", "users")),
+    # Who asked for the list only decides who reads a failed run's reason.
+    "glossary_suggestion_lists": (
+        _own("recording_id", "recordings"),
+        _enrich("requested_by_user_id", "users"),
+    ),
+    "glossary_suggestion_dismissals": (
+        _own("recording_id", "recordings"),
+        _own("user_id", "users"),
+    ),
     # A note's file whose note is not restored stays as a document of its meeting.
     "documents": (
         _own("recording_id", "recordings"),
@@ -223,7 +228,10 @@ UNARCHIVED_TABLES: Dict[str, str] = {
     # Canonical pipeline state, rebuilt from the transcript projection on restore.
     # transcript.segments carries the manual edit flags, so hand corrections survive the
     # round trip; what is lost is audit history. See docs/BACKUP_RESTORE.md.
-    "processing_runs": "Canonical pipeline state; rebuilt from the transcript projection.",
+    "processing_runs": (
+        "Canonical pipeline state, rebuilt from the transcript projection, and each "
+        "final run's record of its speaker decisions, which a reprocess writes again."
+    ),
     "recording_audio_chunks": "Live capture scratch data for in-flight recordings.",
     "recording_audio_chunk_cursors": "Live capture scratch data for in-flight recordings.",
     "recording_audio_window_manifests": "Live capture scratch data for in-flight recordings.",
@@ -234,8 +242,9 @@ UNARCHIVED_TABLES: Dict[str, str] = {
     "recording_speaker_aliases": "Canonical pipeline state; rebuilt.",
     "speaker_correction_events": "Canonical pipeline audit history; not rebuilt.",
     "speaker_name_events": (
-        "Naming audit history; not rebuilt. The names themselves are on "
-        "recording_speakers."
+        "Naming audit history. The names are on recording_speakers, and each "
+        "recording's standing user acts travel with its transcript row "
+        "(backup/live_transcripts.py) and are rebuilt from it; machine rows are not."
     ),
     "diarization_window_results": "Canonical pipeline state; rebuilt.",
     "diarization_window_turns": "Canonical pipeline state; rebuilt.",
@@ -267,6 +276,12 @@ RESTORED_RECORDING_INTERRUPTED_STATUS = "ERROR"
 RESTORED_RECORDING_INTERRUPTED_MESSAGE = (
     "This recording was still being processed when the backup was taken, so it was "
     "restored without a completed transcript. Reprocess it to finish."
+)
+
+
+RESTORED_REPROCESS_INTERRUPTED_MESSAGE = (
+    "This recording was being reprocessed when the backup was taken, so it was "
+    "restored with its previous transcript. Reprocess it to finish."
 )
 
 

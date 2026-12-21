@@ -33,12 +33,6 @@ const DEPENDENCY_MODELS: DependencyModel[] = [
     target: "parakeet",
   },
   {
-    id: "canary",
-    label: "Canary 1B",
-    desc: "NVIDIA's multilingual speech-to-text model.",
-    target: "canary",
-  },
-  {
     id: "pyannote",
     label: "Speaker separation",
     desc: "Pyannote's diarisation model.",
@@ -65,7 +59,7 @@ const DEPENDENCY_MODELS: DependencyModel[] = [
   {
     id: "forced_aligner",
     label: "Word timing aligner",
-    desc: "Qwen's forced aligner supplies word timings for Canary and other speech engines that need them. Runs on the CPU.",
+    desc: "Qwen's forced aligner supplies word timings for transcription endpoint answers that come back without them. Runs on the CPU.",
     target: "forced_aligner",
   },
 ];

@@ -15,7 +15,6 @@ from sqlalchemy.pool import StaticPool
 from backend.api.deps import get_current_user, get_db
 from backend.api.v1.api import api_router
 from backend.tests.sqlite_schemas import (
-    NOTES_OUTPUTS_SCHEMA,
     SPEAKER_NAME_EVENTS_SCHEMA,
     TIMELINE_NOTES_SCHEMA,
 )
@@ -50,6 +49,7 @@ CREATE TABLE recordings (
     is_deleted BOOLEAN NOT NULL,
     last_activity_at DATETIME,
     capture_epoch INTEGER NOT NULL DEFAULT 0,
+    capture_provenance JSON,
     transcription_language VARCHAR(16),
     user_id INTEGER,
     calendar_event_id INTEGER
@@ -80,6 +80,7 @@ CREATE TABLE transcripts (
     notes_progress VARCHAR(255),
     notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN DEFAULT 0,
+    notes_stale_background BOOLEAN NOT NULL DEFAULT 0,
     transcript_status VARCHAR(32) NOT NULL,
     error_message TEXT,
     analytics_payload JSON,
@@ -137,6 +138,8 @@ CREATE TABLE recording_speakers (
     color VARCHAR(32),
     merged_into_id INTEGER,
     speaker_status VARCHAR(32) NOT NULL,
+    is_background BOOLEAN NOT NULL DEFAULT 0,
+    background_edit_source VARCHAR(32),
     speaker_kind VARCHAR(32) NOT NULL,
     processing_run_id INTEGER,
     last_speaker_correction_event_id INTEGER,
@@ -299,6 +302,8 @@ CREATE TABLE transcript_utterances (
     overlap_rank INTEGER NOT NULL,
     manual_text_locked BOOLEAN NOT NULL,
     manual_speaker_locked BOOLEAN NOT NULL,
+    background_override BOOLEAN,
+    background_edit_source VARCHAR(32),
     text_last_edit_source VARCHAR(32),
     speaker_last_edit_source VARCHAR(32),
     speaker_assignment_source VARCHAR(32) NOT NULL,
@@ -388,7 +393,6 @@ async def test_session_maker() -> sessionmaker:
     async with engine.begin() as connection:
         await connection.execute(text(RECORDINGS_SCHEMA))
         await connection.execute(text(TRANSCRIPTS_SCHEMA))
-        await connection.execute(text(NOTES_OUTPUTS_SCHEMA))
         await connection.execute(text(CHAT_MESSAGES_SCHEMA))
         await connection.execute(text(CONTEXT_CHUNKS_SCHEMA))
         await connection.execute(text(GLOBAL_SPEAKERS_SCHEMA))
@@ -713,7 +717,6 @@ async def test_reprocess_optional_model_keys_only_when_provided(
         ("whisper_model_size", "models/whisper/custom.pt"),
         ("parakeet_model", "parakeet-other"),
         ("parakeet_model", "/models/parakeet"),
-        ("canary_model", "canary-other"),
     ],
 )
 async def test_reprocess_rejects_a_model_it_does_not_know(
@@ -743,7 +746,6 @@ async def test_reprocess_rejects_a_model_it_does_not_know(
     [
         ("whisper", "whisper_model_size", "turbo"),
         ("parakeet", "parakeet_model", "parakeet-tdt-0.6b-v3"),
-        ("canary", "canary_model", "nemo-canary-1b-v2"),
     ],
 )
 async def test_reprocess_accepts_each_engines_model(
@@ -764,6 +766,36 @@ async def test_reprocess_accepts_each_engines_model(
 
     assert response.status_code == 200
     assert calls[0][0][2] == {"transcription_backend": backend, key: value}
+
+
+@pytest.mark.anyio
+async def test_reprocess_refuses_canary_like_any_unknown_engine(
+    client: AsyncClient,
+    test_session_maker: sessionmaker,
+    monkeypatch,
+) -> None:
+    """Canary was removed (#1210). A request still naming it, from an older
+    page or an MCP client, is refused, and a Canary model sent beside another
+    engine is ignored."""
+    await _insert_recording(test_session_maker, recording_id=209, public_id="rec-209")
+    calls = _patch_delay(monkeypatch)
+
+    response = await client.post(
+        "/api/v1/recordings/rec-209/reprocess",
+        json={"transcription_backend": "canary", "canary_model": "nemo-canary-1b-v2"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Unknown transcription backend: canary"
+    assert calls == []
+
+    response = await client.post(
+        "/api/v1/recordings/rec-209/reprocess",
+        json={"transcription_backend": "parakeet", "canary_model": "nemo-canary-1b-v2"},
+    )
+
+    assert response.status_code == 200
+    assert calls[0][0][2] == {"transcription_backend": "parakeet"}
 
 
 @pytest.mark.anyio
@@ -956,6 +988,7 @@ def _transcription_config(
 
     class _FakeLlmConfig:
         merged_config = dict(base_config)
+        provider = "openai"
 
     monkeypatch.setattr(
         tasks_module, "resolve_llm_config", lambda *a, **k: _FakeLlmConfig()
@@ -1003,6 +1036,10 @@ def _transcription_config(
             pass
 
     monkeypatch.setattr(tasks_module.pipeline, "_release_pipeline_vram", lambda: None)
+    # Its query comes before transcription, where this session stops the task.
+    monkeypatch.setattr(
+        tasks_module.pipeline, "queue_waiting_captures", lambda *a: None
+    )
 
     fake_session = _FakeSession()
 
@@ -1025,7 +1062,6 @@ def _transcription_config(
     )
     _install(
         "backend.processing.audio_preprocessing",
-        convert_wav_to_mp3=lambda *a, **k: None,
         preprocess_audio_for_vad=_ok_preprocess,
         validate_audio_file=lambda *a, **k: None,
         cleanup_temp_file=lambda *a, **k: None,
@@ -1136,6 +1172,7 @@ def test_process_recording_task_rolls_back_before_persisting_error_state(monkeyp
 
     class _FakeLlmConfig:
         merged_config = dict(base_config)
+        provider = "openai"
 
     monkeypatch.setattr(
         tasks_module, "resolve_llm_config", lambda *a, **k: _FakeLlmConfig()
@@ -1203,11 +1240,7 @@ def test_process_recording_task_rolls_back_before_persisting_error_state(monkeyp
             pass
 
     monkeypatch.setattr(
-        tasks_module.config_manager,
-        "get",
-        lambda key, default=None: (
-            True if key == "enable_canonical_transcript_writes" else default
-        ),
+        tasks_module.config_manager, "get", lambda key, default=None: default
     )
     monkeypatch.setattr(tasks_module.pipeline, "_release_pipeline_vram", lambda: None)
 
@@ -1228,7 +1261,6 @@ def test_process_recording_task_rolls_back_before_persisting_error_state(monkeyp
     )
     _install(
         "backend.processing.audio_preprocessing",
-        convert_wav_to_mp3=lambda *a, **k: None,
         preprocess_audio_for_vad=lambda path: "/tmp/recording_vad.wav",
         validate_audio_file=lambda *a, **k: None,
         cleanup_temp_file=lambda *a, **k: None,

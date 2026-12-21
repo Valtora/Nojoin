@@ -14,7 +14,6 @@ from backend.utils.canonical_pipeline import (
     append_utterances_from_segments,
     list_active_utterances,
 )
-from backend.utils.config_manager import config_manager
 
 pytestmark = pytest.mark.anyio
 
@@ -104,19 +103,6 @@ async def _split(client: Any, line: str, word: str, revision: int):
     )
 
 
-def _canonical_writes(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
-    read = config_manager.get
-    monkeypatch.setattr(
-        config_manager,
-        "get",
-        lambda key, default=None: (
-            enabled
-            if key == "enable_canonical_transcript_writes"
-            else read(key, default)
-        ),
-    )
-
-
 async def test_a_locked_line_splits_and_a_line_still_settling_is_refused(
     client: Any, session_maker: Any
 ) -> None:
@@ -160,22 +146,13 @@ async def test_another_users_recording_is_not_found(
     assert (await _revisions(session_maker))["line-0"] == revision
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-async def test_canonical_writes_off_refuse_a_split_on_an_unsettled_recording(
-    client: Any,
-    session_maker: Any,
-    monkeypatch: pytest.MonkeyPatch,
-    enabled: bool,
+async def test_a_line_on_an_unsettled_recording_splits(
+    client: Any, session_maker: Any
 ) -> None:
     words = await _lines(session_maker, marked=False)
     revision = (await _revisions(session_maker))["line-0"]
-    _canonical_writes(monkeypatch, enabled)
 
     response = await _split(client, "line-0", words["line-0"], revision)
 
-    if enabled:
-        assert response.status_code == 200, response.text
-        return
-    assert response.status_code == 409, response.text
-    assert "canonical transcript writes disabled" in response.json()["detail"]
-    assert (await _revisions(session_maker))["line-0"] == revision
+    assert response.status_code == 200, response.text
+    assert "line-0" not in await _revisions(session_maker)

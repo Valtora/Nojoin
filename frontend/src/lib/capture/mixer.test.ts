@@ -190,6 +190,33 @@ describe("capture mixer", () => {
     expect(context.sources[2].disconnected).toBe(true);
   });
 
+  it("replaces the shared-audio source for an audio device opened again (issue #793)", async () => {
+    const context = new FakeAudioContext();
+    const device = { getAudioTracks: () => [{}] } as unknown as MediaStream;
+    const mixer = await createCaptureMixer({
+      displayStream: device,
+      microphoneStream: {} as MediaStream,
+      audioContextFactory: () => context as unknown as AudioContext,
+    });
+    const [oldDevice, microphone] = context.sources;
+    const deviceConnections = [...oldDevice.connections];
+    const microphoneConnections = [...microphone.connections];
+    const pcmSource = mixer.pcmSource;
+    const tap = context.tapNodes[0];
+
+    const replacement = { getAudioTracks: () => [{}] } as unknown as MediaStream;
+    mixer.replaceSharedAudio(replacement);
+
+    expect(context.sources[2].stream).toBe(replacement);
+    expect(context.sources[2].connections).toEqual(deviceConnections);
+    expect(oldDevice.disconnected).toBe(true);
+    expect(microphone.connections).toEqual(microphoneConnections);
+    expect(mixer.pcmSource).toBe(pcmSource);
+    expect(context.tapNodes).toEqual([tap]);
+    await mixer.dispose();
+    expect(context.sources[2].disconnected).toBe(true);
+  });
+
   it("restarts a context the browser suspended", async () => {
     const context = new FakeAudioContext();
     const mixer = await createCaptureMixer({

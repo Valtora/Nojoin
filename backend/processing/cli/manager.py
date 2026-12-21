@@ -36,6 +36,7 @@ from backend.models.cli_oauth import (
     CliUsageDaily,
 )
 from backend.processing.cli.env_scrub import scrubbed_environ, subscription_env_payload
+from backend.processing.engines.errors import is_task_interruption
 from backend.services.cli_oauth import codex_oauth, oauth
 from backend.services.cli_oauth.persistence import user_cli_dir
 from backend.utils.notes_cancellation import check_notes_run
@@ -216,7 +217,9 @@ class CliConversationManager:
         try:
             if current and current != injected_blob:
                 store_codex_auth_blob_sync(user_id, current)
-        except Exception:  # noqa: BLE001 -- boundary: persistence must not break inference
+        except Exception as exc:  # noqa: BLE001 -- boundary: persistence must not break inference
+            if is_task_interruption(exc):
+                raise
             logger.exception("Failed to persist refreshed Codex auth for %s", user_id)
         finally:
             try:
@@ -491,7 +494,9 @@ class CliConversationManager:
                 if turn.reading is not None:
                     self._store_rate_limit_reading(session, user_id, turn.reading)
                 session.commit()
-        except Exception:  # noqa: BLE001 -- boundary: accounting must not break inference
+        except Exception as exc:  # noqa: BLE001 -- boundary: accounting must not break inference
+            if is_task_interruption(exc):
+                raise
             logger.exception("Failed to record CLI usage for user %s", user_id)
 
     def _increment_daily_usage(
@@ -846,7 +851,13 @@ def _classify_sdk_error(exc) -> CliOAuthUnavailableError:
 
 
 def _query_exception(exc, timeout: int) -> CliOAuthUnavailableError:
-    """Translate a terminal query exception (timeout or SDK error) to our type."""
+    """Translate a terminal query exception (timeout or SDK error) to our type.
+
+    The SDK wraps whatever stops it starting the CLI, Celery stopping the task
+    included; that is raised as it was.
+    """
+    if exc.__cause__ is not None and is_task_interruption(exc.__cause__):
+        raise exc.__cause__
     if isinstance(exc, TimeoutError):
         return CliOAuthUnavailableError(f"CLI inference timed out after {timeout}s.")
     return _classify_sdk_error(exc)

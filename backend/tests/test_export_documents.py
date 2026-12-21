@@ -7,18 +7,26 @@ modules port: if one of these fails after a frontend change, change both.
 
 from __future__ import annotations
 
+import json
 import uuid
+from dataclasses import replace
 from datetime import datetime
 from io import BytesIO
+from pathlib import Path
 from zipfile import ZipFile
 
 import pdfplumber
+import pytest
 from docx import Document
+from docx.oxml.ns import qn
+from markdown_it import MarkdownIt
+from PIL import Image
 from reportlab.platypus import KeepTogether
 
 from backend.models.timeline_note import TimelineNote
 from backend.services.exports import build_document, render, theme
 from backend.services.exports.analytics_blocks import overlap_blocks
+from backend.services.exports.builder import NoteFile
 from backend.services.exports.charts import Scene, TextShape
 from backend.services.exports.delivery_readings import (
     build_delivery_readings,
@@ -32,7 +40,18 @@ from backend.services.exports.formatting import (
     format_share,
     format_timestamp,
 )
-from backend.services.exports.markdown_blocks import realign_markdown_tables
+from backend.services.exports.markdown_blocks import (
+    notes_to_blocks,
+    parse_notes,
+    realign_markdown_tables,
+)
+from backend.services.exports.model import (
+    IMAGE_MAX_HEIGHT_PT,
+    ImageBlock,
+    Paragraph,
+    inline_text,
+    plain,
+)
 from backend.services.exports.paint import paint_png
 from backend.services.exports.render_docx import xml_safe
 from backend.services.exports.render_pdf import ChartFlowable, _StoryBuilder, _Styles
@@ -48,9 +67,18 @@ from backend.services.exports.theme import (
     contrast_on_white,
     readable_on_white,
 )
-from backend.tests.export_fixtures import analytics_payload, meeting_parts
+from backend.tests.export_fixtures import (
+    analytics_payload,
+    exported_text,
+    meeting_parts,
+)
+from backend.utils.capture_markers import capture_marker
+from backend.utils.note_attachments import RenderedImage
 
 ALL_SECTIONS = ["transcript", "analytics", "notes"]
+MARKER_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "capture_marker_cases.json").read_text()
+)
 
 
 def _txt(parts=None, sections=ALL_SECTIONS, *, branded=True) -> str:
@@ -99,6 +127,345 @@ def test_unrequested_sections_are_left_out() -> None:
     assert "MEETING NOTES" in text
     assert "ANALYTICS" not in text
     assert "TRANSCRIPT" not in text
+
+
+def _picture(width: int = 1280, height: int = 720) -> RenderedImage:
+    buffer = BytesIO()
+    Image.new("RGB", (width, height), (30, 90, 160)).save(buffer, format="JPEG")
+    return RenderedImage(buffer.getvalue(), width, height)
+
+
+def _note(number: int, body: str = "Budget slide", **fields) -> TimelineNote:
+    values = {"kind": "point", "anchor_ms": number * 60_000 + 5_000, **fields}
+    return TimelineNote(
+        public_id=f"00000000-0000-4000-8000-{number:012d}",
+        recording_id=7,
+        body=body,
+        created_at=datetime(2026, 7, 26, 10, number),
+        **values,
+    )
+
+
+def _marker(note: TimelineNote) -> str:
+    return capture_marker(note.public_id)
+
+
+def _with_captures(notes: str, *captures, **overrides):
+    """A meeting whose notes hold markers; ``captures`` are (note, file) pairs."""
+    return meeting_parts(
+        notes=notes,
+        timeline_notes=tuple(note for note, _ in captures),
+        note_files={note.public_id: file for note, file in captures if file},
+        **overrides,
+    )
+
+
+def test_a_capture_is_drawn_where_its_marker_stands() -> None:
+    slide, chart = _note(1), _note(2, "Costs\nby quarter")
+    notes = (
+        f"## Fees\n\nThey rose.\n{_marker(slide)}\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+        f"{_marker(chart)}\n\n## Next steps\n\n- Call Anna"
+    )
+    files = [(slide, NoteFile("slide.png", _picture())), (chart, NoteFile("c.png"))]
+    parts = _with_captures(notes, *files)
+
+    section = build_document(parts, ["notes"]).sections[0]
+
+    assert [type(block).__name__ for block in section.blocks] == [
+        "Heading",
+        "Paragraph",
+        "ImageBlock",
+        "Table",
+        "Paragraph",
+        "Heading",
+        "ListBlock",
+    ]
+    image = section.blocks[2]
+    assert isinstance(image, ImageBlock) and image.caption_below
+    assert inline_text(image.caption) == "01:05  Budget slide"
+    # Plain text has a line in each place, clear of the text and table around it.
+    assert (
+        "They rose.\n\nAttached: slide.png at 01:05\n\n"
+        "| A   | B   |\n| --- | --- |\n| 1   | 2   |\n\n"
+        "Attached: c.png at 02:05\n\n## Next steps"
+    ) in _txt(parts, ["notes"])
+
+
+def test_pdf_and_docx_draw_the_caption_under_the_picture() -> None:
+    note = _note(1, "Budget slide\nsecond line")
+    parts = _with_captures(
+        f"## Fees\n\nThey rose.\n\n{_marker(note)}\n\nThen fell.",
+        (note, NoteFile("slide.png", _picture())),
+    )
+    document = build_document(parts, ["notes"])
+
+    with pdfplumber.open(BytesIO(render(document, "pdf"))) as pdf:
+        page = pdf.pages[0]
+        picture = max(page.images, key=lambda image: image["width"])
+        tops = {
+            word["text"]: word["top"]
+            for word in page.extract_words()
+            if word["text"] in {"rose.", "01:05", "second", "Then"}
+        }
+    word = Document(BytesIO(render(document, "docx")))
+    drawn = next(i for i, p in enumerate(word.paragraphs) if p._p.xpath(".//pic:pic"))
+
+    assert tops["rose."] < picture["top"]
+    assert picture["bottom"] < tops["01:05"] < tops["second"] < tops["Then"]
+    assert word.paragraphs[drawn - 1].text == "They rose."
+    assert word.paragraphs[drawn].paragraph_format.keep_with_next
+    assert word.paragraphs[drawn + 1].text == "01:05  Budget slide\nsecond line"
+
+
+@pytest.mark.parametrize("export_format", ["txt", "pdf", "docx"])
+def test_a_capture_that_cannot_be_drawn_is_a_line_of_text(export_format: str) -> None:
+    unreadable, captioned, deleted = _note(1), _note(2), _note(3)
+    whole_meeting = _note(4, kind="head", anchor_ms=None)
+    marked = (unreadable, captioned, deleted, whole_meeting)
+    parts = _with_captures(
+        "## Captures\n\n" + "\n\n".join(map(_marker, marked)),
+        (unreadable, NoteFile("slide.png")),
+        (captioned, None),
+        (whole_meeting, NoteFile("agenda.png")),
+    )
+
+    text = exported_text(
+        render(build_document(parts, ["notes"]), export_format), export_format
+    )
+    lines = [line for line in text.splitlines() if line.strip()]
+
+    start = lines.index("Attached: slide.png at 01:05")
+    assert lines[start : start + 4] == [
+        "Attached: slide.png at 01:05",
+        "The capture at 02:05 is no longer available.",
+        "This capture is no longer available.",
+        "Attached: agenda.png",
+    ]
+    assert "[[capture" not in text
+
+
+def test_a_capture_stays_in_the_notes_when_my_notes_are_left_out() -> None:
+    note = _note(1)
+    parts = _with_captures(
+        f"## Fees\n\n{_marker(note)}\n\n## User Notes\n- [User] 01:05 Budget slide",
+        (note, NoteFile("slide.png", _picture())),
+    )
+
+    def pictures(parts) -> list[list[bool]]:
+        """For each section, whether each picture's caption is under it."""
+        return [
+            [
+                block.caption_below
+                for block in section.blocks
+                if type(block) is ImageBlock
+            ]
+            for section in build_document(parts, ["notes", "transcript"]).sections
+        ]
+
+    assert pictures(parts) == [[True], [False]]
+    left_out = replace(parts, include_user_notes=False)
+    assert pictures(left_out) == [[True], []]
+    assert "User Notes" not in _txt(left_out, ["notes"])
+
+
+def test_a_heading_moves_to_the_next_page_with_its_picture() -> None:
+    note = _note(1)
+    # The headings would fit under these, and the picture would not.
+    above = ["They rose."] * 20
+    parts = _with_captures(
+        "\n\n".join([*above, "## Topics", "### Fees", _marker(note)]),
+        (note, NoteFile("slide.png", _picture())),
+    )
+
+    payload = render(build_document(parts, ["notes"]), "pdf")
+    with pdfplumber.open(BytesIO(payload)) as pdf:
+        text = [page.extract_text().splitlines() for page in pdf.pages]
+
+    page = next(page for page in text if "01:05 Budget slide" in page)
+    assert "Topics" in page and "Fees" in page
+
+
+def _pages(parts) -> list[tuple[str, int]]:
+    """Each page's text, and how many pictures it shows."""
+    payload = render(build_document(parts, ["notes"]), "pdf")
+    with pdfplumber.open(BytesIO(payload)) as pdf:
+        return [
+            (
+                page.extract_text(),
+                # The letterhead's logo is the only image this narrow.
+                sum(image["width"] > 100 for image in page.images),
+            )
+            for page in pdf.pages
+        ]
+
+
+def test_short_sections_with_pictures_share_pages() -> None:
+    notes = [_note(number, f"Still{number}.") for number in range(1, 9)]
+    parts = _with_captures(
+        "\n\n".join(
+            f"## Topic{number}.\n\n{_marker(note)}"
+            for number, note in enumerate(notes, start=1)
+        ),
+        *((note, NoteFile("slide.png", _picture(480, 270))) for note in notes),
+    )
+
+    pages = _pages(parts)
+
+    # Two fit on a page, the first one included, under the section's title.
+    assert [pictures for _, pictures in pages] == [2, 2, 2, 2]
+    for number in range(1, 9):
+        with_heading = [text for text, _ in pages if f"Topic{number}." in text]
+        assert len(with_heading) == 1 and f"Still{number}." in with_heading[0]
+    for text, pictures in pages:
+        assert pictures == text.count("Topic") == text.count("Still")
+
+
+def test_a_caption_longer_than_its_page_leaves_no_heading_behind() -> None:
+    note = _note(1, "word " * 700)
+    parts = _with_captures(
+        "\n\n".join([*["They rose."] * 20, "## Topics", _marker(note)]),
+        (note, NoteFile("slide.png", _picture())),
+    )
+
+    assert [pictures for text, pictures in _pages(parts) if "Topics" in text] == [1]
+
+
+def _word_numbers(payload: bytes) -> dict[str, int]:
+    """The number Word gives each numbered paragraph, by the paragraph's text."""
+    document = Document(BytesIO(payload))
+    numbering = document.part.numbering_part.element
+    counts: dict[int, int] = {}
+    numbers = {}
+    for paragraph in document.paragraphs:
+        if not paragraph.style.name.startswith("List Number"):
+            continue
+        num_id = paragraph._p.pPr.numPr.numId.val
+        if num_id not in counts:
+            start = numbering.num_having_numId(num_id).find(
+                f"{qn('w:lvlOverride')}/{qn('w:startOverride')}"
+            )
+            counts[num_id] = int(start.get(qn("w:val"))) - 1
+        counts[num_id] += 1
+        numbers[paragraph.text] = counts[num_id]
+    return numbers
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        ("1. ash\n\n{marker}\n\n2. bay\n3. elm", {"ash": 1, "bay": 2, "elm": 3}),
+        ("1. ash\n{marker}\n2. bay", {"ash": 1, "bay": 2}),
+        ("7. ash\n8. bay", {"ash": 7, "bay": 8}),
+        ("1. ash\n\n   ```\n   code\n   ```\n2. bay", {"ash": 1, "bay": 2}),
+        (
+            "1. ash\n   1. fir\n   2. oak\n2. bay\n   1. yew",
+            {"ash": 1, "fir": 1, "oak": 2, "bay": 2, "yew": 1},
+        ),
+    ],
+    ids=["marker", "marker-close", "start", "code", "nested"],
+)
+def test_numbered_items_keep_their_numbers_in_every_format(markdown, expected) -> None:
+    note = _note(1)
+    parts = _with_captures(
+        markdown.format(marker=_marker(note)), (note, NoteFile("a.png", _picture()))
+    )
+    files = {
+        kind: render(build_document(parts, ["notes"]), kind)
+        for kind in ("txt", "pdf", "docx")
+    }
+
+    assert _word_numbers(files["docx"]) == expected
+    for kind in ("txt", "pdf"):
+        lines = [line.strip() for line in exported_text(files[kind], kind).splitlines()]
+        for text, number in expected.items():
+            assert f"{number}. {text}" in lines, kind
+
+
+@pytest.mark.parametrize("export_format", ["txt", "pdf", "docx"])
+@pytest.mark.parametrize("before", ["a\rb\rc\rd\n", "They rose.\r\rBy 4%.\r\n\r\n"])
+def test_a_lone_carriage_return_does_not_misplace_a_capture(
+    export_format, before
+) -> None:
+    note = _note(1)
+    parts = _with_captures(
+        f"{before}{_marker(note)}\nThe end.", (note, NoteFile("slide.png"))
+    )
+
+    text = exported_text(
+        render(build_document(parts, ["notes"]), export_format), export_format
+    )
+
+    lines = [line for line in text.splitlines() if line.strip()]
+    at = lines.index("Attached: slide.png at 01:05")
+    assert lines[at - 1] in ("d", "By 4%.")
+    assert lines[at + 1] == "The end."
+    assert "[[capture" not in text
+
+
+def test_the_notes_are_parsed_once(monkeypatch) -> None:
+    parsed = []
+    parse = MarkdownIt.parse
+    monkeypatch.setattr(
+        MarkdownIt,
+        "parse",
+        lambda self, source, env=None: parsed.append(source) or parse(self, source),
+    )
+    note = _note(1)
+
+    build_document(
+        _with_captures(f"## Fees\n\n{_marker(note)}", (note, NoteFile("a.png"))),
+        ["notes"],
+    )
+
+    assert len(parsed) == 1
+
+
+def test_every_picture_shares_its_page_with_its_caption() -> None:
+    shapes = [(1280, 720), (700, 1600), (1600, 60), (1280, 720), (400, 300)]
+    notes = [_note(number, f"Still{number}") for number in range(1, len(shapes) + 1)]
+    parts = _with_captures(
+        "## Fees\n\n" + "\n\n".join(["They rose."] * 18 + [*map(_marker, notes)]),
+        *(
+            (note, NoteFile("slide.png", _picture(*shape)))
+            for note, shape in zip(notes, shapes)
+        ),
+    )
+
+    with pdfplumber.open(
+        BytesIO(render(build_document(parts, ["notes"]), "pdf"))
+    ) as pdf:
+        captions: dict[str, tuple[int, float]] = {}
+        pictures = []
+        for page in pdf.pages:
+            for word in page.extract_words():
+                if word["text"].startswith("Still"):
+                    captions[word["text"]] = (page.page_number, word["top"])
+            # The letterhead's logo is the only image narrower than 100 points.
+            pictures += [
+                (page.page_number, image)
+                for image in sorted(page.images, key=lambda image: image["top"])
+                if image["width"] > 100
+            ]
+            assert all(0 < image["x0"] < image["x1"] < 595 for image in page.images)
+
+    assert len(pictures) == len(shapes)
+    for (width, height), note, (number, image) in zip(shapes, notes, pictures):
+        page_number, top = captions[note.body]
+        assert page_number == number
+        assert 0 < top - image["bottom"] < 20
+        assert image["width"] / image["height"] == pytest.approx(width / height, 0.02)
+        assert image["height"] <= IMAGE_MAX_HEIGHT_PT + 0.5
+
+
+@pytest.mark.parametrize("case", MARKER_CASES["lines"], ids=lambda case: case["name"])
+def test_exports_read_the_marker_lines_the_notes_editor_reads(case) -> None:
+    shown = Paragraph(plain("shown"))
+    blocks = notes_to_blocks(
+        parse_notes(case["line"]),
+        {case["id"] or "7b0f2c1e-4a53-4d6f-9d0b-2f6f5f6a1c3d": shown},
+    )
+
+    assert (blocks == (shown,)) is (case["id"] is not None)
 
 
 def test_the_meeting_time_is_in_the_readers_timezone() -> None:

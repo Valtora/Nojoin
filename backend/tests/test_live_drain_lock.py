@@ -79,7 +79,7 @@ def _patch_lane(
         lambda *_a: SettlingStepResult(mode == "on"),
     )
     monkeypatch.setattr(vad, "safe_read_audio", _read_audio)
-    monkeypatch.setattr(vad.silero_vad, "save_audio", _save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", _save_audio)
     monkeypatch.setattr(
         vad, "detect_speech_segments", lambda *_a, **_k: [{"start": 0.1, "end": 1.0}]
     )

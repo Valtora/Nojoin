@@ -307,11 +307,6 @@ def _get_transcription_component(
         backing_status = model_status.get("parakeet", {})
         model_label = f"Parakeet ({configured_model})"
         downloading = _is_stage_downloading(download, "parakeet", "queued", "init")
-    elif transcription_backend == "canary":
-        configured_model = str(config_manager.get("canary_model", "nemo-canary-1b-v2"))
-        backing_status = model_status.get("canary", {})
-        model_label = f"Canary ({configured_model})"
-        downloading = _is_stage_downloading(download, "canary", "queued", "init")
     else:
         configured_model = whisper_model_size
         backing_status = model_status.get("whisper", {})

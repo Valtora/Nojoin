@@ -30,6 +30,10 @@ class _RestoreState:
     documents_dir: Any
     # table_name -> { old_id: new_id } for additive foreign-key remapping.
     id_map: Dict[str, Dict[int, int]]
+    # Where uploads keep recordings, when that is another directory than
+    # recordings_dir (RECORDINGS_DIR or NOJOIN_DATA_DIR can move either one).
+    # Clear all existing data empties it too.
+    upload_recordings_dir: Any = None
     # Identity key (meeting_uid:/public_id:/audio_path:) -> new recording id, so later
     # backup rows sharing any identifier collapse onto the same restored recording.
     restored_recording_keys: Dict[str, int] = field(default_factory=dict)
@@ -42,6 +46,19 @@ class _RestoreState:
     skipped_recording_ids: Set[int] = field(default_factory=set)
     # old_id set for the recording speakers of those recordings, whose children skip too.
     skipped_recording_speaker_ids: Set[int] = field(default_factory=set)
+    # old_id set for the documents of those recordings, whose pages skip quietly too.
+    skipped_document_ids: Set[int] = field(default_factory=set)
+    # New ids of the users this restore inserted. A user already here keeps the
+    # settings they have, which name this installation's rows, not the archive's.
+    inserted_user_ids: Set[int] = field(default_factory=set)
+    # Recording id -> standing naming acts an archived transcript without word
+    # settling carried, rebuilt once every speaker and person row exists.
+    archived_name_anchors: Dict[int, List[Dict[str, Any]]] = field(default_factory=dict)
+    # (task_id, recording_name, identity keys) of each task link to a meeting an
+    # overwrite deleted, so the link can follow the meeting that replaces it.
+    replaced_task_links: List[Tuple[int, str | None, frozenset[str]]] = field(
+        default_factory=list
+    )
     # Deferred self-referential remaps for recording-speaker merges (new_id, old_target_id).
     pending_recording_speaker_merges: List[Tuple[int, int]] = field(
         default_factory=list
@@ -52,6 +69,8 @@ class _RestoreState:
     restored_recording_ids: Set[int] = field(default_factory=set)
     # Only newly inserted settled transcripts need their excluded name acts rebuilt.
     recordings_with_name_anchors: Set[int] = field(default_factory=set)
+    # Restored transcripts that carry state of their last run (run_state.py).
+    recordings_with_run_state: Set[int] = field(default_factory=set)
     # Directory the archive's payload is unpacked into. Files only move from here into
     # their real homes once the database transaction has committed, so a failed restore
     # cannot have touched a single existing file.

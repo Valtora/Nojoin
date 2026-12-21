@@ -1,9 +1,12 @@
 """Deciding whether the cached archive still matches the installation.
 
 A fingerprint is a digest of everything a backup would carry: the rows of every archived
-table, the size and modification time of each audio and document file, the redacted
-``config.json``, the calendar provider settings read from the environment, and the app
-and archive format versions. Two fingerprints are equal only when an archive built now
+table, the rows of the unarchived tables whose content travels inside transcript rows
+(naming acts, and the canonical lines of a capture with word settling, read through the
+columns that every change to them moves), the size and
+modification time of each audio and document file, the redacted ``config.json``, the
+calendar provider settings read from the environment, and the app and archive format
+versions. Two fingerprints are equal only when an archive built now
 would hold the same data as the cached one, apart from what this module deliberately
 leaves out.
 
@@ -70,6 +73,12 @@ FINGERPRINT_IGNORED_COLUMNS: Dict[str, frozenset[str]] = {
     "calendar_sources": frozenset(
         {"sync_cursor", "last_synced_at", "sync_window_start", "sync_window_end"}
     ),
+    # Copied from the identity provider's claims at every single sign-on
+    # (services/oidc_accounts.py). The link to the account is what a restore
+    # needs, and the next sign-in writes these again.
+    "user_identities": frozenset(
+        {"email", "display_name", "groups", "last_sign_in_at"}
+    ),
 }
 
 
@@ -81,12 +90,44 @@ def _digest_columns(table_name: str, model_cls: Type[SQLModel]) -> List[Any]:
     return [column for column in table.columns if column.name not in ignored]
 
 
-def _table_digest(
-    session: Session, table_name: str, model_cls: Type[SQLModel], dialect: str
-) -> List[Any]:
-    """Return ``[row count, digest]`` for one table, in primary-key order."""
+# The canonical-line columns the fingerprint reads. Reading them all would take seconds
+# on a large library, confidence_payload (about 2 KB a line) above all. The rest never
+# change after insert, or change only through the ORM, whose onupdate moves updated_at,
+# or by a database SET NULL to a column the export does not render.
+UTTERANCE_DIGEST_COLUMNS = (
+    "id",
+    "updated_at",
+    "revision",
+    "last_utterance_event_id",
+    "text",
+    "recording_speaker_id",
+    "speaker_label",
+    "state",
+    "manual_text_locked",
+    "manual_speaker_locked",
+    "background_override",
+    "start_ms",
+    "end_ms",
+)
+
+
+def _carried_utterance_columns(model_cls: Type[SQLModel]) -> List[Any]:
     table = model_cls.__table__  # type: ignore[attr-defined]
-    columns = _digest_columns(table_name, model_cls)
+    return [table.c[name] for name in UTTERANCE_DIGEST_COLUMNS]
+
+
+def _table_digest(
+    session: Session,
+    model_cls: Type[SQLModel],
+    columns: List[Any],
+    dialect: str,
+    where: Any = None,
+) -> List[Any]:
+    """Return ``[row count, digest]`` of ``columns`` for one table, in primary-key order.
+
+    ``where`` limits the digest to the rows it selects.
+    """
+    table = model_cls.__table__  # type: ignore[attr-defined]
     primary_key = list(table.primary_key.columns)
 
     if dialect == "postgresql":
@@ -103,16 +144,56 @@ def _table_digest(
                 )
             ),
         ).select_from(table)
+        if where is not None:
+            statement = statement.where(where)
         count, digest = session.execute(statement).one()
         return [int(count), digest]
 
+    rows = select(*columns).order_by(*primary_key)
+    if where is not None:
+        rows = rows.where(where)
     hasher = hashlib.sha256()
     count = 0
-    for row in session.execute(select(*columns).order_by(*primary_key)):
+    for row in session.execute(rows):
         hasher.update(json.dumps(list(row), default=str).encode())
         hasher.update(b"\n")
         count += 1
     return [count, hasher.hexdigest()]
+
+
+def _carried_row_digests(session: Session, dialect: str) -> Dict[str, List[Any]]:
+    """Digest the rows of unarchived tables whose content an archive still carries.
+
+    Naming acts travel with transcript rows (``live_transcripts.py``), and
+    whether a user's act still stands depends on the acts after it, of any
+    source, so the whole table counts. A transcript whose canonical lines are
+    its words is archived from those lines, which an edit can change without
+    touching the transcript row, so the lines of those recordings count too,
+    read through ``UTTERANCE_DIGEST_COLUMNS``. ``updated_at`` is among them
+    because revision and the event pointer miss one write: the settling
+    projection rewrites a line's evidence without either when nothing public
+    changes (``write_partitions``).
+    """
+    event = runtime.SpeakerNameEvent
+    utterance = runtime.TranscriptUtterance
+    transcript = runtime.Transcript
+    state = transcript.settling_state
+    settling_recordings = select(transcript.recording_id).where(
+        state["eligible"].as_boolean().is_(True),
+        state["policy"]["enabled"].as_boolean().is_(True),
+    )
+    return {
+        "speaker_name_events": _table_digest(
+            session, event, _digest_columns("speaker_name_events", event), dialect
+        ),
+        "transcript_utterances": _table_digest(
+            session,
+            utterance,
+            _carried_utterance_columns(utterance),
+            dialect,
+            where=utterance.recording_id.in_(settling_recordings),
+        ),
+    }
 
 
 def _file_state(path: str | None) -> List[Any] | None:
@@ -198,7 +279,9 @@ def compute_fingerprint(
     documents_dir = runtime.documents_directory(path_manager)
     dialect = session.get_bind().dialect.name
     tables = {
-        table_name: _table_digest(session, table_name, model_cls, dialect)
+        table_name: _table_digest(
+            session, model_cls, _digest_columns(table_name, model_cls), dialect
+        )
         for table_name, model_cls in runtime.MODELS
         if table_name not in FINGERPRINT_IGNORED_TABLES
     }
@@ -208,6 +291,7 @@ def compute_fingerprint(
         "include_audio": include_audio,
         "archive_quality": archive_quality,
         "tables": tables,
+        "carried": _carried_row_digests(session, dialect),
         "audio": _audio_file_states(session, recordings_dir) if include_audio else None,
         "documents": _document_file_states(session, documents_dir),
         "config": _config_digest(path_manager.config_path),

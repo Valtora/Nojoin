@@ -4,7 +4,8 @@ clear message when a directory the service writes to is not writable.
 backend.log_tee runs as the container's PID 1 under the api and worker
 entrypoints, so these tests run it as a real process: output passes through
 unchanged, lands in the file with a timestamp, rotates, survives a file that
-cannot be written, forwards a stop signal and returns the service's status.
+cannot be written, forwards a stop signal and returns the service's status,
+0 for a service that died of the stop signal it was passed (#1182).
 The entrypoint helpers in backend/entrypoint_common.sh run under bash.
 """
 
@@ -76,14 +77,40 @@ def stat_mode(path: Path) -> int:
     return path.stat().st_mode & 0o777
 
 
-def test_a_stop_signal_reaches_the_service(tmp_path: Path) -> None:
+# Restore the default action and raise the signal again, as uvicorn does once
+# its shutdown is done.
+RAISE_AGAIN = "signal.signal(signum, signal.SIG_DFL); signal.raise_signal(signum)"
+
+
+@pytest.mark.parametrize(
+    ("on_signal", "sent", "expected"),
+    [
+        # celery's warm shutdown
+        pytest.param("sys.exit(0)", signal.SIGTERM, 0, id="exits-0"),
+        pytest.param(RAISE_AGAIN, signal.SIGTERM, 0, id="dies-of-the-sigterm"),
+        pytest.param(RAISE_AGAIN, signal.SIGINT, 0, id="dies-of-the-sigint"),
+        pytest.param("sys.exit(1)", signal.SIGTERM, 1, id="shutdown-fails"),
+        pytest.param(
+            "os.kill(os.getpid(), signal.SIGKILL)",
+            signal.SIGTERM,
+            128 + signal.SIGKILL,
+            id="killed-while-stopping",
+        ),
+        pytest.param(
+            RAISE_AGAIN, signal.SIGHUP, 128 + signal.SIGHUP, id="dies-of-a-non-stop"
+        ),
+    ],
+)
+def test_the_exit_code_after_a_forwarded_signal(
+    tmp_path: Path, on_signal: str, sent: signal.Signals, expected: int
+) -> None:
     log = tmp_path / "worker-io.log"
     code = (
-        "import signal, sys, time\n"
-        "def stop(*_):\n"
-        "    print('warm shutdown', flush=True)\n"
-        "    sys.exit(0)\n"
-        "signal.signal(signal.SIGTERM, stop)\n"
+        "import os, signal, sys, time\n"
+        "def stop(signum, _frame):\n"
+        "    print('shutting down', flush=True)\n"
+        f"    {on_signal}\n"
+        f"signal.signal(signal.{sent.name}, stop)\n"
         "print('ready', flush=True)\n"
         "time.sleep(60)\n"
     )
@@ -93,11 +120,20 @@ def test_a_stop_signal_reaches_the_service(tmp_path: Path) -> None:
     while b"ready" not in (log.read_bytes() if log.exists() else b""):
         assert time.monotonic() < deadline, "the service never started"
         time.sleep(0.05)
-    process.send_signal(signal.SIGTERM)
+    process.send_signal(sent)
     process.communicate(timeout=30)
 
-    assert process.returncode == 0
-    assert b"warm shutdown" in log.read_bytes()
+    assert b"shutting down" in log.read_bytes()
+    assert process.returncode == expected
+
+
+def test_a_signal_it_did_not_pass_on_keeps_its_exit_code(tmp_path: Path) -> None:
+    code = "import os, signal\nos.kill(os.getpid(), signal.SIGTERM)\n"
+
+    process = _tee(tmp_path / "api.log", code)
+    process.communicate(timeout=30)
+
+    assert process.returncode == 128 + signal.SIGTERM
 
 
 def test_a_log_file_it_cannot_write_leaves_the_service_running(tmp_path: Path) -> None:

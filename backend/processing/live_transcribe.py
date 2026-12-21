@@ -7,11 +7,7 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.celery_app import celery_app
-from backend.processing.browser_live_audio import (
-    BROWSER_LIVE_MICROPHONE_SOURCE,
-    LIVE_SOURCE_AUTHORITY_CLEAR,
-)
-from backend.processing.engines.errors import TranscriptionError
+from backend.processing.engines.errors import TranscriptionError, is_task_interruption
 from backend.processing.live_asr_payload import (
     _build_live_confidence_payload,
     _build_live_utterance_public_id,
@@ -28,6 +24,7 @@ from backend.processing.live_audio_buffer import (
     stage_live_audio,
 )
 from backend.processing.live_diarization.setting import live_speaker_labels_requested
+from backend.processing.live_endpoint import LiveCaptions, plan_live_captions
 from backend.processing.live_gap import GapSkip, find_gap_skip
 from backend.processing.live_limits import (
     DEFAULT_FORCED_MAX,
@@ -51,9 +48,9 @@ from backend.processing.live_settling import (
     SettlingStep,
     close_paused_tail,
     run_settling_step,
+    unsettled_regions,
 )
 from backend.processing.live_state import (
-    _STATE_SOURCE_CHANNEL_LABELS_KEY,
     LIVE_INITIAL_SEQUENCE,
     _live_lane_has_consumed,
     _record_live_sequence_outcome,
@@ -218,7 +215,6 @@ def _build_live_config() -> dict:
     return {
         "transcription_backend": backend,
         "parakeet_model": config_manager.get("parakeet_model", "parakeet-tdt-0.6b-v3"),
-        "canary_model": config_manager.get("canary_model", "nemo-canary-1b-v2"),
         "whisper_model_size": config_manager.get("whisper_model_size", "turbo"),
         "transcription_language": config_manager.get("transcription_language", "auto"),
         "processing_device": config_manager.get("processing_device", "auto"),
@@ -309,10 +305,6 @@ def _resolve_live_engine_config(
                         "parakeet_model",
                         live_config["parakeet_model"],
                     ),
-                    "canary_model": merged_config.get(
-                        "canary_model",
-                        live_config["canary_model"],
-                    ),
                     "whisper_model_size": merged_config.get(
                         "whisper_model_size",
                         live_config["whisper_model_size"],
@@ -370,15 +362,15 @@ def _transcribe_live_regions(
     context_window_samples: int,
     live_dir,
     live_config: dict,
-    source_channel_labels: dict,
-    state: dict,
+    captions: LiveCaptions | None = None,
 ) -> list[dict]:
     """Transcribe each completed speech region into provisional live segments.
 
-    Mutates ``state`` and ``source_channel_labels`` to carry the last
-    stable speaker label forward. Heavy ML inference imports (silero_vad, the
-    engine via transcribe_audio) stay inside this worker-only helper so module
-    import time stays light.
+    Heavy ML inference imports (torch, the engine via transcribe_audio) stay
+    inside this worker-only helper so module import time stays light. An
+    endpoint capture's ``captions`` send the regions in one request; the local
+    engine takes any it did not transcribe, unless the captions are paused
+    (``live_endpoint``).
     """
     import tempfile
 
@@ -390,8 +382,11 @@ def _transcribe_live_regions(
     )
 
     W = context_window_samples
+    sent = captions.send(complete, combined, prev_context, W) if captions else {}
     new_segments: list[dict] = []
-    for sp in complete:
+    for index, sp in enumerate(complete):
+        if index not in sent and captions is not None and captions.paused:
+            continue
         start_sample = seconds_to_samples(sp["start"], LIVE_SAMPLE_RATE)
         end_sample = seconds_to_samples(sp["end"], LIVE_SAMPLE_RATE)
         region = combined[start_sample:end_sample]
@@ -399,10 +394,7 @@ def _transcribe_live_regions(
         if region.numel() == 0:
             continue
         source_activity = _analyze_live_source_channels(region_channels)
-        source_channel_evidence = _build_live_source_channel_evidence(
-            source_activity,
-            source_channel_labels,
-        )
+        source_channel_evidence = _build_live_source_channel_evidence(source_activity)
         logger.info(
             (
                 "Live speech region source analysis for recording %s sequence %s "
@@ -417,55 +409,58 @@ def _transcribe_live_regions(
             source_channel_evidence.to_payload(),
         )
 
-        # Prepend a rolling audio context window so the engine has run-up.
-        left_context = torch.cat([prev_context, combined[:start_sample]])
-        if W > 0:
-            left_context = left_context[-W:]
-        else:
-            left_context = left_context[:0]
-        clip = torch.cat([left_context, region])
-        prefix_s = left_context.numel() / LIVE_SAMPLE_RATE
         region_start_ms = int(round((combined_abs_start + sp["start"]) * 1000.0))
         region_end_ms = int(round((combined_abs_start + sp["end"]) * 1000.0))
+        speaker_label = "UNKNOWN"
+        # The endpoint's results are in the region's own time already.
+        result, prefix_s = sent.get(index), 0.0
+        if result is None:
+            # Prepend a rolling audio context window so the engine has run-up.
+            left_context = torch.cat([prev_context, combined[:start_sample]])
+            if W > 0:
+                left_context = left_context[-W:]
+            else:
+                left_context = left_context[:0]
+            clip = torch.cat([left_context, region])
+            prefix_s = left_context.numel() / LIVE_SAMPLE_RATE
 
-        # Outside the capture's folder, which a Discard removes during the call.
-        clip_fd, clip_path = tempfile.mkstemp(prefix="nojoin-live-", suffix=".wav")
-        os.close(clip_fd)
-        try:
-            from backend.processing.vad import silero_vad
+            # Outside the capture's folder, which a Discard removes during the call.
+            clip_fd, clip_path = tempfile.mkstemp(prefix="nojoin-live-", suffix=".wav")
+            os.close(clip_fd)
+            try:
+                from backend.utils.audio import save_wav_pcm16
 
-            tensor = clip if clip.ndim > 1 else clip.unsqueeze(0)
-            silero_vad.save_audio(clip_path, tensor, sampling_rate=LIVE_SAMPLE_RATE)
-            with pipeline_metric_timer(
-                stage="live_asr_region",
-                recording_id=recording_id,
-                payload={
-                    "sequence": sequence,
-                    "region_start_s": round(combined_abs_start + sp["start"], 3),
-                    "region_end_s": round(combined_abs_start + sp["end"], 3),
-                    "prefix_s": round(prefix_s, 3),
-                    "engine": live_config.get("transcription_backend"),
-                },
-                log=logger,
-            ) as metric:
-                result = transcribe_audio(clip_path, config=live_config)
-                device = loaded_transcription_device(live_config)
-                if device is not None:
-                    live_config["_settling_device"] = device
-                metric["payload"]["text_chars"] = len(result.get("text") or "")
-            speaker_label = "UNKNOWN"
+                tensor = clip if clip.ndim > 1 else clip.unsqueeze(0)
+                save_wav_pcm16(clip_path, tensor, sampling_rate=LIVE_SAMPLE_RATE)
+                with pipeline_metric_timer(
+                    stage="live_asr_region",
+                    recording_id=recording_id,
+                    payload={
+                        "sequence": sequence,
+                        "region_start_s": round(combined_abs_start + sp["start"], 3),
+                        "region_end_s": round(combined_abs_start + sp["end"], 3),
+                        "prefix_s": round(prefix_s, 3),
+                        "engine": live_config.get("transcription_backend"),
+                    },
+                    log=logger,
+                ) as metric:
+                    result = transcribe_audio(clip_path, config=live_config)
+                    device = loaded_transcription_device(live_config)
+                    if device is not None:
+                        live_config["_settling_device"] = device
+                    metric["payload"]["text_chars"] = len(result.get("text") or "")
 
-        except TranscriptionError:
-            # The engine failed on this region, and the failure is logged. Lose
-            # this region only so the lane keeps moving: the final pass
-            # transcribes the whole recording again.
-            continue
-        finally:
-            if os.path.exists(clip_path):
-                try:
-                    os.remove(clip_path)
-                except OSError:
-                    pass
+            except TranscriptionError:
+                # The engine failed on this region, and the failure is logged.
+                # Lose this region only so the lane keeps moving: the final pass
+                # transcribes the whole recording again.
+                continue
+            finally:
+                if os.path.exists(clip_path):
+                    try:
+                        os.remove(clip_path)
+                    except OSError:
+                        pass
 
         text, region_segment_payloads = _prepare_live_region(result, prefix_s)
         if not text:
@@ -499,16 +494,6 @@ def _transcribe_live_regions(
                 ),
             }
         )
-        if speaker_label != "UNKNOWN":
-            state["last_speaker_label"] = speaker_label
-            if (
-                source_channel_evidence.authority == LIVE_SOURCE_AUTHORITY_CLEAR
-                and source_channel_evidence.dominant_source
-                == BROWSER_LIVE_MICROPHONE_SOURCE
-            ):
-                source_channel_labels.setdefault(
-                    BROWSER_LIVE_MICROPHONE_SOURCE, speaker_label
-                )
 
     return new_segments
 
@@ -606,7 +591,6 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
     live_dir.mkdir(parents=True, exist_ok=True)
 
     state = read_live_state(live_dir)
-    source_channel_labels = state[_STATE_SOURCE_CHANNEL_LABELS_KEY]
     session = get_sync_session()
     try:
         manifest_rows = _load_recording_audio_window_manifests(session, recording_id)
@@ -697,7 +681,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         )
         return
 
-    # Drain capture ingestion; rolling ASR observes only the latest chunk step.
+    # Drain capture ingestion; rolling ASR steps through it a window at a time.
     run = []
     n = next_expected
     while os.path.exists(str(temp_dir / f"{n}.wav")):
@@ -749,6 +733,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
     paused_tail = False
     combined = None
     label_retention_s = 0.0
+    stopped = False
     try:
         record_pipeline_metric(
             stage="live_run_started",
@@ -785,6 +770,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
             live_config,
             warn_unusable=not _live_lane_has_consumed(state),
         )
+        captions = plan_live_captions(recording_id, sequence, state, live_config)
         speech = detect_speech_segments(
             combined,
             min_silence_duration_ms=LIVE_MIN_SILENCE_MS,
@@ -834,7 +820,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                 combined_abs_start,
                 speech,
                 expected_token,
-                source_channel_labels,
+                first_sequence=run[0],
             ),
             live_config,
         )
@@ -846,6 +832,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         label_retention_s = settling.window_s if settling.handled else 0.0
         if settling.handled:
             complete, cut_point = [], combined_len
+        complete = unsettled_regions(complete, combined_abs_start, settling)
         new_segments = (
             []
             if settling.handled
@@ -860,8 +847,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                 context_window_samples=W,
                 live_dir=live_dir,
                 live_config=live_config,
-                source_channel_labels=source_channel_labels,
-                state=state,
+                captions=captions,
             )
         )
 
@@ -883,7 +869,6 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                     sequence=sequence,
                     run=run,
                     new_segments=new_segments,
-                    state=state,
                     live_config=live_config,
                     live_config_hash=live_config_hash,
                     live_model_name=live_model_name,
@@ -940,14 +925,22 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
         )
 
     except Exception as exc:  # noqa: BLE001 -- boundary: live failures are non-fatal
+        # A time limit or a termination is not a failed run, so it is not
+        # recorded as one: the lane is left as a lost worker leaves it.
+        if is_task_interruption(exc):
+            # A stopped task does no further model work, the labels included.
+            stopped = True
+            raise
         # Non-fatal: log and move on. Finalize transcribes the whole recording,
         # so the failed run's audio still reaches the final transcript.
         record_live_run_failure(live_run, exc, state)
         _report_gap_skip(recording_id, gap)
     finally:
+        label_stop: Exception | None = None
         try:  # labels remain independent of failed/skipped settling ASR
             if (
                 labels_ready
+                and not stopped
                 and combined is not None
                 and live_speaker_labels_requested()
             ):
@@ -968,11 +961,21 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
                 )
                 if labels_changed and live_naming_wanted_after_labels(recording_id):
                     queue_live_naming(recording_id)
-        except Exception:  # noqa: BLE001 -- boundary: labels are best-effort
-            logger.exception("Live speaker labels failed for %s", recording_id)
+        except Exception as exc:  # noqa: BLE001 -- boundary: labels are best-effort
+            if is_task_interruption(exc):
+                # Raised once the paused tail is locked, below.
+                label_stop = exc
+                stopped = True
+            else:
+                logger.exception("Live speaker labels failed for %s", recording_id)
         if paused_tail:
             # After the labels, so the tail locks with the speaker they decided.
+            # A stopped task still locks it, without the labels' look-ahead.
             try:
-                close_paused_tail(recording_id, expected_token, live_dir)
+                close_paused_tail(
+                    recording_id, expected_token, None if stopped else live_dir
+                )
             except SQLAlchemyError:
                 logger.exception("Locking the paused tail failed for %s", recording_id)
+        if label_stop is not None:
+            raise label_stop

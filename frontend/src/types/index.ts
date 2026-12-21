@@ -154,6 +154,8 @@ export interface RecordingSpeaker extends BaseDBModel {
   global_speaker?: GlobalSpeaker;
   color?: string;
   merged_into_id?: number | null;
+  /** The user moved this speaker, and the lines that follow it, to the background (#1204). */
+  is_background?: boolean;
   /**
    * Which surface last named this speaker: "api" for the web app, "mcp" for a
    * connected assistant. Null or absent where the name came from the pipeline
@@ -348,6 +350,16 @@ export interface TranscriptUtterance extends LiveTranscriptSettling {
    */
   text_edit_source?: string | null;
   speaker_edit_source?: string | null;
+  /**
+   * The line is in the background (#1204): the transcript leaves it out until
+   * "Show background" is on, and notes, chat, search and analytics skip it.
+   * It is the line's own choice when background_override is set, else its
+   * speaker's.
+   */
+  background?: boolean;
+  /** The line's own choice: true or false whatever its speaker, null to follow it. */
+  background_override?: boolean | null;
+  background_edit_source?: string | null;
   speaker_confidence?: number | null;
   /**
    * Which capture channel carried this audio, when the live lane could tell.
@@ -434,6 +446,16 @@ export interface TranscriptSegment extends LiveTranscriptSettling {
    */
   text_edit_source?: string | null;
   speaker_edit_source?: string | null;
+  /**
+   * The line is in the background (#1204): the transcript leaves it out until
+   * "Show background" is on, and notes, chat, search and analytics skip it.
+   * It is the line's own choice when background_override is set, else its
+   * speaker's.
+   */
+  background?: boolean;
+  /** The line's own choice: true or false whatever its speaker, null to follow it. */
+  background_override?: boolean | null;
+  background_edit_source?: string | null;
   speaker_confidence?: number | null;
   /**
    * Which capture channel carried this audio, when the live lane could tell.
@@ -496,11 +518,13 @@ export interface NoteAttachment {
   title: string;
   file_type: string;
   file_size_bytes?: number | null;
-  /** PENDING until it is first switched on and read. */
+  /** PENDING until it is first read. */
   status: "PENDING" | "PROCESSING" | "READY" | "ERROR";
+  /** On, and not read until the recording stops. */
+  awaits_stop?: boolean;
   error_message?: string | null;
   parse_warning?: string | null;
-  /** Off by default: only while it is on do notes, chat and search read it. */
+  /** On from the start for an image alone: only while it is on do notes, chat and search read it. */
   use_in_notes: boolean;
   /** Whether Nojoin reads its format; any other file is kept to download only. */
   readable: boolean;
@@ -595,10 +619,6 @@ export interface NotesLifecycle {
 
 export interface GenerateNotesRequest {
   notes_template_id?: number | null;
-  create_output?: boolean;
-  output_id?: number;
-  kind?: "notes" | "glossary";
-  extract_more?: boolean;
 }
 
 export interface CancelNotesRequest {
@@ -611,26 +631,18 @@ export interface NotesRunPublicRead extends NotesLifecycle {
 
 export interface GenerateNotesResponse extends NotesRunPublicRead {
   message: string;
-  output?: NotesOutput | null;
-}
-
-export interface NotesOutput extends BaseDBModel {
-  recording_id: number;
-  kind: string;
-  name: string;
-  notes: string | null;
-  notes_revision: string;
-  notes_template_id: number | null;
-  notes_template_sections: string | null;
-  notes_status: string;
-  notes_run_id: string | null;
-  notes_progress: string | null;
-  error_message: string | null;
 }
 
 export interface Transcript extends BaseDBModel {
   /** Captured settling policy or settled history; independent of current settings. */
   settling_required?: boolean;
+  /**
+   * Retry Processing keeps these lines, with their speakers and names, until
+   * its own pass publishes: they are the capture's live lines, and the first
+   * pass failed before publishing over them. Set from that failure until the
+   * retry publishes, and only on the recording's detail read (#1274).
+   */
+  retry_keeps_lines?: boolean;
   recording_id: RecordingId;
   /** Moves when a writer changes what this transcript shows; idle pages poll it. */
   change_sequence?: number;
@@ -655,6 +667,11 @@ export interface Transcript extends BaseDBModel {
    * never triggers one, since that spends provider quota and overwrites edits.
    */
   notes_stale_documents?: boolean;
+  /**
+   * Lines moved to or back from the background after these notes were
+   * generated. Prompts a regenerate, as above, so several moves cost one run.
+   */
+  notes_stale_background?: boolean;
   /**
    * pending, processing, completed or error. Only a capture's transcript is
    * "processing", from its start until its run publishes; an import's and a
@@ -720,7 +737,7 @@ export interface LanguageNotice {
   detected_label: string;
   used: string;
   used_label: string;
-  engine: "whisper" | "parakeet" | "canary";
+  engine: "whisper" | "parakeet";
   /** The Whisper model the transcript used, which "Reprocess in <detected>" keeps. */
   model?: string | null;
   /** What "Reprocess in <detected>" sets: the detected code, or "auto" when it isn't listed. */
@@ -763,6 +780,24 @@ export interface Recording extends Omit<BaseDBModel, "id"> {
   upload_progress?: number;
   processing_progress?: number;
   processing_step?: string;
+  /**
+   * The run that processed this meeting failed after publishing its
+   * transcript, so the meeting reads as processed with what that run
+   * published, and `processing_step` holds why it failed: "speakers" when
+   * identifying the speakers failed, "other" for a later step. Absent for a
+   * run that finished, one still running and a recording in error. Worked out
+   * from the recording alone, so every read carries it, the recordings list
+   * included (#1281).
+   */
+  failed_after_transcription?: "speakers" | "other";
+  /**
+   * The transcript's and its notes' status, on the recordings list's rows only,
+   * which carry no `transcript`, so the list's notifications can say when a
+   * transcript is ready and when notes are written or fail (#1281). Every other
+   * read has them on its transcript.
+   */
+  transcript_status?: string;
+  notes_status?: string;
   processing_eta_seconds?: number | null;
   processing_eta_learning?: boolean;
   processing_eta_sample_size?: number;
@@ -846,10 +881,13 @@ export interface LiveAiNotice {
   kind: string;
   action: "retrying" | "stopped";
   retry_at: string | null;
-  /** "you" when the viewer can fix it in Settings, else "admin". */
-  fixable_by: "you" | "admin";
+  /**
+   * "you" when the viewer can fix it in Settings; "owner" for the meeting
+   * owner's own subscription, read by someone else who can edit; else "admin".
+   */
+  fixable_by: "you" | "owner" | "admin";
   /** The Settings page that fixes it, when the viewer can open it. */
-  settings: "ai-providers" | "your-ai" | null;
+  settings: "ai-providers" | "your-ai" | "transcription" | null;
   message: string;
 }
 
@@ -933,9 +971,9 @@ export interface Settings {
   /** The local engine: live captions always, and the final pass unless the endpoint is on. */
   transcription_backend?: string;
   parakeet_model?: string;
-  canary_model?: string;
   /** Install-wide, admin-only: final transcripts go to the transcription endpoint (#1086). */
   transcription_endpoint_enabled?: boolean;
+  transcription_endpoint_live_enabled?: boolean; // Live captions go there too (#1143).
   /** Which service the endpoint is (#1150); unset means the OpenAI-compatible one. */
   transcription_endpoint_provider?: TranscriptionEndpointProvider;
   /** The OpenAI-compatible provider's base address, such as https://api.openai.com/v1. */
@@ -960,8 +998,6 @@ export interface Settings {
   enable_live_transcription?: boolean;
   /** Install-wide, admin-only: provisional labels require CUDA. */
   live_speaker_labels?: "off" | "auto";
-  /** Install-wide, admin-only: past eight voices, keep Nemotron's turns and let clustering name them. */
-  live_speaker_labels_keep_nemotron?: boolean;
   /** Install-wide, admin-only: a reply's first words go to the person replying, live and final. */
   sentence_start_correction?: boolean;
   /** Install-wide: rolling word agreement; "auto" (the default) on CUDA, "always" on CPU too. */
@@ -1045,12 +1081,7 @@ export interface Settings {
   install_notes_template_id?: number | null;
   glossary_terms?: string;
   install_glossary_terms?: string;
-  glossary_suggestions_enabled?: boolean;
-  glossary_suggestions_limit?: number;
   enable_vad?: boolean;
-  // "Faster speaker separation": with VAD on, whether speaker separation hears
-  // the muted audio. Default false. Transcription always does (#961).
-  vad_mute_diarization?: boolean;
   enable_diarization?: boolean;
   // Processing tuning (lib/processingTuning.ts). null means inherit the
   // install's value, else the shipped default.
@@ -1148,8 +1179,6 @@ export interface LanguageChoice {
 
 export interface TranscriptionEngineLanguageCapability {
   forced_language: boolean;
-  /** False when the engine can't detect a language (Canary transcribes "auto" as English). */
-  auto_detect: boolean;
   guidance: string;
 }
 
@@ -1158,7 +1187,7 @@ export interface LanguageRegistry {
   notes_languages: LanguageChoice[];
   custom_instruction_max_length: number;
   engine_capabilities: Record<
-    "whisper" | "canary" | "parakeet",
+    "whisper" | "parakeet",
     TranscriptionEngineLanguageCapability
   >;
 }
@@ -1567,7 +1596,7 @@ export interface SystemModelStatus {
 
 /** Which local model assets a preparation request should fetch. `active` covers
  * whatever the saved transcription settings need. */
-export type ModelPreparationTarget = "active" | "core" | "parakeet" | "canary" | "nemotron" | "forced_aligner";
+export type ModelPreparationTarget = "active" | "core" | "parakeet" | "nemotron" | "forced_aligner";
 
 export interface ModelPreparationResponse {
   task_id: string;
@@ -1695,6 +1724,8 @@ export interface ReleaseInfo {
   body: string | null;
   draft: boolean;
   prerelease: boolean;
+  /** Its notes have the heading that marks a security release. */
+  is_security: boolean;
   assets: ReleaseAsset[];
 }
 
@@ -1709,6 +1740,8 @@ export interface VersionInfo {
   latest_version: string | null;
   is_update_available: boolean;
   update_status: UpdateStatus;
+  /** The pending update is a security release, or has one on the way to it. */
+  is_security_update: boolean;
   release_url: string | null;
   current_release_url?: string | null;
   latest_published_at?: string | null;
@@ -1716,16 +1749,26 @@ export interface VersionInfo {
   releases: ReleaseInfo[];
 }
 
-/** Whether to show the signed-in admin the update notification. */
+/**
+ * What to tell the signed-in owner or admin about a newer release. Everyone
+ * else is told nothing: no update, and no latest version.
+ */
 export interface UpdateNotice {
-  show: boolean;
+  /** Drives the entry in the navigation, which no dismissal hides. */
+  is_update_available: boolean;
+  /** Drives the notification, which Later and Snooze hide. */
+  show_toast: boolean;
+  is_security_update: boolean;
   current_version: string;
   latest_version: string | null;
-  release_url: string | null;
 }
 
-/** Skip hides one release for good; remind hides it until the next login. */
-export type UpdateNoticeAction = "skip" | "remind";
+/**
+ * Later hides the notification for one release until the next sign-in. Snooze
+ * hides it for a week, whatever is released meanwhile short of a security
+ * release.
+ */
+export type UpdateNoticeAction = "later" | "snooze";
 
 export interface SpeakerSegment {
   recording_id: RecordingId;
@@ -1749,18 +1792,16 @@ export interface SegmentSelection {
   end: number;
 }
 
-/** The final pass's engines: the local three, and the transcription endpoint's providers. */
+/** The final pass's engines: the local two, and the transcription endpoint's providers. */
 export type FinalTranscriptionEngine =
   | "whisper"
   | "parakeet"
-  | "canary"
   | TranscriptionEndpointProvider;
 
 export interface ReprocessRequest {
   transcription_backend: FinalTranscriptionEngine;
   whisper_model_size?: string;
   parakeet_model?: string;
-  canary_model?: string;
   /**
    * Omit to keep the recording's existing cap; null clears it back to
    * auto-detect; a number sets it.
@@ -1880,6 +1921,8 @@ export interface AnalyticsMetrics {
   silence: { speech_ms: number; silence_ms: number; silence_share: number };
   // Finalised UNKNOWN lines left out because the transcript view hides them.
   unattributed: { utterance_count: number; speech_ms: number };
+  // Lines the user moved to the background as noise, also left out.
+  background?: { utterance_count: number; speech_ms: number };
   overlap: {
     overlapped_ms: number;
     overlap_share: number;
@@ -2125,4 +2168,39 @@ export interface AnalyticsAi {
   // covers only up to analysed_through_ms.
   transcript_truncated: boolean;
   analysed_through_ms: number;
+}
+
+/** What a suggested glossary term is; a mishearing also has `heard_as`. */
+export type GlossarySuggestionKind = "project" | "product" | "acronym" | "jargon";
+
+export interface GlossarySuggestion {
+  term: string;
+  kind: GlossarySuggestionKind;
+  /** The line Add writes to the glossary, as `Term: meaning`. */
+  line: string;
+  /** How the transcript spelled the term, for a likely mishearing. */
+  heard_as: string | null;
+}
+
+export type GlossarySuggestionsStatus = "pending" | "generating" | "completed" | "error";
+
+/** A meeting's glossary suggestions, as the caller reads them. */
+export interface GlossarySuggestions {
+  recording_id: RecordingId;
+  /** False until the meeting has finished processing. */
+  available: boolean;
+  status: GlossarySuggestionsStatus;
+  error_message: string | null;
+  /** Without the terms the caller's glossary, the shared one or their dismissals cover. */
+  suggestions: GlossarySuggestion[];
+  /** How many the meeting's list holds, before that filtering. */
+  total: number;
+  limit: number;
+}
+
+export interface GlossaryAddResult {
+  added: string[];
+  /** Lines whose term the caller's glossary already defined, left as they were. */
+  already: string[];
+  state: GlossarySuggestions;
 }

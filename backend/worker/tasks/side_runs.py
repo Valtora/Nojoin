@@ -31,6 +31,7 @@ from backend.models.recording import (
 from backend.models.transcript import Transcript
 from backend.utils.generation_claim import GENERATING, GENERATION_CLAIM_EXPIRY, RunKind
 from backend.utils.generation_run import run_predicate
+from backend.utils.held_processing_step import take_held_processing_step
 from backend.utils.time import utc_now
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,6 @@ def claim_heartbeat(
     *,
     interval: float = CLAIM_HEARTBEAT_INTERVAL_SECONDS,
     run_id: str | UUID | None = None,
-    renew: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     """Renew the transcript's ``field`` claim every ``interval`` while the block runs.
 
@@ -74,28 +74,37 @@ def claim_heartbeat(
     with the block, or with the process when the worker is lost, which is what
     lets a lost run's claim expire. backend.core.single_flight renews its
     Redis keys the same way.
-    A supplied renewal callback replaces the default transcript renewal.
+    """
+    with renewing(
+        lambda: renew_transcript_claim(recording_id, field, run_id=run_id),
+        what=f"the {field} claim of recording {recording_id}",
+        interval=interval,
+    ):
+        yield
+
+
+@contextmanager
+def renewing(
+    renew: Callable[[], None],
+    *,
+    what: str,
+    interval: float = CLAIM_HEARTBEAT_INTERVAL_SECONDS,
+) -> Iterator[None]:
+    """Call ``renew`` every ``interval`` on a thread of its own while the block runs.
+
+    ``renew`` opens its own session. ``what`` names the claim in the warning a
+    failed renewal logs.
     """
     stop = threading.Event()
 
     def beat() -> None:
         while not stop.wait(interval):
             try:
-                if renew is None:
-                    renew_transcript_claim(recording_id, field, run_id=run_id)
-                else:
-                    renew()
+                renew()
             except Exception:  # noqa: BLE001 -- boundary: a missed renewal only brings the expiry closer; the run goes on
-                logger.warning(
-                    "Could not renew the %s claim of recording %s",
-                    field,
-                    recording_id,
-                    exc_info=True,
-                )
+                logger.warning("Could not renew %s", what, exc_info=True)
 
-    thread = threading.Thread(
-        target=beat, name=f"claim-heartbeat-{recording_id}", daemon=True
-    )
+    thread = threading.Thread(target=beat, name="claim-heartbeat", daemon=True)
     thread.start()
     try:
         yield
@@ -108,17 +117,26 @@ def hand_back_side_run_hold(session: Session, recording: Recording) -> None:
     """Return a held meeting to the state its transcript describes, uncommitted.
 
     A side run never repairs a failed transcription, so a recording whose ASR
-    failed goes back to ERROR rather than reading as finished.
+    failed goes back to ERROR rather than reading as finished. Nor does it
+    finish a full run: a meeting whose last one failed after transcription
+    gets back the step the hold kept, which says so (#1281).
     """
     transcript = session.exec(
         select(Transcript).where(Transcript.recording_id == recording.id)
     ).first()
+    held_step = take_held_processing_step(transcript)
+    if transcript is not None:
+        session.add(transcript)
     if transcript is not None and transcript.transcription_failed():
         recording.status = RecordingStatus.ERROR
         recording.processing_step = transcript.error_message or "Transcription failed"
     else:
         recording.status = RecordingStatus.PROCESSED
-        recording.processing_step = "Completed"
+        recording.processing_step = (
+            held_step
+            if held_step and recording.processing_completed_at is None
+            else "Completed"
+        )
     recording.client_status = ClientStatus.IDLE
     session.add(recording)
 

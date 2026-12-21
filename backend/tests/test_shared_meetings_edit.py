@@ -3,15 +3,20 @@ in, and the notes conflict that keeps two editors from overwriting each other.""
 
 from __future__ import annotations
 
+import contextvars
+
 import pytest
 from sqlmodel import select
 
 from backend.models.recording import Recording
+from backend.models.recording_public import serialize_recording_speaker
 from backend.models.recording_share import RecordingShare
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.timeline_note import TimelineNote
+from backend.services.recording_access import Access, note_caller_access
 from backend.tests.sso_sharing_support import build_harness
 from backend.utils.notes_revision import notes_revision
+from backend.utils.time import utc_now
 
 
 @pytest.fixture
@@ -237,6 +242,42 @@ async def test_shared_reads_leave_out_the_owners_contact_details(
     assert alice(shared)["email"] is None
     assert alice(shared)["phone_number"] is None
     assert alice(shared)["notes"] is None
+
+
+def _alice_as_read(*, owner: bool):
+    """A linked speaker as a read serialises it, in a fresh context."""
+    if owner:
+        note_caller_access(Access.OWNER)
+    stamps = {"created_at": utc_now(), "updated_at": utc_now()}
+    speaker = RecordingSpeaker(
+        id=1,
+        recording_id=1,
+        diarization_label="SPEAKER_00",
+        global_speaker_id=1,
+        **stamps,
+    )
+    speaker.global_speaker = GlobalSpeaker(
+        id=1,
+        name="Alice",
+        user_id=1,
+        email="alice@example.org",
+        phone_number="+31 6 1234 5678",
+        notes="Prefers mornings",
+        **stamps,
+    )
+    person = serialize_recording_speaker(speaker, recording_public_id="rec-1")
+    assert person.global_speaker is not None
+    return person.global_speaker
+
+
+def test_a_read_that_resolved_no_access_leaves_out_contact_details() -> None:
+    """A read that never resolved the caller's level fails closed (#1289)."""
+    unresolved = contextvars.Context().run(_alice_as_read, owner=False)
+    assert (unresolved.name, unresolved.email) == ("Alice", None)
+    assert (unresolved.phone_number, unresolved.notes) == (None, None)
+
+    owned = contextvars.Context().run(_alice_as_read, owner=True)
+    assert (owned.email, owned.notes) == ("alice@example.org", "Prefers mornings")
 
 
 async def _speaker(harness, recording, label: str) -> RecordingSpeaker:
@@ -492,21 +533,9 @@ async def _link_to_alice(harness, user, recording):
     return linked
 
 
-@pytest.fixture(params=["canonical", "legacy"])
-def rename_path(request, monkeypatch) -> str:
-    """Both write paths of a rename: canonical lines, and the legacy segments."""
-    if request.param == "legacy":
-        from backend.api.v1.endpoints.speakers import routes_recording
-
-        monkeypatch.setattr(
-            routes_recording, "_canonical_transcript_writes_enabled", lambda: False
-        )
-    return request.param
-
-
 @pytest.mark.anyio
 async def test_an_editors_link_gives_the_owners_person_no_voiceprint(
-    harness, meeting, rename_path
+    harness, meeting
 ) -> None:
     owner, editor, _, recording, ids = meeting
     await _give_voices(harness, recording, ids, alice=None)
@@ -525,7 +554,7 @@ async def test_an_editors_link_gives_the_owners_person_no_voiceprint(
 
 @pytest.mark.anyio
 async def test_an_editors_link_leaves_the_owners_voiceprint_unblended(
-    harness, meeting, rename_path
+    harness, meeting
 ) -> None:
     owner, editor, _, recording, ids = meeting
     await _give_voices(harness, recording, ids, alice=ALICE_VOICE)
@@ -540,7 +569,7 @@ async def test_an_editors_link_leaves_the_owners_voiceprint_unblended(
 
 @pytest.mark.anyio
 async def test_an_editors_link_is_still_judged_against_the_voiceprint(
-    harness, meeting, rename_path
+    harness, meeting
 ) -> None:
     from backend.models.speaker import RecordingSpeakerDriftRefusal
 
@@ -630,30 +659,28 @@ async def test_the_connectors_speakers_leave_out_the_owners_contact_details(
 
 @pytest.mark.anyio
 async def test_a_line_an_editor_moves_does_not_teach_the_owners_person(
-    harness, meeting, monkeypatch, stub_celery_dispatch
+    harness, meeting, stub_celery_dispatch
 ) -> None:
-    from backend.api.v1.endpoints.transcripts import routes_segments
     from backend.models.transcript import Transcript
 
     owner, editor, _, recording, _ = meeting
-    monkeypatch.setattr(
-        routes_segments, "_canonical_transcript_writes_enabled", lambda: False
-    )
-    segment = {"start": 0.0, "end": 4.0, "speaker": "SPEAKER_00", "text": "Hello"}
+    async with harness.session_maker() as session:
+        transcript = (
+            await session.execute(
+                select(Transcript).where(Transcript.recording_id == recording.id)
+            )
+        ).scalar_one()
+        transcript.segments = [
+            {"start": 0.0, "end": 4.0, "speaker": "SPEAKER_00", "text": "Hello"},
+            {"start": 6.0, "end": 10.0, "speaker": "SPEAKER_00", "text": "Again"},
+        ]
+        await session.commit()
 
-    async def move_line_to_dave(user) -> list:
-        async with harness.session_maker() as session:
-            transcript = (
-                await session.execute(
-                    select(Transcript).where(Transcript.recording_id == recording.id)
-                )
-            ).scalar_one()
-            transcript.segments = [dict(segment)]
-            await session.commit()
+    async def move_line_to_dave(user, index: int) -> list:
         stub_celery_dispatch.clear()
         async with harness.client(user) as client:
             response = await client.put(
-                f"/api/v1/transcripts/{recording.public_id}/segments/0",
+                f"/api/v1/transcripts/{recording.public_id}/segments/{index}",
                 json={"new_speaker_name": "Dave", "diarization_label": "SPEAKER_01"},
             )
         assert response.status_code == 200, response.text
@@ -663,8 +690,8 @@ async def test_a_line_an_editor_moves_does_not_teach_the_owners_person(
             if name == "backend.worker.tasks.update_speaker_embedding_task"
         ]
 
-    (editor_dispatch,) = await move_line_to_dave(editor)
+    (editor_dispatch,) = await move_line_to_dave(editor, 0)
     assert editor_dispatch[1] == {"teach_person": False}
-    (owner_dispatch,) = await move_line_to_dave(owner)
+    (owner_dispatch,) = await move_line_to_dave(owner, 1)
     # The owner's call is unchanged, so an older worker still takes it.
     assert owner_dispatch[1] is None

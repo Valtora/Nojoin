@@ -37,6 +37,7 @@ from backend.processing.embedding import (
     RecordingVoiceprint,
     blend_voiceprint,
     cosine_similarity,
+    embeddings_are_comparable,
     is_drift_refused,
     lock_blocks_user_link,
     meets_library_evidence_floor,
@@ -50,15 +51,10 @@ from backend.services.person_meetings import (
 )
 from backend.services.recording_identity_service import get_recordings_by_public_ids
 from backend.services.tag_ownership import require_own_tag_ids
-from backend.utils.canonical_pipeline import (
-    build_transcript_segments_for_read,
-    recording_ready_for_canonical_backfill,
-    update_recording_speaker_identity,
-)
+from backend.utils.canonical_pipeline import build_transcript_segments_for_read
 from backend.utils.embedding_audio import select_recording_audio_for_embedding
 from backend.utils.speaker_names.preferences import library_learns_automatically
 from backend.utils.speaker_names.review import link_voice_match
-from backend.utils.transcript_change import change_sequence_bump
 
 from .helpers import (
     MEASURED_EXTRACTION_TASK,
@@ -67,22 +63,30 @@ from .helpers import (
     SpeakerSegment,
     SpeakerSplitRead,
     SpeakerSplitRequest,
-    _canonical_transcript_writes_enabled,
     _carry_drift_refusals,
     _lift_drift_refusals,
     _load_segments_for_speaker_work,
-    _merge_local_speakers,
     _persist_segments_for_speaker_work,
     _require_recordings_support_speaker_mutations,
-    _settling_recordings,
+    _spans_to_learn_from,
+)
+from .people_changes import (
+    keep_name_on_naming_acts,
+    lock_person_and_meetings,
+    move_links_to_person,
+    rename_person,
 )
 from .router import router
 from .split_voiceprints import (
     apply_split_to_new_person,
     apply_split_to_original,
     apply_split_to_original_speaker,
+    background_speaker_ids,
+    line_teaches,
     original_links_elsewhere,
     other_recording_voiceprints,
+    span_selects,
+    spans_that_teach,
     speakers_uncounted_before_split,
     split_extraction_failed,
 )
@@ -237,6 +241,7 @@ async def merge_speakers(
     """
     Merge source speaker into target speaker.
     Reassigns all recording speakers from source to target, then deletes source.
+    Meetings from any pipeline generation are included (#1307).
     """
     source = await db.get(GlobalSpeaker, request.source_speaker_id)
     target = await db.get(GlobalSpeaker, request.target_speaker_id)
@@ -250,66 +255,7 @@ async def merge_speakers(
     if source.id == target.id:
         raise HTTPException(status_code=400, detail="Cannot merge speaker into itself")
 
-    stmt = select(RecordingSpeaker).where(
-        RecordingSpeaker.global_speaker_id == source.id
-    )
-    result = await db.execute(stmt)
-    source_recording_speakers = result.scalars().all()
-
-    await _require_recordings_support_speaker_mutations(
-        db,
-        [rs.recording_id for rs in source_recording_speakers],
-    )
-    marked_recordings = await _settling_recordings(db, source_recording_speakers)
-
-    for rs in source_recording_speakers:
-        # Check if target already has a speaker in this recording
-        stmt = select(RecordingSpeaker).where(
-            RecordingSpeaker.recording_id == rs.recording_id,
-            RecordingSpeaker.global_speaker_id == target.id,
-        )
-        result = await db.execute(stmt)
-        target_rs = result.scalar_one_or_none()
-
-        if target_rs:
-            # COLLISION: Target exists in this recording.
-            # Merges the local speakers to prevent duplicates in the meeting view.
-            if rs.id != target_rs.id:
-                await _merge_local_speakers(
-                    db,
-                    rs.recording_id,
-                    rs.diarization_label,
-                    target_rs.diarization_label,
-                    actor_user_id=current_user.id,
-                )
-        else:
-            recording = await db.get(Recording, rs.recording_id)
-            if rs.recording_id in marked_recordings or (
-                recording is not None
-                and _canonical_transcript_writes_enabled()
-                and recording_ready_for_canonical_backfill(recording.status)
-            ):
-                await db.run_sync(
-                    lambda sync_session: update_recording_speaker_identity(
-                        sync_session,
-                        recording_id=rs.recording_id,
-                        diarization_label=rs.diarization_label,
-                        new_speaker_name=target.name,
-                        target_global_speaker_id=target.id,
-                        actor_user_id=current_user.id,
-                        merge_global_embedding_alpha=None,
-                        source="api",
-                        # A confirmed speaker's name now names the target,
-                        # so a later run carries it there; a pending match
-                        # moves without being confirmed.
-                        confirm=bool(rs.identity_locked),
-                    )
-                )
-            else:
-                rs.global_speaker_id = target.id
-                rs.name = target.name
-                rs.local_name = None
-                db.add(rs)
+    await move_links_to_person(db, source, target, current_user.id)
 
     # A locked target keeps their voiceprint; one with none still takes the
     # source's, as any link the user makes would give them one.
@@ -334,6 +280,9 @@ async def update_global_speaker(
 ):
     """
     Update a global speaker (Person).
+
+    A new name reaches their speakers and the AI notes of every meeting they
+    are linked to, whatever pipeline generation it is from (#1307).
     """
     speaker = await db.get(GlobalSpeaker, speaker_id)
     if not speaker or speaker.user_id != current_user.id:
@@ -356,25 +305,7 @@ async def update_global_speaker(
         existing = result.scalar_one_or_none()
         if existing and existing.id != speaker_id:
             raise HTTPException(status_code=400, detail="Speaker name already exists")
-        speaker.name = speaker_in.name
-
-        # Propagate name change to RecordingSpeakers
-        stmt = select(RecordingSpeaker).where(
-            RecordingSpeaker.global_speaker_id == speaker_id
-        )
-        result = await db.execute(stmt)
-        linked_speakers = result.scalars().all()
-
-        await _require_recordings_support_speaker_mutations(
-            db,
-            [rs.recording_id for rs in linked_speakers],
-        )
-
-        for rs in linked_speakers:
-            rs.name = speaker_in.name
-            db.add(rs)
-        renamed = {rs.recording_id for rs in linked_speakers}
-        await db.execute(change_sequence_bump(*renamed))
+        await rename_person(db, speaker_id, speaker_in.name)
 
     if speaker_in.color is not None:
         speaker.color = speaker_in.color
@@ -439,6 +370,8 @@ async def delete_global_speaker(
     if not speaker or speaker.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Speaker not found")
 
+    # A rename that finished while this waited leaves its name to the meetings.
+    speaker = await lock_person_and_meetings(db, speaker_id, deleting=True)
     linked_result = await db.execute(
         select(RecordingSpeaker).where(RecordingSpeaker.global_speaker_id == speaker_id)
     )
@@ -446,6 +379,7 @@ async def delete_global_speaker(
         if not recording_speaker.local_name:
             recording_speaker.local_name = speaker.name
             db.add(recording_speaker)
+    await keep_name_on_naming_acts(db, speaker)
 
     await db.delete(speaker)
     await db.commit()
@@ -538,7 +472,7 @@ async def recalibrate_voiceprint(
 
     recording_segments = defaultdict(list)
     for s in segments:
-        recording_segments[s.recording_id].append((s.start, s.end))
+        recording_segments[s.recording_id].append(s)
 
     recordings = await get_recordings_by_public_ids(
         db,
@@ -553,9 +487,12 @@ async def recalibrate_voiceprint(
     used: list[tuple[Recording, list[tuple[float, float]]]] = []
     device_str = speakers_module.config_manager.get("processing_device", "cpu")
 
-    for recording_public_id, segs in recording_segments.items():
+    for recording_public_id, selections in recording_segments.items():
         rec = recordings_by_public_id.get(recording_public_id)
         if rec is None:
+            continue
+        segs = await _spans_to_learn_from(db, rec, selections)
+        if not segs:
             continue
 
         user_settings = current_user.settings or {}
@@ -736,22 +673,8 @@ async def split_speaker(
             segments_modified = False
 
             for t_seg in transcript_segments:
-                is_selected = False
-                t_start = t_seg["start"]
-                t_end = t_seg["end"]
-
-                for sel in segments:
-                    overlap_start = max(t_start, sel.start)
-                    overlap_end = min(t_end, sel.end)
-                    overlap = max(0, overlap_end - overlap_start)
-                    duration = t_end - t_start
-
-                    if duration > 0 and (overlap / duration) > 0.5:
-                        is_selected = True
-                        break
-
                 seg_copy = dict(t_seg)
-                if is_selected:
+                if any(span_selects(sel, t_seg) for sel in segments):
                     seg_copy["speaker"] = split_label
                     segments_modified = True
                 new_trans_segments.append(seg_copy)
@@ -767,24 +690,31 @@ async def split_speaker(
         existing_rs = result.scalar_one_or_none()
 
         if not existing_rs:
-            seg_tuples = [(s.start, s.end) for s in segments]
+            # Only the spans that take no line in the background (#1283).
+            seg_tuples = spans_that_teach(
+                segments,
+                transcript_segments,
+                await background_speaker_ids(db, rec_id),
+            )
             target_audio = select_recording_audio_for_embedding(rec)
 
-            task = await dispatch_task(
-                MEASURED_EXTRACTION_TASK,
-                args=[target_audio, seg_tuples, device_str, hf_token],
-            )
-            try:
-                voiceprint = RecordingVoiceprint.from_task_result(
-                    await run_in_threadpool(task.get, timeout=60)
+            voiceprint = None
+            if seg_tuples:
+                task = await dispatch_task(
+                    MEASURED_EXTRACTION_TASK,
+                    args=[target_audio, seg_tuples, device_str, hf_token],
                 )
-                if voiceprint:
-                    new_speaker_voiceprints.append(voiceprint)
-            except Exception as e:  # noqa: BLE001 -- boundary: task.get re-raises whatever the worker raised; all of it refuses the split
-                logger.error(
-                    f"Failed embedding extract during split (Rec {rec_id}): {e}"
-                )
-                raise split_extraction_failed() from e
+                try:
+                    voiceprint = RecordingVoiceprint.from_task_result(
+                        await run_in_threadpool(task.get, timeout=60)
+                    )
+                except Exception as e:  # noqa: BLE001 -- boundary: task.get re-raises whatever the worker raised; all of it refuses the split
+                    logger.error(
+                        f"Failed embedding extract during split (Rec {rec_id}): {e}"
+                    )
+                    raise split_extraction_failed() from e
+            if voiceprint:
+                new_speaker_voiceprints.append(voiceprint)
 
             rs = RecordingSpeaker(
                 recording_id=rec_id,
@@ -853,8 +783,9 @@ async def split_speaker(
             recording=rec,
             transcript=transcript,
         )
+        background = await background_speaker_ids(db, rec_id)
         for t_seg in transcript_segments:
-            if t_seg.get("speaker") in valid_labels:
+            if t_seg.get("speaker") in valid_labels and line_teaches(t_seg, background):
                 remaining_seg_tuples.append((t_seg["start"], t_seg["end"]))
 
         voiceprint = None
@@ -943,6 +874,8 @@ async def scan_for_matches(
             RecordingSpeaker.embedding != None,
             Recording.user_id == current_user.id,
         )
+        # The order a person's rename or merge locks the transcripts in.
+        .order_by(RecordingSpeaker.recording_id, RecordingSpeaker.id)
     )
     result = await db.execute(stmt)
     candidates = result.scalars().all()
@@ -955,7 +888,8 @@ async def scan_for_matches(
         if recording is None or not recording_supports_unified_mutations(recording):
             continue
 
-        if not cand.embedding:
+        # A voiceprint from another extraction version scores on another scale.
+        if not cand.embedding or not embeddings_are_comparable(speaker, cand):
             continue
 
         score = cosine_similarity(speaker.embedding, cand.embedding)
@@ -964,7 +898,7 @@ async def scan_for_matches(
 
         runner_up_score = 0.0
         for other_gs in other_global_speakers:
-            if not other_gs.embedding:
+            if not other_gs.embedding or not embeddings_are_comparable(other_gs, cand):
                 continue
             other_score = cosine_similarity(other_gs.embedding, cand.embedding)
             if other_score > runner_up_score:

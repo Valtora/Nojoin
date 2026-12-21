@@ -21,6 +21,7 @@ from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.tag import RecordingTag, Tag
 from backend.models.transcript import Transcript
 from backend.services.person_meetings import counted_speaker
+from backend.utils.canonical_pipeline.background import foreground_line_clause
 from backend.utils.canonical_pipeline.constants import ACTIVE_UTTERANCE_STATES
 
 _ACTIVE_STATES = sorted(ACTIVE_UTTERANCE_STATES)
@@ -76,6 +77,7 @@ def _active_line_contains(term: str) -> ColumnElement[bool]:
         select(col(TranscriptUtterance.id))
         .where(col(TranscriptUtterance.recording_id) == col(Recording.id))
         .where(col(TranscriptUtterance.state).in_(_ACTIVE_STATES))
+        .where(foreground_line_clause())
         .where(_contains(col(TranscriptUtterance.text), term))
         .correlate(Recording)
     )
@@ -87,6 +89,7 @@ def _joined_lines_contain(term: str) -> ColumnElement[bool]:
         select(col(TranscriptUtterance.text))
         .where(col(TranscriptUtterance.recording_id) == col(Recording.id))
         .where(col(TranscriptUtterance.state).in_(_ACTIVE_STATES))
+        .where(foreground_line_clause())
         .order_by(col(TranscriptUtterance.sort_key), col(TranscriptUtterance.id))
         .correlate(Recording)
         .subquery()
@@ -122,13 +125,37 @@ def _canonical_text_contains(term: str) -> ColumnElement[bool]:
     return or_(whole, and_(*prefilter, _joined_lines_contain(term)))
 
 
+def _has_background() -> ColumnElement[bool]:
+    """A meeting with a speaker or line the user moved to the background (#1204).
+
+    Its stored text still holds those lines, so its own lines are searched.
+    """
+    return or_(
+        exists(
+            select(col(RecordingSpeaker.id))
+            .where(col(RecordingSpeaker.recording_id) == col(Recording.id))
+            .where(col(RecordingSpeaker.is_background).is_(True))
+            .correlate(Recording)
+        ),
+        exists(
+            select(col(TranscriptUtterance.id))
+            .where(col(TranscriptUtterance.recording_id) == col(Recording.id))
+            .where(col(TranscriptUtterance.background_override).is_(True))
+            .correlate(Recording)
+        ),
+    )
+
+
 def _transcript_contains(term: str) -> ColumnElement[bool]:
     return exists(
         select(col(Transcript.id))
         .where(col(Transcript.recording_id) == col(Recording.id))
         .where(
             case(
-                (_settling_marked(), _canonical_text_contains(term)),
+                (
+                    or_(_settling_marked(), _has_background()),
+                    _canonical_text_contains(term),
+                ),
                 else_=_contains(col(Transcript.text), term),
             )
         )
@@ -152,6 +179,7 @@ def _speaker_name_contains(term: str) -> ColumnElement[bool]:
         )
         .where(col(RecordingSpeaker.recording_id) == col(Recording.id))
         .where(col(RecordingSpeaker.merged_into_id).is_(None))
+        .where(col(RecordingSpeaker.is_background).is_(False))
         .where(_contains(shown_name, term))
         .correlate(Recording)
     )

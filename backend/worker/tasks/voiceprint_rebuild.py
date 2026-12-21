@@ -32,6 +32,8 @@ from enum import Enum
 
 import numpy as np
 
+from backend.processing.engines.errors import is_task_interruption
+
 from .constants import *  # noqa: F403
 
 
@@ -45,7 +47,8 @@ def _ranges_from_utterances(session, recording_id: int) -> tuple[dict, set[int]]
     half's audio to the original speaker.
 
     Also returns every speaker a line names in any state, since the table
-    speaks for those speakers even when none of their lines is shown.
+    speaks for those speakers even when none of their lines is shown. A line
+    the user moved to the background on its own gives no range (#1204).
     """
     from backend.models.pipeline import TranscriptUtterance
     from backend.utils.canonical_pipeline.constants import ACTIVE_UTTERANCE_STATES
@@ -59,11 +62,13 @@ def _ranges_from_utterances(session, recording_id: int) -> tuple[dict, set[int]]
             TranscriptUtterance.start_ms,
             TranscriptUtterance.end_ms,
             TranscriptUtterance.state.in_(ACTIVE_UTTERANCE_STATES),
+            TranscriptUtterance.background_override,
         )
         .where(TranscriptUtterance.recording_id == recording_id)
         .where(TranscriptUtterance.recording_speaker_id.isnot(None))
     ).all()
-    for speaker_id, start_ms, end_ms, shown in rows:
+    for speaker_id, start_ms, end_ms, shown, background in rows:
+        shown = shown and background is not True
         if speaker_id is None:
             continue
         named.add(int(speaker_id))
@@ -93,7 +98,7 @@ def _ranges_from_transcript_segments(session, recording_id: int) -> dict:
 
     for segment in transcript.segments:
         speaker_id = by_label.get(segment.get("speaker"))
-        if speaker_id is None:
+        if speaker_id is None or segment.get("background_override") is True:
             continue
         start = segment.get("start")
         end = segment.get("end")
@@ -310,6 +315,9 @@ def _rebuild_recording_speakers(
                 audio_path, segments, device_str=device
             )
         except Exception as e:  # noqa: BLE001 -- boundary: per-speaker best effort
+            # A time limit or a termination is not a failed speaker: it ends the run.
+            if is_task_interruption(e):
+                raise
             # Left stale on purpose. An exception here can be transient (a
             # decode hiccup, a busy device), so a later run must be able to
             # retry rather than find the voiceprint already discarded.

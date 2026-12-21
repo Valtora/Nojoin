@@ -238,7 +238,7 @@ func loginError(err error) error {
 		case ae.Code == papi.CodeHumanVerification:
 			return humanVerificationError(ae)
 		case ae.Code == papi.CodeWrongCredentials:
-			return protocol.Errorf(protocol.CodeLoginFailed, "Proton did not accept the username or password.").WithProvider(ae.Code, ae.Status)
+			return ae.Annotate(protocol.Errorf(protocol.CodeLoginFailed, "Proton did not accept the username or password."))
 		}
 	}
 	if errors.Is(err, papi.ErrAccessTokenExpired) {
@@ -253,7 +253,7 @@ func humanVerificationError(ae *papi.APIError) *protocol.Error {
 		HumanVerificationToken   string
 	}
 	_ = json.Unmarshal(ae.Details, &details)
-	e := protocol.Errorf(protocol.CodeHumanVerification, "Proton wants to check that a person is signing in.").WithProvider(ae.Code, ae.Status)
+	e := ae.Annotate(protocol.Errorf(protocol.CodeHumanVerification, "Proton wants to check that a person is signing in."))
 	methods := details.HumanVerificationMethods
 	if methods == nil {
 		methods = []string{}
@@ -284,8 +284,9 @@ func Login2FA(ctx context.Context, c *papi.Client, sess protocol.Session, args L
 	}
 	if err := c.Post(ctx, "/auth/v4/2fa", map[string]string{"TwoFactorCode": code}, &out); err != nil {
 		var ae *papi.APIError
-		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests {
-			return nil, protocol.Errorf(protocol.CodeTwoFactorFailed, "Proton did not accept the two-factor code.").WithProvider(ae.Code, ae.Status)
+		// A 404 is a route Proton no longer serves, not a wrong code.
+		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != http.StatusTooManyRequests && ae.Status != http.StatusNotFound {
+			return nil, ae.Annotate(protocol.Errorf(protocol.CodeTwoFactorFailed, "Proton did not accept the two-factor code."))
 		}
 		return nil, papi.ToProtocol(err, false)
 	}
@@ -331,7 +332,7 @@ func Refresh(ctx context.Context, c *papi.Client, sess protocol.Session) (*Refre
 		if refused {
 			e := protocol.Errorf(protocol.CodeAuthExpired, "Proton refused the refresh token; reconnect the account.").WithDetail("reason", "refresh_refused")
 			if ae != nil {
-				e.WithProvider(ae.Code, ae.Status)
+				ae.Annotate(e)
 			}
 			return nil, e
 		}

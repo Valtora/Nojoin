@@ -119,3 +119,169 @@ describe("useRecordingStatusNotifications transcription failures", () => {
     expect(errorToasts()).toEqual(['Meeting notes failed for "Weekly sync"']);
   });
 });
+
+describe("useRecordingStatusNotifications for a run that failed past transcription (#1281)", () => {
+  beforeEach(() => {
+    useNotificationStore.setState({ activeNotifications: [], history: [] });
+  });
+
+  // As the recordings list reads it: no transcript, whatever the caller's level.
+  const listed = (
+    status: RecordingStatus,
+    access: Recording["access"],
+    failed_after_transcription?: Recording["failed_after_transcription"],
+    processing_step?: string,
+  ) =>
+    ({
+      id: "rec-1",
+      name: "Weekly sync",
+      status,
+      access,
+      transcript: null,
+      ...(failed_after_transcription ? { failed_after_transcription } : {}),
+      ...(processing_step ? { processing_step } : {}),
+    }) as unknown as Recording;
+
+  const toasts = () =>
+    useNotificationStore
+      .getState()
+      .activeNotifications.map(({ type, message }) => ({ type, message }));
+
+  it.each(["owner", "edit", "view"] as const)(
+    "says the meeting was processed with a problem, not that it completed, to someone with %s access",
+    (access) => {
+      const { rerender } = watch(listed(RecordingStatus.PROCESSING, access));
+
+      rerender({ recordings: [listed(RecordingStatus.PROCESSED, access, "speakers")] });
+
+      expect(toasts()).toEqual([
+        {
+          type: "warning",
+          message: '"Weekly sync" was processed with a problem: its speakers could not be identified.',
+        },
+      ]);
+    },
+  );
+
+  it("says so when the list saw the run in error first", () => {
+    const step = "System Error: calendar link failed";
+    const { rerender } = watch(listed(RecordingStatus.PROCESSING, "owner"));
+    rerender({ recordings: [listed(RecordingStatus.ERROR, "owner", undefined, step)] });
+
+    rerender({ recordings: [listed(RecordingStatus.PROCESSED, "owner", "other", step)] });
+
+    // The run is in error for a moment before its transcript moves it on.
+    expect(toasts()).toEqual([
+      { type: "error", message: `"Weekly sync": ${step}` },
+      {
+        type: "warning",
+        message: '"Weekly sync" was processed with a problem: a step after transcription failed.',
+      },
+    ]);
+  });
+
+  it("still reports a run that finished as completed", () => {
+    const { rerender } = watch(listed(RecordingStatus.PROCESSING, "owner"));
+
+    rerender({ recordings: [listed(RecordingStatus.PROCESSED, "owner")] });
+
+    expect(toasts()).toEqual([
+      { type: "success", message: 'Processing completed for "Weekly sync"' },
+    ]);
+  });
+});
+
+describe("useRecordingStatusNotifications for a failed run on the recordings list", () => {
+  beforeEach(() => {
+    useNotificationStore.setState({ activeNotifications: [], history: [] });
+  });
+
+  // The list carries no transcript: only the status and the step.
+  const listed = (status: RecordingStatus, access: Recording["access"], step?: string) =>
+    ({
+      id: "rec-1",
+      name: "Weekly sync",
+      status,
+      access,
+      transcript: null,
+      ...(step ? { processing_step: step } : {}),
+    }) as unknown as Recording;
+
+  it.each([
+    ["owner", `"Weekly sync": ${OOM_MESSAGE}`],
+    ["edit", `"Weekly sync": ${OOM_MESSAGE}`],
+    ["view", '"Weekly sync" could not be processed.'],
+  ] as const)("tells someone with %s access", (access, message) => {
+    const { rerender } = watch(listed(RecordingStatus.PROCESSING, access));
+
+    rerender({ recordings: [listed(RecordingStatus.ERROR, access, OOM_MESSAGE)] });
+
+    expect(errorToasts()).toEqual([message]);
+  });
+
+  it("says a run failed when it stored no step", () => {
+    const { rerender } = watch(listed(RecordingStatus.QUEUED, "owner"));
+
+    rerender({ recordings: [listed(RecordingStatus.ERROR, "owner")] });
+
+    expect(errorToasts()).toEqual(['Processing failed for "Weekly sync"']);
+  });
+
+  it("stays quiet about a recording that was in error on load", () => {
+    const failed = listed(RecordingStatus.ERROR, "owner", OOM_MESSAGE);
+    const { rerender } = watch(failed);
+
+    rerender({ recordings: [{ ...failed }] });
+
+    expect(errorToasts()).toEqual([]);
+  });
+});
+
+describe("useRecordingStatusNotifications for the statuses on the recordings list", () => {
+  beforeEach(() => {
+    useNotificationStore.setState({ activeNotifications: [], history: [] });
+  });
+
+  // A list row: the two statuses in place of a transcript.
+  const row = (status: RecordingStatus, transcript_status: string, notes_status: string) =>
+    ({
+      id: "rec-1",
+      name: "Weekly sync",
+      status,
+      access: "view",
+      transcript: null,
+      transcript_status,
+      notes_status,
+    }) as unknown as Recording;
+
+  const toasts = () =>
+    useNotificationStore
+      .getState()
+      .activeNotifications.map(({ type, message }) => ({ type, message }));
+
+  it("says the transcript is ready", () => {
+    const { rerender } = watch(row(RecordingStatus.PROCESSING, "processing", "pending"));
+
+    rerender({ recordings: [row(RecordingStatus.PROCESSING, "completed", "pending")] });
+
+    expect(toasts()).toEqual([{ type: "success", message: 'Transcript ready for "Weekly sync"' }]);
+  });
+
+  it("says the notes were written", () => {
+    const { rerender } = watch(row(RecordingStatus.PROCESSED, "completed", "generating"));
+
+    rerender({ recordings: [row(RecordingStatus.PROCESSED, "completed", "completed")] });
+
+    expect(toasts()).toEqual([
+      { type: "success", message: 'Meeting notes generated for "Weekly sync"' },
+    ]);
+  });
+
+  it("says the notes failed, leaving why to the meeting's page", () => {
+    const { rerender } = watch(row(RecordingStatus.PROCESSED, "completed", "generating"));
+
+    rerender({ recordings: [row(RecordingStatus.PROCESSED, "completed", "error")] });
+
+    expect(toasts()).toEqual([{ type: "error", message: 'Meeting notes failed for "Weekly sync"' }]);
+  });
+});

@@ -63,7 +63,7 @@ const expectFinishedView = () => {
   expect(screen.getByTestId("transcript-scroll-region")).toBeInTheDocument();
   expect(screen.queryByTestId("live-transcript-panel")).not.toBeInTheDocument();
   expect(screen.queryByText(/Provisional\. Corrected when the recording is processed/)).not.toBeInTheDocument();
-  expect(screen.queryByText(/Lines settle as the conversation continues/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/The full transcript is being made/)).not.toBeInTheDocument();
 };
 
 /** Publication: the feed still answers, and the settled read waits until released. */

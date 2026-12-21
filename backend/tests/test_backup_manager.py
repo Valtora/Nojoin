@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import time
+import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +24,7 @@ import backend.core.backup.restore.runner as backup_runner
 import backend.core.backup.restore.stages as backup_stages
 import backend.core.backup.runtime as backup_runtime
 from backend.core.backup import BackupManager
+from backend.core.backup.restore.identity import _keep_archived_pipeline_generation
 from backend.core.encryption import decrypt_secret
 from backend.models.chat import ChatMessage  # noqa: F401
 from backend.models.context_chunk import ContextChunk  # noqa: F401
@@ -1769,9 +1771,9 @@ async def test_restore_settles_in_flight_recordings_and_drops_foreign_task_state
     assert restored.processing_step is None
     assert restored.processing_progress == 0
     assert restored.upload_progress == 0
-    # Un-classified, so the existing cutover machinery treats it exactly like a legacy
-    # row and rebuilds the canonical utterances from the transcript projection.
-    assert restored.pipeline_generation is None
+    # It keeps the generation it was archived as, so it takes edits as it did on the
+    # source; finalisation rebuilds its canonical utterances from the transcript (#1217).
+    assert restored.pipeline_generation == "unified"
 
     await source_context.async_engine.dispose()
     await target_context.async_engine.dispose()
@@ -2907,6 +2909,104 @@ async def test_timeline_notes_round_trip_and_a_colliding_or_deleted_id_is_remint
 
 
 @pytest.mark.anyio
+async def test_restored_notes_still_place_a_capture_whose_note_id_changed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A marker names its capture by the note's id (#1242), which may be reminted."""
+    kept, taken, deleted = (str(uuid.uuid4()) for _ in range(3))
+    source_context = build_test_context(tmp_path / "source")
+    patch_backup_manager(monkeypatch, source_context)
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", "source-encryption-key")
+    await seed_source_data(
+        source_context.async_session_maker, recording_meeting_uid="meeting-uid-captures"
+    )
+
+    def notes_of(*ids: str) -> str:
+        markers = "\n\n".join(f"[[capture:{note_id}]]" for note_id in ids)
+        return f"## Summary\n\nText.\n\n{markers}\n\nThe end of {taken}."
+
+    with Session(source_context.sync_engine) as session:
+        session.add(
+            TestTranscript(
+                id=90,
+                recording_id=40,
+                text="Text",
+                notes=notes_of(kept, taken, deleted),
+            )
+        )
+        for minute, note_id in enumerate((kept, taken, deleted)):
+            session.add(
+                TestTimelineNote(
+                    public_id=note_id,
+                    recording_id=40,
+                    created_by_user_id=1,
+                    kind="point",
+                    body=f"Capture {minute}",
+                    anchor_ms=minute * 60_000,
+                )
+            )
+        session.commit()
+    zip_path, _ = await BackupManager.create_backup(include_audio=False)
+    await source_context.async_engine.dispose()
+
+    target_context = build_test_context(tmp_path / "target")
+    patch_backup_manager(monkeypatch, target_context)
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", "target-encryption-key")
+    await seed_existing_target_recording(
+        target_context.async_session_maker,
+        meeting_uid="meeting-uid-unrelated",
+        audio_path="data/recordings/unrelated.wav",
+    )
+    with Session(target_context.sync_engine) as session:
+        session.add(
+            TestTranscript(id=91, recording_id=102, text="Text", notes=notes_of(taken))
+        )
+        session.add(
+            TestTimelineNote(
+                public_id=taken,
+                recording_id=102,
+                created_by_user_id=101,
+                kind="tail",
+                body="Belongs to the target.",
+            )
+        )
+        session.add(
+            TestTimelineNoteTombstone(
+                public_id=deleted,
+                recording_id=102,
+                deleted_at=datetime(2026, 3, 2, 10, 0),
+            )
+        )
+        session.commit()
+
+    _queue_restore_job("capture-markers")
+    await BackupManager.restore_backup("capture-markers", zip_path)
+    assert BackupManager.restore_jobs["capture-markers"]["status"] == "completed"
+
+    with Session(target_context.sync_engine) as session:
+        notes = {
+            transcript.recording_id: transcript.notes
+            for transcript in session.exec(select(TestTranscript)).all()
+        }
+        ids = [
+            note.public_id
+            for note in session.exec(
+                select(TestTimelineNote)
+                .where(TestTimelineNote.recording_id != 102)
+                .order_by(TestTimelineNote.anchor_ms)
+            ).all()
+        ]
+
+    assert ids[0] == kept and len({*ids, kept, taken, deleted}) == 5
+    # The target's own meeting keeps its marker, and a mention is not one.
+    assert notes.pop(102) == notes_of(taken)
+    assert list(notes.values()) == [notes_of(*ids)]
+
+    await target_context.async_engine.dispose()
+
+
+@pytest.mark.anyio
 async def test_a_recording_listed_twice_in_an_archive_keeps_each_note_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2996,3 +3096,27 @@ async def test_a_recording_listed_twice_in_an_archive_keeps_each_note_once(
     ]
 
     await target_context.async_engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("archived", "restored"),
+    [
+        ("unified", "unified"),
+        ("legacy_backfilled", "legacy_backfilled"),
+        ("legacy_reprocess_required", "legacy_reprocess_required"),
+        ("from-a-later-release", None),
+        (None, None),
+    ],
+)
+def test_a_restored_recording_keeps_the_generation_it_was_archived_as(
+    archived: str | None, restored: str | None
+) -> None:
+    # The source knew which pipeline wrote the transcript, so a unified recording
+    # restores unified and keeps taking edits (#1217). A value this installation
+    # does not know restores un-classified, for the startup cutover to settle.
+    ctx = SimpleNamespace(
+        model_cls=TestRecording, item_data={"pipeline_generation": archived}
+    )
+    _keep_archived_pipeline_generation(ctx)
+
+    assert ctx.item_data["pipeline_generation"] == restored

@@ -36,6 +36,8 @@ docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp \
   sh -c 'cd /tmp && npm i -s playwright@1.62.1 && cp /capture/capture.mjs . && node capture.mjs'
 ```
 
+On the host's network, a container that starts or stops while the capture runs can abort it with `ERR_NETWORK_CHANGED`, so run it again if that happens. `refresh.sh` avoids this by sharing the network of the seed's nginx container, and sets `SEED_FORWARD` so the seed's address still answers there.
+
 `capture/capture.mjs` signs in as `SEED_USERNAME` (default `demo`), visits every page and every tab of each recording, requests the archived, deleted and per-tag recording lists directly, fetches each recording's audio whole, and writes `index.json` plus one file per distinct response body. It marks the captured account as a non-administrator, as the demo account is, with no terms of use to accept, and records the instance as healthy, because a refresh captures with the seed's workers stopped.
 
 The fixtures are a snapshot of the API at capture time. A release that changes a response the frontend reads breaks the matching panel until the capture is rerun, which `refresh.sh` does for every release.
@@ -46,8 +48,8 @@ The fixtures are a snapshot of the API at capture time. A release that changes a
 
 1. pulls that release's API and frontend images and points the seed instance at them;
 2. checks out the release tag in the demo's clone;
-3. gives the seed's `data/` to uid 10001, the user the api image runs as from 3.2.0, when it belongs to anyone else. The script has no sudo, so a one-off container runs `chown` as root, with no network and only the capabilities `chown` needs; the seed's own services never run as root for it;
-4. starts the seed instance without its workers, so a refresh never touches the GPU, captures into a fresh directory, and stops the seed instance;
+3. gives the seed's `data/` to uid 10001, the user the api image runs as from 4.0.0, when it belongs to anyone else. The script has no sudo, so a one-off container runs `chown` as root, with no network and only the capabilities `chown` needs; the seed's own services never run as root for it;
+4. removes any seed containers an earlier run left, starts the seed instance without its workers, so a refresh never touches the GPU, captures into a fresh directory, and takes the seed instance down, whether or not the capture worked: its containers and network are removed, and its named volumes and `data/` are kept;
 5. swaps the new fixtures in only if the capture is complete, then rebuilds and recreates the demo from the tag;
 6. checks the public demo answers, and if it does not, puts the previous fixtures back;
 7. records the release, and sends a notification whether the refresh worked or not.

@@ -18,15 +18,14 @@ vi.mock("@/lib/api", () => ({
 const registry: LanguageRegistry = {
   transcription_languages: [
     { code: "auto", label: "Auto-detect", forced_engines: [] },
-    { code: "fr", label: "French", forced_engines: ["whisper", "canary"] },
-    { code: "en", label: "English", forced_engines: ["whisper", "canary"] },
+    { code: "fr", label: "French", forced_engines: ["whisper"] },
+    { code: "en", label: "English", forced_engines: ["whisper"] },
   ],
   notes_languages: [],
   custom_instruction_max_length: 300,
   engine_capabilities: {
-    whisper: { forced_language: true, auto_detect: true, guidance: "Whisper detects." },
-    canary: { forced_language: true, auto_detect: false, guidance: "Canary needs one." },
-    parakeet: { forced_language: false, auto_detect: true, guidance: "Parakeet detects." },
+    whisper: { forced_language: true, guidance: "Whisper detects." },
+    parakeet: { forced_language: false, guidance: "Parakeet detects." },
   },
 };
 
@@ -69,12 +68,14 @@ describe("RecordingLanguageField", () => {
     expect(onChange).toHaveBeenLastCalledWith(null);
   });
 
-  it("leaves out Auto-detect on Canary and shows a stored auto as English", async () => {
-    const { select, labels } = await renderField("auto", "canary");
+  it("shows a stored auto as Auto-detect", async () => {
+    const { select, labels } = await renderField("auto", "whisper");
 
-    expect(labels).not.toContain("Auto-detect");
-    expect(select.value).toBe("en");
-    expect(screen.getByText("Canary needs one.")).toBeTruthy();
+    expect(labels).toContain("Auto-detect");
+    expect(select.value).toBe("auto");
+    expect(
+      screen.getByText("Your default is the transcription language in Settings."),
+    ).toBeTruthy();
   });
 
   it("is hidden on Parakeet, which takes no language", async () => {
@@ -86,7 +87,7 @@ describe("RecordingLanguageField", () => {
   });
 
   it.each([
-    ["canary", false],
+    ["whisper", true],
     ["parakeet", null],
   ] as const)(
     "reads the owner's engine (%s) when none is given",

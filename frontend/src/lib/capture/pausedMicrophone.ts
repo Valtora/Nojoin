@@ -1,4 +1,5 @@
 /** Microphone-only ownership changes; the capture graph and upload queue survive. */
+import { assertSeparateInputs } from "./loopbackDevice";
 import type { CaptureMixer } from "./mixer";
 import type { PickedCaptureSources } from "./pickSource";
 import { reopenMicrophone } from "./reopenMicrophone";
@@ -41,6 +42,9 @@ export const reconnectPausedMicrophone = async (
   try {
     // A Stop or Discard during the permission prompt must not leave it live.
     assertMicrophoneResumeCurrent(isCurrent);
+    // A microphone missing at Resume falls back to the default input, which
+    // may be the audio device's (#1163).
+    assertSeparateInputs(stream, runtime.sources.loopbackStream);
     runtime.mixer.replaceMicrophone(stream);
   } catch (error) {
     stream.getTracks().forEach((track) => track.stop());

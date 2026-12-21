@@ -4,7 +4,8 @@ Both models are the bundled ones, and both come from caches the worker already
 manages: ``segmentation_model`` (pyannote/segmentation-3.0, shared with overlap
 analytics) and ``embedding_core``'s WeSpeaker cache (shared with voiceprint
 extraction). The worker's model-cache release frees them with everything else,
-and keeps them warm while a capture uploads, as it does the live ASR model.
+and keeps them warm while a capture is recording, not paused, as it does every other
+cached model.
 
 Per window: segmentation-3.0's powerset output decoded to hard multilabel
 activations (as diart's ``PowersetAdapter`` does), then one WeSpeaker embedding

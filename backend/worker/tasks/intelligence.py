@@ -2,6 +2,8 @@ from uuid import UUID
 
 from backend.models.recording import is_side_run_hold
 from backend.models.transcript import TRANSCRIPTION_FAILED_NOTES_MESSAGE
+from backend.processing.engines.errors import is_task_interruption
+from backend.services.meeting_captures import place_generated_captures
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import (
@@ -21,7 +23,9 @@ from backend.utils.speaker_names.live import with_live_speaker_names
 from backend.utils.speaker_names.sources import inferred_name_may_be_replaced
 from backend.utils.transcript_change import change_sequence_bump
 
+from .capture_reading import files_notes_read, wait_for_captures
 from .constants import *
+from .notes_index import index_notes
 from .notes_progress import notes_progress_writer
 from .side_runs import claim_heartbeat, hand_back_side_run_hold
 from .speaker_name_apply import apply_inferred_names
@@ -37,8 +41,7 @@ def generate_notes_task(
     requested_by_user_id: int | None = None,
     notes_run_id: str | UUID | None = None,
 ):
-    """
-    Generate meeting notes for a recording.
+    """Generate meeting notes for a recording.
 
     ``notes_template_id`` is the template picked for this run (Regenerate Notes).
     ``None`` falls back through the user's default, the install default and then
@@ -52,8 +55,7 @@ def generate_notes_task(
     tokenless queued tasks exit without claiming.
     """
     session = self.session
-    recording = None
-    transcript = None
+    recording = transcript = None
     try:
         recording = session.get(Recording, recording_id)
         if not recording:
@@ -101,9 +103,7 @@ def generate_notes_task(
             return
 
         segments = build_transcript_segments_for_read(
-            session,
-            recording_id,
-            transcript=transcript,
+            session, recording_id, transcript=transcript
         )
         if not segments:
             _mark_notes_generation_error(
@@ -115,6 +115,7 @@ def generate_notes_task(
             )
             return
 
+        files_read = wait_for_captures(session, recording_id, notes_run_id)
         speakers = session.exec(
             select(RecordingSpeaker).where(
                 RecordingSpeaker.recording_id == recording_id
@@ -123,6 +124,7 @@ def generate_notes_task(
         speaker_map = with_live_speaker_names(
             session, recording_id, build_recording_speaker_map(speakers)
         )
+        names_read = shown_names(speakers, speaker_map)
         timeline_notes = load_recording_timeline_notes(session, recording_id)
         transcript_text = render_timeline_for_llm(
             segments,
@@ -155,9 +157,8 @@ def generate_notes_task(
         # Read now: the commit below expires the notes, and one deleted or
         # edited while the model answers must not fail or change the appendix.
         appendix = timeline_notes.appendix_lines()
-        # Only reads since the claim. Ending their transaction keeps it from
-        # staying open for the whole model call, under the steps and claim
-        # renewals written from sessions of their own meanwhile.
+        # Only reads since the claim: end their transaction rather than hold it
+        # open for the model call, under the steps and renewals written meanwhile.
         session.commit()
         with (
             claim_heartbeat(recording_id, NOTES_RUN, run_id=notes_run_id),
@@ -193,12 +194,17 @@ def generate_notes_task(
         if transcript is None:
             session.rollback()
             return
+        notes = names_since_prompt(session, recording_id, names_read).in_notes(notes)
+        captures = notes_context.captures or ()
+        notes = place_generated_captures(session, recording_id, notes, captures)
         transcript.notes = append_user_notes_section(notes, appendix)
         transcript.notes_status = "completed"
         transcript.notes_run_id = None
         transcript.notes_progress = None
-        # Freshly generated notes reflect every READY document by definition.
-        transcript.notes_stale_documents = False
+        # Fresh, but for a file read, switched or deleted since (#1204 for the lines).
+        files_now = files_notes_read(session, recording_id)
+        transcript.notes_stale_documents = files_now != files_read
+        transcript.notes_stale_background = False
         transcript.set_notes_error_message(None)
         # Provenance: which template produced these notes, and its text at the
         # time, so a later edit or deletion cannot rewrite the record.
@@ -211,55 +217,14 @@ def generate_notes_task(
         session.commit()
         logger.info(f"Generated meeting notes for recording {recording_id}")
 
-        # --- Index Notes for RAG ---
-        try:
-            existing_chunks = session.exec(
-                select(ContextChunk)
-                .where(ContextChunk.recording_id == recording_id)
-                .where(ContextChunk.document_id == None)
-            ).all()
-
-            for chunk in existing_chunks:
-                if chunk.meta and chunk.meta.get("source") == "notes":
-                    session.delete(chunk)
-
-            from backend.processing.text_embedding import get_text_embedding_service
-
-            note_chunks = []
-            CHUNK_SIZE = 1000
-            OVERLAP = 100
-
-            if notes:
-                start = 0
-                while start < len(notes):
-                    end = start + CHUNK_SIZE
-                    note_chunks.append(notes[start:end])
-                    start += CHUNK_SIZE - OVERLAP
-
-            if note_chunks:
-                embedding_service = get_text_embedding_service()
-                vectors = embedding_service.embed(note_chunks)
-
-                for i, (text_chunk, vector) in enumerate(zip(note_chunks, vectors)):
-                    db_chunk = ContextChunk(
-                        recording_id=recording_id,
-                        content=text_chunk,
-                        embedding=vector,
-                        meta={"chunk_index": i, "source": "notes"},
-                    )
-                    session.add(db_chunk)
-                session.commit()
-                logger.info(
-                    f"Indexed {len(note_chunks)} note chunks for recording {recording_id}"
-                )
-
-        except Exception as e:
-            logger.error(f"Failed to index meeting notes for RAG: {e}", exc_info=True)
+        index_notes(session, recording_id)
 
     except NotesRunCancelled:
         session.rollback()
         return
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error(f"Failed to generate meeting notes: {e}", exc_info=True)
         session.rollback()
         if transcript is None:
@@ -275,9 +240,7 @@ def generate_notes_task(
     name="backend.worker.tasks.infer_speakers_task", base=DatabaseTask, bind=True
 )
 def infer_speakers_task(self, recording_id: int):
-    """
-    Independent task to re-run speaker inference using LLM.
-    """
+    """Independent task to re-run speaker inference using LLM."""
     session = self.session
     try:
         recording = session.get(Recording, recording_id)
@@ -289,9 +252,7 @@ def infer_speakers_task(self, recording_id: int):
             select(Transcript).where(Transcript.recording_id == recording_id)
         ).first()
         segments = build_transcript_segments_for_read(
-            session,
-            recording_id,
-            transcript=transcript,
+            session, recording_id, transcript=transcript
         )
         if not transcript or not segments:
             logger.error(f"No transcript found for recording {recording_id}.")
@@ -436,22 +397,25 @@ def infer_speakers_task(self, recording_id: int):
         _complete_speaker_inference_task(session, recording)
 
     except Exception as e:
-        logger.error(f"Speaker inference task failed: {e}", exc_info=True)
-        # Revert status to PROCESSED on error so spinner stops
+        if stopped := is_task_interruption(e):
+            session.rollback()  # nothing a stopped run wrote is kept
+        else:
+            logger.error(f"Speaker inference task failed: {e}", exc_info=True)
+        # A stopped run hands the meeting back too: that is clean-up, not model work.
         try:
             recording = session.get(Recording, recording_id)
             _complete_speaker_inference_task(session, recording)
         except Exception as db_err:  # noqa: BLE001 -- boundary: the status reset is best-effort after the real failure was logged
             logger.error(f"Failed to revert recording status: {db_err}")
+        if stopped:
+            raise
 
 
 @celery_app.task(
     name="backend.worker.tasks.index_transcript_task", base=DatabaseTask, bind=True
 )
 def index_transcript_task(self, recording_id: int):
-    """
-    Index the transcript of a completed recording for RAG.
-    """
+    """Index the transcript of a completed recording for RAG."""
     session = self.session
     recording = session.get(Recording, recording_id)
     if not recording:
@@ -461,11 +425,9 @@ def index_transcript_task(self, recording_id: int):
         select(Transcript).where(Transcript.recording_id == recording_id)
     ).first()
     segments = build_transcript_segments_for_read(
-        session,
-        recording_id,
-        transcript=transcript,
+        session, recording_id, transcript=transcript
     )
-    if not transcript or not segments:
+    if not transcript:
         return
 
     speakers = session.exec(
@@ -545,6 +507,7 @@ def index_transcript_task(self, recording_id: int):
             )
 
         if not chunks_to_embed:
+            session.commit()  # Drops old chunks once every line is background (#1204).
             return
 
         from backend.processing.text_embedding import get_text_embedding_service
@@ -564,6 +527,8 @@ def index_transcript_task(self, recording_id: int):
         )
 
     except Exception as e:
+        if is_task_interruption(e):
+            raise
         logger.error(f"Failed to index transcript {recording_id}: {e}", exc_info=True)
 
 
@@ -608,10 +573,7 @@ def _mark_notes_generation_error_impl(
     session.commit()
 
 
-def _complete_speaker_inference_task(
-    session,
-    recording: Recording | None,
-) -> None:
+def _complete_speaker_inference_task(session, recording: Recording | None) -> None:
     if not recording:
         return
 
@@ -829,9 +791,7 @@ def generate_meeting_intelligence_task(
         unresolved_speakers = get_speakers_eligible_for_llm_renaming(speakers)
         speaker_map = build_recording_speaker_map(speakers)
         segments = build_transcript_segments_for_read(
-            session,
-            recording_id,
-            transcript=transcript,
+            session, recording_id, transcript=transcript
         )
         timeline_notes = load_recording_timeline_notes(session, recording_id)
         transcript_text = _build_automatic_meeting_intelligence_transcript(
@@ -861,10 +821,13 @@ def generate_meeting_intelligence_task(
                 "Generated meeting intelligence on the IO lane for recording %s",
                 recording_id,
             )
+            index_notes(session, recording_id)
     except NotesRunCancelled:
         session.rollback()
         return
     except Exception as exc:  # noqa: BLE001 -- boundary: intelligence is optional on this lane; the failure is logged with its traceback
+        if is_task_interruption(exc):
+            raise
         logger.error(
             "Failed to generate meeting intelligence on the IO lane for recording %s: %s",
             recording_id,
@@ -935,6 +898,8 @@ def generate_notes_structure_task(self, job_id: str, user_id: int, brief: str) -
             },
         )
     except Exception as exc:  # noqa: BLE001 -- boundary: any failure is published to the job so the client stops waiting
+        if is_task_interruption(exc):
+            raise
         logger.error("Notes structure generation failed for job %s: %s", job_id, exc)
         publish_job(job_id, {"status": STATUS_ERROR, "error": str(exc)})
 

@@ -17,14 +17,19 @@ Two identities matter inside a shared recording: the **library owner**
 (``recording.user_id``), whose people, voiceprints, AI settings and quotas the
 recording uses, and the **actor** (the signed-in user), who is recorded as
 having made a change.
+
+Resolving a level notes it for the rest of the request
+(:func:`note_caller_access`), and the reads leave out by it what the caller may
+not see. The note and the rule that reads it (``ai_failure_for_caller``) live in
+``services/caller_level.py``, free of FastAPI, and are re-exported here.
 """
 
 from __future__ import annotations
 
-from contextvars import ContextVar
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Iterator, Optional, Sequence
 
 from fastapi import HTTPException, status
 from sqlalchemy import ColumnElement, and_, exists, false, or_, select
@@ -34,16 +39,17 @@ from backend.models.recording import Recording
 from backend.models.recording_share import RecordingShare, ShareLevel
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.user import User
+from backend.services.caller_level import (
+    ai_failure_for_caller as ai_failure_for_caller,
+)
+from backend.services.caller_level import caller_can_edit as caller_can_edit
+from backend.services.caller_level import viewer_can_edit as viewer_can_edit
+from backend.services.caller_level import (
+    viewer_owns_library as viewer_owns_library,
+)
 from backend.services.user_identities import display_names, groups_of
 
 INSUFFICIENT_ACCESS_DETAIL = "insufficient_access"
-
-# Whether the caller of the current request owns the recording it resolved.
-# Speaker reads consult it to leave out the contact details the owner keeps on
-# the people in their library (email, phone, notes): people a meeting is
-# shared with see who spoke, not the owner's address book. True outside a
-# request (workers, MCP), which only ever act for the owner.
-viewer_owns_library: ContextVar[bool] = ContextVar("viewer_owns_library", default=True)
 NOT_FOUND_DETAIL = "Recording not found"
 
 
@@ -61,6 +67,28 @@ class Access(IntEnum):
 
 
 _LEVEL_ACCESS = {ShareLevel.VIEW.value: Access.VIEW, ShareLevel.EDIT.value: Access.EDIT}
+
+
+def note_caller_access(level: Access) -> None:
+    """Keep the caller's ``level`` for the reads that leave fields out by it."""
+    viewer_owns_library.set(level is Access.OWNER)
+    viewer_can_edit.set(level >= Access.EDIT)
+
+
+@contextmanager
+def caller_access(level: Access) -> Iterator[None]:
+    """Read with ``level`` as the caller's, then put back the level before.
+
+    For a read that covers several recordings, such as the recordings list,
+    where the caller's level differs from one recording to the next.
+    """
+    owns = viewer_owns_library.set(level is Access.OWNER)
+    edits = viewer_can_edit.set(level >= Access.EDIT)
+    try:
+        yield
+    finally:
+        viewer_can_edit.reset(edits)
+        viewer_owns_library.reset(owns)
 
 
 def share_applies_to(user: User, groups: Sequence[str]) -> ColumnElement[bool]:
@@ -319,10 +347,10 @@ async def resolve_grant(
             if refusal.status_code != status.HTTP_404_NOT_FOUND:
                 raise
         else:
-            viewer_owns_library.set(True)
+            note_caller_access(Access.OWNER)
             return RecordingGrant(recording=recording, access=Access.OWNER, user=user)
     recording, level = await get_recording_for(db, recording_id, user, need)
-    viewer_owns_library.set(level is Access.OWNER)
+    note_caller_access(level)
     return RecordingGrant(recording=recording, access=level, user=user)
 
 

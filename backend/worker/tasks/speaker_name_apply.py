@@ -34,7 +34,7 @@ from backend.utils.speaker_names.preferences import (
     library_learns_automatically,
     owner_settings,
 )
-from backend.utils.speaker_names.review import dismissed_names
+from backend.utils.speaker_names.review import dismissals
 from backend.utils.speaker_names.sources import (
     AUTHORITY,
     KIND_NAME,
@@ -46,12 +46,18 @@ from backend.utils.speaker_names.sources import (
 logger = logging.getLogger(__name__)
 
 
-def _suggested_person(session: Any, suggestion: dict[str, Any]) -> GlobalSpeaker | None:
+def _suggested_person(
+    session: Any, suggestion: dict[str, Any], owner_id: int | None
+) -> GlobalSpeaker | None:
+    """The person a suggestion names, from the meeting owner's People library only."""
     raw = suggestion.get("suggested_global_speaker_id")
     # Person ids are integer keys; bool is an int subclass, so it is refused.
     if not isinstance(raw, int) or isinstance(raw, bool):
         return None
-    return session.get(GlobalSpeaker, raw)
+    person = session.get(GlobalSpeaker, raw)
+    if person is None or person.user_id != owner_id:
+        return None
+    return person
 
 
 def _confidence(suggestion: dict[str, Any]) -> float | None:
@@ -93,11 +99,12 @@ def _mark_auto_applied(suggestion: dict[str, Any]) -> None:
     suggestion["resolution_actor_user_id"] = None
 
 
-def _record_event(
+def _record_event(  # noqa: PLR0913 - one argument per part of the act
     session: Any,
     speaker: RecordingSpeaker,
     suggestion: dict[str, Any],
     source: str,
+    person: GlobalSpeaker | None,
     lines: Sequence[Line],
 ) -> None:
     anchor = _anchor(lines, speaker, suggestion)
@@ -110,9 +117,7 @@ def _record_event(
             recording_id=speaker.recording_id,
             kind=KIND_NAME,
             name=str(suggestion.get("suggested_name") or "").strip(),
-            global_speaker_id=suggestion.get("suggested_global_speaker_id")
-            if isinstance(suggestion.get("suggested_global_speaker_id"), int)
-            else None,
+            global_speaker_id=person.id if person is not None else None,
             source=source,
             authority=AUTHORITY[source],
             surface="worker",
@@ -144,24 +149,30 @@ def apply_inferred_names(
         speaker = speakers_by_id.get(suggestion.get("recording_speaker_id"))
         if speaker is None or not name:
             continue
-        if name.casefold() in dismissed_names(session, speaker.id):
+        # Pending: the name shows, no one is linked and no voiceprint is
+        # offered. Taken as given: an exact People name links that person.
+        # Either way the act names only a person in the owner's People.
+        suggested = _suggested_person(session, suggestion, recording.user_id)
+        if dismissals(session, speaker.id).refuses(
+            name, suggested.id if suggested is not None else None
+        ):
             logger.info(
                 "Not applying %s to %s: the user dismissed it",
                 name,
                 speaker.diarization_label,
             )
             continue
-        # Pending: the name shows, no one is linked and no voiceprint is
-        # offered. Taken as given: an exact People name links that person.
-        person = _suggested_person(session, suggestion) if confirm else None
+        person = suggested if confirm else None
         source = SOURCE_AUTO if confirm else suggestion_source(suggestion)
         placeholder = speaker.name
+        # A background speaker's voice teaches nobody (#1254).
+        teaches = person is not None and not speaker.is_background
         apply_recording_speaker_identity_fields(
             session,
             speaker,
             new_speaker_name=name,
             target_global_speaker=person,
-            merge_global_embedding_alpha=fold_alpha if person is not None else None,
+            merge_global_embedding_alpha=fold_alpha if teaches else None,
             identity_confidence=_confidence(suggestion),
             name_source=source,
         )
@@ -171,6 +182,6 @@ def apply_inferred_names(
             # The row keeps the "Speaker N" this run gave it, which Not
             # {name} gives back (``placeholder_speaker_name``).
             speaker.name = placeholder
-        _record_event(session, speaker, suggestion, source, lines)
+        _record_event(session, speaker, suggestion, source, suggested, lines)
         applied.append(suggestion)
     return applied

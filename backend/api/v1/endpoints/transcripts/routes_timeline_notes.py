@@ -64,6 +64,7 @@ from backend.services.timeline_note_service import (
     serialize_recording_timeline_notes,
     serialize_timeline_note,
 )
+from backend.utils.capture_markers import capture_marker_ids
 from backend.utils.config_manager import is_meeting_edge_enabled
 from backend.utils.document_storage import delete_document_files
 from backend.utils.time import utc_now
@@ -386,25 +387,40 @@ async def _record_unused_id(
     return True
 
 
-async def _mark_written_notes_stale(db: AsyncSession, recording_pk: int) -> None:
+async def _mark_written_notes_stale(
+    db: AsyncSession, recording_pk: int, *, showing: str | None = None
+) -> None:
     """Flag notes already written as no longer reflecting what they would read.
 
     For a note's file that fed them and was switched, removed or deleted with
-    its note. Only a prompt to regenerate, as for a document parsed after the
-    notes; the caller commits.
+    its note, and for an image added to a note, which new notes would show
+    (#1242). With ``showing``, the id of a note whose image has gone, only
+    notes that show that image are flagged: older ones may not, and a person
+    can take an image out. Only a prompt to regenerate, as for a document
+    parsed after the notes.
+
+    Call it once the change is committed; it commits too. It waits for notes
+    being published, and those published later read the change themselves
+    (``files_notes_read``). Publishing and a recording's delete lock the
+    transcript first, so waiting for it with a note or file locked could deadlock.
     """
     transcript = (
         await db.execute(
-            select(Transcript).where(Transcript.recording_id == recording_pk)
+            select(Transcript)
+            .where(Transcript.recording_id == recording_pk)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if (
         transcript is not None
         and transcript.notes_status == "completed"
         and (transcript.notes or "").strip()
+        and (showing is None or showing in capture_marker_ids(transcript.notes))
     ):
         transcript.notes_stale_documents = True
         db.add(transcript)
+    await db.commit()
 
 
 async def _delete_note_and_its_file(
@@ -417,12 +433,13 @@ async def _delete_note_and_its_file(
     """Delete a note held locked, with its file, leaving its tombstone; commits.
 
     The file's row goes here (pages and chunks cascade), its file once
-    committed. A file that fed the notes marks them stale.
+    committed. A file that fed the notes, or an image they show, marks them
+    stale.
     """
-    recording_pk = note.recording_id
+    recording_pk, public_id = note.recording_id, note.public_id
     db.add(
         TimelineNoteTombstone(
-            public_id=note.public_id,
+            public_id=public_id,
             recording_id=recording_pk,
             deleted_write_token=write_token,
         )
@@ -433,12 +450,15 @@ async def _delete_note_and_its_file(
             select(Document.file_path, Document.use_in_notes).where(note_files)
         )
     ).all()
-    if any(use_in_notes for _path, use_in_notes in files):
-        await _mark_written_notes_stale(db, recording_pk)
     await db.execute(delete(Document).where(note_files))
     await db.delete(note)
     await db.commit()
     await delete_document_files([path for path, _on in files], logger=logger)
+    if files:
+        fed_notes = any(use_in_notes for _path, use_in_notes in files)
+        await _mark_written_notes_stale(
+            db, recording_pk, showing=None if fed_notes else public_id
+        )
     await _dispatch_meeting_edge_refresh(recording_pk, enabled=edge_enabled)
 
 

@@ -48,7 +48,7 @@ function toDisplayNotes(notes: string | null): string | null {
   return notes ? notes.replace(/^#+\s*Meeting Notes\s*/i, "").trim() : null;
 }
 
-export interface NotesViewProps {
+interface NotesViewProps {
   recordingId: RecordingId;
   notes: string | null;
   /** Revision of ``notes``, the base a save of the edited text is checked against. */
@@ -88,10 +88,6 @@ export interface NotesViewProps {
   canGenerate?: boolean;
   /** Notes are shown but not edited: a meeting shared with the caller to view. */
   readOnly?: boolean;
-  fixedTemplate?: boolean;
-  localHistory?: boolean;
-  /** Lets a notes-set tab keep its editor mounted until pending edits are saved. */
-  onFlushReady?: (flush: (() => boolean | Promise<boolean>) | null) => void;
 }
 
 export default function NotesView({
@@ -113,11 +109,7 @@ export default function NotesView({
   disableExport = false,
   canGenerate = true,
   readOnly = false,
-  fixedTemplate = false,
-  localHistory = false,
-  onFlushReady,
 }: NotesViewProps) {
-  const editingDisabled = readOnly || fixedTemplate && isGenerating;
   const displayNotes = toDisplayNotes(notes);
   const generateNotesLabel = displayNotes
     ? "Regenerate Notes"
@@ -129,14 +121,6 @@ export default function NotesView({
   const [editor, setEditor] = useState<Editor | null>(null);
   const lastSavedNotes = useRef(displayNotes || "");
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const pendingSaveRef = useRef<(() => Promise<NotesSaveOutcome | void>) | null>(null);
-  const latestSaveRef = useRef<Promise<NotesSaveOutcome | void> | null>(null);
-
-  // Switching output tabs must save a pending edit to the tab it came from.
-  useEffect(() => () => {
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    pendingSaveRef.current?.();
-  }, []);
 
   // Find & Replace State
   const [showSearch, setShowSearch] = useState(false);
@@ -200,9 +184,6 @@ export default function NotesView({
 
   /** Let go of the held text and show the notes as they are now. */
   const adoptIncoming = () => {
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    saveTimeoutRef.current = null;
-    pendingSaveRef.current = null;
     holdRef.current = false;
     const { displayNotes: incoming, notesRevision: revision } = incomingRef.current;
     setLocalNotes(incoming || "");
@@ -248,41 +229,23 @@ export default function NotesView({
     // The editor can report the notes exactly as they were saved: on load, or
     // after an edit is undone. Saving that would rewrite them for nothing.
     if (newContent === lastSavedNotes.current) {
-      pendingSaveRef.current = null;
       releaseIfSettled();
       return;
     }
 
     holdRef.current = true;
-    pendingSaveRef.current = () => {
-      pendingSaveRef.current = null;
+    saveTimeoutRef.current = setTimeout(() => {
       saveTimeoutRef.current = null;
       lastSavedNotes.current = newContent;
       savesInFlightRef.current += 1;
-      const request = Promise.resolve(onNotesChange(newContent, () => baseRevisionRef.current))
+      void Promise.resolve(onNotesChange(newContent, () => baseRevisionRef.current))
         .finally(() => {
           savesInFlightRef.current -= 1;
-        });
-      latestSaveRef.current = request;
-      void request.then(followOutcome, () => releaseIfSettled());
-      return request;
-    };
-    saveTimeoutRef.current = setTimeout(() => pendingSaveRef.current?.(), 1000);
+        })
+        .then(followOutcome, () => releaseIfSettled());
+    }, 1000); // 1 second debounce
   };
   const onEditorChange = useStableCallback(handleEditorChange);
-  const flushSave = useStableCallback((): boolean | Promise<boolean> => {
-    if (!holdRef.current && !pendingSaveRef.current && savesInFlightRef.current === 0) return true;
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-      saveTimeoutRef.current = null;
-    }
-    return Promise.resolve(pendingSaveRef.current?.() ?? latestSaveRef.current)
-      .then((outcome) => !outcome || outcome.status === "saved", () => false);
-  });
-  useEffect(() => {
-    onFlushReady?.(flushSave);
-    return () => onFlushReady?.(null);
-  }, [onFlushReady, flushSave]);
 
   // Initialise spell check service from user settings
   useEffect(() => {
@@ -296,9 +259,10 @@ export default function NotesView({
       );
   }, []);
 
-  // Handle right-click on misspelt words
+  // Handle right-click on misspelt words. A correction edits the notes, so
+  // read-only notes keep the browser's own menu.
   useEffect(() => {
-    if (!editor || editingDisabled) return;
+    if (!editor || readOnly) return;
 
     const handleContextMenu = (event: MouseEvent) => {
       const view = editor.view;
@@ -326,7 +290,7 @@ export default function NotesView({
     editorDom.addEventListener("contextmenu", handleContextMenu);
     return () =>
       editorDom.removeEventListener("contextmenu", handleContextMenu);
-  }, [editor, editingDisabled]);
+  }, [editor, readOnly]);
 
   // Calculate matches when findText or editor content changes
   useEffect(() => {
@@ -546,9 +510,11 @@ export default function NotesView({
       <SurfaceBase data-ui-fill="card" kind="pane" className="bg-surface-card border-b-2 border-control-border shadow-card z-10 flex flex-col">
         {/* Row 1: Header & Global Actions */}
         <div className="px-3 md:px-6 py-3 flex flex-wrap items-center justify-between gap-2">
-          {/* Formatting Toolbar */}
+          {/* Formatting Toolbar. Read-only notes show no tool that changes
+              them: a Tiptap command applies whether or not the editor takes
+              typing. */}
           <div className="flex flex-wrap items-center gap-1">
-            {editor && !editingDisabled && (
+            {editor && !readOnly && (
               <>
                 <ButtonBase
                   onClick={() => editor.chain().focus().toggleBold().run()}
@@ -625,21 +591,20 @@ export default function NotesView({
                 onCancel={onCancelNotes}
                 notesRunId={notesRunId}
                 activeTemplateId={activeTemplateId}
-                fixedTemplate={fixedTemplate}
               />
             ) : null}
             <div className="w-px h-4 bg-surface-card mx-1" />
-            {!editingDisabled && <><ButtonBase
-              onClick={localHistory ? () => editor?.chain().focus().undo().run() : onUndo}
-              disabled={localHistory ? !editor?.can().undo() : !canUndo}
+            {!readOnly && <><ButtonBase
+              onClick={onUndo}
+              disabled={!canUndo}
               className="p-2 text-contrast-helper hover:text-contrast-muted rounded-md hover:bg-surface-inset transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
               title="Undo"
             >
               <Undo2 className="w-4 h-4" />
             </ButtonBase>
             <ButtonBase
-              onClick={localHistory ? () => editor?.chain().focus().redo().run() : onRedo}
-              disabled={localHistory ? !editor?.can().redo() : !canRedo}
+              onClick={onRedo}
+              disabled={!canRedo}
               className="p-2 text-contrast-helper hover:text-contrast-muted rounded-md hover:bg-surface-inset transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
               title="Redo"
             >
@@ -667,7 +632,7 @@ export default function NotesView({
             >
               <Search className="w-4 h-4" />
             </ButtonBase>
-            {!editingDisabled && <ButtonBase
+            {!readOnly && <ButtonBase
               onClick={() => {
                 if (showReplace) {
                   setShowReplace(false);
@@ -685,7 +650,8 @@ export default function NotesView({
           </div>
         </div>
 
-        {/* Row 2: Search & Replace Controls */}
+        {/* Row 2: Search & Replace Controls. Replacing waits for notes that
+            can be edited, should they turn read-only with the row open. */}
         {(showSearch || showReplace) && (
           <div className="px-3 md:px-6 pb-3 flex flex-wrap items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-200 border-t border-control-border pt-3">
             <div className="relative min-w-40 flex-[1_1_11rem]">
@@ -725,7 +691,7 @@ export default function NotesView({
                 </SurfaceBase>
               )}
             </div>
-            {showReplace && (
+            {showReplace && !readOnly && (
               <div className="relative min-w-40 flex-[1_1_11rem]">
                 <ArrowRightLeft className="absolute left-2 top-1/2 -translate-y-1/2 w-4 h-4 text-contrast-icon-muted" />
                 <InputBase
@@ -738,7 +704,7 @@ export default function NotesView({
                 />
               </div>
             )}
-            {showReplace && (
+            {showReplace && !readOnly && (
               <div className="flex flex-wrap items-center gap-2">
                 {/* Settings Toggle */}
                 <div className="relative">
@@ -850,7 +816,7 @@ export default function NotesView({
               onEditorReady={setEditor}
               // The public demo cannot save, so its notes are read-only, as
               // they are for someone the meeting is shared with to view.
-              editable={!DEMO_MODE && !editingDisabled}
+              editable={!DEMO_MODE && !readOnly}
             />
           </div>
         ) : (
@@ -885,7 +851,7 @@ export default function NotesView({
       </div>
 
       <LinkModal
-        isOpen={isLinkModalOpen && !editingDisabled}
+        isOpen={isLinkModalOpen}
         onClose={() => setIsLinkModalOpen(false)}
         initialUrl={linkModalUrl}
         onSubmit={(url) => {
@@ -904,7 +870,7 @@ export default function NotesView({
       />
 
       {/* Spell Check Context Menu */}
-      {!editingDisabled && spellCheckMenu && (
+      {spellCheckMenu && (
         <SpellCheckContextMenu
           x={spellCheckMenu.x}
           y={spellCheckMenu.y}

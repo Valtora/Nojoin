@@ -226,6 +226,22 @@ describe("RecordingCaptureSlot", () => {
     expect(screen.queryByRole("button", { name: "Discard Recording" })).not.toBeInTheDocument();
   });
 
+  // Attaching a document needs edit access, and only the owner can discard (#1271).
+  it.each([
+    { access: "owner", attaches: true, discards: true },
+    { access: "edit", attaches: true, discards: false },
+    { access: "view", attaches: false, discards: false },
+  ] as const)("offers $access access only the controls the server lets it use", ({ access, attaches, discards }) => {
+    render(<RecordingCaptureSlot recording={recording({ access, processing_step: "Identifying speakers" })} />);
+    expect(screen.queryByRole("button", { name: "Attach Docs" }) !== null).toBe(attaches);
+    expect(screen.queryByRole("button", { name: "Discard Recording" }) !== null).toBe(discards);
+    // What the meeting is doing shows to everyone.
+    expect(screen.getByText("Processing")).toBeInTheDocument();
+    expect(screen.getByText("10:00")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
+    expect(screen.getByRole("status")).toHaveTextContent("Identifying speakers");
+  });
+
   it("allows another discard attempt after the shared action reports failure", async () => {
     discard.mockImplementation(async (_id: string, options: { onError: () => void }) => options.onError());
     render(<RecordingCaptureSlot recording={recording()} />);

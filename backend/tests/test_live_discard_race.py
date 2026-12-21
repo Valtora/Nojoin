@@ -190,7 +190,7 @@ def _engine_that_discards(discard) -> SimpleNamespace:
 
 def _register_engine(monkeypatch, engine) -> None:
     """Every backend name dispatches to ``engine`` through the real dispatcher."""
-    for name in ("whisper", "parakeet", "canary"):
+    for name in ("whisper", "parakeet"):
         monkeypatch.setitem(transcribe_module._ENGINE_REGISTRY, name, engine)
     monkeypatch.setattr(
         transcribe_module, "engine_has_native_word_timestamps", lambda _b: True
@@ -236,7 +236,6 @@ def test_a_discard_during_a_settling_decode_logs_nothing_loud(
     monkeypatch, tmp_path, caplog
 ):
     from backend.processing import live_settling
-    from backend.processing.vad import silero_vad
     from backend.tests.test_live_settling_worker import _step
 
     capture = tmp_path / "capture"
@@ -244,8 +243,7 @@ def test_a_discard_during_a_settling_decode_logs_nothing_loud(
     step = replace(_step(capture, sequence=0), audio_end_ms=2000)
     private = _private_tempdir(monkeypatch, tmp_path / "private")
     monkeypatch.setattr(
-        silero_vad,
-        "save_audio",
+        "backend.utils.audio.save_wav_pcm16",
         lambda path, audio, sampling_rate: sf.write(
             path, audio.squeeze(0).numpy(), sampling_rate
         ),

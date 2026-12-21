@@ -129,6 +129,94 @@ class TestFailsOpen:
             monkeypatch.setattr(fake_redis, "eval", _explode)
 
 
+def _enter_guard() -> None:
+    with single_flight("job", ttl_seconds=60):
+        raise AssertionError("the work ran after the stop")
+
+
+def _claim() -> None:
+    claim("job", ttl_seconds=60)
+
+
+def _enter_held_claim() -> None:
+    with hold_claim("job", "token", ttl_seconds=60):
+        raise AssertionError("the work ran after the stop")
+
+
+def _leave_guard() -> None:
+    with single_flight("job", ttl_seconds=60):
+        pass
+
+
+def _release_claim() -> None:
+    release_claim("job", "token")
+
+
+@pytest.mark.parametrize("stop", [SoftTimeLimitExceeded, Terminated])
+class TestCeleryStopsTheTask:
+    """A stop is not Redis being out of reach, so it does not fail open (#1308)."""
+
+    @pytest.mark.parametrize("take", [_enter_guard, _claim, _enter_held_claim])
+    def test_a_stop_once_redis_took_the_key_frees_it(
+        self, monkeypatch, fake_redis, take, stop
+    ):
+        set_key, run_script = fake_redis.set, fake_redis.eval
+
+        def set_then_stop(*args, **kwargs):
+            set_key(*args, **kwargs)
+            raise stop()
+
+        def hold_then_stop(script, *args):
+            result = run_script(script, *args)
+            if script == single_flight_module._HOLD_SCRIPT:
+                raise stop()
+            return result
+
+        monkeypatch.setattr(fake_redis, "set", set_then_stop)
+        monkeypatch.setattr(fake_redis, "eval", hold_then_stop)
+
+        with pytest.raises(stop):
+            take()
+
+        assert fake_redis.keys == {}
+
+    @pytest.mark.parametrize("take", [_enter_guard, _claim, _enter_held_claim])
+    def test_a_stop_before_the_key_was_taken_leaves_its_holder(
+        self, monkeypatch, fake_redis, take, stop
+    ):
+        key = f"{KEY_PREFIX}job"
+        fake_redis.keys[key] = "someone-elses-token"
+        run_script = fake_redis.eval
+
+        def stopped(*args, **kwargs):
+            raise stop()
+
+        def hold_stopped(script, *args):
+            if script == single_flight_module._HOLD_SCRIPT:
+                raise stop()
+            return run_script(script, *args)
+
+        monkeypatch.setattr(fake_redis, "set", stopped)
+        monkeypatch.setattr(fake_redis, "eval", hold_stopped)
+
+        with pytest.raises(stop):
+            take()
+
+        assert fake_redis.keys == {key: "someone-elses-token"}
+
+    @pytest.mark.parametrize("release", [_leave_guard, _release_claim])
+    def test_a_stop_while_a_key_is_released_is_raised(
+        self, monkeypatch, fake_redis, release, stop
+    ):
+        def stopped(*args):
+            raise stop()
+
+        monkeypatch.setattr(fake_redis, "eval", stopped)
+
+        with pytest.raises(stop):
+            release()
+
+
 class TestClaims:
     def test_a_release_after_a_newer_claim_leaves_the_newer_claim(self, fake_redis):
         # The first holder outlives its TTL and a newer claim takes the slot.

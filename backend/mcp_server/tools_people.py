@@ -54,6 +54,8 @@ def _compact_speaker(speaker: Any, *, owns_library: bool) -> dict[str, Any]:
         "person": person,
         # A name shown in the app as "Alex?"; strong voice matches are plain.
         "name_pending": name_is_pending(speaker),
+        # Moved to the background as noise; the transcript tools omit its lines.
+        "background": bool(getattr(speaker, "is_background", False)),
     }
 
 
@@ -64,7 +66,9 @@ async def get_speakers(recording_id: str) -> dict[str, Any]:
     Each speaker carries the display name used in the transcript and, when
     the speaker is linked to a saved person, that person's People-library
     entry (usable with list_people and import_people). On a meeting someone
-    else shared with the user, the person carries only its id and name.
+    else shared with the user, the person carries only its id and name. A
+    speaker the user moved to the background, as noise, carries
+    `background: true`, and the transcript tools leave its lines out.
 
     Args:
         recording_id: The recording's string id from list_recordings.

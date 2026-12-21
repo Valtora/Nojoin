@@ -3,9 +3,11 @@
 import logging
 
 from backend.models.live_settling_public import public_settling_fields
+from backend.processing.engines.errors import is_task_interruption
 from backend.utils.transcript_change import change_sequence_bump
 
 from .assignment import *
+from .background import background_fields
 from .constants import *
 from .finalization import finalize_utterances_from_segments
 from .guards import freeze_live_line, protect_text_replacement, settling_required
@@ -315,6 +317,8 @@ def update_utterance_speaker(
         diarization_label=diarization_label,
         source_speaker=source_speaker,
         scope=scope,
+        actor_user_id=actor_user_id,
+        source=source,
     )
 
     target_key = target_speaker.id if target_speaker is not None else None
@@ -518,6 +522,10 @@ def serialize_canonical_utterances(
             "text_manually_edited": utterance.manual_text_locked,
             "text_edit_source": utterance.text_last_edit_source,
             "speaker_edit_source": utterance.speaker_last_edit_source,
+            **background_fields(
+                utterance,
+                recording_speakers_by_id.get(utterance.recording_speaker_id or 0),
+            ),
             "speaker_state": _speaker_state_for_utterance(
                 utterance, projection=projection
             ),
@@ -590,6 +598,27 @@ def build_transcript_segments_for_read(
     recording_id: int,
     *,
     transcript: Transcript | None = None,
+    include_background: bool = False,
+) -> list[dict[str, Any]]:
+    """The transcript's current lines, as notes, chat, exports and MCP read them.
+
+    Lines the user moved to the background (#1204) are left out unless
+    ``include_background``: the transcript view, which can show them, and
+    speaker work, which writes every line back, ask for them.
+    """
+    segments = _transcript_segments_for_read(
+        session, recording_id, transcript=transcript
+    )
+    if include_background:
+        return segments
+    return [segment for segment in segments if segment.get("background") is not True]
+
+
+def _transcript_segments_for_read(
+    session,
+    recording_id: int,
+    *,
+    transcript: Transcript | None = None,
 ) -> list[dict[str, Any]]:
     transcript = (
         transcript
@@ -609,7 +638,9 @@ def build_transcript_segments_for_read(
     try:
         with session.begin_nested():
             canonical_segments = serialize_canonical_utterances(session, recording_id)
-    except Exception:
+    except Exception as exc:
+        if is_task_interruption(exc):
+            raise
         logger.exception(
             "Canonical transcript read failed for recording %s; using the projection",
             recording_id,
@@ -639,15 +670,19 @@ def build_transcript_text_for_read(
     effective_segments = (
         [dict(segment) for segment in segments]
         if segments is not None
-        else build_transcript_segments_for_read(
+        else _transcript_segments_for_read(
             session,
             recording_id,
             transcript=transcript,
         )
     )
     if effective_segments:
+        # Background lines (#1204) stay out, so a transcript whose every line
+        # is in the background reads as empty rather than as the stored text.
         return " ".join(
-            str(segment.get("text", "") or "") for segment in effective_segments
+            str(segment.get("text", "") or "")
+            for segment in effective_segments
+            if segment.get("background") is not True
         ).strip()
 
     transcript = (

@@ -173,6 +173,8 @@ async def _get_dashboard_recording_speaker_names(
         )
         .where(RecordingSpeaker.recording_id.in_(recording_ids))
         .where(RecordingSpeaker.speaker_status == "active")
+        # A speaker moved to the background is noise, not a participant (#1204).
+        .where(RecordingSpeaker.is_background.is_(False))
         .where(
             sa.or_(
                 sa.not_(RecordingSpeaker.diarization_label.like("LIVE_%")),

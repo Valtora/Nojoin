@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 import torch
 
-from backend.processing import vad
 from backend.processing.live_audio_buffer import LIVE_SAMPLE_RATE, stage_live_audio
 
 
@@ -19,7 +18,7 @@ def saved(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     def save_audio(path: str, tensor: torch.Tensor, **_kwargs: object) -> None:
         written[Path(path).name] = tensor.shape[-1]
 
-    monkeypatch.setattr(vad.silero_vad, "save_audio", save_audio)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", save_audio)
     return written
 
 

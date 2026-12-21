@@ -1,5 +1,6 @@
-from concurrent.futures import CancelledError
+from functools import partial
 
+from backend.processing import final_run_record as final_record
 from backend.processing.engines.errors import (
     TranscriptionError,
     is_task_interruption,
@@ -8,6 +9,7 @@ from backend.processing.engines.errors import (
 from backend.utils.import_batch import IMPORT_PREPARATION_STEPS
 from backend.utils.reprocess_publication import restore_retained_publication
 
+from .capture_reading import queue_waiting_captures
 from .constants import *
 from .final_asr import (
     ENDPOINT_PROCESSING_STEP,
@@ -16,10 +18,13 @@ from .final_asr import (
     transcribe_with_gpu_oom_retry,
 )
 from .final_publication import (
-    canonical_finalization_required,
+    clean_up_run,
+    final_words_outlive_failure,
     finish_reprocess_projection,
     prepare_reprocess_speakers,
+    record_failed_run,
     staged_publication_required,
+    stops_the_task,
 )
 from .final_publication import persist_final_transcript as _persist_final_transcript
 from .final_segments import (
@@ -27,10 +32,13 @@ from .final_segments import (
     drop_unheard_words,
     final_merge_config,
 )
+from .line_voices import voices_before_merge
+from .live_between_stages import run_waiting_live_work
 from .notes_handoff import defer_automatic_notes
 from .side_runs import release_holds_among
 from .speaker_assignment import assign_and_identify_speakers
 from .stage_vram import release_asr_vram, release_diarization_vram
+from .stage_vram import release_every_model as _release_pipeline_vram
 from .vad_stage import (
     run_phantom_filter,
     run_vad_stage,
@@ -59,11 +67,15 @@ class _PipelineRunContext:
     device_suffix: str
     temp_files: list[str]
     merged_config: dict
-    # Set once the VAD stage picks the diarisation side's (16k mono) audio;
-    # consumed by the speaker-assignment stage for voiceprints.
+    # The unmuted 16k mono audio the VAD stage writes, which voiceprints read.
     diarization_audio_path: str | None = None
     final_transcript_published: bool = False
     speaker_voiceprints: dict | None = None
+    # The stage a failure is reported as (failure_step), where it is known.
+    failed_stage: str | None = None
+    # Nemotron's probabilities for the merge (overlap_words.NativeVotes) on the
+    # union routes; dropped once the merge has read them.
+    native_votes: Any = None
 
 
 @dataclass
@@ -159,6 +171,8 @@ def _resolve_input_audio(
             session.commit()
             session.refresh(recording)
         except Exception as e:  # noqa: BLE001 -- boundary: duration backfill is best-effort
+            if stops_the_task(e):
+                raise
             logger.warning(
                 f"Could not determine duration for recording {ctx.recording_id}: {e}"
             )
@@ -247,6 +261,7 @@ def _run_final_diarization_stage(
     """
     from backend.processing.diarization_stats import summarize_diarization_speakers
     from backend.processing.final_diarization import diarize_final_audio
+    from backend.processing.overlap_words import relabels_between
     from backend.processing.speaker_cap import normalize_speaker_cap
 
     session = ctx.session
@@ -277,7 +292,7 @@ def _run_final_diarization_stage(
             },
             log=logger,
         ) as metric:
-            speaker_pass = {}
+            speaker_pass, native = {}, {}
             metric["payload"]["speaker_pass"] = speaker_pass
             diarization_result = diarize_final_audio(
                 audio_path,
@@ -285,6 +300,7 @@ def _run_final_diarization_stage(
                 max_speakers=getattr(recording, "max_speakers", None),
                 status=speaker_pass,
                 recording_id=recording_id,
+                native=native,
             )
             metric["payload"]["result_available"] = diarization_result is not None
 
@@ -295,7 +311,12 @@ def _run_final_diarization_stage(
             session.add(recording)
             session.commit()
         else:
+            unfiltered = diarization_result
             diarization_result = run_phantom_filter(ctx, diarization_result, audio_path)
+            if native.get("votes") is not None:
+                ctx.native_votes = native["votes"].relabelled(
+                    relabels_between(unfiltered, diarization_result)
+                )
 
             # How much speech each cluster actually holds. This is what shows
             # whether an unexpected extra speaker is a negligible fragment or a
@@ -310,6 +331,8 @@ def _run_final_diarization_stage(
                     log=logger,
                 )
             except Exception as e:  # noqa: BLE001 -- boundary: metrics are best-effort
+                if stops_the_task(e):
+                    raise
                 logger.warning("Could not record diarization speaker stats: %s", e)
     else:
         logger.info("Diarization disabled, skipping speaker separation.")
@@ -327,8 +350,6 @@ def _finalize_transcript_and_notes(
 ) -> None:
     """Persist final segments, run canonical writes, and trigger the automatic
     meeting-intelligence (notes/title) stage.
-
-    Canonical writes are gated on ``enable_canonical_transcript_writes``.
     """
     session = ctx.session
     device_suffix = ctx.device_suffix
@@ -363,22 +384,23 @@ def _finalize_transcript_and_notes(
     else:
         transcript.segments = updated_segments
         session.add(transcript)
-    if canonical_finalization_required(transcript):
-        finalize_utterances_from_segments(
-            session,
-            recording_id=recording.id,
-            segments=[dict(segment) for segment in updated_segments],
-            trigger_source="worker",
-        )
-        updated_segments = refresh_transcript_projection_from_canonical(
-            session,
-            recording.id,
-        )
-    if staged or canonical_finalization_required(transcript):
-        finish_reprocess_projection(transcript, updated_segments, transcription_result)
-        # Notes failures cannot roll back a successful transcript publication.
-        session.commit()
-        ctx.final_transcript_published = True
+    finalize_utterances_from_segments(
+        session,
+        recording_id=recording.id,
+        segments=[dict(segment) for segment in updated_segments],
+        trigger_source="worker",
+        run_record=final_record.final_run_row(),
+    )
+    updated_segments = refresh_transcript_projection_from_canonical(
+        session,
+        recording.id,
+    )
+    finish_reprocess_projection(transcript)
+    # Notes failures cannot roll back a successful transcript publication.
+    session.commit()
+    ctx.final_transcript_published = True
+    if llm_config.provider and not _meeting_intelligence_runs_on_io(llm_config):
+        run_waiting_live_work(ctx, "notes")  # generated inline, as Ollama's are
 
     recording_speakers = session.exec(
         select(RecordingSpeaker).where(RecordingSpeaker.recording_id == recording.id)
@@ -415,55 +437,6 @@ def _finalize_transcript_and_notes(
         timeline_notes=timeline_notes,
         detected_transcription_language=transcription_result.get("language"),
     )
-
-
-def _release_pipeline_vram() -> None:
-    """Best-effort release of cached ML models / VRAM after the task.
-
-    Heavy ML imports stay inside this helper so importing the worker module
-    never loads torch/whisper/pyannote. Wrapped so cleanup never crashes the
-    task's finally block.
-    """
-    import torch
-
-    from backend.processing.final_diarization import release_final_native
-
-    release_final_native()
-
-    try:
-        logger.info("Releasing VRAM...")
-
-        from backend.processing.transcribe import release_model_cache
-
-        release_model_cache()
-
-        from backend.processing.diarize import release_pipeline_cache
-
-        release_pipeline_cache()
-
-        from backend.processing.embedding_core import release_embedding_model_cache
-
-        release_embedding_model_cache()
-
-        from backend.processing.segmentation_model import (
-            release_segmentation_model_cache,
-        )
-
-        release_segmentation_model_cache()
-
-        from backend.processing.text_embedding import release_embedding_model
-
-        release_embedding_model()
-
-        import gc
-
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
-        logger.info("VRAM released successfully.")
-    except Exception as e:  # noqa: BLE001 -- boundary: VRAM release is best-effort
-        logger.error("Error releasing VRAM: %s", e)
 
 
 def _prepare_pipeline_run(
@@ -560,6 +533,7 @@ def process_recording_task(
 
     from backend.processing.audio_preprocessing import cleanup_temp_file
 
+    record_token = final_record.start(recording_id)  # what the run keeps (#1216)
     try:
         if staged:
             # Settled failures preserve the previous view and a terminal ERROR,
@@ -571,9 +545,7 @@ def process_recording_task(
         device_suffix = ctx.device_suffix
 
         recording.status = RecordingStatus.PROCESSING
-        # Stamp the task actually doing the work, not just the one the API dispatched.
-        # The startup sweep uses this to tell a live run from one whose worker died,
-        # and the worker's own re-queue path does not set it.
+        # The startup sweep tells a live run from a dead worker's by its task.
         recording.celery_task_id = self.request.id
         recording.processing_progress = 20
         if (
@@ -584,6 +556,8 @@ def process_recording_task(
         recording.processing_completed_at = None
         session.add(recording)
         session.commit()
+        if llm_config.provider not in _LOCAL_LLM_PROVIDERS:
+            queue_waiting_captures(session, recording_id)
         session.refresh(recording)
 
         # --- Stage: resolve/restore/validate source audio ---
@@ -596,7 +570,6 @@ def process_recording_task(
         vad_result = run_vad_stage(ctx, recording, audio_path)
         if vad_result.finished:
             return
-        # Cache for the speaker-assignment stage.
         ctx.diarization_audio_path = vad_result.diarization_audio_path
 
         # --- Stage: diarization, first: its turns open what ASR hears (#670) ---
@@ -605,6 +578,7 @@ def process_recording_task(
         )
         enable_diarization = merged_config.get("enable_diarization", True)
         release_diarization_vram()
+        run_waiting_live_work(ctx, "transcription")
 
         # --- Stage: transcription (ASR) ---
         transcription_result = _run_final_asr_stage(
@@ -614,8 +588,9 @@ def process_recording_task(
             engine_override,
         )
         release_asr_vram()
+        run_waiting_live_work(ctx, "speakers")
 
-        # --- Stage: merge & save ---
+        # --- Stage: merge & save, voiceprints first, no transaction open (#1206) ---
         self.update_state(state="PROCESSING", meta={"progress": 85, "stage": "Saving"})
         recording.processing_step = f"Saving transcript...{device_suffix}"
         recording.processing_progress = 85
@@ -627,8 +602,11 @@ def process_recording_task(
             diarization_result,
             enable_diarization=enable_diarization,
             recording_id=recording_id,
+            line_voices=voices_before_merge(ctx, diarization_result),
             config=final_merge_config(merged_config, transcript, session, recording_id),
+            native_votes=ctx.native_votes,
         )
+        ctx.native_votes = None
 
         if not staged:
             transcript = _persist_final_transcript(
@@ -637,7 +615,10 @@ def process_recording_task(
 
         # --- Stage: speaker assignment / identification ---
         prepare_reprocess_speakers(ctx, recording, transcript, diarization_result)
-        assign_and_identify_speakers(ctx, recording, final_segments, diarization_result)
+        with final_words_outlive_failure(ctx, final_segments, staged=staged):
+            assign_and_identify_speakers(
+                ctx, recording, final_segments, diarization_result
+            )
 
         # --- Stage: finalize transcript + notes/title ---
         _finalize_transcript_and_notes(
@@ -686,29 +667,10 @@ def process_recording_task(
         logger.error(
             "Audio processing error for %s: %s", recording_id, e, exc_info=True
         )
-        if hasattr(session, "rollback"):
-            try:
-                session.rollback()
-            except Exception as rollback_exc:  # noqa: BLE001 -- boundary: rollback is best-effort
-                logger.warning(
-                    "Failed to rollback session after audio processing error for %s: %s",
-                    recording_id,
-                    rollback_exc,
-                )
-        restore_retained_publication(session, recording_id)
-        recording = session.get(Recording, recording_id)
-        if recording:
-            recording.status = RecordingStatus.ERROR
-            recording.processing_step = f"Error: {str(e)}"
-            recording.processing_completed_at = None
-            session.add(recording)
-            session.commit()
-            if not staged or (ctx is not None and ctx.final_transcript_published):
-                update_recording_status(session, recording.id)
+        record_failed_run(session, recording_id, ctx, e, staged=staged)
         return None
 
     except Exception as e:
-        interrupted = is_task_interruption(e) or isinstance(e, CancelledError)
         record_pipeline_metric(
             stage="final_processing_failed",
             recording_id=recording_id,
@@ -717,42 +679,19 @@ def process_recording_task(
             log=logger,
         )
         logger.error("Processing failed for %s: %s", recording_id, e, exc_info=True)
-        if hasattr(session, "rollback"):
-            try:
-                session.rollback()
-            except Exception as rollback_exc:  # noqa: BLE001 -- boundary: rollback is best-effort
-                logger.warning(
-                    "Failed to rollback session after processing error for %s: %s",
-                    recording_id,
-                    rollback_exc,
-                )
-        # An interrupted pass included: nothing retries it, and a Retry
-        # retains the completed transcript again.
-        restore_retained_publication(session, recording_id)
-        recording = session.get(Recording, recording_id)
-        if recording:
-            recording.status = RecordingStatus.ERROR
-            # A transcription failure's message already says what failed.
-            recording.processing_step = (
-                str(e) if isinstance(e, TranscriptionError) else f"System Error: {e}"
-            )
-            recording.processing_completed_at = None
-            session.add(recording)
-            session.commit()
-            if not interrupted and (
-                not staged or (ctx is not None and ctx.final_transcript_published)
-            ):
-                update_recording_status(session, recording.id)
-        if interrupted:
+        record_failed_run(session, recording_id, ctx, e, staged=staged)
+        if stops_the_task(e):
             raise
         return None
 
     finally:
-        for temp_file in temp_files:
-            cleanup_temp_file(temp_file)
-
-        # --- VRAM Management ---
-        _release_pipeline_vram()
+        clean_up_run(
+            partial(final_record.end, record_token),
+            *(partial(cleanup_temp_file, temp_file) for temp_file in temp_files),
+            _release_pipeline_vram,
+            # For an end without a notes step, where a local provider's are queued.
+            partial(queue_waiting_captures, session, recording_id),
+        )
 
     # Processing has committed its terminal state. Optional work must never
     # enter the processing-failure handlers or retry the completed pipeline.
@@ -761,7 +700,7 @@ def process_recording_task(
 
         dispatch_post_processing_followups(recording_id)
     except Exception as exc:
-        if is_task_interruption(exc) or isinstance(exc, CancelledError):
+        if stops_the_task(exc):
             raise
         logger.warning(
             "Could not dispatch follow-up work for recording %s: %s",
@@ -916,17 +855,6 @@ def _paths_point_to_same_media_impl(path_a: str | None, path_b: str | None) -> b
     )
 
 
-def _can_delete_source_audio(recording: Recording) -> bool:
-    if not recording.audio_path or not recording.proxy_path:
-        return False
-    if not os.path.exists(recording.audio_path) or not os.path.exists(
-        recording.proxy_path
-    ):
-        return False
-
-    return not _paths_point_to_same_media(recording.audio_path, recording.proxy_path)
-
-
 def _recording_uses_browser_capture_impl(session, recording_id: int) -> bool:
     try:
         statement = (
@@ -936,7 +864,9 @@ def _recording_uses_browser_capture_impl(session, recording_id: int) -> bool:
             .limit(1)
         )
         return session.exec(statement).first() is not None
-    except Exception:  # noqa: BLE001 -- boundary: an unreadable chunk table must not fail proxy generation; keeping the channels is the safe default
+    except Exception as exc:  # noqa: BLE001 -- boundary: an unreadable chunk table must not fail proxy generation; keeping the channels is the safe default
+        if stops_the_task(exc):
+            raise
         return False
 
 
@@ -984,7 +914,9 @@ def _resolve_meeting_event_context_impl(
     try:
         event = session.get(CalendarEvent, recording.calendar_event_id)
         return meeting_event_context_from_calendar_event(event)
-    except Exception:
+    except Exception as exc:
+        if stops_the_task(exc):
+            raise
         logger.exception(
             "Failed to load calendar event context for recording %s", recording.id
         )

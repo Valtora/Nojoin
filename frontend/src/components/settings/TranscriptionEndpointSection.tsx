@@ -37,6 +37,8 @@ import {
 
 interface EndpointForm {
   enabled: boolean;
+  /** Live captions go to the endpoint too (#1143). */
+  live: boolean;
   provider: TranscriptionEndpointProvider;
   url: string;
   model: string;
@@ -45,10 +47,11 @@ interface EndpointForm {
   cloudflareModel: string;
 }
 
-type TextField = Exclude<keyof EndpointForm, "enabled" | "provider">;
+type TextField = Exclude<keyof EndpointForm, "enabled" | "live" | "provider">;
 
 const formFrom = (settings: Settings): EndpointForm => ({
   enabled: settings.transcription_endpoint_enabled === true,
+  live: settings.transcription_endpoint_live_enabled === true,
   provider: endpointProvider(settings),
   url: settings.transcription_endpoint_url || "",
   model: settings.transcription_endpoint_model || "",
@@ -154,7 +157,8 @@ interface TranscriptionEndpointSectionProps {
 }
 
 /**
- * Admin-only: the transcription endpoint (#1086) and its provider (#1150).
+ * Admin-only: the transcription endpoint (#1086), its provider (#1150), and
+ * whether it writes final transcripts, live captions (#1143) or both.
  *
  * A form with its own Save button, because an address is checked against the
  * outbound policy when it is saved, and autosaving each keystroke would refuse
@@ -185,12 +189,15 @@ export default function TranscriptionEndpointSection({
   useSettingsDraft("transcription-endpoint", dirty);
 
   const ready = complete(candidate);
+  // Either switch sends audio, so either needs the provider's settings.
+  const on = candidate.enabled || candidate.live;
+  const savedOn = saved.enabled || saved.live;
   const invalid = invalidReason(candidate);
   const key = KEYS[candidate.provider];
   const keyValue = settings[key.setting];
   const keySet = typeof keyValue === "string" && Boolean(keyValue);
   const keyStatus = keySet ? `Set (${keyValue})` : "Not set";
-  const notice = invalid ?? (candidate.enabled && !ready ? MISSING[candidate.provider] : null);
+  const notice = invalid ?? (on && !ready ? MISSING[candidate.provider] : null);
 
   const field = (name: TextField) => ({
     value: form[name],
@@ -221,6 +228,7 @@ export default function TranscriptionEndpointSection({
       await onPersist({
         ...settings,
         transcription_endpoint_enabled: candidate.enabled,
+        transcription_endpoint_live_enabled: candidate.live,
         transcription_endpoint_provider: candidate.provider,
         transcription_endpoint_url: candidate.url,
         transcription_endpoint_model: candidate.model,
@@ -262,19 +270,20 @@ export default function TranscriptionEndpointSection({
     <SettingsCard
       id="transcription-endpoint"
       title="Transcription endpoint"
-      description="Send each recording's audio to a hosted speech-to-text service for its final transcript, instead of the engine above. Live captions and speaker detection stay on this server."
+      description="Send each recording's audio to a hosted speech-to-text service for its final transcript, its live captions or both, instead of the engine above. Speaker detection stays on this server."
       badge={
-        <SettingsStatusBadge tone={saved.enabled ? "warning" : "neutral"}>
-          {saved.enabled ? "On" : "Off"}
+        <SettingsStatusBadge tone={savedOn ? "warning" : "neutral"}>
+          {savedOn ? "On" : "Off"}
         </SettingsStatusBadge>
       }
     >
       <SettingsBlock>
         <SettingsCallout tone="warning" title="Meeting audio leaves this server">
-          While this is on, the audio of every recording processed on this
-          installation is uploaded to the service below, and that service&apos;s
-          own terms and retention apply to it. Turn it on only for a service
-          you trust with your meetings.
+          While either switch is on, the audio of every recording on this
+          installation is uploaded to the service below: once it is processed
+          for final transcripts, and while the meeting runs for live captions.
+          That service&apos;s own terms and retention apply to it. Turn it on
+          only for a service you trust with your meetings.
         </SettingsCallout>
       </SettingsBlock>
 
@@ -290,6 +299,21 @@ export default function TranscriptionEndpointSection({
           aria-labelledby="transcription-endpoint-enabled-label"
           aria-describedby="transcription-endpoint-enabled-help"
           onCheckedChange={(checked) => setForm({ ...form, enabled: checked })}
+        />
+      </SettingsRow>
+
+      <SettingsRow
+        label="Send live captions to the endpoint"
+        labelId="transcription-endpoint-live-label"
+        descriptionId="transcription-endpoint-live-help"
+        description="For meetings started after it is on: up to one request every two seconds of a meeting, each with a few seconds of run-up before the new speech. Refining live words is off for these meetings. If the service fails, this server's engine writes the captions when its model is already downloaded; otherwise they pause."
+        controlClassName={SETTINGS_CONTROL_END}
+      >
+        <Switch
+          checked={form.live}
+          aria-labelledby="transcription-endpoint-live-label"
+          aria-describedby="transcription-endpoint-live-help"
+          onCheckedChange={(checked) => setForm({ ...form, live: checked })}
         />
       </SettingsRow>
 
@@ -388,11 +412,14 @@ export default function TranscriptionEndpointSection({
       <SettingsRow label={key.label} description={key.description}>
         <p className={`${SETTINGS_VALUE_CLASS} font-mono`}>{keyStatus}</p>
       </SettingsRow>
-      {candidate.enabled && key.required && !keySet && (
+      {on && key.required && !keySet && (
         <SettingsBlock>
           <p role="alert" className="text-sm text-status-warning-fg">
-            {key.required} is not set, so every final transcript would fail. Put
-            the token in .env and run docker compose up -d.
+            {key.required} is not set, so{" "}
+            {candidate.enabled
+              ? "every final transcript would fail"
+              : "live captions could not use the endpoint"}
+            . Put the token in .env and run docker compose up -d.
           </p>
         </SettingsBlock>
       )}
@@ -429,7 +456,7 @@ export default function TranscriptionEndpointSection({
             type="button"
             {...loadingButtonProps(
               saving,
-              !dirty || invalid !== null || (candidate.enabled && !ready),
+              !dirty || invalid !== null || (on && !ready),
               () => void save(),
             )}
             className={SETTINGS_BUTTON_PRIMARY}

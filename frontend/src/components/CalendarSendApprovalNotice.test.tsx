@@ -82,7 +82,10 @@ describe("CalendarSendApprovalNotice", () => {
 
     waiting(5);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    const review = await screen.findByRole("button", { name: "Review" });
+    // A page with notes not saved yet asks before a control so marked leaves it.
+    expect(review).toHaveAttribute("data-leaves-page");
+    fireEvent.click(review);
     expect(routerPush).toHaveBeenCalledWith("/settings/integrations#integrations-send-approvals");
     expect(active()).toHaveLength(0);
   });

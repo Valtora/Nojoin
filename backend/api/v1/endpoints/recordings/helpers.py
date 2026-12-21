@@ -19,7 +19,6 @@ from backend.models.chat import ChatMessage
 from backend.models.context_chunk import ContextChunk
 from backend.models.pipeline import (
     DiarizationWindowResult,
-    ProcessingRun,
     RecordingAudioChunk,
     RecordingAudioWindowManifest,
     SpeakerCorrectionEvent,
@@ -37,9 +36,14 @@ from backend.models.recording import (
 from backend.models.speaker import RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
+from backend.services.recording_access import Access, note_caller_access
 from backend.services.recording_identity_service import get_recording_by_public_id
 from backend.utils.browser_capture_audio import BROWSER_MASTER_SUFFIX
 from backend.utils.canonical_pipeline.constants import _load_transcript
+from backend.utils.final_run_records import (
+    latest_final_run_query,
+    retire_earlier_runs,
+)
 from backend.utils.recording_audio_sync import (
     SEGMENT_CORRUPT_SUFFIX,
     STAGED_BROWSER_SEGMENT_SUFFIXES,
@@ -58,7 +62,10 @@ from backend.utils.recording_storage import (
     RECORDING_UPLOAD_RETENTION_HOURS,
 )
 from backend.utils.reprocess_publication import (
+    NOTES_KEPT_ON_REQUEUE,
+    holds_unpublished_live_lines,
     mark_reprocess_pending,
+    rebuild_retained_lines,
     reprocess_publication_pending,
 )
 from backend.utils.stored_paths import confined_recording_path
@@ -242,7 +249,10 @@ async def _get_owned_recording(
         user_id=user_id,
         options=options,
     )
-    return _assert_recording_owner(recording, user_id)
+    owned = _assert_recording_owner(recording, user_id)
+    # Its owner reads every field a viewer's read leaves out (#1289).
+    note_caller_access(Access.OWNER)
+    return owned
 
 
 def _assert_recording_owner(recording: Recording | None, user_id: int) -> Recording:
@@ -715,7 +725,12 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
     """Delete generated meeting artefacts while preserving recording metadata and documents.
 
     The user's timeline notes hang off the recording, not the transcript, so
-    they survive untouched.
+    they survive untouched. So do the lines, speakers and names of a recording
+    with word settling, and those of a first pass that failed before it
+    published: they are the meeting's only transcript, corrections included,
+    and the next pass reconciles them as the failed one would have (#1263).
+    The meeting notes stay on every recording until the next pass writes new
+    ones, as an ordinary reprocess keeps them (#1309).
     """
     transcript_result = await db.execute(
         select(Transcript).where(Transcript.recording_id == recording_id)
@@ -726,6 +741,8 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
         from backend.utils.generation_run import retire_run
 
         retire_run(existing_transcript, NOTES_RUN)
+        # The run writes new notes from the lines it leaves in the transcript.
+        existing_transcript.notes_stale_background = False
     preserve_live_work = bool(
         existing_transcript is not None
         and (existing_transcript.settling_state or {}).get("settled") is True
@@ -738,6 +755,7 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
             or reprocess_publication_pending(existing_transcript)
         )
     ):
+        await db.run_sync(lambda session: rebuild_retained_lines(session, recording_id))
         mark_reprocess_pending(existing_transcript)
         if existing_transcript.transcription_failed():
             existing_transcript.error_message = None
@@ -745,7 +763,7 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
         db.add(existing_transcript)
         await db.flush()
         return
-    if preserve_live_work:
+    if existing_transcript is not None:
         from backend.utils.canonical_pipeline import (
             ensure_canonical_backfill,
             refresh_transcript_projection_from_canonical,
@@ -758,6 +776,10 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
         await db.run_sync(
             lambda session: ensure_canonical_backfill(session, recording_id)
         )
+        preserve_live_work = preserve_live_work or await db.run_sync(
+            lambda session: holds_unpublished_live_lines(session, recording_id)
+        )
+    if preserve_live_work:
         await db.run_sync(
             lambda session: refresh_transcript_projection_from_canonical(
                 session, recording_id
@@ -778,9 +800,10 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
                 RecordingSpeaker.recording_id == recording_id
             )
         )
-    await db.execute(
-        delete(ProcessingRun).where(ProcessingRun.recording_id == recording_id)
-    )
+    # The latest final run keeps its record through the requeue (#1216).
+    kept_run = await db.execute(latest_final_run_query(recording_id))
+    for statement in retire_earlier_runs(recording_id, kept_run.scalar_one_or_none()):
+        await db.execute(statement)
     if not preserve_live_work:
         await db.execute(
             delete(TranscriptUtterance).where(
@@ -815,6 +838,7 @@ async def _reset_generated_recording_state(db: AsyncSession, recording_id: int) 
         retained.update({"meeting_edge_focus", "meeting_edge_payload"})
         if preserve_live_work:
             retained.update({"text", "segments"})
+        retained |= NOTES_KEPT_ON_REQUEUE
         for field in Transcript.model_fields:
             if field not in retained:
                 setattr(existing_transcript, field, getattr(defaults, field))

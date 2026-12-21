@@ -10,7 +10,6 @@ from backend.models.recording import RecordingStatus
 from backend.models.transcript import Transcript
 from backend.processing import live_transcribe, transcribe
 from backend.processing.engines import onnx_asr_engine, whisper_engine
-from backend.processing.engines.canary_engine import CanaryEngine
 from backend.processing.engines.parakeet_engine import ParakeetEngine
 from backend.tests.test_live_transcription import (
     _FakeRecording,
@@ -32,8 +31,9 @@ class _ProviderSession:
 
 def _onnx_engine(
     monkeypatch: pytest.MonkeyPatch, backend: str, providers: list[list[str]]
-) -> CanaryEngine | ParakeetEngine:
-    engine = CanaryEngine() if backend == "canary" else ParakeetEngine()
+) -> ParakeetEngine:
+    assert backend == "parakeet"
+    engine = ParakeetEngine()
     model = object()
     engine._model_cache[engine._onnx_id_for({})] = model
     sessions = [_ProviderSession(active) for active in providers]
@@ -49,12 +49,12 @@ def _transcribe_region(
     import soundfile as sf
     import torch
 
-    from backend.processing import forced_alignment, vad
+    from backend.processing import forced_alignment
 
     def save(path: str, tensor: Any, *, sampling_rate: int) -> None:
         sf.write(path, tensor.squeeze(0).numpy(), sampling_rate)
 
-    monkeypatch.setattr(vad.silero_vad, "save_audio", save)
+    monkeypatch.setattr("backend.utils.audio.save_wav_pcm16", save)
     monkeypatch.setattr(
         forced_alignment, "align_transcription", lambda result, *_args: result
     )
@@ -70,12 +70,10 @@ def _transcribe_region(
         context_window_samples=0,
         live_dir=tmp_path,
         live_config=config,
-        source_channel_labels={},
-        state={},
     )
 
 
-@pytest.mark.parametrize("backend", ["canary", "parakeet"])
+@pytest.mark.parametrize("backend", ["parakeet"])
 @pytest.mark.parametrize(
     "scenario",
     [
@@ -138,7 +136,7 @@ def test_live_whisper_placement_uses_selected_cached_model(
     assert config["_settling_device"] == loaded.split(":", 1)[0]
 
 
-@pytest.mark.parametrize("backend", ["canary", "parakeet", "whisper"])
+@pytest.mark.parametrize("backend", ["parakeet", "whisper"])
 def test_unloaded_selected_model_does_not_guess_or_load(
     monkeypatch: pytest.MonkeyPatch, backend: str
 ) -> None:

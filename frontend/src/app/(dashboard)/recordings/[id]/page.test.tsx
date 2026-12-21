@@ -40,6 +40,7 @@ const getCurrentUser = vi.fn();
 const getUserMe = vi.fn();
 const getUserTasks = vi.fn();
 const updateUserTask = vi.fn();
+const findAndReplace = vi.fn();
 
 let activePanel = "transcript";
 // Both side panels collapsed unless a test opens them, so desktop shows the rail.
@@ -129,7 +130,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   updateTranscriptUtteranceSpeaker: vi.fn(),
   updateTranscriptSegmentText: vi.fn(),
   updateTranscriptUtteranceText: (...args: unknown[]) => updateTranscriptUtteranceText(...args),
-  findAndReplace: vi.fn(),
+  findAndReplace: (...args: unknown[]) => findAndReplace(...args),
   updateSpeakerColor: vi.fn(),
   generateNotes: (...args: unknown[]) => generateNotes(...args),
   updateNotes: vi.fn(),
@@ -143,7 +144,6 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   attachFileToNote: vi.fn(),
   setNoteFileUseInNotes: vi.fn(),
   downloadDocument: vi.fn(),
-  getNotes: vi.fn(async () => ({ notes: null, notes_template_id: null })),
   documentPreviewUrl: (id: number) => `/api/v1/documents/${id}/preview`,
   documentFileUrl: (id: number) => `/api/v1/documents/${id}/download`,
 }));
@@ -168,9 +168,20 @@ vi.mock("@/components/AudioPlayer", () => ({
     <div data-testid="audio-player" data-has-audio={String(recording.has_audio)} />
   ),
 }));
+// A rename in the panel, as the real one reported each rename or merge to the
+// page, which used to follow it with a find and replace of its own (#1325).
+const panelRename = vi.hoisted(() => ({ from: "", to: "" }));
 vi.mock("@/components/SpeakerPanel", () => ({
-  default: ({ disableEditing }: { disableEditing?: boolean }) =>
-    <div data-testid="speaker-panel" data-editing-disabled={String(!!disableEditing)} />,
+  default: (props: {
+    disableEditing?: boolean;
+    onSpeakerRenamed?: (oldName: string, newName: string) => Promise<void> | void;
+  }) => (
+    <div data-testid="speaker-panel" data-editing-disabled={String(!!props.disableEditing)}>
+      <button type="button" onClick={() => void props.onSpeakerRenamed?.(panelRename.from, panelRename.to)}>
+        Rename in panel
+      </button>
+    </div>
+  ),
 }));
 vi.mock("@/components/TranscriptView", () => ({
   default: ({
@@ -624,6 +635,32 @@ describe("RecordingPage (detail)", () => {
     renderPage();
     const panel = await screen.findByTestId("speaker-panel");
     expect(panel).toHaveAttribute("data-editing-disabled", "true");
+  });
+
+  it.each([
+    ["a name inside a longer word", "Sam", "Samuel"],
+    ["Speaker 1 against Speaker 10", "Speaker 1", "Alice Example"],
+    ["the transcript's lines and the user's own notes", "Alice Example", "Alicia Example"],
+  ])("leaves %s to the server when a speaker is renamed in the panel", async (_case, from, to) => {
+    sidePanelsCollapsed = false;
+    sideTab = "speakers";
+    panelRename.from = from;
+    panelRename.to = to;
+    findAndReplace.mockReset();
+    getRecording.mockResolvedValue(buildRecording({
+      transcript: {
+        ...buildRecording().transcript!,
+        segments: [{ start: 0, end: 2, text: `${from} and Samantha, Speaker 10`, speaker: "SPEAKER_00" }],
+        notes: `## Summary\n${from} spoke.\n\n## User Notes\n- [User] Ask ${from}`,
+      },
+    }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Rename in panel" }));
+    await act(async () => {});
+
+    // The rename route carries the name into the AI notes, whole words only.
+    expect(findAndReplace).not.toHaveBeenCalled();
   });
 
   it("loads the recording and renders the transcript section by default", async () => {
@@ -1289,7 +1326,8 @@ describe("RecordingPage (detail)", () => {
     const tablist = await openTabs(360);
 
     expect(tabLabels(tablist)).toEqual([
-      "Transcript", "Meeting notes", "Your notes", "Captures", "Documents", "Analytics", "Speakers", "Meeting Edge",
+      "Transcript", "Meeting notes", "Your notes", "Captures", "Documents", "Analytics", "Glossary", "Speakers",
+      "Meeting Edge",
     ]);
     expect(within(tablist).getAllByRole("tab", { selected: true })).toEqual([
       within(tablist).getByRole("tab", { name: "Speakers" }),
@@ -1519,11 +1557,11 @@ describe("RecordingPage (detail)", () => {
       "var(--depth-gradient-pane-paint)", { dark: true })).toBe(false);
   });
 
-  it("keeps four tabs on desktop, where the speaker panel is in the side column", async () => {
+  it("keeps five tabs on desktop, where the speaker panel is in the side column", async () => {
     const tablist = await openTabs(1440);
 
     expect(tabLabels(tablist)).toEqual([
-      "Transcript", "Meeting notes", "Documents", "Analytics",
+      "Transcript", "Meeting notes", "Documents", "Analytics", "Glossary",
     ]);
     expect(
       within(tablist).getByRole("tab", { name: "Transcript", selected: true }),
@@ -1558,8 +1596,10 @@ describe("RecordingPage (detail)", () => {
   });
 
   it.each([
-    [360, "analytics", "ArrowRight", "speakers"],
-    [1440, "analytics", "ArrowRight", "transcript"],
+    [360, "analytics", "ArrowRight", "glossary"],
+    [360, "glossary", "ArrowRight", "speakers"],
+    [1440, "analytics", "ArrowRight", "glossary"],
+    [1440, "glossary", "ArrowRight", "transcript"],
     [360, "transcript", "ArrowLeft", "meeting-edge"],
     [360, "analytics", "Home", "transcript"],
     [360, "notes", "End", "meeting-edge"],

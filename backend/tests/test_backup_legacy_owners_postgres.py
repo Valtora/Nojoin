@@ -33,6 +33,8 @@ from sqlmodel import SQLModel
 import backend.core.backup.restore.stages as backup_stages
 from backend.core.backup import BackupManager, runtime
 from backend.core.backup import export as backup_export
+from backend.core.backup import fingerprint as backup_fingerprint
+from backend.core.backup import live_transcripts as backup_live_transcripts
 from backend.core.db import driver_urls
 from backend.tests.postgres_setup import ALEMBIC_INI, migrate_empty_database
 from backend.tests.test_backup_legacy_owners import (
@@ -88,17 +90,30 @@ COLUMNS_ADDED_AFTER_BEFORE = {
     ("calendar_events", "provider_data"): "JSON",
     ("transcripts", "notes_progress"): "VARCHAR(255)",
     ("transcripts", "notes_run_id"): "UUID",
+    ("recording_speakers", "is_background"): "BOOLEAN NOT NULL DEFAULT false",
+    ("recording_speakers", "background_edit_source"): "VARCHAR(32)",
+    ("transcript_utterances", "background_override"): "BOOLEAN",
+    ("transcript_utterances", "background_edit_source"): "VARCHAR(32)",
+    ("transcripts", "notes_stale_background"): "BOOLEAN NOT NULL DEFAULT false",
+    ("recordings", "capture_provenance"): "JSONB",
 }
 # Backed-up tables a later revision creates. An archive made at BEFORE has no
 # member for them, so the old archive is made without them.
 TABLES_ADDED_AFTER_BEFORE = {
-    "notes_outputs",
     "user_identities",
     "recording_shares",
     "recording_restore_requests",
     "calendar_attendee_invites",
     "mcp_write_audit",
+    "glossary_suggestion_lists",
+    "glossary_suggestion_dismissals",
 }
+# Unarchived tables today's export reads, which BEFORE predates. The old release
+# read neither, so its archive is made without those reads.
+READS_ADDED_AFTER_BEFORE = (
+    (backup_fingerprint, "_carried_row_digests", lambda session, dialect: {}),
+    (backup_live_transcripts, "_recordings_with_user_naming_acts", lambda s: set()),
+)
 
 
 def _alembic(database_url: str, *args: str) -> None:
@@ -157,6 +172,11 @@ def install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         config_path=tmp_path / "config.json",
     )
     monkeypatch.setattr(runtime, "PathManager", lambda: path_manager)
+    monkeypatch.setattr(
+        runtime,
+        "upload_recordings_directory",
+        lambda: path_manager.recordings_directory,
+    )
     monkeypatch.setattr(runtime, "get_app_version", lambda: "2.10.0")
     monkeypatch.setattr(
         backup_stages,
@@ -368,6 +388,8 @@ def test_an_old_archive_restores_as_the_upgraded_install_would(
                 if model.__tablename__ not in TABLES_ADDED_AFTER_BEFORE
             ],
         )
+        for module, name, replacement in READS_ADDED_AFTER_BEFORE:
+            before.setattr(module, name, replacement)
         old_archive = _back_up(databases.src, before)
     with psycopg.connect(databases.src) as conn:
         _drop_columns_added_after_before(conn)

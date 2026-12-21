@@ -50,6 +50,7 @@ vi.mock("./captureLock", () => ({
 vi.mock("./mixer", () => ({
   createCaptureMixer: vi.fn(async () => ({
     pcmSource: {}, systemAnalyser: {}, microphoneAnalyser: {}, mixedAnalyser: {},
+    context: { sampleRate: 48000 },
     detachMicrophone: vi.fn(), replaceMicrophone: vi.fn(), resumeContext: vi.fn(async () => true),
     applySettings: vi.fn(), updateAutomaticGain: vi.fn(), dispose: vi.fn(async () => {}),
   })),
@@ -398,6 +399,12 @@ describe("releasing only the microphone while paused", () => {
     // A context the browser suspended during the pause renders again.
     expect(mixer.resumeContext).toHaveBeenCalledOnce();
     expect(capture.getState().status).toBe("recording");
+    // The resume kept every track, so it says no source was opened again.
+    expect(api.reportRecordingCaptureSources.mock.calls.at(-1)![1]).toMatchObject({
+      attempt_kind: "resume",
+      audio_context_sample_rate: 48000,
+      source_changes: { new_audio_context: false, reopened: [] },
+    });
   });
   it.each([false, true])("stays paused with a reason while the audio context stays interrupted, release=%s", async (release) => {
     const { capture, recorder, mixer } = await start("shared_audio", release);
@@ -433,6 +440,36 @@ describe("releasing only the microphone while paused", () => {
     expect(getUserMedia.mock.calls.at(-1)![0]).toMatchObject({ audio: { deviceId: { exact: "mic-b" } } });
     expect(api.reportRecordingCaptureSources.mock.calls.at(-1)![1].requested_microphone_label).toBeNull();
     expect(capture.getState().status).toBe("recording");
+    // The report says the device changed, and names neither device.
+    const [started, resumed] = api.reportRecordingCaptureSources.mock.calls.map((call) => call[1]);
+    expect(started).toMatchObject({
+      attempt_kind: "start",
+      audio_context_sample_rate: 48000,
+      source_changes: null,
+    });
+    expect(resumed).toMatchObject({
+      attempt_kind: "resume",
+      source_changes: {
+        new_audio_context: false,
+        reopened: [{ source: "microphone", device_changed: true }],
+      },
+    });
+    expect(JSON.stringify(resumed.source_changes)).not.toMatch(/mic-/);
+  });
+
+  it("says a reopened microphone is the same device when the browser grants the same one", async () => {
+    const { capture } = await start("microphone_only");
+    await capture.pause();
+    capture.updateSettings({ microphoneGain: 1.5 });
+    getUserMedia.mockResolvedValue(mediaStream(audioTrack("mic-a")));
+    await capture.resume("rec-1");
+    expect(api.reportRecordingCaptureSources.mock.calls.at(-1)![1]).toMatchObject({
+      configured_microphone_gain: 1.5,
+      source_changes: {
+        new_audio_context: false,
+        reopened: [{ source: "microphone", device_changed: false }],
+      },
+    });
   });
 
   it("releases an acquired mic if server Resume fails and reacquires on retry", async () => {
@@ -476,7 +513,11 @@ describe("releasing only the microphone while paused", () => {
       expect(navigator.userAgent).toBe(userAgent);
       expect(typeof AudioWorkletNode).toBe("function");
       const { capture } = await start();
-      expect(capture.getState().support).toEqual({ supported: true, mode: "microphone_only" });
+      expect(capture.getState().support).toEqual({
+        supported: true,
+        mode: "microphone_only",
+        loopbackDevice: false,
+      });
       await capture.pause();
       await capture.resume();
       expect(microphone.readyState).toBe("ended");

@@ -76,6 +76,7 @@ from backend.tests.sqlite_schemas import (
     SPEAKER_NAME_EVENTS_SCHEMA,
     TIMELINE_NOTES_SCHEMA,
 )
+from backend.utils.capture_markers import capture_marker
 
 TEST_TIMESTAMP = datetime(2026, 6, 1, 12, 0, 0)
 
@@ -168,6 +169,7 @@ SCHEMA_STATEMENTS = [
         is_deleted BOOLEAN NOT NULL,
         last_activity_at DATETIME,
         capture_epoch INTEGER NOT NULL DEFAULT 0,
+        capture_provenance JSON,
         transcription_language VARCHAR(16),
         user_id INTEGER,
         calendar_event_id INTEGER
@@ -187,6 +189,8 @@ SCHEMA_STATEMENTS = [
         name VARCHAR(255),
         local_name VARCHAR(255),
         speaker_status VARCHAR(32) NOT NULL DEFAULT 'active',
+        is_background BOOLEAN NOT NULL DEFAULT 0,
+        background_edit_source VARCHAR(32),
         speaker_kind VARCHAR(32) NOT NULL DEFAULT 'automated',
         processing_run_id INTEGER,
         last_speaker_correction_event_id INTEGER,
@@ -231,6 +235,7 @@ SCHEMA_STATEMENTS = [
         notes_progress VARCHAR(255),
         notes_run_id CHAR(32),
         notes_stale_documents BOOLEAN DEFAULT 0,
+        notes_stale_background BOOLEAN NOT NULL DEFAULT 0,
         transcript_status VARCHAR,
         error_message TEXT,
         analytics_payload JSON,
@@ -334,6 +339,8 @@ SCHEMA_STATEMENTS = [
         overlap_rank INTEGER NOT NULL,
         manual_text_locked BOOLEAN NOT NULL,
         manual_speaker_locked BOOLEAN NOT NULL,
+        background_override BOOLEAN,
+        background_edit_source VARCHAR(32),
         text_last_edit_source VARCHAR(32),
         speaker_last_edit_source VARCHAR(32),
         speaker_assignment_source VARCHAR(32) NOT NULL,
@@ -1741,6 +1748,25 @@ async def test_get_meeting_notes_lists_the_notes_in_timeline_order(
 
 
 @pytest.mark.anyio
+async def test_get_meeting_notes_returns_a_captures_marker_as_it_is_stored(
+    session_maker, test_user: User, mcp_context, no_meeting_edge_dispatch
+):
+    """An assistant matches it to the timeline note that holds the image."""
+    bind_mcp_identity(test_user)
+    public_id = await seed_recording_with_speakers(session_maker, user_id=test_user.id)
+    note = (await append_meeting_notes(public_id, "Budget slide."))["note"]
+    notes = f"## Summary\n\nText.\n\n{capture_marker(note['id'])}"
+    async with session_maker() as session:
+        session.add(Transcript(recording_id=1, notes=notes))
+        await session.commit()
+
+    result = await get_meeting_notes(public_id)
+
+    assert result["notes"] == notes
+    assert result["timeline_notes"][0]["id"] == note["id"]
+
+
+@pytest.mark.anyio
 async def test_append_meeting_notes_is_refused_on_another_users_recording(
     session_maker, test_user: User, mcp_context, no_meeting_edge_dispatch
 ):
@@ -2815,6 +2841,45 @@ async def test_get_meeting_analytics_returns_measured_delivery_by_name(
     # The caveat has to travel with the figures, not be inferred from them.
     assert delivery["cross_speaker_loudness_comparable"] is False
     assert "rs:1" not in delivery["speakers"]
+
+
+@pytest.mark.anyio
+async def test_get_meeting_analytics_leaves_out_delivery_of_a_speaker_merged_away(
+    session_maker, test_user: User, mcp_context
+):
+    """Figures measured before a merge, for a speaker with no lines now (#1205)."""
+    from backend.mcp_server.tools_analytics import get_meeting_analytics
+
+    bind_mcp_identity(test_user)
+    public_id = await seed_recording_with_speakers(session_maker, user_id=test_user.id)
+    await seed_analytics_transcript(session_maker)
+
+    async with session_maker() as session:
+        transcript = (
+            await session.execute(
+                select(Transcript).where(Transcript.recording_id == 1)
+            )
+        ).scalar_one()
+        transcript.analytics_status = "completed"
+        transcript.analytics_payload = {
+            "method_version": 1,
+            "event_watermark": 1,
+            "delivery": {
+                "speakers": {
+                    "rs:1": {"words_per_minute": 150},
+                    # SPEAKER_02, merged into SPEAKER_00 after the measurement.
+                    "rs:3": {"words_per_minute": 134},
+                },
+            },
+        }
+        session.add(transcript)
+        await session.commit()
+
+    speakers = (await get_meeting_analytics(public_id))["delivery"]["speakers"]
+
+    assert len(speakers) == 1
+    assert [figures["words_per_minute"] for figures in speakers.values()] == [150]
+    assert "rs:3" not in speakers
 
 
 AI_ANALYSIS_BLOCK = {

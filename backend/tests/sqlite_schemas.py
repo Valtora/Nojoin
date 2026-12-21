@@ -84,6 +84,7 @@ CREATE TABLE recordings (
     is_deleted BOOLEAN NOT NULL,
     last_activity_at DATETIME,
     capture_epoch INTEGER NOT NULL DEFAULT 0,
+    capture_provenance JSON,
     transcription_language VARCHAR(16),
     user_id INTEGER,
     calendar_event_id INTEGER
@@ -150,6 +151,7 @@ CREATE TABLE transcripts (
     notes_progress VARCHAR(255),
     notes_run_id CHAR(32),
     notes_stale_documents BOOLEAN DEFAULT 0,
+    notes_stale_background BOOLEAN NOT NULL DEFAULT 0,
     transcript_status VARCHAR(32) NOT NULL,
     error_message TEXT,
     analytics_payload JSON,
@@ -211,24 +213,6 @@ CREATE TABLE timeline_note_tombstones (
 )
 """
 
-NOTES_OUTPUTS_SCHEMA = """
-CREATE TABLE notes_outputs (
-    id INTEGER PRIMARY KEY,
-    created_at DATETIME NOT NULL,
-    updated_at DATETIME NOT NULL,
-    recording_id INTEGER NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
-    kind VARCHAR NOT NULL DEFAULT 'notes',
-    name VARCHAR NOT NULL,
-    notes TEXT,
-    notes_template_id INTEGER,
-    notes_template_sections TEXT,
-    notes_status VARCHAR NOT NULL,
-    notes_run_id CHAR(32),
-    notes_progress VARCHAR,
-    error_message TEXT
-)
-"""
-
 GLOBAL_SPEAKERS_SCHEMA = """
 CREATE TABLE global_speakers (
     embedding_version INTEGER,
@@ -268,6 +252,8 @@ CREATE TABLE recording_speakers (
     color VARCHAR(32),
     merged_into_id INTEGER,
     speaker_status VARCHAR(32) NOT NULL,
+    is_background BOOLEAN NOT NULL DEFAULT 0,
+    background_edit_source VARCHAR(32),
     speaker_kind VARCHAR(32) NOT NULL,
     processing_run_id INTEGER,
     last_speaker_correction_event_id INTEGER,
@@ -381,6 +367,8 @@ CREATE TABLE transcript_utterances (
     overlap_rank INTEGER NOT NULL,
     manual_text_locked BOOLEAN NOT NULL,
     manual_speaker_locked BOOLEAN NOT NULL,
+    background_override BOOLEAN,
+    background_edit_source VARCHAR(32),
     text_last_edit_source VARCHAR(32),
     speaker_last_edit_source VARCHAR(32),
     speaker_assignment_source VARCHAR(32) NOT NULL,

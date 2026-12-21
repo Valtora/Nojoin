@@ -23,7 +23,7 @@ from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.canonical_pipeline.queries import list_active_utterances
 
 
-@pytest.mark.parametrize("engine", ["whisper", "parakeet", "canary"])
+@pytest.mark.parametrize("engine", ["whisper", "parakeet", "endpoint"])
 @pytest.mark.parametrize("marker", [True, False, 1, None])
 def test_actual_reprocess_reset_retains_settled_view_and_only_durable_provenance(
     publication_database: Database,
@@ -57,20 +57,21 @@ def test_actual_reprocess_reset_retains_settled_view_and_only_durable_provenance
         assert transcript.settling_state == (
             {"settled": True} if marker is True else None
         )
+        # No final pass has published these lines, so every recording keeps
+        # them, settled or not (#1263).
+        lines = serialize_canonical_utterances(
+            session, recording_id, include_confidence_payload=True
+        )
+        assert transcript.text == previous_text
         if marker is True:
-            # The old empty-reset assertion pinned eager deletion of the last
-            # good view before inference. A failed reprocess must retain it.
-            assert transcript.segments == previous_lines
-            assert transcript.text == previous_text
-            assert (
-                serialize_canonical_utterances(
-                    session, recording_id, include_confidence_payload=True
-                )
-                == previous_lines
-            )
+            assert transcript.segments == lines == previous_lines
         else:
-            assert transcript.segments == []
-            assert serialize_canonical_utterances(session, recording_id) == []
+            # Without the marker the reset drops the capture's eligibility, and
+            # with it the settling fields each line is read with.
+            kept = ("id", "start_ms", "end_ms", "text", "state", "confidence_payload")
+            assert [[line[key] for key in kept] for line in lines] == [
+                [line[key] for key in kept] for line in previous_lines
+            ]
         for run, first in enumerate(("Goodbye", "Farewell", "Farewell")):
             segment = _final_segment(engine, first)
             if run == 2:
@@ -93,7 +94,7 @@ def test_actual_reprocess_reset_retains_settled_view_and_only_durable_provenance
                         {"start_ms": 100, "end_ms": 850, "text": "Farewell world"}
                     ]
                     assert payload["asr_word_timestamps_available"] is False
-            elif engine == "canary":
+            elif engine == "endpoint":
                 assert payload == _evidence(engine, "Farewell" if run == 2 else first)
             else:
                 assert payload == {}

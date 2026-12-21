@@ -275,7 +275,6 @@ def test_a_cut_off_download_is_missing_but_partial(homes, monkeypatch):
 
     assert status["parakeet"]["downloaded"] is False
     assert status["parakeet"]["partial"] is True
-    assert "partial" not in status["canary"]
 
 
 def test_a_complete_model_is_not_partial(homes, monkeypatch):
@@ -291,7 +290,8 @@ def test_a_partial_download_is_deleted_and_nothing_beside_it(homes, monkeypatch)
     monkeypatch.setenv("HF_HOME", str(homes["managed"]))
     hub = homes["managed"] / "hub"
     partial = _cut_off_download(hub)
-    canary = write_onnx_asr_repo(hub, "canary")
+    # A Canary copy an earlier release left (#1210) stays where it is.
+    canary = write_hf_repo(hub, "istupakov/canary-1b-v2-onnx", {"vocab.txt": b"v"})
     nemo = write_hf_repo(hub, "nvidia/parakeet-tdt-0.6b-v3", {"model.nemo": b"x"})
     (hub / "version.txt").write_text("1")
 

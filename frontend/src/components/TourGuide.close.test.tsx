@@ -6,6 +6,7 @@ import { getUserMe } from '@/lib/api';
 import { useNavigationStore } from '@/lib/store';
 import { TOUR_RESTORE_PANEL_EVENT } from '@/lib/tour-config';
 import TourGuide, { RecordingTranscriptTour } from './TourGuide';
+import Modal from './ui/Modal';
 
 // Unlike TourGuide.test.tsx, these run the real driver.js: what is under test
 // is how each of its ways of closing a tour reaches the hook (#915).
@@ -188,6 +189,74 @@ describe.each(tours)('the $name tour', (tour) => {
       view.rerender(tour.page());
       await advance(5000);
       expect(popover()).toBeNull();
+    });
+  });
+
+  // The tour is drawn above every dialog, so it never shares the page with an
+  // open one: Start Meeting's source choice was left under the tour's popover
+  // (#1162). The dialog is the real Modal, which every dialog renders through.
+  describe('a dialog', () => {
+    const withDialog = (open: boolean) => <>
+      {tour.page()}
+      <Modal open={open} onClose={() => {}} title="Choose what to record" hideCloseButton>
+        <button type="button">Microphone only</button>
+      </Modal>
+    </>;
+    const dialogShown = () => document.querySelector('[role="dialog"][aria-modal="true"]') !== null;
+    // Leaves the page and comes back to it, a later visit.
+    const revisit = (view: ReturnType<typeof render>) => {
+      if (tour.name === 'transcript') {
+        view.unmount();
+        render(withDialog(false));
+      } else {
+        nav.pathname = '/tasks';
+        view.rerender(withDialog(false));
+        nav.pathname = tour.pathname;
+        view.rerender(withDialog(false));
+      }
+    };
+
+    it('open when the tour comes due keeps it waiting until the dialog closes', async () => {
+      const view = render(withDialog(true));
+      await act(async () => {});
+      await advance(1500);
+      expect(dialogShown()).toBe(true);
+      expect(popover()).toBeNull();
+      await advance(10_000);
+      expect(popover()).toBeNull();
+      expect(document.body.classList.contains('driver-active')).toBe(false);
+
+      // The tour opens 1.5 s after the dialog has animated closed and gone.
+      view.rerender(withDialog(false));
+      await advance(200);
+      expect(dialogShown()).toBe(false);
+      await advance(1200);
+      expect(popover()).toBeNull();
+      await advance(300);
+      expect(popover()).not.toBeNull();
+      expect(tour.seen()).toBeUndefined();
+    });
+
+    it('opened during the tour ends it unseen, and it comes back on a later visit', async () => {
+      const view = render(withDialog(false));
+      await open();
+      await advance(500);
+      view.rerender(withDialog(true));
+      await act(async () => {});
+
+      expect(dialogShown()).toBe(true);
+      expect(popover()).toBeNull();
+      expect(document.body.classList.contains('driver-active')).toBe(false);
+      expect(tour.seen()).toBeUndefined();
+      expect(restored).toHaveBeenCalledTimes(tour.name === 'transcript' ? 1 : 0);
+
+      // Not again on this visit, once the dialog has closed.
+      view.rerender(withDialog(false));
+      await advance(10_000);
+      expect(popover()).toBeNull();
+
+      revisit(view);
+      await open();
     });
   });
 

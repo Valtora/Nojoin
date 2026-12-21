@@ -24,8 +24,8 @@ import {
   DEFAULT_MEETING_EDGE_CONTEXT_LEVEL,
 } from "@/lib/meetingEdgeContext";
 import { getErrorDetail, getErrorStatus, isAbortError } from "@/lib/errors";
-import { notesErrorDetail } from "@/lib/transcriptErrors";
-import { ownsRecording } from "@/lib/sharing/access";
+import { NOTES_FAILED_FOR_VIEWERS, notesErrorDetail } from "@/lib/transcriptErrors";
+import { canEditRecording, ownsRecording } from "@/lib/sharing/access";
 import {
   RECORDING_UPDATED_EVENT,
   dispatchRecordingRenamed,
@@ -68,7 +68,6 @@ import { pauseAudioPlayback, seekAudioPlayback } from "@/components/useAudioPlay
 
 import {
   cloneTranscriptSegments,
-  getAutoSpeakerReplacementName,
   hasInFlightPlayback,
   hasPolledRecordingChanged,
   isAudioUnavailable,
@@ -519,11 +518,13 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
 
   useEffect(() => {
     if (!recording) return;
-    const notesError =
-      recording.transcript?.notes_status === "error"
+    let notesError: string | null = null;
+    if (recording.transcript?.notes_status === "error") {
+      notesError = canEditRecording(recording)
         ? notesErrorDetail(recording.transcript) ||
           "Meeting notes could not be generated. Configure an AI provider and model in Settings, then try again."
-        : null;
+        : NOTES_FAILED_FOR_VIEWERS;
+    }
 
     const last = lastNotesErrorRef.current;
     lastNotesErrorRef.current = { recordingId: recording.id, error: notesError };
@@ -614,7 +615,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       addNotification({
         type: accepted ? "warning" : "error",
         message: accepted ? "Speaker renamed, but the recording could not be refreshed."
-          : "Failed to rename speaker. Please try again.",
+          : getErrorDetail(error) ?? "Failed to rename speaker. Please try again.",
       });
       return accepted;
     }
@@ -826,18 +827,6 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   // the notes. The panel reads the recording and its transcript again straight
   // after, so this asks only for the replacement, rather than reading both
   // first as the find-and-replace bar does.
-  const handleSpeakerRenamed = async (oldName: string, newName: string) => {
-    if (!recording?.transcript?.notes) return;
-    try {
-      await findAndReplace(recording.id, oldName, getAutoSpeakerReplacementName(newName), {
-        caseSensitive: true,
-      });
-    } catch (error: unknown) {
-      console.error("Failed to find and replace:", error);
-      addNotification({ type: "error", message: getErrorDetail(error) ?? "Failed to find and replace." });
-    }
-  };
-
   const handleTitleSubmit = () => {
     setIsEditingTitle(false);
     if (!recording) return;
@@ -1226,7 +1215,6 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     handleUpdateSegmentSpeaker,
     handleUpdateSegmentText,
     handleGlobalFindAndReplace,
-    handleSpeakerRenamed,
     handleTitleSubmit,
     handleColorChange,
     handleGenerateNotes,

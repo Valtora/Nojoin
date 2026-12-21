@@ -176,8 +176,9 @@ async def _accept_browser_flac_segment(
 
     A segment that will not decode is quarantined as a tombstone and the upload
     still succeeds. Refusing it would make the browser retry the same bytes
-    until its uploader stalled and paused the meeting; accepting it costs one
-    2 s gap, which finalize already knows how to accept.
+    until its uploader stalled and paused the meeting; accepting it costs
+    2 s of audio, which finalize already knows how to leave out: the audio
+    after it moves 2 s earlier.
     """
     wav_path = temp_dir / _segment_filename(sequence, ".wav")
     try:
