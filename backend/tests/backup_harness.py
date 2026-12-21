@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Optional
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import (
@@ -409,6 +409,33 @@ class TestChatMessage(TestBase, table=True):
     content: str = ""
 
 
+class TestGlossarySuggestionList(TestBase, table=True):
+    __tablename__ = "backup_test_glossary_suggestion_lists"
+
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE", unique=True
+    )
+    status: str = "pending"
+    run_id: Optional[UUID] = None
+    error_message: Optional[str] = None
+    suggestions: list = Field(default_factory=list, sa_column=Column(JSON))
+    requested_by_user_id: Optional[int] = Field(
+        default=None, foreign_key="backup_test_users.id"
+    )
+    generated_at: Optional[datetime] = None
+
+
+class TestGlossarySuggestionDismissal(TestBase, table=True):
+    __tablename__ = "backup_test_glossary_suggestion_dismissals"
+    __table_args__ = (UniqueConstraint("user_id", "recording_id", "term_key"),)
+
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE"
+    )
+    user_id: int = Field(foreign_key="backup_test_users.id", ondelete="CASCADE")
+    term_key: str
+
+
 class TestUserIdentity(TestBase, table=True):
     __tablename__ = "backup_test_user_identities"
     __table_args__ = (UniqueConstraint("issuer", "subject"),)
@@ -603,6 +630,8 @@ TEST_MODELS = [
     ("transcripts", TestTranscript),
     ("timeline_notes", TestTimelineNote),
     ("chat_messages", TestChatMessage),
+    ("glossary_suggestion_lists", TestGlossarySuggestionList),
+    ("glossary_suggestion_dismissals", TestGlossarySuggestionDismissal),
     ("documents", TestDocument),
     ("document_pages", TestDocumentPage),
 ]
@@ -735,6 +764,12 @@ def patch_backup_manager(monkeypatch: pytest.MonkeyPatch, context: TestContext) 
         backup_runtime, "TimelineNoteTombstone", TestTimelineNoteTombstone
     )
     monkeypatch.setattr(backup_runtime, "ChatMessage", TestChatMessage)
+    monkeypatch.setattr(
+        backup_runtime, "GlossarySuggestionList", TestGlossarySuggestionList
+    )
+    monkeypatch.setattr(
+        backup_runtime, "GlossarySuggestionDismissal", TestGlossarySuggestionDismissal
+    )
     monkeypatch.setattr(backup_runtime, "Document", TestDocument)
     monkeypatch.setattr(backup_runtime, "UserIdentity", TestUserIdentity)
     monkeypatch.setattr(backup_runtime, "NotesTemplate", TestNotesTemplate)

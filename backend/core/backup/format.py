@@ -178,6 +178,15 @@ RESTORE_FOREIGN_KEYS: Dict[str, Tuple[_ForeignKeySpec, ...]] = {
         _enrich("created_by_user_id", "users"),
     ),
     "chat_messages": (_own("recording_id", "recordings"), _own("user_id", "users")),
+    # Who asked for the list only decides who reads a failed run's reason.
+    "glossary_suggestion_lists": (
+        _own("recording_id", "recordings"),
+        _enrich("requested_by_user_id", "users"),
+    ),
+    "glossary_suggestion_dismissals": (
+        _own("recording_id", "recordings"),
+        _own("user_id", "users"),
+    ),
     # A note's file whose note is not restored stays as a document of its meeting.
     "documents": (
         _own("recording_id", "recordings"),

@@ -100,10 +100,10 @@ def test_the_parts_budget_is_measured_from_ollamas_count_when_it_gives_one():
     backend = _backend(_Ollama(window=8192), context_window=8192)
     prompt = "x" * 4000
 
-    measured = backend._parts_budget(
+    measured = backend.parts_budget(
         ContextWindowExceededError("refused", prompt_tokens=1000, window=4096), prompt
     )
-    estimated = backend._parts_budget(ContextWindowExceededError("refused"), prompt)
+    estimated = backend.parts_budget(ContextWindowExceededError("refused"), prompt)
 
     assert measured.window == 4096
     assert measured.tokens_per_byte == pytest.approx(0.25 * 1.1)

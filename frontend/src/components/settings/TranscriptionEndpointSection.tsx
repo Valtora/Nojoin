@@ -238,8 +238,8 @@ export default function TranscriptionEndpointSection({
       });
       addNotification({ type: "success", message: "Transcription endpoint saved." });
     } catch (error: unknown) {
-      // The page sends every setting with each save, so a refused value left
-      // in place would be refused again with every later change.
+      // A refused value left in place still differs from the last save, so it
+      // would be sent, and refused, with every later change.
       onRevert(before);
       addNotification({
         type: "error",

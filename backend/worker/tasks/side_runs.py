@@ -12,7 +12,7 @@ and on a beat tick, for one older than the claim expiry (issue #828).
 
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from uuid import UUID
 
@@ -75,23 +75,36 @@ def claim_heartbeat(
     lets a lost run's claim expire. backend.core.single_flight renews its
     Redis keys the same way.
     """
+    with renewing(
+        lambda: renew_transcript_claim(recording_id, field, run_id=run_id),
+        what=f"the {field} claim of recording {recording_id}",
+        interval=interval,
+    ):
+        yield
+
+
+@contextmanager
+def renewing(
+    renew: Callable[[], None],
+    *,
+    what: str,
+    interval: float = CLAIM_HEARTBEAT_INTERVAL_SECONDS,
+) -> Iterator[None]:
+    """Call ``renew`` every ``interval`` on a thread of its own while the block runs.
+
+    ``renew`` opens its own session. ``what`` names the claim in the warning a
+    failed renewal logs.
+    """
     stop = threading.Event()
 
     def beat() -> None:
         while not stop.wait(interval):
             try:
-                renew_transcript_claim(recording_id, field, run_id=run_id)
+                renew()
             except Exception:  # noqa: BLE001 -- boundary: a missed renewal only brings the expiry closer; the run goes on
-                logger.warning(
-                    "Could not renew the %s claim of recording %s",
-                    field,
-                    recording_id,
-                    exc_info=True,
-                )
+                logger.warning("Could not renew %s", what, exc_info=True)
 
-    thread = threading.Thread(
-        target=beat, name=f"claim-heartbeat-{recording_id}", daemon=True
-    )
+    thread = threading.Thread(target=beat, name="claim-heartbeat", daemon=True)
     thread.start()
     try:
         yield

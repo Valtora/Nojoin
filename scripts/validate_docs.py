@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 import sys
@@ -10,9 +11,14 @@ from typing import Any
 
 # Run as a file, Python puts scripts/ on sys.path rather than the repository
 # root, and the tests import this module as scripts.validate_docs. With the root
-# on the path, the import below works both ways.
+# on the path, the imports below work both ways.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from backend.utils.security_release import (  # noqa: E402
+    SECURITY_HEADING,
+    lines_outside_comments_and_code,
+    marks_security_update,
+)
 from scripts.cut_release_notes import (  # noqa: E402
     COMMENT_RE,
     NEXT_NOTES,
@@ -47,6 +53,10 @@ RELEASE_BODY_MAX_WORDS = 350
 WHATS_NEW_HEADING = "### What's new"
 WHATS_NEW_MAX_BULLETS = 5
 WHATS_NEW_MAX_BULLET_WORDS = 40
+# A heading as close as this to the security heading's words is a slip in it,
+# such as "Secuirty update". The template's other headings score under 0.5.
+SECURITY_HEADING_SIMILARITY = 0.8
+HEADING_ATTEMPT_RE = re.compile(r"^\s*#{1,6}(?P<text>.*)$")
 DOCS_VERSION = REPO_ROOT / "docs" / "VERSION"
 DETAILS_TAG_RE = re.compile(r"</?details\b[^>]*>", re.IGNORECASE)
 FENCED_CODE_RE = re.compile(
@@ -163,6 +173,34 @@ def whats_new_bullets(hand_written: str) -> list[str]:
     return [" ".join(bullet) for bullet in bullets]
 
 
+def security_heading_slips(template: str) -> list[str]:
+    """Lines meant as the security heading that the app would not read as it.
+
+    The app flags a release only on the heading written exactly, and reads
+    anything else as an ordinary release with no error, so a slip has to fail
+    here.
+    """
+
+    def words(text: str) -> str:
+        return " ".join(re.findall(r"[^\W_]+", text)).lower()
+
+    wanted = words(SECURITY_HEADING)
+    slips: list[str] = []
+    for line in lines_outside_comments_and_code(template):
+        if line.rstrip() == SECURITY_HEADING:
+            continue
+        attempt = HEADING_ATTEMPT_RE.match(line)
+        heading = words(attempt.group("text")) if attempt else ""
+        similarity = difflib.SequenceMatcher(None, heading, wanted).ratio()
+        if (
+            words(line) == wanted
+            or "security" in heading
+            or similarity >= SECURITY_HEADING_SIMILARITY
+        ):
+            slips.append(line.strip())
+    return slips
+
+
 def release_body_problems(template: str) -> list[str]:
     """What keeps the release body template from being published as it is."""
     problems = [
@@ -202,6 +240,13 @@ def release_body_problems(template: str) -> list[str]:
                 f"words, over {WHATS_NEW_MAX_BULLET_WORDS}. Make it one sentence "
                 "and leave the detail to the full notes."
             )
+    problems += [
+        f"Its line `{line}` is close to the heading that marks a security release "
+        f"but not the same, so the app would treat this release as an ordinary one. "
+        f"Write `{SECURITY_HEADING}` on a line of its own, exactly so, to mark it, "
+        "or reword the line without the word security if this is no security release."
+        for line in security_heading_slips(template)
+    ]
     return problems
 
 
@@ -377,6 +422,12 @@ def main() -> int:
         "The release body template keeps its placeholders and the full-notes link, "
         f"and its hand-written part is {count_words(release_body_hand_written(template))} "
         f"words of {RELEASE_BODY_MAX_WORDS}."
+    )
+    print(
+        "The release body marks this as a security release. Take the heading out "
+        "again for the next one."
+        if marks_security_update(template)
+        else "The release body marks no security update."
     )
     print(
         f"{RELEASES_DIR} has the page for {version} in its index, and next.md keeps "

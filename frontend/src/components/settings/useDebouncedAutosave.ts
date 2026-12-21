@@ -279,7 +279,16 @@ export default function useDebouncedAutosave<T>({
     }
 
     debounceTimerRef.current = setTimeout(() => {
-      void executeSave(latestValueRef.current);
+      debounceTimerRef.current = null;
+      const latestValue = latestValueRef.current;
+      // saveNow starts its save before the render that schedules this timer,
+      // so by now that save may already have stored the same value.
+      if (
+        optionsRef.current.serialize(latestValue) === lastSavedSerializedRef.current
+      ) {
+        return;
+      }
+      void executeSave(latestValue);
     }, debounceMs);
 
     return clearPendingSave;
