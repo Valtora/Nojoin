@@ -91,7 +91,7 @@ export default function CalendarSendApprovalNotice() {
             type: "info",
             persistent: true,
             message: describeSendApproval(approval),
-            actions: [{ label: "Review", variant: "primary", onClick: review }],
+            actions: [{ label: "Review", variant: "primary", leavesPage: true, onClick: review }],
             onClose: () => rememberClosed(approval.id),
           });
         }

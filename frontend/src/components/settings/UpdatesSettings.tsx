@@ -8,6 +8,7 @@ import { getVersion } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { prepareReleaseNotes } from "@/lib/releaseNotes";
 import { formatTimeZoneDate } from "@/lib/timezone";
+import { useUpdateNoticeStore } from "@/lib/updateNoticeStore";
 import { useUserTimeZone } from "@/lib/useUserTimeZone";
 import type { ReleaseInfo, UpdateStatus, VersionInfo } from "@/types";
 import SettingsBlock from "./SettingsBlock";
@@ -25,7 +26,15 @@ const RELEASES_PAGE_URL = "https://github.com/Valtora/Nojoin/releases";
 const DEPLOYMENT_GUIDE_URL =
   "https://github.com/Valtora/Nojoin/blob/main/docs/DEPLOYMENT.md";
 
-const UPGRADE_COMMANDS = "docker compose pull\ndocker compose up -d";
+// As the release notes' Upgrade section and the deployment guide give them. The
+// stack stops before the new version starts, so no worker from the old release
+// runs against the migrated database.
+const UPGRADE_COMMANDS = [
+  "git pull",
+  "docker compose pull",
+  "docker compose down",
+  "docker compose up -d",
+].join("\n");
 
 const NOTES_CLASS =
   "prose prose-sm dark:prose-invert max-w-none focus:outline-none prose-headings:text-foreground prose-h3:text-sm prose-h3:font-semibold prose-h4:text-sm prose-p:text-contrast-muted prose-li:text-contrast-muted prose-li:my-1 prose-code:before:content-none prose-code:after:content-none";
@@ -76,6 +85,13 @@ const STATUS: Record<
     copy: "The latest release could not be checked.",
   },
 };
+
+/** For whoever can act on it, in place of the ordinary "Update available". */
+const SECURITY_UPDATE_STATUS = {
+  label: "Security update available",
+  tone: "warning",
+  copy: "A newer release has been published, and updating to it brings in a security fix. Update as soon as you can.",
+} as const;
 
 /**
  * A button that shows and hides its content. The content renders only while
@@ -193,6 +209,9 @@ export default function UpdatesSettings() {
       const data = await getVersion({ refresh: isRefresh });
       setVersionInfo(data);
       setError(null);
+      // So the navigation says what this page does, after an upgrade or a
+      // release that Check for updates found.
+      void useUpdateNoticeStore.getState().check();
     } catch (fetchError: unknown) {
       console.error("Failed to fetch update metadata", fetchError);
       setError("Could not reach the release information.");
@@ -247,7 +266,10 @@ export default function UpdatesSettings() {
     );
   }
 
-  const status = STATUS[versionInfo.update_status] ?? STATUS.unknown;
+  const status =
+    isAdmin && versionInfo.is_security_update
+      ? SECURITY_UPDATE_STATUS
+      : STATUS[versionInfo.update_status] ?? STATUS.unknown;
   const releases = versionInfo.releases ?? [];
 
   return (
@@ -288,7 +310,17 @@ export default function UpdatesSettings() {
           <SettingsBlock
             id="updates-upgrade"
             label="How to upgrade"
-            description="Pull the published images and recreate the stack. If you build from source, rebuild instead of pulling."
+            description={
+              <>
+                Make a backup first: the setup account has it under Settings
+                &gt; Backup and restore. Then run these in the folder that holds{" "}
+                <code className="whitespace-nowrap font-mono">docker-compose.yml</code>.
+                If you build from source, run{" "}
+                <code className="whitespace-nowrap font-mono">docker compose build</code>{" "}
+                in place of{" "}
+                <code className="whitespace-nowrap font-mono">docker compose pull</code>.
+              </>
+            }
           >
             <div className="space-y-3">
               <pre className="settings-inset relative overflow-x-auto rounded-lg px-4 py-3 font-mono text-sm text-foreground">
@@ -345,6 +377,11 @@ export default function UpdatesSettings() {
                       )}
                       {isLatest && (
                         <SettingsStatusBadge tone="info">Latest</SettingsStatusBadge>
+                      )}
+                      {release.is_security && (
+                        <SettingsStatusBadge tone="warning">
+                          Security update
+                        </SettingsStatusBadge>
                       )}
                       <span className="text-xs contrast-helper">
                         {describePublished(release.published_at, timeZone)}

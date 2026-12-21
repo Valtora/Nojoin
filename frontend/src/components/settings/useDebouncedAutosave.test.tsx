@@ -129,6 +129,56 @@ describe("useDebouncedAutosave", () => {
     });
   });
 
+  it("does not save a value again after saveNow has stored it", async () => {
+    let finishSave: () => void = () => {};
+    const save = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSave = resolve;
+        }),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ value }: { value: { theme: string } }) =>
+        useDebouncedAutosave({
+          value,
+          serialize: JSON.stringify,
+          save,
+          savedMessage: "All changes saved",
+        }),
+      {
+        initialProps: { value: { theme: "light" } },
+      },
+    );
+
+    act(() => {
+      result.current.markAsSaved({ theme: "light" });
+    });
+
+    // As SettingsProvider's persistNow does: the save starts, and the render
+    // with the new value schedules the debounced save while it is in flight.
+    let saving: Promise<void> = Promise.resolve();
+    act(() => {
+      saving = result.current.saveNow({ theme: "dark" });
+      rerender({ value: { theme: "dark" } });
+    });
+    await act(async () => {
+      finishSave();
+      await saving;
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(SETTINGS_AUTOSAVE_DEBOUNCE_MS);
+      await flushMicrotasks();
+    });
+
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(result.current.autosaveState).toEqual({
+      status: "saved",
+      message: "All changes saved",
+    });
+  });
+
   it("surfaces validation errors without attempting a save", () => {
     const save = vi.fn().mockResolvedValue(undefined);
 

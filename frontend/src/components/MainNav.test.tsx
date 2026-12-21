@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  act,
   fireEvent,
   renderWithProviders,
   screen,
   waitFor,
   within,
 } from "@/test/renderWithProviders";
+import { useUpdateNoticeStore } from "@/lib/updateNoticeStore";
 import type { Tag } from "@/types";
 import { pressWhileComposing } from "@/test/composition";
 import { selectorFor } from "@/test/depthSelectors";
@@ -269,6 +271,26 @@ describe("MainNav", () => {
     expect(within(container).getByTestId("confirm-modal")).toHaveTextContent(
       "Delete Tag",
     );
+  });
+
+  it("puts the update entry above Notifications while the server is behind", async () => {
+    renderWithProviders(<MainNav />);
+    await waitFor(() => expect(getTags).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: /^Update to/ })).toBeNull();
+
+    act(() => useUpdateNoticeStore.setState({
+      notice: {
+        is_update_available: true,
+        show_toast: false,
+        is_security_update: false,
+        current_version: "9.1.0",
+        latest_version: "9.2.0",
+      },
+    }));
+
+    const entry = screen.getByRole("button", { name: "Update to 9.2.0" });
+    expect(entry.nextElementSibling).toBe(screen.getByRole("button", { name: "Notifications" }));
+    act(() => useUpdateNoticeStore.setState({ notice: null }));
   });
 
   it("logs out when the Log Out item is clicked", async () => {

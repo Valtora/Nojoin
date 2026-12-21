@@ -159,8 +159,9 @@ DEFAULT_USER_SETTINGS = {
     "enable_diarization": True,  # Enable Speaker Diarization (who said what)
     # Processing tuning (backend/processing/processing_tuning.py). None means
     # inherit: the install's config.json value if set, else the shipped default.
-    # A non-None default here would be stamped onto every row by the settings
-    # page's whole-object autosave and shadow both.
+    # A non-None default here would show on the settings page in place of
+    # both, and a client that posts back the settings it read would stamp it
+    # onto the user's row.
     **dict.fromkeys(TUNING_KEYS),
     PHANTOM_FILTER_OFF_KEY: None,  # True skips the filter for speakers heard only briefly (#813)
     "spellcheck_language": "en-GB",  # Default spell check language for meeting notes

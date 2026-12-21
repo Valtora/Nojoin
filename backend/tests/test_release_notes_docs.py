@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.utils.security_release import SECURITY_HEADING, marks_security_update
 from scripts.cut_release_notes import next_skeleton
 from scripts.validate_docs import (
     RELEASE_BODY_MAX_WORDS,
@@ -28,6 +29,7 @@ from scripts.validate_docs import (
     release_body_hand_written,
     release_body_problems,
     release_pages_problems,
+    security_heading_slips,
     whats_new_bullets,
 )
 
@@ -205,6 +207,71 @@ def test_a_lost_full_notes_link_fails() -> None:
     assert len(problems) == 1
     assert "lost the link to the full notes" in problems[0]
     assert RELEASE_NOTES_FULL_LINK in problems[0]
+
+
+def _body_with(line: str) -> str:
+    """A body with a line under Before you upgrade, then a bullet."""
+    return _body(before=f"{line}\n\n- Update as soon as you can.")
+
+
+def test_the_security_heading_passes_and_marks_the_release() -> None:
+    body = _body_with(SECURITY_HEADING)
+
+    assert release_body_problems(body) == []
+    assert marks_security_update(body) is True
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "### Security",
+        "### Security fixes",
+        "### Security updates",
+        "### Important security update",
+        "## Security update",
+        "#### Security update",
+        "### security update",
+        "### Security Update",
+        "### SECURITY UPDATE",
+        "### Security update:",
+        "### Security update ###",
+        "### Secuirty update",
+        "### Security udpate",
+        "###Security update",
+        "  ### Security update",
+        "**Security update**",
+        "- Security update",
+        "Security update",
+    ],
+)
+def test_a_slip_in_the_security_heading_fails_and_says_what_to_write(
+    line: str,
+) -> None:
+    body = _body_with(line)
+
+    problems = release_body_problems(body)
+
+    assert marks_security_update(body) is False
+    assert len(problems) == 1
+    assert f"`{line.strip()}`" in problems[0]
+    assert f"Write `{SECURITY_HEADING}` on a line of its own" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "### Before you upgrade",
+        "### What's new",
+        "### Upgrade",
+        "## Nojoin {{VERSION}}",
+        "- A security update to the base image needs no step from you.",
+        "<!-- ### Security fixes -->",
+        "<!--\n### Security fixes\n-->",
+        "```text\n### Security fixes\n```",
+    ],
+)
+def test_other_lines_are_not_taken_for_the_security_heading(line: str) -> None:
+    assert security_heading_slips(_body_with(line)) == []
 
 
 @pytest.fixture

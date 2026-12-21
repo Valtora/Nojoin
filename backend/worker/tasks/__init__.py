@@ -7,6 +7,7 @@ from .cli_login import *
 from .constants import *
 from .documents import *
 from .embeddings import *
+from .glossary_suggestions import *
 from .imported_audio import *
 from .intelligence import *
 from .joined_import import *

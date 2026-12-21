@@ -13,6 +13,8 @@ export interface NotificationAction {
   variant?: 'primary' | 'secondary';
   /** Remove the notification once the action runs. Defaults to true. */
   dismisses?: boolean;
+  /** Takes the user to another page, so a page with unsaved notes asks first. */
+  leavesPage?: boolean;
 }
 
 /**
