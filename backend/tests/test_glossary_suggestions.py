@@ -147,7 +147,9 @@ def test_the_prompt_carries_the_glossary_title_and_people_as_data() -> None:
         "[00:00 - 00:04] Alice Example: The SLO slipped.",
         limit=20,
         title="Weekly sync",
-        participants=participant_names(["Alice Example", "SPEAKER_00", "alice example"]),
+        participants=participant_names(
+            ["Alice Example", "SPEAKER_00", "alice example"]
+        ),
         existing_glossary="ARR: annual recurring revenue",
         output_language_instruction=None,
     )
@@ -158,7 +160,9 @@ def test_the_prompt_carries_the_glossary_title_and_people_as_data() -> None:
     assert "# Existing Glossary\nARR: annual recurring revenue" in prompt
     assert "# Participants\nAlice Example\n\n" in prompt
     assert "# Meeting Title\nWeekly sync" in prompt
-    assert prompt.endswith("# Transcript\n[00:00 - 00:04] Alice Example: The SLO slipped.")
+    assert prompt.endswith(
+        "# Transcript\n[00:00 - 00:04] Alice Example: The SLO slipped."
+    )
 
 
 def test_a_meeting_refused_whole_is_asked_in_parts_and_read_in_order() -> None:

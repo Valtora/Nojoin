@@ -436,12 +436,12 @@ async def test_a_run_that_lost_its_claim_publishes_nothing(
 
 @pytest.mark.anyio
 async def test_a_meeting_too_long_for_a_window_the_backend_cannot_measure_fails_plainly(
-    harness, meeting, ai, llm, monkeypatch, stub_celery_dispatch
+    harness, meeting, ai, llm, stub_celery_dispatch
 ) -> None:
     def refuse(prompt, timeout=None, max_tokens=4096):
         raise ContextWindowExceededError("refused")
 
-    monkeypatch.setattr(llm, "generate_text", refuse)
+    llm.generate_text = refuse
     await _call(harness, meeting["viewer"], meeting["recording"], "generate")
     _run_dispatched(stub_celery_dispatch)
 
