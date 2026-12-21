@@ -3,8 +3,8 @@
 Answers the Ollama API calls Nojoin makes (``GET /api/tags``, ``POST
 /api/show`` and ``POST /api/chat``, streamed or not, with images or without),
 so an end-to-end stack can run notes, Meeting Chat, Meeting Edge, AI analytics,
-glossary suggestions, document image parsing and Test connection's model probe
-with no model and no outside network. Standard library only. Run it on the stack's internal network and point the stack at it
+glossary and task suggestions, document image parsing and Test connection's
+model probe with no model and no outside network. Standard library only. Run it on the stack's internal network and point the stack at it
 with ``OLLAMA_API_URL``; docs/DEVELOPMENT.md has the commands.
 
 Each request is classified by the instruction its prompt opens with, and gets
@@ -30,6 +30,7 @@ import signal
 import sys
 import time
 from dataclasses import dataclass
+from datetime import date, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -119,6 +120,47 @@ GLOSSARY_SUGGESTIONS = [
     },
     {"term": "Alice Example", "kind": "person", "meaning": "a meeting participant"},
 ]
+# The opening of a task suggestions prompt, PROMPT_OPENING in
+# backend/utils/task_suggestions.py. A copy, as for the probe below.
+TASK_PROMPT_OPENING = "List the action items agreed in the meeting transcript below."
+# The meeting's date as that prompt gives it: "# Meeting Date", then the day
+# with the ISO date in brackets.
+MEETING_DATE = re.compile(r"# Meeting Date\n[^\n]*\((\d{4}-\d{2}-\d{2})\)")
+# Four tasks the tasks tab can add, edit and dismiss: one for a named person
+# with a deadline "by Friday", worked out from the prompt's meeting date as a
+# model would; one nobody was named for; one for a named person with no
+# deadline; and one whose deadline falls before the meeting, which the tab
+# keeps without it.
+TASK_SUGGESTIONS = [
+    {
+        "title": "Send the revised budget to finance",
+        "assignee": "Alice Example",
+        "due": None,
+        "due_text": "by Friday",
+        "detail": "Include the hiring figures agreed in the meeting.",
+    },
+    {
+        "title": "Book a room for the design review",
+        "assignee": None,
+        "due": None,
+        "due_text": None,
+        "detail": None,
+    },
+    {
+        "title": "Check the fake LLM server's canned answers",
+        "assignee": "Bob Example",
+        "due": None,
+        "due_text": None,
+        "detail": "This server answers every task prompt with the same four tasks.",
+    },
+    {
+        "title": "Archive the old meeting notes",
+        "assignee": "Carol Example",
+        "due": "2019-01-04",
+        "due_text": "last week",
+        "detail": None,
+    },
+]
 # Test connection's probe, PROBE_PROMPT in
 # backend/processing/llm_backends/model_probe.py. A copy, since this server
 # imports nothing from the backend; test_fake_llm_server.py fails when the two
@@ -143,6 +185,7 @@ TASK_MARKERS = (
         "You are helping a Nojoin user design a meeting-notes structure.",
     ),
     ("glossary_suggestions", GLOSSARY_PROMPT_OPENING),
+    ("task_suggestions", TASK_PROMPT_OPENING),
     ("notes_part", "so its transcript has been split into consecutive parts."),
     ("notes_merge_title", "write a title for the meeting and one set of notes"),
     ("notes_merge", "Combine the notes of the parts below into one set of notes."),
@@ -243,7 +286,20 @@ def classify(prompt: str, wants_json: bool) -> str:
     return "chat_json" if wants_json else "chat"
 
 
-def answer_text(task: str, images: int) -> str:
+def task_suggestions(prompt: str) -> str:
+    """The four tasks, the first due the Friday after the prompt's meeting date."""
+    found = MEETING_DATE.search(prompt)
+    tasks = [dict(task) for task in TASK_SUGGESTIONS]
+    if found:
+        held_on = date.fromisoformat(found.group(1))
+        friday = held_on + timedelta(days=(4 - held_on.weekday()) % 7 or 7)
+        tasks[0]["due"] = friday.isoformat()
+    return json.dumps(tasks)
+
+
+def answer_text(task: str, images: int, prompt: str = "") -> str:
+    if task == "task_suggestions":
+        return task_suggestions(prompt)
     if task == "vision":
         noun = "image" if images == 1 else "images"
         return (
@@ -328,7 +384,7 @@ def chat_answer(body: dict[str, Any]) -> Answer:
 
     last = str(messages[-1].get("content") or "")
     task = "vision" if images else classify(last, body.get("format") is not None)
-    content = answer_text(task, images)
+    content = answer_text(task, images, last)
     if CAPTURES_HEADING not in last:
         content = CAPTURE_MARKER.sub("", content)
     answer_tokens = estimate_tokens(content)

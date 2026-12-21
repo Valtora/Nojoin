@@ -30,6 +30,7 @@ export * from "./documents";
 export * from "./chat";
 export * from "./analytics";
 export * from "./glossarySuggestions";
+export * from "./taskSuggestions";
 export * from "./backup";
 export * from "./version";
 

@@ -2204,3 +2204,54 @@ export interface GlossaryAddResult {
   already: string[];
   state: GlossarySuggestions;
 }
+
+export type TaskSuggestionsStatus = GlossarySuggestionsStatus;
+
+/** One action item the AI found in a meeting, as the caller reads it. */
+export interface TaskSuggestion {
+  /** Names the suggestion across refreshes: its title with case and spacing ignored. */
+  key: string;
+  title: string;
+  /** Context the meeting gave for the task. */
+  detail: string | null;
+  /** Who the meeting gave the task to, as it named them; null when nobody. */
+  assignee: string | null;
+  /** The deadline the meeting set, as an ISO date, resolved against the meeting's date. */
+  due: string | null;
+  /** The meeting's own words for the deadline, such as "by Friday". */
+  due_text: string | null;
+  /** The body Add writes unless it is edited first. */
+  body: string;
+}
+
+/** A meeting's task suggestions, as the caller reads them. */
+export interface TaskSuggestions {
+  recording_id: RecordingId;
+  /** False until the meeting has finished processing. */
+  available: boolean;
+  status: TaskSuggestionsStatus;
+  error_message: string | null;
+  /** Without the suggestions the caller dismissed or already added. */
+  suggestions: TaskSuggestion[];
+  /** How many the meeting's list holds, before that filtering. */
+  total: number;
+  limit: number;
+}
+
+/**
+ * One suggestion to add. A field left out is the suggestion's own; `due` sent
+ * as null adds the task with no deadline.
+ */
+export interface TaskSuggestionAddEntry {
+  key: string;
+  title?: string;
+  body?: string | null;
+  due?: string | null;
+}
+
+export interface TaskSuggestionAddResult {
+  added: { key: string; task_id: number; title: string }[];
+  /** Keys the caller had already added or dismissed, which created nothing. */
+  already: string[];
+  state: TaskSuggestions;
+}

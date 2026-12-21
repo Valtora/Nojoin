@@ -315,6 +315,53 @@ def test_glossary_suggestions_complete_whole_and_in_parts(make_backend):
         ]
 
 
+def test_task_suggestions_complete_whole_and_in_parts(make_backend):
+    """The tab's four tasks at any window: one for a named person due the Friday
+    after the meeting, one for nobody, and one whose deadline before the
+    meeting is dropped."""
+    from datetime import date
+    from functools import partial
+
+    from backend.utils.task_suggestions import (
+        PROMPT_OPENING,
+        ask_for_suggestions,
+        build_prompt,
+        read_suggestions,
+    )
+
+    assert fake.TASK_PROMPT_OPENING == PROMPT_OPENING
+    held_on = date(2026, 12, 21)
+    line = "[00:01 - 00:05] Alice Example: I will send the budget by Friday.\n"
+
+    def prompt(text, limit, part):
+        return build_prompt(
+            text,
+            limit=limit,
+            title="Weekly sync",
+            meeting_date=held_on,
+            participants=["Alice Example"],
+            output_language_instruction=None,
+            part=part,
+        )
+
+    for window, lines in ((32768, 2), (4096, 600)):
+        backend = make_backend(context_window=window)
+        answers = ask_for_suggestions(
+            line * lines,
+            prompt,
+            partial(backend.generate_text, timeout=30),
+            backend.parts_budget,
+        )
+        suggestions = read_suggestions(answers, meeting_date=held_on, limit=40)
+        assert (len(answers) > 1) is (window == 4096)
+        assert [(item.title, item.assignee, item.due) for item in suggestions] == [
+            ("Send the revised budget to finance", "Alice Example", date(2026, 12, 25)),
+            ("Book a room for the design review", None, None),
+            ("Check the fake LLM server's canned answers", "Bob Example", None),
+            ("Archive the old meeting notes", "Carol Example", None),
+        ]
+
+
 def test_test_connection_passes_on_each_listed_model(make_backend):
     results = model_probe.run_probes(
         lambda model: make_backend(model=model),

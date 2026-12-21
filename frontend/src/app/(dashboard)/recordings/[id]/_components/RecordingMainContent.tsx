@@ -33,6 +33,7 @@ import NotesSection from "./NotesSection";
 import DocumentsSection from "./DocumentsSection";
 import AnalyticsSection from "./AnalyticsSection";
 import GlossarySection from "./GlossarySection";
+import TasksSection from "./TasksSection";
 import { PANEL_LABELS } from "./panelLabels";
 import { useScrollEdges } from "../_hooks/useScrollEdges";
 
@@ -46,8 +47,6 @@ interface RecordingMainContentProps {
   speakersContent?: ReactNode;
   myNotesContent?: ReactNode;
   meetingEdgeContent?: ReactNode;
-  tasksContent?: ReactNode;
-  tasksLoading?: boolean;
   inFlight?: boolean;
   canPlayback?: boolean;
   canExport?: boolean;
@@ -136,11 +135,12 @@ const tabClassName = (active: boolean, isMobile: boolean) =>
 const tabsFor = (panels: ActivePanel[]) =>
   panels.map((panel) => ({ panel, label: PANEL_LABELS[panel] }));
 // On desktop Speakers, Your notes, Captures and Meeting Edge live in the side
-// column, so they have no tab here: each layout shows them in one place.
-const TABS = tabsFor(["transcript", "notes", "documents", "analytics", "glossary"]);
+// column, so they have no tab here: each layout shows them in one place. Tasks
+// is a tab on both, straight after Glossary.
+const TABS = tabsFor(["transcript", "notes", "documents", "analytics", "glossary", "tasks"]);
 const MOBILE_TABS = tabsFor([
-  "transcript", "notes", "my-notes", "captures", "documents", "analytics", "glossary", "speakers",
-  "meeting-edge", "tasks",
+  "transcript", "notes", "my-notes", "captures", "documents", "analytics", "glossary", "tasks",
+  "speakers", "meeting-edge",
 ]);
 
 // Marks a side of the mobile tab row with tabs scrolled out of view. Decorative:
@@ -173,8 +173,6 @@ export default function RecordingMainContent({
   speakersContent,
   myNotesContent,
   meetingEdgeContent,
-  tasksContent,
-  tasksLoading = false,
   inFlight = false,
   canPlayback = true,
   canExport = true,
@@ -183,7 +181,7 @@ export default function RecordingMainContent({
   timelineNotes,
   noteEdits,
   isMobile,
-  activePanel: chosenPanel,
+  activePanel,
   setActivePanel,
   isEditingTitle,
   titleValue,
@@ -234,14 +232,9 @@ export default function RecordingMainContent({
   const setSpeakerReviewPending = useNavigationStore((state) => state.setSpeakerReviewPending);
   const tablistRef = useRef<HTMLDivElement>(null);
   const tabsOutOfView = useScrollEdges(tablistRef, isMobile);
-  const hasTasks = Boolean(tasksContent);
   const hasMeetingEdge = Boolean(meetingEdgeContent);
-  // A phone's remembered Tasks tab waits for the tasks. A meeting without any
-  // shows its transcript and leaves Tasks remembered for the next meeting that
-  // has some, as the desktop side column does (#973).
-  const activePanel = chosenPanel === "tasks" && !hasTasks && !tasksLoading ? "transcript" : chosenPanel;
   const tabs = !isMobile ? TABS : MOBILE_TABS.filter(({ panel }) =>
-    (panel !== "meeting-edge" || hasMeetingEdge) && (panel !== "tasks" || hasTasks));
+    panel !== "meeting-edge" || hasMeetingEdge);
   // The tab that Tab and the arrow keys start from: the current panel's, or the
   // first when it has no tab here (desktop holds "speakers" for one render
   // before useRecordingDetail falls back to the transcript).
@@ -280,7 +273,7 @@ export default function RecordingMainContent({
     tablistRef.current
       ?.querySelector(`#tab-${activePanel}`)
       ?.scrollIntoView({ inline: "nearest", block: "nearest" });
-  }, [isMobile, activePanel, hasTasks, hasMeetingEdge]);
+  }, [isMobile, activePanel, hasMeetingEdge]);
 
   return (
     <div className="flex-1 flex flex-col min-h-0 h-full">
@@ -435,6 +428,8 @@ export default function RecordingMainContent({
 
         <GlossarySection active={activePanel === "glossary"} recording={recording} />
 
+        <TasksSection active={activePanel === "tasks"} recording={recording} />
+
         {isMobile && (
           <div
             role="tabpanel"
@@ -479,12 +474,6 @@ export default function RecordingMainContent({
           className={`absolute inset-0 flex flex-col overflow-y-auto ${activePanel === "meeting-edge" ? "z-10 visible" : "z-0 invisible"}`}>
           {meetingEdgeContent}
         </div>}
-        {isMobile && tasksContent && <div role="tabpanel" id="panel-tasks" aria-labelledby="tab-tasks"
-          className={`absolute inset-0 flex flex-col ${activePanel === "tasks" ? "z-10 visible" : "z-0 invisible"}`}>
-          {tasksContent}
-        </div>}
-        {isMobile && tasksLoading && activePanel === "tasks" &&
-          <p role="status" className="p-4 text-sm text-contrast-helper">Loading linked tasks...</p>}
       </SurfaceBase>
     </div>
   );

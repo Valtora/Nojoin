@@ -15,6 +15,7 @@ from . import (
     routes_note_attachments,
     routes_notes,
     routes_segments,
+    routes_task_suggestions,
     routes_timeline_notes,
     routes_utterances,
 )

@@ -8,7 +8,6 @@ import {
   ChevronDown,
   ChevronsRight,
   ChevronUp,
-  ListTodo,
   Images,
   MessageSquare,
   StickyNote,
@@ -30,16 +29,13 @@ const SIDE_TABS: { tab: SideTab; label: string; icon: LucideIcon }[] = [
   { tab: "my-notes", label: PANEL_LABELS["my-notes"], icon: StickyNote },
   { tab: "captures", label: PANEL_LABELS.captures, icon: Images },
   { tab: "meeting-edge", label: PANEL_LABELS["meeting-edge"], icon: Sparkles },
-  { tab: "tasks", label: PANEL_LABELS.tasks, icon: ListTodo },
 ];
 
-// Where the labels stop fitting: under 25rem for four tabs, under 30rem once
-// Tasks adds a fifth. Tailwind reads whole class names, so both sets are spelled out.
+// Where the labels stop fitting: under 25rem. Tailwind reads whole class
+// names, so each is spelled out.
 const NARROW = {
-  four: { open: "@max-[25rem]:px-2", other: "@max-[25rem]:px-1.5", icon: "@max-[25rem]:block",
-    label: "@max-[25rem]:sr-only", collapse: "@max-[25rem]:w-8" },
-  five: { open: "@max-[30rem]:px-2", other: "@max-[30rem]:px-1.5", icon: "@max-[30rem]:block",
-    label: "@max-[30rem]:sr-only", collapse: "@max-[30rem]:w-8" },
+  open: "@max-[25rem]:px-2", other: "@max-[25rem]:px-1.5", icon: "@max-[25rem]:block",
+  label: "@max-[25rem]:sr-only", collapse: "@max-[25rem]:w-8",
 };
 
 /** Each side panel's content; a panel the meeting doesn't offer is undefined. */
@@ -48,15 +44,13 @@ function sidePanelNodes({
   myNotes,
   captures,
   meetingEdge,
-  tasks,
 }: {
   speakers: ReactNode;
   myNotes: ReactNode;
   captures: ReactNode;
   meetingEdge?: ReactNode;
-  tasks?: ReactNode;
 }): Record<SideTab, ReactNode> {
-  return { speakers, "my-notes": myNotes, captures, "meeting-edge": meetingEdge, tasks };
+  return { speakers, "my-notes": myNotes, captures, "meeting-edge": meetingEdge };
 }
 
 interface RecordingSideColumnProps {
@@ -70,8 +64,6 @@ interface RecordingSideColumnProps {
   captures: ReactNode;
   /** The Meeting Edge panel, left out where Meeting Edge is not shown. */
   meetingEdge?: ReactNode;
-  /** Linked tasks, left out when the meeting has none. */
-  tasks?: ReactNode;
   /** Chat's percentage of the column's height. */
   chatPanelHeight: number;
   onChatPanelHeightChange: (height: number) => void;
@@ -80,27 +72,27 @@ interface RecordingSideColumnProps {
 }
 
 /**
- * The top of the side column: Speakers, Your notes, Captures, Meeting Edge and Tasks as tabs (the
- * WAI-ARIA tabs pattern), and the button that collapses it. Every panel stays
- * mounted, so switching tabs keeps a rename or an edit where it was.
+ * The top of the side column: Speakers, Your notes, Captures and Meeting Edge
+ * as tabs (the WAI-ARIA tabs pattern), and the button that collapses it.
+ * Every panel stays mounted, so switching tabs keeps a rename or an edit where
+ * it was. Tasks is a main tab (#1336), so a remembered Tasks side tab opens on
+ * Speakers.
  *
- * A narrow column keeps what fits. Under 25rem (30rem with Tasks), where the
- * labels and the button no longer fit, the open tab shows its icon and label and the
- * others only their icons; under 12rem all are icons. A hidden label stays
- * for screen readers, and every tab has its label as a tooltip.
+ * A narrow column keeps what fits. Under 25rem, where the labels and the
+ * button no longer fit, the open tab shows its icon and label and the others
+ * only their icons; under 12rem all are icons. A hidden label stays for screen
+ * readers, and every tab has its label as a tooltip.
  */
 function SideTabs({
   speakers,
   myNotes,
   captures,
   meetingEdge,
-  tasks,
 }: {
   speakers: ReactNode;
   myNotes: ReactNode;
   captures: ReactNode;
   meetingEdge?: ReactNode;
-  tasks?: ReactNode;
 }) {
   const remembered = useNavigationStore((state) => state.sideTab);
   const setSideTab = useNavigationStore((state) => state.setSideTab);
@@ -108,10 +100,9 @@ function SideTabs({
     (state) => state.setSpeakerPanelCollapsed,
   );
   const tablistRef = useRef<HTMLDivElement>(null);
-  const panels = sidePanelNodes({ speakers, myNotes, captures, meetingEdge, tasks });
+  const panels = sidePanelNodes({ speakers, myNotes, captures, meetingEdge });
   const tabs = SIDE_TABS.filter(({ tab }) => panels[tab] !== undefined);
   const sideTab = tabs.some(({ tab }) => tab === remembered) ? remembered : "speakers";
-  const narrow = tasks === undefined ? NARROW.four : NARROW.five;
 
   // Arrow keys move between the tabs and open them, wrapping; Home and End
   // jump to the first and last.
@@ -157,15 +148,15 @@ function SideTabs({
                 className={cn(
                   "flex min-w-0 items-center gap-1 border-b-2 px-2.5 py-2.5 text-sm font-semibold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-action @max-[12rem]:px-1",
                   open
-                    ? `border-action text-action-text ${narrow.open}`
-                    : `shrink-0 border-transparent text-contrast-helper hover:text-foreground ${narrow.other}`,
+                    ? `border-action text-action-text ${NARROW.open}`
+                    : `shrink-0 border-transparent text-contrast-helper hover:text-foreground ${NARROW.other}`,
                 )}
               >
-                <Icon aria-hidden="true" className={`hidden h-4 w-4 shrink-0 ${narrow.icon}`} />
+                <Icon aria-hidden="true" className={`hidden h-4 w-4 shrink-0 ${NARROW.icon}`} />
                 <span
                   className={cn(
                     "min-w-0 truncate",
-                    open ? "@max-[12rem]:sr-only" : narrow.label,
+                    open ? "@max-[12rem]:sr-only" : NARROW.label,
                   )}
                 >
                   {label}
@@ -180,7 +171,7 @@ function SideTabs({
           aria-label="Collapse side panels"
           title="Collapse side panels"
           onClick={() => setSpeakerPanelCollapsed(true)}
-          className={narrow.collapse}
+          className={NARROW.collapse}
         />
       </SurfaceBase>
       {tabs.map(({ tab }) => (
@@ -200,9 +191,9 @@ function SideTabs({
 }
 
 /**
- * The recording's desktop side column: Speakers, Your notes, Captures,
- * Meeting Edge and Tasks as tabs on top, and Chat below, each part collapsible, with a handle
- * between them while both are open.
+ * The recording's desktop side column: Speakers, Your notes, Captures and
+ * Meeting Edge as tabs on top, and Chat below, each part collapsible, with a
+ * handle between them while both are open.
  */
 export default function RecordingSideColumn({
   allowChat = true,
@@ -211,7 +202,6 @@ export default function RecordingSideColumn({
   myNotes,
   captures,
   meetingEdge,
-  tasks,
   chatPanelHeight,
   onChatPanelHeightChange,
   onNotesUpdate,
@@ -231,11 +221,11 @@ export default function RecordingSideColumn({
   );
 
   if (isSpeakerPanelCollapsed) {
-    const offered = sidePanelNodes({ speakers, myNotes, captures, meetingEdge, tasks });
+    const offered = sidePanelNodes({ speakers, myNotes, captures, meetingEdge });
     const shown = SIDE_TABS.filter(({ tab }) => offered[tab] !== undefined);
     // The bar shows each panel's icon, as the rail does, and names them all
-    // for screen readers and in its tooltip: written out, five names no
-    // longer fit the column's usual width (#973).
+    // for screen readers and in its tooltip: written out, the names no longer
+    // fit a narrow column (#973).
     const names = sidePanelsPhrase(shown.map(({ tab }) => tab));
     return (
       <div className="flex h-full flex-col">
@@ -265,14 +255,14 @@ export default function RecordingSideColumn({
   }
 
   if (!allowChat) {
-    return <SideTabs speakers={speakers} myNotes={myNotes} captures={captures} meetingEdge={meetingEdge} tasks={tasks} />;
+    return <SideTabs speakers={speakers} myNotes={myNotes} captures={captures} meetingEdge={meetingEdge} />;
   }
 
   if (isChatPanelCollapsed) {
     return (
       <div className="flex h-full flex-col">
         <div className="min-h-0 flex-1">
-          <SideTabs speakers={speakers} myNotes={myNotes} captures={captures} meetingEdge={meetingEdge} tasks={tasks} />
+          <SideTabs speakers={speakers} myNotes={myNotes} captures={captures} meetingEdge={meetingEdge} />
         </div>
         <ButtonBase
           data-ui-fill="card"
@@ -305,7 +295,7 @@ export default function RecordingSideColumn({
         defaultSize={100 - chatPanelHeight}
         minSize={20}
       >
-        <SideTabs speakers={speakers} myNotes={myNotes} captures={captures} meetingEdge={meetingEdge} tasks={tasks} />
+        <SideTabs speakers={speakers} myNotes={myNotes} captures={captures} meetingEdge={meetingEdge} />
       </Panel>
 
       <PanelResizeHandle
@@ -336,11 +326,9 @@ export default function RecordingSideColumn({
 export function RecordingSideRail({
   allowChat = true,
   showMeetingEdge,
-  showTasks = false,
 }: {
   allowChat?: boolean;
   showMeetingEdge: boolean;
-  showTasks?: boolean;
 }) {
   const setSpeakerPanelCollapsed = useNavigationStore(
     (state) => state.setSpeakerPanelCollapsed,
@@ -387,13 +375,6 @@ export function RecordingSideRail({
         aria-label="Show Meeting Edge"
         title="Show Meeting Edge"
         onClick={() => show("meeting-edge")}
-      />}
-      {showTasks && <IconButton
-        size="sm"
-        icon={<ListTodo />}
-        aria-label="Show tasks"
-        title="Show tasks"
-        onClick={() => show("tasks")}
       />}
       {allowChat && <IconButton
         size="sm"
