@@ -48,6 +48,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The update notification waits while its tab is recording or paused, and shows once the recording ends (#1333).
 - A release marked as a security release says so in the notification, the navigation and **Settings > Updates**, and cannot be snoozed for a week (#1333).
 - The upgrade commands in **Settings > Updates** now match the release notes: after a backup, `git pull`, `docker compose pull`, `docker compose down` and `docker compose up -d`. Before, they left out updating the checkout and stopping the stack (#1333).
+- A Settings page left open in another tab, or by another administrator, no longer puts back older values when it saves, such as a glossary changed since the page loaded. Each save now sends only the settings you changed, and a switch or a select is saved once rather than twice (#1334).
 
 ### API and MCP
 

@@ -271,9 +271,9 @@ def test_a_floor_under_the_installs_merge_threshold_is_accepted(fake_config) -> 
 
 
 def test_an_install_conflict_does_not_block_a_whole_page_save(fake_config) -> None:
-    """The settings page always sends both phantom keys. When the user has set
-    neither, a conflict lies in the install's values alone (processing ignores
-    it), so it must not block their save."""
+    """A client that posts back the whole object it read sends both phantom
+    keys. When the user has set neither, a conflict lies in the install's
+    values alone (processing ignores it), so it must not block their save."""
     fake_config.config = {
         "phantom_embedding_floor": 0.7,
         "phantom_merge_threshold": 0.6,
@@ -344,6 +344,40 @@ def test_a_stored_conflict_does_not_block_unrelated_saves() -> None:
 
 
 @pytest.mark.parametrize(
+    "merge",
+    [
+        # Valid beside the hidden 0.9 floor too, which must not come back.
+        0.95,
+        # In conflict with the hidden 0.9 floor, not with the shipped 0.35.
+        0.7,
+    ],
+    ids=["would-revive-the-floor", "would-conflict-with-the-floor"],
+)
+def test_setting_one_phantom_half_clears_a_hidden_other_half(merge: float) -> None:
+    """The page shows a stored conflicting pair as unset and sends only the
+    half the user changes, so the save keeps the other half as shown."""
+    (response,), row = _run(
+        [("POST", {"phantom_merge_threshold": merge})],
+        stored={"phantom_embedding_floor": 0.9, "phantom_merge_threshold": 0.8},
+    )
+
+    assert response.status_code == 200, response.text
+    assert row["phantom_embedding_floor"] is None
+    assert row["phantom_merge_threshold"] == merge
+
+
+def test_setting_one_phantom_half_keeps_a_shown_other_half() -> None:
+    (response,), row = _run(
+        [("POST", {"phantom_merge_threshold": 0.9})],
+        stored={"phantom_embedding_floor": 0.55, "phantom_merge_threshold": 0.8},
+    )
+
+    assert response.status_code == 200
+    assert row["phantom_embedding_floor"] == 0.55
+    assert row["phantom_merge_threshold"] == 0.9
+
+
+@pytest.mark.parametrize(
     ("install", "stored"),
     [
         ({}, {"vad_threshold": 1.7}),
@@ -359,9 +393,9 @@ def test_a_stored_conflict_does_not_block_unrelated_saves() -> None:
 def test_saving_back_what_was_read_survives_an_unusable_stored_value(
     fake_config, install, stored
 ) -> None:
-    """The settings page posts the whole object it read. That round trip must
-    not fail over a stored value the user cannot see, and must not stamp
-    defaults onto the row."""
+    """Posting back the whole object read, as the settings page did, must not
+    fail over a stored value the user cannot see, and must not stamp defaults
+    onto the row."""
     fake_config.config = dict(install)
     (read,), _row = _run([("GET", None)], stored=stored)
 
