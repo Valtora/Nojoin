@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -34,6 +35,12 @@ import useDebouncedAutosave from "./useDebouncedAutosave";
  * route below it changes, one provider here keeps the debounce, the settings
  * object and the save status alive across navigation, and issues exactly one
  * GET /settings per session rather than one per category visited.
+ *
+ * The page holds every setting from that one GET, but a save posts only the
+ * keys that differ from what it last loaded or saved. The API keeps every key
+ * a save leaves out, so a page left open does not put its older copy of a
+ * setting back over one changed since: in another tab, by another
+ * administrator, or from a recording page.
  */
 
 interface SettingsContextValue {
@@ -111,8 +118,21 @@ function validateSettings(settings: Settings): string | null {
   return validateProcessingTuning(settings);
 }
 
+/** The keys of `next` whose values differ from `saved`, compared as JSON. */
+function changedSettings(next: Settings, saved: Settings): Settings {
+  return Object.fromEntries(
+    Object.entries(next).filter(
+      ([key, value]) => JSON.stringify(value) !== JSON.stringify(saved[key]),
+    ),
+  );
+}
+
 export default function SettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings>({});
+  // What the server held when this page last loaded or saved, which each save
+  // is compared against. It moves only when a save succeeds, so a failed
+  // change goes again with the next one.
+  const savedSettingsRef = useRef<Settings>({});
   const [loading, setLoading] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isSuperuser, setIsSuperuser] = useState(false);
@@ -149,7 +169,11 @@ export default function SettingsProvider({ children }: { children: ReactNode }) 
     serialize: (value) => JSON.stringify(value),
     validate: validateSettings,
     save: async (value) => {
-      await updateSettings(value);
+      const changes = changedSettings(value, savedSettingsRef.current);
+      if (Object.keys(changes).length > 0) {
+        await updateSettings(changes);
+      }
+      savedSettingsRef.current = value;
       setCachedUserTimeZone(value.timezone);
     },
     pendingMessage: "Changes pending...",
@@ -176,6 +200,7 @@ export default function SettingsProvider({ children }: { children: ReactNode }) 
         }
 
         const settingsData = (await getSettings()) || {};
+        savedSettingsRef.current = settingsData;
         setSettings(settingsData);
         setCachedUserTimeZone(settingsData.timezone);
         setForcePasswordChange(false);

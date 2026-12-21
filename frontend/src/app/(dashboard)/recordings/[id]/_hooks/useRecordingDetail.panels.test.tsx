@@ -123,13 +123,14 @@ describe("recording page panels (#834)", () => {
       ["Meeting notes", "notes", "captures"],
       ["Documents", "documents", "captures"],
       ["Analytics", "analytics", "captures"],
+      ["Glossary", "glossary", "captures"],
       // Desktop opens these in the side column, beside the panel last shown.
-      ["Speakers", "analytics", "speakers"],
-      ["Your notes", "analytics", "my-notes"],
-      ["Captures", "analytics", "captures"],
-      ["Meeting Edge", "analytics", "meeting-edge"],
-      ["Meeting Chat", "analytics", "meeting-edge"],
-      ["Cross-Meeting Context", "analytics", "meeting-edge"],
+      ["Speakers", "glossary", "speakers"],
+      ["Your notes", "glossary", "my-notes"],
+      ["Captures", "glossary", "captures"],
+      ["Meeting Edge", "glossary", "meeting-edge"],
+      ["Meeting Chat", "glossary", "meeting-edge"],
+      ["Cross-Meeting Context", "glossary", "meeting-edge"],
     ]);
 
     act(() => restoreTourPanel());
@@ -143,7 +144,7 @@ describe("recording page panels (#834)", () => {
     useNavigationStore.setState({ activePanel: "notes", sideTab: "captures" });
     const { result } = open(finished);
     await advance();
-    expect(takeTour(result).slice(5, 9).map(([, panel]) => panel)).toEqual(
+    expect(takeTour(result).slice(6, 10).map(([, panel]) => panel)).toEqual(
       ["speakers", "my-notes", "captures", "meeting-edge"],
     );
     expect(useNavigationStore.getState().sideTab).toBe("captures");

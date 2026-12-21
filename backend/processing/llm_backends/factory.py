@@ -276,6 +276,9 @@ class SecondaryLLMBackend(LLMBackend):
     def generate_meeting_intelligence_in_parts(self, request, **kwargs):
         return self._primary.generate_meeting_intelligence_in_parts(request, **kwargs)
 
+    def parts_budget(self, overflow, refused_prompt):
+        return self._primary.parts_budget(overflow, refused_prompt)
+
     def generate_text(self, prompt, timeout=None, max_tokens=4096):
         return self._call_with_secondary(
             "generate_text", prompt, **_given_timeout(timeout), max_tokens=max_tokens

@@ -1724,6 +1724,8 @@ export interface ReleaseInfo {
   body: string | null;
   draft: boolean;
   prerelease: boolean;
+  /** Its notes have the heading that marks a security release. */
+  is_security: boolean;
   assets: ReleaseAsset[];
 }
 
@@ -1738,6 +1740,8 @@ export interface VersionInfo {
   latest_version: string | null;
   is_update_available: boolean;
   update_status: UpdateStatus;
+  /** The pending update is a security release, or has one on the way to it. */
+  is_security_update: boolean;
   release_url: string | null;
   current_release_url?: string | null;
   latest_published_at?: string | null;
@@ -1745,16 +1749,26 @@ export interface VersionInfo {
   releases: ReleaseInfo[];
 }
 
-/** Whether to show the signed-in admin the update notification. */
+/**
+ * What to tell the signed-in owner or admin about a newer release. Everyone
+ * else is told nothing: no update, and no latest version.
+ */
 export interface UpdateNotice {
-  show: boolean;
+  /** Drives the entry in the navigation, which no dismissal hides. */
+  is_update_available: boolean;
+  /** Drives the notification, which Later and Snooze hide. */
+  show_toast: boolean;
+  is_security_update: boolean;
   current_version: string;
   latest_version: string | null;
-  release_url: string | null;
 }
 
-/** Skip hides one release for good; remind hides it until the next login. */
-export type UpdateNoticeAction = "skip" | "remind";
+/**
+ * Later hides the notification for one release until the next sign-in. Snooze
+ * hides it for a week, whatever is released meanwhile short of a security
+ * release.
+ */
+export type UpdateNoticeAction = "later" | "snooze";
 
 export interface SpeakerSegment {
   recording_id: RecordingId;
@@ -2154,4 +2168,39 @@ export interface AnalyticsAi {
   // covers only up to analysed_through_ms.
   transcript_truncated: boolean;
   analysed_through_ms: number;
+}
+
+/** What a suggested glossary term is; a mishearing also has `heard_as`. */
+export type GlossarySuggestionKind = "project" | "product" | "acronym" | "jargon";
+
+export interface GlossarySuggestion {
+  term: string;
+  kind: GlossarySuggestionKind;
+  /** The line Add writes to the glossary, as `Term: meaning`. */
+  line: string;
+  /** How the transcript spelled the term, for a likely mishearing. */
+  heard_as: string | null;
+}
+
+export type GlossarySuggestionsStatus = "pending" | "generating" | "completed" | "error";
+
+/** A meeting's glossary suggestions, as the caller reads them. */
+export interface GlossarySuggestions {
+  recording_id: RecordingId;
+  /** False until the meeting has finished processing. */
+  available: boolean;
+  status: GlossarySuggestionsStatus;
+  error_message: string | null;
+  /** Without the terms the caller's glossary, the shared one or their dismissals cover. */
+  suggestions: GlossarySuggestion[];
+  /** How many the meeting's list holds, before that filtering. */
+  total: number;
+  limit: number;
+}
+
+export interface GlossaryAddResult {
+  added: string[];
+  /** Lines whose term the caller's glossary already defined, left as they were. */
+  already: string[];
+  state: GlossarySuggestions;
 }

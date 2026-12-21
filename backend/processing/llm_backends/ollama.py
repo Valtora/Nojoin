@@ -503,7 +503,7 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
         self._raise_if_truncated(response_json)
         return response_json.get("message", {}).get("content", "")
 
-    def _parts_budget(
+    def parts_budget(
         self, overflow: ContextWindowExceededError, refused_prompt: str
     ) -> PartsBudget:
         """The window, and what a prompt byte costs, from the refusal of the whole.
@@ -556,7 +556,7 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
                 transcript,
                 context,
                 partial(self._complete, timeout=timeout),
-                self._parts_budget(overflow, refused),
+                self.parts_budget(overflow, refused),
             )
             return self.finalise_meeting_notes(self.parse_notes(notes))
         except Exception as e:  # noqa: BLE001 -- boundary: HTTP and parse errors share no base class; every failure becomes one actionable error
@@ -578,7 +578,7 @@ class OllamaLLMBackend(OllamaModelFactsMixin, LLMBackend):
             return generate_meeting_intelligence_in_parts(
                 request,
                 partial(self._complete, timeout=timeout),
-                self._parts_budget(overflow, refused),
+                self.parts_budget(overflow, refused),
             )
         except Exception as e:  # noqa: BLE001 -- boundary: HTTP and parse errors share no base class; every failure becomes one actionable error
             raise self._api_error("meeting intelligence in parts", e)

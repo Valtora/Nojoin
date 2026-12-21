@@ -22,14 +22,10 @@ from backend.models.recording import Recording, RecordingStatus
 from backend.models.user import User
 from backend.processing.live_ai_backoff import bump_epoch, touches_ai_settings
 from backend.processing.processing_tuning import (
-    PHANTOM_EMBEDDING_FLOOR_KEY,
-    PHANTOM_MERGE_THRESHOLD_KEY,
     TUNING_KEYS,
     TUNING_SPECS,
     PhantomThresholdConflict,
     normalise_tuning_value,
-    phantom_thresholds_conflict,
-    validate_tuning_candidate,
 )
 from backend.utils.config_manager import (
     APP_THEMES,
@@ -66,6 +62,11 @@ from backend.utils.ollama_url_policy import (
     validate_ollama_api_url,
 )
 from backend.utils.primary_owner import get_primary_owner_async
+from backend.utils.processing_tuning_settings import (
+    clear_hidden_phantom_half,
+    normalise_processing_tuning,
+    validate_processing_tuning,
+)
 from backend.utils.speaker_names.preferences import VOICEPRINT_LEARNING_CHOICES
 from backend.utils.timezones import validate_timezone_name
 from backend.utils.transcription_endpoint import SETTING_KEYS as ENDPOINT_KEYS
@@ -422,97 +423,6 @@ def _apply_default_user_settings(
         merged[key] = value
 
 
-PHANTOM_PAIR_KEYS = (PHANTOM_EMBEDDING_FLOOR_KEY, PHANTOM_MERGE_THRESHOLD_KEY)
-# The settings page's words for each half of the pair, used in its error.
-_PHANTOM_PAIR_NAMES = {
-    PHANTOM_EMBEDDING_FLOOR_KEY: "the noise limit",
-    PHANTOM_MERGE_THRESHOLD_KEY: "the merge limit",
-}
-# Read-only in GET: the install's flat config.json tuning values the settings
-# page needs, keyed by tuning key (null where unset or unusable). Today that
-# is the phantom pair, so the page runs the floor/merge check on the values
-# processing will actually use.
-PROCESSING_TUNING_INSTALL_KEY = "processing_tuning_install"
-
-
-def _phantom_pair_in_effect(
-    install: dict[str, Any], user: dict[str, Any]
-) -> dict[str, Any]:
-    """The phantom pair as processing reads it: the user's values over the install's.
-
-    The worker's settings are ``config.json`` overlaid with the user's non-null
-    values, so checking the pair against anything else could accept a pair
-    processing then discards, or reject one it would use.
-    """
-    return {
-        key: user[key] if user.get(key) is not None else install.get(key)
-        for key in PHANTOM_PAIR_KEYS
-    }
-
-
-def _normalise_processing_tuning(
-    merged: dict[str, Any], install: dict[str, Any]
-) -> None:
-    """Show unusable stored tuning values as unset, and add the install's pair.
-
-    The settings page saves the whole object it was given, so a stored value
-    that no longer validates (hand-edited, restored from a backup, or written
-    before a bound tightened) would otherwise make every later save fail.
-    Processing ignores such a value too. A stored phantom value that conflicts
-    with the other half in effect is cleared for the same reason.
-
-    Unusable values are cleared first, so the conflict check sees exactly what
-    the page will post back: an unset half then counts as the install's value,
-    as it will once that save lands, and the post-back always passes.
-    """
-    for key in TUNING_KEYS:
-        merged[key] = normalise_tuning_value(key, merged.get(key))
-    if phantom_thresholds_conflict(_phantom_pair_in_effect(install, merged)):
-        for key in PHANTOM_PAIR_KEYS:
-            merged[key] = None
-    merged[PROCESSING_TUNING_INSTALL_KEY] = {
-        key: normalise_tuning_value(key, install.get(key)) for key in PHANTOM_PAIR_KEYS
-    }
-
-
-def _validate_processing_tuning(
-    candidate: dict[str, Any], update_data: dict[str, Any]
-) -> None:
-    """Reject a save that would leave the phantom thresholds unusable.
-
-    Checked on the pair processing would use: the user's values over the
-    install's ``config.json`` ones. Skipped when the save does not touch the
-    pair, so a conflict already stored on the row (which processing ignores)
-    cannot block unrelated saves, and when the user sets neither half, since a
-    conflict then lies in the install's own values, which processing also
-    ignores.
-
-    Raises:
-        PhantomThresholdConflict: The floor would not be below the merge
-            threshold; the message names each value and any that comes from
-            the install.
-    """
-    if not set(PHANTOM_PAIR_KEYS).intersection(update_data):
-        return
-    if all(candidate.get(key) is None for key in PHANTOM_PAIR_KEYS):
-        return
-    install = config_manager.get_all()
-    try:
-        validate_tuning_candidate(_phantom_pair_in_effect(install, candidate))
-    except PhantomThresholdConflict as exc:
-        inherited = [
-            f"{_PHANTOM_PAIR_NAMES[key]} to {value}"
-            for key in PHANTOM_PAIR_KEYS
-            if candidate.get(key) is None
-            and (value := normalise_tuning_value(key, install.get(key))) is not None
-        ]
-        if inherited:
-            raise PhantomThresholdConflict(
-                f"{exc} The installation sets {' and '.join(inherited)}."
-            ) from exc
-        raise
-
-
 def _persist_install_wide_ai_settings(update_data: dict[str, Any]) -> None:
     """Write the install-wide keys to config.json.
 
@@ -559,10 +469,10 @@ async def _merge_settings(user_settings: dict, db: AsyncSession) -> dict:
         merged.update(
             {k: v for k, v in sanitized_user_settings.items() if v is not None}
         )
-    # Never shown, so the page's whole-object save cannot send one back.
+    # Never shown, so a client that posts back what it read cannot send one.
     for key in RETIRED_USER_SETTING_KEYS:
         merged.pop(key, None)
-    _normalise_processing_tuning(merged, config_manager.get_all())
+    normalise_processing_tuning(merged, config_manager.get_all())
     _normalise_speaker_settings(merged)
     merged.update(
         normalise_live_settling_settings(
@@ -648,13 +558,13 @@ _OLLAMA_URL_FIELDS = {
 def _validate_ollama_url_updates(update_data: dict[str, Any]) -> None:
     """Check each Ollama address this save sets, and normalise it in place.
 
-    The settings page sends every setting with each save, so the address the
-    install already holds comes back with any unrelated change. That value was
-    checked when it was set, or came from the operator's own .env, so it is not
-    resolved again here: doing so meant a host that had stopped resolving
-    blocked every save on the page (#945). A new address goes through the full
-    outbound policy, and the checks made where an address is used are
-    unchanged.
+    A client that posts back the whole object it read, as the settings page
+    did, sends the address the install already holds with any unrelated
+    change. That value was checked when it was set, or came from the
+    operator's own .env, so it is not resolved again here: doing so meant a
+    host that had stopped resolving blocked every save on the page (#945). A
+    new address goes through the full outbound policy, and the checks made
+    where an address is used are unchanged.
     """
     present = [key for key in _OLLAMA_URL_FIELDS if update_data.get(key)]
     if not present:
@@ -748,6 +658,11 @@ async def _save_user_settings(
     current_user: User,
     db: AsyncSession,
 ) -> Any:
+    # Read the row afresh under its lock, held until the commit below. Another
+    # writer of the same settings, such as a glossary Add
+    # (routes_glossary_suggestions.py), then finishes first or waits, and this
+    # save merges over what it wrote instead of writing back an older copy.
+    await db.refresh(current_user, with_for_update=True)
     current_settings = _get_mutable_user_settings(current_user.settings)
     is_admin = _is_settings_admin(current_user)
     update_data = _build_settings_update_data(settings, is_admin=is_admin)
@@ -761,6 +676,8 @@ async def _save_user_settings(
             # Fixed wording that names the rule, never the address.
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    install = config_manager.get_all()
+    clear_hidden_phantom_half(current_settings, update_data, install)
     try:
         for key, value in update_data.items():
             config_manager.validate_config_value(key, value)
@@ -768,7 +685,7 @@ async def _save_user_settings(
         candidate_settings.update(current_settings)
         candidate_settings.update(update_data)
         validate_language_settings(candidate_settings)
-        _validate_processing_tuning(candidate_settings, update_data)
+        validate_processing_tuning(candidate_settings, update_data, install)
     except PhantomThresholdConflict as e:
         # Only this error's message is shown: it holds fixed wording and numbers,
         # and names an install value the user cannot see on the page.

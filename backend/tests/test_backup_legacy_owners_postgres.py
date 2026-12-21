@@ -105,6 +105,8 @@ TABLES_ADDED_AFTER_BEFORE = {
     "recording_restore_requests",
     "calendar_attendee_invites",
     "mcp_write_audit",
+    "glossary_suggestion_lists",
+    "glossary_suggestion_dismissals",
 }
 # Unarchived tables today's export reads, which BEFORE predates. The old release
 # read neither, so its archive is made without those reads.
