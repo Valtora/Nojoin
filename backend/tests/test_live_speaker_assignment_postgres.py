@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import shutil
 import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
@@ -646,6 +647,7 @@ def final_task_edges(monkeypatch: pytest.MonkeyPatch, stub_celery_dispatch: Any)
         yield stub_celery_dispatch
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
 async def test_a_named_live_choice_survives_the_complete_final_task(
     live_api: tuple[Any, ...],
     postgres_test_url: str,

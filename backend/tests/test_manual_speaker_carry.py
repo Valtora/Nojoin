@@ -10,6 +10,7 @@ PostgreSQL. Names and text are made up.
 from __future__ import annotations
 
 import importlib
+import shutil
 import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
@@ -568,6 +569,7 @@ def final_task(monkeypatch: pytest.MonkeyPatch, stub_celery_dispatch: Any) -> An
         yield stub_celery_dispatch
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
 @pytest.mark.anyio
 @pytest.mark.parametrize("live_api", [SHORT_PICK], indirect=True)
 async def test_a_short_pick_survives_the_complete_final_task_without_the_rest(
