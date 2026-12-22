@@ -470,6 +470,25 @@ def test_audio_just_over_the_cap_is_cut_at_its_pause(seconds):
     assert boundaries == [(0, 10 * sr), (10 * sr, len(audio))]
 
 
+def test_windows_tile_the_signal_within_their_bounds():
+    import numpy as np
+
+    from backend.processing.engines import onnx_asr_engine as e
+
+    sr = 100
+    audio = np.random.default_rng(0).normal(0, 0.1, 600 * sr).astype("float32")
+
+    boundaries = e._chunk_boundaries(audio, sr)
+
+    assert boundaries[0][0] == 0 and boundaries[-1][1] == len(audio)
+    assert all(a[1] == b[0] for a, b in zip(boundaries, boundaries[1:]))
+    lengths = [(end - start) / sr for start, end in boundaries]
+    assert all(
+        e.MAX_CHUNK_DURATION_S / 2 <= length <= e.MAX_CHUNK_DURATION_S
+        for length in lengths
+    )
+
+
 # --- failure contract: raise TranscriptionError, never return None ---
 
 
