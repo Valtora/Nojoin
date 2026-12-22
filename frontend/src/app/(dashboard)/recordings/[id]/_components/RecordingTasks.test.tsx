@@ -225,6 +225,14 @@ describe("recording linked tasks", () => {
     expect(screen.getByRole("link", { name: "Book a room" })).toBeInTheDocument();
   });
 
+  it("says so when none of the caller's tasks is linked to the meeting yet", async () => {
+    api.getUserTasks.mockResolvedValue([]);
+    render(<LinkedTasks recordingId="rec-planning" />);
+
+    expect(await screen.findByText("None of your tasks are linked to this meeting yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+  });
+
   it("says in place when the read fails, without a toast, and tries again on request", async () => {
     const retried = deferred<UserTask[]>();
     api.getUserTasks.mockRejectedValueOnce(new Error("Network Error")).mockReturnValueOnce(retried.promise);

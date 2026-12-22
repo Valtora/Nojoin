@@ -10,14 +10,14 @@ dismissals never hide a term from anyone else.
 
 Generation is a Celery task on the IO lane
 (``backend/worker/tasks/glossary_suggestions.py``); the claim on the list is
-taken here, under its row lock, so a meeting has one run at a time.
+taken under its row lock (``suggestion_lists.py``, shared with the Tasks tab),
+so a meeting has one run at a time.
 """
 
 from __future__ import annotations
 
 import logging
 from typing import Optional
-from uuid import UUID, uuid4
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -26,7 +26,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
-from backend.core.task_dispatch import dispatch_task_best_effort
 from backend.models.glossary_suggestion import (
     GlossarySuggestionDismissal,
     GlossarySuggestionList,
@@ -36,18 +35,10 @@ from backend.models.user import User
 from backend.services.recording_access import (
     Access,
     RecordingGrant,
-    ai_failure_for_caller,
     require_recording,
     resolve_grant,
 )
-from backend.utils.canonical_pipeline import build_transcript_segments_for_read
 from backend.utils.config_manager import config_manager
-from backend.utils.generation_claim import (
-    claim_generation,
-    generation_active,
-    reported_generation_error,
-    reported_generation_status,
-)
 from backend.utils.glossary_suggestions import (
     MAX_LINE_LENGTH,
     MAX_TERM_LENGTH,
@@ -65,6 +56,7 @@ from backend.utils.notes_templates import (
     USER_GLOSSARY_SETTING_KEY,
 )
 
+from . import suggestion_lists
 from .helpers import _get_owned_recording
 from .router import router
 
@@ -83,6 +75,15 @@ NOT_QUEUED_DETAIL = (
 FAILED_LINE = "Glossary suggestions could not be generated."
 # One request's entries: every suggestion a list holds, with room for edits.
 MAX_ADD_ENTRIES = 50
+RUN_WORDS = suggestion_lists.RunWords(
+    task_name="backend.worker.tasks.generate_glossary_suggestions_task",
+    what="glossary suggestions",
+    not_processed=NOT_PROCESSED_DETAIL,
+    no_transcript=NO_TRANSCRIPT_DETAIL,
+    already_generating=ALREADY_GENERATING_DETAIL,
+    not_queued=NOT_QUEUED_DETAIL,
+    failed_line=FAILED_LINE,
+)
 
 
 class GlossarySuggestionRead(BaseModel):
@@ -130,38 +131,9 @@ class GlossaryAddResponse(BaseModel):
 
 
 async def _load_list(
-    db: AsyncSession, recording_id: int, *, lock: bool = False
-) -> Optional[GlossarySuggestionList]:
-    statement = select(GlossarySuggestionList).where(
-        GlossarySuggestionList.recording_id == recording_id
-    )
-    if lock:
-        statement = statement.with_for_update().execution_options(
-            populate_existing=True
-        )
-    return (await db.execute(statement)).scalars().first()
-
-
-async def _lock_or_create_list(
     db: AsyncSession, recording_id: int
-) -> GlossarySuggestionList:
-    """The meeting's list under its row lock, created on first use.
-
-    Two first requests can race to create it. The loser's insert fails on the
-    unique key inside its savepoint, and it locks the winner's row instead.
-    """
-    existing = await _load_list(db, recording_id, lock=True)
-    if existing is not None:
-        return existing
-    try:
-        async with db.begin_nested():
-            db.add(GlossarySuggestionList(recording_id=recording_id))
-    except IntegrityError:
-        pass
-    created = await _load_list(db, recording_id, lock=True)
-    if created is None:  # pragma: no cover - the insert or the winner's row is there
-        raise HTTPException(status_code=500, detail=FAILED_LINE)
-    return created
+) -> Optional[GlossarySuggestionList]:
+    return await suggestion_lists.load_list(db, GlossarySuggestionList, recording_id)
 
 
 async def _listed_keys(db: AsyncSession, recording_id: int) -> set[str]:
@@ -212,11 +184,7 @@ async def _state(
             suggestions=[],
             total=0,
         )
-    status = reported_generation_status(stored.status, stored.updated_at)
-    error = reported_generation_error(
-        stored.status, stored.updated_at, stored.error_message
-    )
-    error = ai_failure_for_caller(status, error, FAILED_LINE)
+    status, error = suggestion_lists.list_status(stored, FAILED_LINE)
     items = [
         suggestion
         for item in stored.suggestions or []
@@ -228,7 +196,7 @@ async def _state(
         recording_id=recording.public_id,
         available=available,
         status=status,
-        error_message=error if status == "error" else None,
+        error_message=error,
         suggestions=[
             GlossarySuggestionRead(**item.as_dict())
             for item in items
@@ -236,33 +204,6 @@ async def _state(
         ],
         total=len(items),
     )
-
-
-async def _release_claim(  # noqa: PLR0913 - the list's state before the claim
-    db: AsyncSession,
-    recording_id: int,
-    run_id: UUID,
-    *,
-    status: str,
-    error: Optional[str],
-    requester: Optional[int],
-) -> None:
-    """Put the list back as it was, while the claim is still this request's own.
-
-    A lost claim the request replaced goes back to what its list holds.
-    """
-    held = await _load_list(db, recording_id, lock=True)
-    if held is None or held.run_id != run_id:
-        await db.rollback()
-        return
-    if status == "generating":
-        status = "completed" if held.suggestions else "pending"
-    held.run_id = None
-    held.status = status
-    held.error_message = error
-    held.requested_by_user_id = requester
-    db.add(held)
-    await db.commit()
 
 
 async def _dismiss(db: AsyncSession, recording_id: int, user_id: int, key: str) -> None:
@@ -322,63 +263,21 @@ async def generate_glossary_suggestions(
     they connected one, and otherwise the installation's provider with its keys
     and the owner's choices, whose quota it then spends. Refused with 409
     before processing has finished or while another run holds the list, and
-    with 400 when no provider resolves for the caller.
+    with 400 when no provider resolves for the caller
+    (``suggestion_lists.start_run``).
     """
     grant = await resolve_grant(
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
-    recording = grant.recording
-    if recording.status != RecordingStatus.PROCESSED:
-        raise HTTPException(status_code=409, detail=NOT_PROCESSED_DETAIL)
-
-    config = await resolve_llm_config_async(
-        db, current_user.settings or {}, user_id=current_user.id
+    await suggestion_lists.start_run(
+        db,
+        GlossarySuggestionList,
+        grant.recording,
+        current_user,
+        resolve_config=resolve_llm_config_async,
+        words=RUN_WORDS,
     )
-    missing = config.missing_configuration_message()
-    if missing:
-        raise HTTPException(
-            status_code=400,
-            detail=f"{missing}. Configure an AI provider and model in Settings.",
-        )
-
-    segments = await db.run_sync(
-        lambda session: build_transcript_segments_for_read(session, recording.id)
-    )
-    if not segments:
-        raise HTTPException(status_code=409, detail=NO_TRANSCRIPT_DETAIL)
-
-    suggestion_list = await _lock_or_create_list(db, recording.id)
-    if generation_active(suggestion_list.status, suggestion_list.updated_at):
-        await db.rollback()
-        raise HTTPException(status_code=409, detail=ALREADY_GENERATING_DETAIL)
-    previous_status = suggestion_list.status
-    previous_error = suggestion_list.error_message
-    previous_requester = suggestion_list.requested_by_user_id
-    claim_generation(suggestion_list, "status")
-    run_id = uuid4()
-    suggestion_list.run_id = run_id
-    suggestion_list.error_message = None
-    suggestion_list.requested_by_user_id = current_user.id
-    db.add(suggestion_list)
-    await db.commit()
-
-    dispatched = await dispatch_task_best_effort(
-        "backend.worker.tasks.generate_glossary_suggestions_task",
-        args=[recording.id, current_user.id, str(run_id)],
-        context=f"glossary suggestions for recording {recording.id}",
-    )
-    if dispatched is None:
-        await _release_claim(
-            db,
-            recording.id,
-            run_id,
-            status=previous_status,
-            error=previous_error,
-            requester=previous_requester,
-        )
-        raise HTTPException(status_code=503, detail=NOT_QUEUED_DETAIL)
-
-    return await _state(db, recording, current_user)
+    return await _state(db, grant.recording, current_user)
 
 
 @router.post(

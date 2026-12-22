@@ -9,8 +9,8 @@ import type { ActivePanel, SideTab } from "./store";
  */
 export type TourPanel = ActivePanel;
 const TOUR_PANELS: readonly TourPanel[] = [
-  "transcript", "notes", "documents", "analytics", "glossary", "speakers", "my-notes", "captures",
-  "meeting-edge",
+  "transcript", "notes", "documents", "analytics", "glossary", "tasks", "speakers", "my-notes",
+  "captures", "meeting-edge",
 ];
 export const isTourPanel = (value: unknown): value is TourPanel =>
   (TOUR_PANELS as readonly unknown[]).includes(value);
@@ -166,6 +166,15 @@ export const transcriptSteps: DriveStep[] = [
       side: 'right',
     },
     onHighlightStarted: showPanel('glossary'),
+  },
+  {
+    element: '#panel-tasks',
+    popover: {
+      title: 'Tasks',
+      description: 'Your tasks linked to this meeting, and the action items the AI can suggest from it, each with who it is for and any deadline, to add to your tasks.',
+      side: 'right',
+    },
+    onHighlightStarted: showPanel('tasks'),
   },
   {
     element: '#speaker-panel',

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { getUserTasks, updateUserTask } from "@/lib/api";
 import { getErrorMessage } from "@/lib/errors";
@@ -15,9 +15,10 @@ interface LoadedTasks {
 
 /**
  * Linked tasks share the Tasks workspace's persistence and completion path.
- * A failed load leaves `failed` set, so the meeting shows the Tasks tab with
- * the failure and **Try again** in place of the list, rather than hiding the
- * tab behind a toast (#973).
+ * A failed load leaves `failed` set, so the meeting's Tasks tab shows the
+ * failure and **Try again** in place of the list, rather than a toast (#973).
+ * `reload` reads them again with the list kept on screen, as after Add makes
+ * a task from a suggestion.
  */
 export function useRecordingTasks(recordingId: RecordingId | undefined) {
   const [loaded, setLoaded] = useState<LoadedTasks | null>(null);
@@ -52,6 +53,7 @@ export function useRecordingTasks(recordingId: RecordingId | undefined) {
     }
   };
 
+  const reload = useCallback(() => setAttempt((value) => value + 1), []);
   const current = loaded?.recordingId === recordingId ? loaded : null;
   const loading = Boolean(recordingId) && current === null;
   const failed = current?.failed ?? false;
@@ -61,7 +63,8 @@ export function useRecordingTasks(recordingId: RecordingId | undefined) {
     failed,
     // A failed load stays on screen while its retry runs.
     retrying: failed && current?.attempt !== attempt,
-    retry: () => setAttempt((value) => value + 1),
+    retry: reload,
+    reload,
     busyTaskId,
     toggleTask,
   };

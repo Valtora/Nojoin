@@ -124,13 +124,15 @@ describe("recording page panels (#834)", () => {
       ["Documents", "documents", "captures"],
       ["Analytics", "analytics", "captures"],
       ["Glossary", "glossary", "captures"],
+      // A main tab on desktop as on a phone (#1336).
+      ["Tasks", "tasks", "captures"],
       // Desktop opens these in the side column, beside the panel last shown.
-      ["Speakers", "glossary", "speakers"],
-      ["Your notes", "glossary", "my-notes"],
-      ["Captures", "glossary", "captures"],
-      ["Meeting Edge", "glossary", "meeting-edge"],
-      ["Meeting Chat", "glossary", "meeting-edge"],
-      ["Cross-Meeting Context", "glossary", "meeting-edge"],
+      ["Speakers", "tasks", "speakers"],
+      ["Your notes", "tasks", "my-notes"],
+      ["Captures", "tasks", "captures"],
+      ["Meeting Edge", "tasks", "meeting-edge"],
+      ["Meeting Chat", "tasks", "meeting-edge"],
+      ["Cross-Meeting Context", "tasks", "meeting-edge"],
     ]);
 
     act(() => restoreTourPanel());
@@ -139,12 +141,20 @@ describe("recording page panels (#834)", () => {
     expect(useNavigationStore.getState().sideTab).toBe("captures");
   });
 
+  it("keeps a remembered Tasks tab on desktop, where it is a main tab (#1336)", async () => {
+    useNavigationStore.setState({ activePanel: "tasks" });
+    const { result } = open(finished);
+    await advance();
+    expect(result.current.activePanel).toBe("tasks");
+    expect(remembered()).toBe("tasks");
+  });
+
   it("opens the side panels as tabs on a phone", async () => {
     mocks.isMobile = true;
     useNavigationStore.setState({ activePanel: "notes", sideTab: "captures" });
     const { result } = open(finished);
     await advance();
-    expect(takeTour(result).slice(6, 10).map(([, panel]) => panel)).toEqual(
+    expect(takeTour(result).slice(7, 11).map(([, panel]) => panel)).toEqual(
       ["speakers", "my-notes", "captures", "meeting-edge"],
     );
     expect(useNavigationStore.getState().sideTab).toBe("captures");

@@ -135,6 +135,11 @@ ROUTE_ACCESS = {
     ("POST", "/transcripts/{recording_id}/glossary-suggestions/add"): VIEW,
     ("POST", "/transcripts/{recording_id}/glossary-suggestions/dismiss"): VIEW,
     ("POST", "/transcripts/{recording_id}/glossary-suggestions/generate"): VIEW,
+    # The same for suggested tasks: each adds to their own tasks.
+    ("GET", "/transcripts/{recording_id}/task-suggestions"): VIEW,
+    ("POST", "/transcripts/{recording_id}/task-suggestions/add"): VIEW,
+    ("POST", "/transcripts/{recording_id}/task-suggestions/dismiss"): VIEW,
+    ("POST", "/transcripts/{recording_id}/task-suggestions/generate"): VIEW,
     ("PUT", "/transcripts/{recording_id}/meeting-edge-focus"): OWNER_ONLY,
     ("GET", "/transcripts/{recording_id}/notes"): VIEW,
     ("PUT", "/transcripts/{recording_id}/notes"): EDIT,
@@ -333,6 +338,12 @@ REQUESTS: dict[tuple[str, str], dict] = {
     },
     ("POST", "/transcripts/{recording_id}/glossary-suggestions/dismiss"): {
         "json": {"term": "ARR"}
+    },
+    ("POST", "/transcripts/{recording_id}/task-suggestions/add"): {
+        "json": {"entries": [{"key": "send the agenda"}]}
+    },
+    ("POST", "/transcripts/{recording_id}/task-suggestions/dismiss"): {
+        "json": {"key": "send the agenda"}
     },
     ("POST", "/transcripts/{recording_id}/speakers/background"): {
         "json": {"diarization_labels": ["SPEAKER_00"], "background": True}

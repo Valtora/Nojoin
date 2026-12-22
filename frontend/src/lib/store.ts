@@ -9,16 +9,20 @@ export type ActivePanel =
   | "documents"
   | "analytics"
   | "glossary"
+  | "tasks"
   // Mobile only, where they are tabs. On desktop they live in the side
   // column's tabs (`SideTab`).
   | "my-notes"
   | "captures"
   | "meeting-edge"
-  | "tasks"
   | "speakers";
 
-/** The tab open in the top of the recording page's desktop side column. */
-export type SideTab = "speakers" | "my-notes" | "captures" | "meeting-edge" | "tasks";
+/**
+ * The tab open in the top of the recording page's desktop side column. Tasks
+ * was one until it became a main tab (#1336); a browser that still remembers
+ * it opens the column on Speakers.
+ */
+export type SideTab = "speakers" | "my-notes" | "captures" | "meeting-edge";
 
 interface NavigationState {
   // View State

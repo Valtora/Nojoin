@@ -383,7 +383,7 @@ def _rewrite_user_rows(
             item["settings"] = _redact_sensitive_data(item["settings"])
 
 
-def _rewrite_glossary_suggestion_list_rows(
+def _rewrite_suggestion_list_rows(
     data: List[Dict[str, Any]],
     _audio_plan: _AudioPlan | None,
     _document_plan: _DocumentPlan | None,
@@ -391,6 +391,7 @@ def _rewrite_glossary_suggestion_list_rows(
     """A run under way when the archive was read can never finish after a restore.
 
     Its claim is left behind, so the list restores as it was before the run.
+    Glossary and task suggestion lists alike.
     """
     for item in data:
         if item.get("status") == "generating":
@@ -405,5 +406,6 @@ _ROW_REWRITERS = {
     "recordings": _rewrite_recording_rows,
     "documents": _rewrite_document_rows,
     "users": _rewrite_user_rows,
-    "glossary_suggestion_lists": _rewrite_glossary_suggestion_list_rows,
+    "glossary_suggestion_lists": _rewrite_suggestion_list_rows,
+    "task_suggestion_lists": _rewrite_suggestion_list_rows,
 }

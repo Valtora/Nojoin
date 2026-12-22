@@ -40,6 +40,8 @@ const getCurrentUser = vi.fn();
 const getUserMe = vi.fn();
 const getUserTasks = vi.fn();
 const updateUserTask = vi.fn();
+const getTaskSuggestions = vi.fn();
+const addTaskSuggestions = vi.fn();
 const findAndReplace = vi.fn();
 
 let activePanel = "transcript";
@@ -117,6 +119,22 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   leaveShare: async () => undefined,
   getUserTasks: (...args: unknown[]) => getUserTasks(...args),
   updateUserTask: (...args: unknown[]) => updateUserTask(...args),
+  getTaskSuggestions: (...args: unknown[]) => getTaskSuggestions(...args),
+  generateTaskSuggestions: vi.fn(),
+  dismissTaskSuggestion: vi.fn(),
+  addTaskSuggestions: (...args: unknown[]) => addTaskSuggestions(...args),
+  getGlossarySuggestions: async () => ({
+    recording_id: "rec-1",
+    available: true,
+    status: "pending",
+    error_message: null,
+    suggestions: [],
+    total: 0,
+    limit: 20,
+  }),
+  generateGlossarySuggestions: vi.fn(),
+  dismissGlossarySuggestion: vi.fn(),
+  addGlossarySuggestions: vi.fn(),
   getCurrentUser: (...args: unknown[]) => getCurrentUser(...args),
   getUserMe: (...args: unknown[]) => getUserMe(...args),
   getRecording: (...args: unknown[]) => getRecording(...args),
@@ -380,6 +398,16 @@ describe("RecordingPage (detail)", () => {
     getRecording.mockReset();
     getUserTasks.mockReset().mockResolvedValue([]);
     updateUserTask.mockReset();
+    getTaskSuggestions.mockReset().mockResolvedValue({
+      recording_id: "rec-1",
+      available: true,
+      status: "pending",
+      error_message: null,
+      suggestions: [],
+      total: 0,
+      limit: 40,
+    });
+    addTaskSuggestions.mockReset();
     getSettings.mockReset();
     getGlobalSpeakers.mockReset();
     getTranscriptUtterances.mockReset();
@@ -407,41 +435,64 @@ describe("RecordingPage (detail)", () => {
     vi.unstubAllGlobals();
   });
 
-  it.each([390, 1440])("hides Tasks with no linked tasks at width %s", async (width) => {
+  it.each([390, 1440])("shows the Tasks tab on a meeting with no linked tasks, at width %s", async (width) => {
     vi.stubGlobal("innerWidth", width);
-    sidePanelsCollapsed = false;
-    sideTab = "tasks";
+    activePanel = "tasks";
+    setActivePanel.mockImplementation((panel: string) => { activePanel = panel; });
     renderPage();
 
-    await screen.findByRole("heading", { name: /Quarterly sync/ });
-    await waitFor(() => expect(getUserTasks).toHaveBeenCalledWith("all", { recordingId: "rec-1" }));
-    expect(screen.queryByRole("tab", { name: "Tasks" })).not.toBeInTheDocument();
+    const tab = await screen.findByRole("tab", { name: "Tasks" });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("None of your tasks are linked to this meeting yet.")).toBeVisible();
+    expect(getUserTasks).toHaveBeenCalledWith("all", { recordingId: "rec-1" });
+    expect(await screen.findByRole("button", { name: "Suggest tasks" })).toBeVisible();
+    expect(getTaskSuggestions).toHaveBeenCalledWith("rec-1");
+    expect(setActivePanel).not.toHaveBeenCalledWith("transcript");
+  });
+
+  it("keeps Tasks out of the side column and its rail, which a remembered Tasks side tab opens on Speakers", async () => {
+    vi.stubGlobal("innerWidth", 1440);
+    sidePanelsCollapsed = false;
+    sideTab = "tasks";
+    getUserTasks.mockResolvedValue([linkedTask]);
+    const page = renderPage();
+
+    const sideTabs = await screen.findByRole("tablist", { name: "Side panels" });
+    expect(within(sideTabs).queryByRole("tab", { name: "Tasks" })).not.toBeInTheDocument();
+    expect(within(sideTabs).getByRole("tab", { name: "Speakers" })).toHaveAttribute("aria-selected", "true");
+    // The linked tasks load only once the Tasks tab is open.
+    expect(getUserTasks).not.toHaveBeenCalled();
+
+    sidePanelsCollapsed = true;
+    speakerPanelCollapsed = null;
+    page.rerender(<RecordingPage params={Promise.resolve({ id: "rec-1" })} />);
+    expect(await screen.findByRole("button", { name: "Show speakers panel" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show tasks" })).not.toBeInTheDocument();
-    if (width === 1440) expect(screen.getByRole("tab", { name: "Speakers" })).toHaveAttribute("aria-selected", "true");
   });
 
   it.each([RecordingStatus.PAUSED, RecordingStatus.PROCESSED].flatMap((status) => [390, 1440].map((width) => ({ status, width }))))(
     "shows linked Tasks while $status at width $width", async ({ status, width }) => {
       vi.stubGlobal("innerWidth", width);
-      sidePanelsCollapsed = false;
-      sideTab = "tasks";
-      activePanel = width === 390 ? "tasks" : "transcript";
+      activePanel = "tasks";
       getRecording.mockResolvedValue(buildRecording({ status }));
       getUserTasks.mockResolvedValue([linkedTask]);
       renderPage();
 
       const tab = await screen.findByRole("tab", { name: "Tasks" });
-      // A capture on a phone opens on Transcript whatever tab was remembered (#848).
-      if (status === RecordingStatus.PAUSED && width === 390) fireEvent.click(tab);
+      // A capture opens on Transcript whatever tab was remembered (#848).
+      if (status === RecordingStatus.PAUSED) fireEvent.click(tab);
       expect(tab).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByRole("checkbox", { name: "Mark Send the meeting follow-up complete" })).toBeVisible();
+      expect(await screen.findByRole("checkbox", { name: "Mark Send the meeting follow-up complete" })).toBeVisible();
       expect(screen.getByRole("link", { name: linkedTask.title })).toHaveAttribute("href", "/tasks?task=7");
+      if (status === RecordingStatus.PAUSED) {
+        expect(screen.getByText("Task suggestions are available once processing finishes.")).toBeVisible();
+        expect(getTaskSuggestions).not.toHaveBeenCalled();
+      }
     },
   );
 
   it("completes a task through the shared update path and keeps it visible", async () => {
-    sidePanelsCollapsed = false;
-    sideTab = "tasks";
+    activePanel = "tasks";
     getUserTasks.mockResolvedValue([linkedTask]);
     updateUserTask.mockResolvedValue({ ...linkedTask, completed_at: "2026-10-29T12:00:00Z" });
     renderPage();
@@ -454,40 +505,9 @@ describe("RecordingPage (detail)", () => {
     expect(screen.getByRole("link", { name: linkedTask.title })).toBeVisible();
   });
 
-  it.each([true, false])("waits for linked tasks before restoring the phone's remembered tab (linked=%s)", async (linked) => {
-    vi.stubGlobal("innerWidth", 390);
-    activePanel = "tasks";
-    setActivePanel.mockImplementation((panel: string) => { activePanel = panel; });
-    let resolveTasks!: (tasks: UserTask[]) => void;
-    getUserTasks.mockReturnValue(new Promise<UserTask[]>((resolve) => { resolveTasks = resolve; }));
-    const params = Promise.resolve({ id: "rec-1" });
-    const page = renderWithProviders(<RecordingPage params={params} />);
-
-    expect(await screen.findByRole("status")).toHaveTextContent("Loading linked tasks...");
-    expect(setActivePanel).not.toHaveBeenCalledWith("transcript");
-    await act(async () => resolveTasks(linked ? [linkedTask] : []));
-    page.rerender(<RecordingPage params={params} />);
-
-    if (linked) {
-      expect(screen.getByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByRole("checkbox", { name: /meeting follow-up complete/ })).toBeVisible();
-      expect(setActivePanel).not.toHaveBeenCalledWith("transcript");
-      expect(scrollIntoView.mock.contexts).toContain(screen.getByRole("tab", { name: "Tasks" }));
-    } else {
-      expect(screen.queryByRole("tab", { name: "Tasks" })).not.toBeInTheDocument();
-      expect(screen.getByRole("tab", { name: "Transcript" })).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByTestId("transcript-view")).toBeVisible();
-      // Tasks stays remembered for the next meeting that has some, as the
-      // desktop side column's tab does (#973).
-      expect(setActivePanel).not.toHaveBeenCalledWith("transcript");
-    }
-  });
-
   it.each([390, 1440])("shows a failed linked-tasks load in the Tasks tab, with Try again, at width %s", async (width) => {
     vi.stubGlobal("innerWidth", width);
-    sidePanelsCollapsed = false;
-    sideTab = "tasks";
-    activePanel = width === 390 ? "tasks" : "transcript";
+    activePanel = "tasks";
     getUserTasks.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValueOnce([linkedTask]);
     renderPage();
 
@@ -501,15 +521,40 @@ describe("RecordingPage (detail)", () => {
     expect(getUserTasks).toHaveBeenCalledTimes(2);
   });
 
-  it("offers linked Tasks from the collapsed side rail", async () => {
-    getUserTasks.mockResolvedValue([linkedTask]);
-    const page = renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Show tasks" }));
-    expect(setSideTab).toHaveBeenCalledWith("tasks");
-    expect(setSpeakerPanelCollapsed).toHaveBeenCalledWith(false);
-    page.rerender(<RecordingPage params={Promise.resolve({ id: "rec-1" })} />);
-    expect(await screen.findByRole("tab", { name: "Tasks" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("link", { name: linkedTask.title })).toBeVisible();
+  it("shows a suggestion it adds among the linked tasks", async () => {
+    activePanel = "tasks";
+    const suggestion = {
+      key: "send the meeting follow-up",
+      title: "Send the meeting follow-up",
+      detail: null,
+      assignee: "Alice Example",
+      due: null,
+      due_text: null,
+      body: "Assigned to Alice Example in the meeting.",
+    };
+    const listed = {
+      recording_id: "rec-1",
+      available: true,
+      status: "completed",
+      error_message: null,
+      suggestions: [suggestion],
+      total: 1,
+      limit: 40,
+    };
+    getTaskSuggestions.mockResolvedValue(listed);
+    getUserTasks.mockResolvedValueOnce([]).mockResolvedValue([linkedTask]);
+    addTaskSuggestions.mockResolvedValue({
+      added: [{ key: suggestion.key, task_id: 7, title: suggestion.title }],
+      already: [],
+      state: { ...listed, suggestions: [] },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add Send the meeting follow-up to your tasks" }));
+
+    expect(await screen.findByRole("link", { name: linkedTask.title })).toBeVisible();
+    expect(addTaskSuggestions).toHaveBeenCalledWith("rec-1", [{ key: suggestion.key }]);
+    expect(getUserTasks).toHaveBeenCalledTimes(2);
   });
 
   // Restored only once the block is done: a render still settling as a test
@@ -1326,8 +1371,8 @@ describe("RecordingPage (detail)", () => {
     const tablist = await openTabs(360);
 
     expect(tabLabels(tablist)).toEqual([
-      "Transcript", "Meeting notes", "Your notes", "Captures", "Documents", "Analytics", "Glossary", "Speakers",
-      "Meeting Edge",
+      "Transcript", "Meeting notes", "Your notes", "Captures", "Documents", "Analytics", "Glossary", "Tasks",
+      "Speakers", "Meeting Edge",
     ]);
     expect(within(tablist).getAllByRole("tab", { selected: true })).toEqual([
       within(tablist).getByRole("tab", { name: "Speakers" }),
@@ -1557,11 +1602,11 @@ describe("RecordingPage (detail)", () => {
       "var(--depth-gradient-pane-paint)", { dark: true })).toBe(false);
   });
 
-  it("keeps five tabs on desktop, where the speaker panel is in the side column", async () => {
+  it("keeps six tabs on desktop, Tasks after Glossary, where the speaker panel is in the side column", async () => {
     const tablist = await openTabs(1440);
 
     expect(tabLabels(tablist)).toEqual([
-      "Transcript", "Meeting notes", "Documents", "Analytics", "Glossary",
+      "Transcript", "Meeting notes", "Documents", "Analytics", "Glossary", "Tasks",
     ]);
     expect(
       within(tablist).getByRole("tab", { name: "Transcript", selected: true }),
@@ -1597,9 +1642,11 @@ describe("RecordingPage (detail)", () => {
 
   it.each([
     [360, "analytics", "ArrowRight", "glossary"],
-    [360, "glossary", "ArrowRight", "speakers"],
+    [360, "glossary", "ArrowRight", "tasks"],
+    [360, "tasks", "ArrowRight", "speakers"],
     [1440, "analytics", "ArrowRight", "glossary"],
-    [1440, "glossary", "ArrowRight", "transcript"],
+    [1440, "glossary", "ArrowRight", "tasks"],
+    [1440, "tasks", "ArrowRight", "transcript"],
     [360, "transcript", "ArrowLeft", "meeting-edge"],
     [360, "analytics", "Home", "transcript"],
     [360, "notes", "End", "meeting-edge"],

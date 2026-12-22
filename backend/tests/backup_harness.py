@@ -436,6 +436,34 @@ class TestGlossarySuggestionDismissal(TestBase, table=True):
     term_key: str
 
 
+class TestTaskSuggestionList(TestBase, table=True):
+    __tablename__ = "backup_test_task_suggestion_lists"
+
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE", unique=True
+    )
+    status: str = "pending"
+    run_id: Optional[UUID] = None
+    error_message: Optional[str] = None
+    suggestions: list = Field(default_factory=list, sa_column=Column(JSON))
+    requested_by_user_id: Optional[int] = Field(
+        default=None, foreign_key="backup_test_users.id"
+    )
+    generated_at: Optional[datetime] = None
+
+
+class TestTaskSuggestionChoice(TestBase, table=True):
+    __tablename__ = "backup_test_task_suggestion_choices"
+    __table_args__ = (UniqueConstraint("user_id", "recording_id", "item_key"),)
+
+    recording_id: int = Field(
+        foreign_key="backup_test_recordings.id", ondelete="CASCADE"
+    )
+    user_id: int = Field(foreign_key="backup_test_users.id", ondelete="CASCADE")
+    item_key: str
+    choice: str
+
+
 class TestUserIdentity(TestBase, table=True):
     __tablename__ = "backup_test_user_identities"
     __table_args__ = (UniqueConstraint("issuer", "subject"),)
@@ -632,6 +660,8 @@ TEST_MODELS = [
     ("chat_messages", TestChatMessage),
     ("glossary_suggestion_lists", TestGlossarySuggestionList),
     ("glossary_suggestion_dismissals", TestGlossarySuggestionDismissal),
+    ("task_suggestion_lists", TestTaskSuggestionList),
+    ("task_suggestion_choices", TestTaskSuggestionChoice),
     ("documents", TestDocument),
     ("document_pages", TestDocumentPage),
 ]
@@ -769,6 +799,10 @@ def patch_backup_manager(monkeypatch: pytest.MonkeyPatch, context: TestContext) 
     )
     monkeypatch.setattr(
         backup_runtime, "GlossarySuggestionDismissal", TestGlossarySuggestionDismissal
+    )
+    monkeypatch.setattr(backup_runtime, "TaskSuggestionList", TestTaskSuggestionList)
+    monkeypatch.setattr(
+        backup_runtime, "TaskSuggestionChoice", TestTaskSuggestionChoice
     )
     monkeypatch.setattr(backup_runtime, "Document", TestDocument)
     monkeypatch.setattr(backup_runtime, "UserIdentity", TestUserIdentity)
