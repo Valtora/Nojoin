@@ -20,20 +20,20 @@ detail of the problem, and take it out again for the next release
 
 ## Nojoin {{VERSION}}
 
-Nojoin 4.1.2 gets Proton Calendar working again, lets you rename and merge people linked to older meetings, puts every meeting's AI notes in search, and keeps notes and transcripts safe through retries and restores.
+Nojoin 4.2.0 suggests glossary terms and tasks from your meetings, closes gaps in speaker separation on large meetings, and keeps an update in view until it is installed.
 
 ### Before you upgrade
 
-- Nothing to change. This release has no database migration, and 4.1.1's images run against the same database if you need to go back.
-- A Proton account that shows **Reconnect required** after the upgrade needs **Connect** once more. One that shows an error syncs again by itself.
+- Let any recording finish first. One that runs across the upgrade carries on, with simpler live speaker labels.
+- This release has two database migrations, which run on the first start. Going back to 4.1.2 needs a schema downgrade first, described in the full notes.
 
 ### What's new
 
-- Proton Calendar connects and syncs again after Proton moved a request Nojoin relies on. If Proton changes something again, Nojoin says to check for an update instead of to try later.
-- Renaming or merging people works for meetings made by older versions, and a rename also updates the AI notes of every meeting they are in.
-- Renaming a speaker no longer changes the transcript or your own notes, and renames made while notes are being written reach those notes.
-- Search and Meeting Chat across tagged meetings now find every meeting's AI notes as they are now. Existing meetings are added in the background.
-- Retrying a failed meeting keeps its notes, and after a restore keeps its previous transcript until the new one is ready.
+- A **Glossary** tab on a processed meeting suggests projects, products, acronyms and likely mishearings for your own glossary, when you ask for them.
+- A **Tasks** tab on every meeting replaces the side panel. On a processed meeting, **Suggest tasks** lists the action items it agreed, for you to add, edit or dismiss.
+- On a server with a GPU, large meetings no longer lose the speaker for long stretches of clear speech. Reprocess an older meeting to apply it.
+- An available update stays in the navigation for owners and administrators until the server has it, and a tab left open learns of a new release within about an hour.
+- A Settings page left open in another tab no longer puts back older values when it saves.
 
 ### Upgrade
 
