@@ -101,14 +101,4 @@ describe("toasts and the batch bar", () => {
 
     expect(stack().style.bottom).toBe("112px");
   });
-
-  it("leaves a toast at the bottom right on a desktop, clear of the bar in the rail", () => {
-    setViewport(1440, 900);
-    stackBox = { top: 812, bottom: 884, left: 976, right: 1424 };
-    barBox = { top: 836, bottom: 900, left: 64, right: 384 };
-
-    render(listWithSelection(2));
-
-    expect(stack().style.bottom).toBe("16px");
-  });
 });

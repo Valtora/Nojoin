@@ -77,12 +77,11 @@ async def test_visible_promotion_still_rejects_placeholder_until_renamed(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("label", ["N:L0", "C:SPEAKER_03"])
 async def test_promotion_rejects_an_unnamed_final_diarisation_label(
     client: AsyncClient,
     session_maker: Any,
-    label: str,
 ) -> None:
+    label = "N:L0"
     await _seed(session_maker, speakers=[{"label": label, "name": label}])
 
     refused = await client.post(

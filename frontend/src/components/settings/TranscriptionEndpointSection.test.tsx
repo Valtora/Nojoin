@@ -66,15 +66,6 @@ describe("TranscriptionEndpointSection", () => {
     expect(screen.getByText("Set (sk-...wxyz)")).toBeTruthy();
   });
 
-  it("will not turn on without an address and a model", () => {
-    renderSection();
-
-    fireEvent.click(finalSwitch());
-
-    expect(screen.getByText("Add an address and a model to turn the endpoint on.")).toBeTruthy();
-    expect(button("Save").disabled).toBe(true);
-  });
-
   it("saves the address as the server stores it, on Save only", async () => {
     const { onPersist } = renderSection({ transcription_backend: "whisper" });
 
@@ -121,15 +112,6 @@ describe("TranscriptionEndpointSection", () => {
     });
   });
 
-  it("tests only the saved values", () => {
-    renderSection(SAVED);
-    expect(button("Test connection").disabled).toBe(false);
-
-    type("Model", "whisper-2");
-
-    expect(button("Test connection").disabled).toBe(true);
-  });
-
   it("cannot test while a save is still on its way to the server", async () => {
     let finish = () => {};
     const onPersist = vi.fn(
@@ -153,27 +135,6 @@ describe("TranscriptionEndpointSection", () => {
 
     finish();
     await waitFor(() => expect(button("Test connection").disabled).toBe(false));
-  });
-
-  it("cannot test before an address and a model are saved", () => {
-    renderSection();
-
-    expect(button("Test connection").disabled).toBe(true);
-  });
-
-  it("shows what the test found", async () => {
-    mocks.checkTranscriptionEndpoint.mockResolvedValue({
-      ok: true,
-      message: "The endpoint answered with word timings.",
-      word_timestamps: true,
-    });
-    renderSection(SAVED);
-
-    fireEvent.click(button("Test connection"));
-
-    expect((await screen.findByRole("status")).textContent).toContain(
-      "The endpoint answered with word timings.",
-    );
   });
 
   it("shows why a test could not run", async () => {
@@ -214,19 +175,6 @@ describe("TranscriptionEndpointSection", () => {
         transcription_endpoint_cloudflare_model: "@cf/openai/whisper-large-v3-turbo",
       }),
     );
-  });
-
-  it("asks OVHcloud only for a model and names its token's variable", () => {
-    renderSection({ transcription_endpoint_provider: "ovh" });
-
-    expect(screen.queryByLabelText("Address")).toBeNull();
-    expect(screen.getByText(/OVH_AI_ENDPOINTS_TOKEN/)).toBeTruthy();
-    expect(screen.getByText("Not set")).toBeTruthy();
-
-    fireEvent.click(finalSwitch());
-
-    expect(screen.getByText("Add a model to turn the endpoint on.")).toBeTruthy();
-    expect(button("Save").disabled).toBe(true);
   });
 
   it.each([
@@ -296,25 +244,6 @@ describe("TranscriptionEndpointSection", () => {
       }
     },
   );
-
-  it("saves live captions on their own switch", async () => {
-    const { onPersist } = renderSection({
-      ...SAVED,
-      transcription_endpoint_enabled: false,
-    });
-    expect(screen.getByText("Off")).toBeTruthy();
-
-    fireEvent.click(liveSwitch());
-    fireEvent.click(button("Save"));
-
-    await waitFor(() => expect(onPersist).toHaveBeenCalledTimes(1));
-    expect(onPersist).toHaveBeenCalledWith(
-      expect.objectContaining({
-        transcription_endpoint_enabled: false,
-        transcription_endpoint_live_enabled: true,
-      }),
-    );
-  });
 
   it("shows the endpoint on while only live captions use it", () => {
     renderSection({

@@ -21,9 +21,9 @@ from sqlmodel import SQLModel
 
 import backend.models
 from backend.api.deps import get_current_admin_user, get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.core.encryption import encrypt_secret
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.utils.config_manager import config_manager
 
 TEST_TIMESTAMP = datetime(2026, 4, 12, 10, 0, 0)
@@ -680,8 +680,7 @@ async def api_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     ):
         monkeypatch.delenv(env_key, raising=False)
 
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     return app
 
 

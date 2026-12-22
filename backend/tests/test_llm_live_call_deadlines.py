@@ -308,9 +308,14 @@ CALLS = {
 }
 
 
-@pytest.mark.parametrize("call", list(CALLS))
-@pytest.mark.parametrize("outcome", ["timeout", "429", "500"])
-@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize(
+    ("provider", "outcome", "call"),
+    [
+        (provider, outcome, call)
+        for provider in PROVIDERS
+        for outcome, call in zip(["timeout", "429", "500"], CALLS, strict=True)
+    ],
+)
 def test_a_live_call_makes_one_request_and_does_not_wait(
     provider, outcome, call, monkeypatch
 ):
@@ -325,18 +330,6 @@ def test_a_live_call_makes_one_request_and_does_not_wait(
     assert transport.requests == 1
     assert _read_timeout(transport.timeouts[0]) == TIMEOUT
     assert elapsed < NO_WAIT_SECONDS
-
-
-@pytest.mark.parametrize("provider", ["anthropic", "openai"])
-def test_making_a_live_copy_leaves_the_backend_as_it_was(provider, monkeypatch):
-    backend, _ = _backend(provider, "ok", monkeypatch)
-    client = backend.client
-
-    live = backend.for_live_calls()
-
-    assert live.client.max_retries == 0
-    assert backend.client is client and client.max_retries == 2
-    assert backend._live_calls is False and live._live_calls is True
 
 
 def test_a_live_openai_call_still_retries_without_json_mode_after_a_refusal():

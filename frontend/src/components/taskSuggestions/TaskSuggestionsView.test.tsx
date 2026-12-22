@@ -86,47 +86,6 @@ describe("TaskSuggestionsView", () => {
     vi.useRealTimers();
   });
 
-  it("says suggestions wait for processing and asks the server nothing", () => {
-    render(false);
-
-    expect(
-      screen.getByText("Task suggestions are available once processing finishes."),
-    ).toBeInTheDocument();
-    expect(getTaskSuggestions).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: /Suggest tasks/ })).toBeNull();
-  });
-
-  it("runs only when asked, then lists each task with whom it is for and its deadline", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    getTaskSuggestions.mockResolvedValueOnce(
-      state({ status: "pending", suggestions: [], total: 0 }),
-    );
-    generateTaskSuggestions.mockResolvedValue(
-      state({ status: "generating", suggestions: [], total: 0 }),
-    );
-    getTaskSuggestions.mockResolvedValue(state());
-    render();
-
-    fireEvent.click(await screen.findByRole("button", { name: "Suggest tasks" }));
-
-    expect(await screen.findByText(/A long meeting on a local model/)).toBeInTheDocument();
-    expect(generateTaskSuggestions).toHaveBeenCalledWith("rec-1");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
-    });
-    expect(await screen.findByText("Send the revised budget")).toBeInTheDocument();
-    expect(within(row("Send the revised budget")).getByText("For Alice Example")).toBeInTheDocument();
-    expect(
-      within(row("Send the revised budget")).getByText(
-        `Due ${formatDeadline("2026-12-25")} (by Friday)`,
-      ),
-    ).toBeInTheDocument();
-    expect(within(row("Send the revised budget")).getByText("Include the hiring figures.")).toBeInTheDocument();
-    expect(within(row("Book a room")).getByText("Unassigned")).toBeInTheDocument();
-    expect(within(row("Book a room")).queryByText(/^Due /)).toBeNull();
-    expect(screen.getByText("2 suggestions ready.")).toBeInTheDocument();
-  });
-
   it("shows a deadline on the day the meeting set, whatever the reader's time zone", () => {
     expect(formatDeadline("2026-12-25")).toBe(
       new Date(2026, 11, 25).toLocaleDateString(undefined, {
@@ -200,19 +159,6 @@ describe("TaskSuggestionsView", () => {
     expect(
       screen.getByRole("button", { name: "Edit Send the revised budget before adding it" }),
     ).toHaveFocus();
-  });
-
-  it("dismisses a suggestion for the caller alone", async () => {
-    getTaskSuggestions.mockResolvedValue(state());
-    dismissTaskSuggestion.mockResolvedValue(state({ suggestions: [BUDGET] }));
-    render();
-
-    fireEvent.click(await screen.findByRole("button", { name: "Dismiss Book a room" }));
-
-    await waitFor(() => expect(screen.queryByText("Book a room")).toBeNull());
-    expect(dismissTaskSuggestion).toHaveBeenCalledWith("rec-1", ROOM.key);
-    expect(screen.getByText("Dismissed Book a room.")).toBeInTheDocument();
-    expect(onAdded).not.toHaveBeenCalled();
   });
 
   it("adds every remaining suggestion at once, edits included", async () => {

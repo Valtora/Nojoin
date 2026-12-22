@@ -18,7 +18,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
@@ -27,7 +26,6 @@ from sqlalchemy.pool import NullPool, StaticPool
 from sqlmodel import Session, select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.core.db import driver_urls
 from backend.models.pipeline import TranscriptUtterance, TranscriptUtteranceState
 from backend.models.recording import Recording, RecordingStatus
@@ -37,6 +35,7 @@ from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.services.recording_search import like_pattern
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     GLOBAL_SPEAKERS_SCHEMA,
     RECORDING_SPEAKERS_SCHEMA,
@@ -123,8 +122,7 @@ def session_maker(engine: AsyncEngine) -> sessionmaker:
 
 @pytest.fixture
 async def client(session_maker: sessionmaker) -> AsyncIterator[AsyncClient]:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def override_get_db():
         async with session_maker() as session:

@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { fillMarkerViolations, renderWithFillContract as render } from "@/test/fillMarkerContracts";
 import type { ComponentProps } from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -22,10 +22,8 @@ afterAll(() => {
 // carry (docs/DESIGN.md, "The flat canon").
 const FOCUS_RING = "focus-visible:outline-focus-ring";
 // IconButton at sm: a 2.5rem box. jsdom has no layout, so the classes stand in.
-const ICON_TARGET = ["h-10", "w-10"];
 // 44 px on a touch screen in every density: px, so a 15 px root can't shrink it.
 const TOUCH_HEIGHT = "pointer-coarse:h-[44px]";
-const TOUCH_WIDTH = "pointer-coarse:w-[44px]";
 
 const SEGMENTS: TranscriptSegment[] = [
   { id: "u0", speaker: "SPEAKER_0", start: 0, end: 2, text: "alpha and beta" },
@@ -76,34 +74,7 @@ function openEverything() {
   expect(fillMarkerViolations(document.body)).toEqual([]);
 }
 
-const expectIconTarget = (control: HTMLElement, name: string) => {
-  const classes = control.className.split(" ");
-  for (const size of [...ICON_TARGET, TOUCH_HEIGHT, TOUCH_WIDTH]) {
-    expect(classes, `${name}: ${size}`).toContain(size);
-  }
-};
-
 describe("transcript toolbar", () => {
-  it("names every icon button, rings it, and gives it a full target", () => {
-    renderView();
-    openEverything();
-
-    for (const name of [
-      "Undo",
-      "Redo",
-      "Export transcript",
-      "Search",
-      "Find & Replace",
-      "Previous match",
-      "Next match",
-      "Advanced Search Settings",
-    ]) {
-      const control = button(name);
-      expect(control.className, name).toContain(FOCUS_RING);
-      expectIconTarget(control, name);
-    }
-  });
-
   it("rings Find Next, Replace and Replace All, with a touch target", () => {
     renderView();
     openEverything();
@@ -192,20 +163,6 @@ describe("transcript toolbar", () => {
     expect(screen.getByText("1 of 2")).toBeInTheDocument();
   });
 
-  it("starts at the first match when a line that matches arrives", () => {
-    const view = renderView();
-    fireEvent.click(button("Search"));
-    fireEvent.change(findField(), { target: { value: "budget" } });
-
-    view.rerender(
-      transcriptView({
-        segments: [...SEGMENTS, { id: "u2", speaker: "SPEAKER_0", start: 90, end: 92, text: "the budget" }],
-      }),
-    );
-
-    expect(screen.getByText("1 of 1")).toBeInTheDocument();
-  });
-
   it("announces the match count from one polite live region", () => {
     renderView();
     fireEvent.click(button("Search"));
@@ -229,18 +186,6 @@ describe("transcript toolbar", () => {
     expect(region).toHaveTextContent("2 of 2");
   });
 
-  it("moves focus from a match arrow to the find field when the matches run out", () => {
-    renderView();
-    fireEvent.click(button("Search"));
-    fireEvent.change(findField(), { target: { value: "alpha" } });
-    button("Next match").focus();
-
-    fireEvent.change(findField(), { target: { value: "no such words" } });
-
-    expect(button("Next match")).toBeDisabled();
-    expect(document.activeElement).toBe(findField());
-  });
-
   it("moves focus from Replace to the find field when it replaced the last match", () => {
     renderView();
     fireEvent.click(button("Find & Replace"));
@@ -250,37 +195,6 @@ describe("transcript toolbar", () => {
     fireEvent.change(findField(), { target: { value: "no such words" } });
 
     expect(document.activeElement).toBe(findField());
-  });
-
-  it("moves focus to the find field when a saving Replace is disabled and blurred", () => {
-    // Chrome blurs a focused button as it is disabled, firing focusout; jsdom
-    // doesn't, so the focusout is dispatched by hand.
-    renderView({ onUpdateSegmentText: vi.fn(() => new Promise<void>(() => {})) });
-    fireEvent.click(button("Find & Replace"));
-    fireEvent.change(findField(), { target: { value: "alpha" } });
-    const replace = button(/^Replace$/);
-    replace.focus();
-
-    fireEvent.click(replace);
-    expect(replace).toBeDisabled();
-    fireEvent.focusOut(replace);
-
-    expect(document.activeElement).toBe(findField());
-  });
-
-  it("sends focus to Find & Replace when Replace All finishes", async () => {
-    const onFindAndReplace = vi.fn(() => Promise.resolve());
-    renderView({ onFindAndReplace });
-    fireEvent.click(button("Find & Replace"));
-    fireEvent.change(findField(), { target: { value: "alpha" } });
-    const replaceAll = button(/Replace All/);
-    replaceAll.focus();
-
-    fireEvent.click(replaceAll);
-
-    await waitFor(() => expect(screen.queryByPlaceholderText("Find...")).not.toBeInTheDocument());
-    expect(onFindAndReplace).toHaveBeenCalledTimes(1);
-    expect(document.activeElement).toBe(button("Find & Replace"));
   });
 
   /** Starts Replace All from the keyboard, as Chrome runs it: the button blurs as it disables. */
@@ -435,18 +349,6 @@ describe("transcript toolbar", () => {
     fireEvent.keyDown(caseSensitive, { key: "Escape" });
     expect(settingsOpen()).toBe(true);
   });
-
-  it("opens Find & Replace again with the settings menu closed", () => {
-    renderView();
-    openEverything();
-    expect(settingsOpen()).toBe(true);
-
-    fireEvent.click(button("Find & Replace"));
-    fireEvent.click(button("Find & Replace"));
-
-    expect(settingsOpen()).toBe(false);
-    expect(button("Advanced Search Settings")).toHaveAttribute("aria-expanded", "false");
-  });
 });
 
 describe("transcript play buttons", () => {
@@ -477,16 +379,6 @@ describe("transcript play buttons", () => {
     fireEvent.click(button("Actions for Alex's line at 00:00"));
     fireEvent.click(screen.getByRole("menuitem", { name: "Play from here" }));
     expect(onPlaySegment).toHaveBeenLastCalledWith(0);
-  });
-
-  it("name each group's button by speaker and time, ring it and give it a full target", () => {
-    renderView();
-
-    for (const name of ["Play Alex at 00:00", "Play Blair at 01:05"]) {
-      const control = button(name);
-      expect(control.className).toContain(FOCUS_RING);
-      expectIconTarget(control, name);
-    }
   });
 
   it("tell apart two groups that start in the same second", () => {

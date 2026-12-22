@@ -12,7 +12,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -20,7 +19,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     GLOBAL_SPEAKERS_SCHEMA,
     P_TAGS_SCHEMA,
@@ -75,8 +74,7 @@ async def test_session_maker() -> sessionmaker:
 
 @pytest.fixture
 async def client(test_session_maker: sessionmaker) -> AsyncClient:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def override_get_db():
         async with test_session_maker() as session:

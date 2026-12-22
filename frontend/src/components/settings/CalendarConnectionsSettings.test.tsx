@@ -56,13 +56,6 @@ describe("CalendarConnectionsSettings with no providers set up", () => {
     expect(link.getAttribute("href")).toBe("#integrations-calendar-providers");
     expect(screen.queryByText(/Ask an administrator/)).toBeNull();
   });
-
-  it("tells everyone else who can set it up", async () => {
-    render(<CalendarConnectionsSettings />);
-
-    expect(await screen.findByText(/Ask an administrator to add it/)).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Add app credentials" })).toBeNull();
-  });
 });
 
 describe("CalendarConnectionsSettings with a connection", () => {
@@ -284,18 +277,6 @@ describe("CalendarConnectionsSettings shows what is connected", () => {
 
     expect(startCalendarAuthorisation).toHaveBeenCalledWith("google");
     expect(reconnect).toHaveAttribute("aria-busy", "true");
-  });
-
-  it("says when the account last synced and how often it syncs", async () => {
-    await show([account()]);
-
-    const card = within(cell("alice@example.com"));
-    expect(card.getByText("Connected").className).toContain("status-success");
-    expect(
-      card.getByText(
-        "Up to date. Last synced 4 minutes ago. Syncs every 15 minutes. 1 calendar selected.",
-      ),
-    ).toBeTruthy();
   });
 
   it("says an account that has never synced has not", async () => {

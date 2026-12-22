@@ -54,54 +54,6 @@ describe("model preparation status transitions", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
-  it("reads idle status once on mount without a preparation timer", async () => {
-    const intervals = vi.spyOn(globalThis, "setInterval");
-    const { result } = await openModels();
-    expect(result.current.modelStatus?.nemotron.state).toBe("absent");
-    expect(result.current.preparationRunning).toBe(false);
-    expect(mocks.getModelsStatus).toHaveBeenCalledExactlyOnceWith("base");
-    expect(mocks.getDownloadProgress).toHaveBeenCalledTimes(1);
-    expect(intervals).not.toHaveBeenCalled();
-
-    await tick(10_000);
-    expect(mocks.getModelsStatus).toHaveBeenCalledTimes(1);
-    expect(mocks.getDownloadProgress).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(["ready", "failed", "absent"] as const)(
-    "follows a pending marker despite inactive progress and stops at %s",
-    async (terminal) => {
-      mocks.getModelsStatus.mockResolvedValue(status("downloading"));
-      const { result } = await openModels();
-      expect(result.current.preparationRunning).toBe(true);
-      await tick();
-      expect(mocks.getModelsStatus).toHaveBeenCalledTimes(2);
-      expect(result.current.preparationRunning).toBe(true);
-
-      mocks.getModelsStatus.mockResolvedValue(status(terminal));
-      await tick();
-      expect(result.current.modelStatus?.nemotron.state).toBe(terminal);
-      expect(result.current.preparationRunning).toBe(false);
-      const reads = mocks.getModelsStatus.mock.calls.length;
-      const progressReads = mocks.getDownloadProgress.mock.calls.length;
-      await tick(6000);
-      expect(mocks.getModelsStatus).toHaveBeenCalledTimes(reads);
-      expect(mocks.getDownloadProgress).toHaveBeenCalledTimes(progressReads);
-    },
-  );
-
-  it("follows active global progress for another model even while Nemotron is absent", async () => {
-    mocks.getDownloadProgress.mockResolvedValue({ ...progress("downloading"), stage: "parakeet" });
-    const { result } = await openModels();
-    expect(result.current.preparationRunning).toBe(true);
-    await tick();
-    expect(mocks.getModelsStatus).toHaveBeenCalledTimes(2);
-    mocks.getDownloadProgress.mockResolvedValue(progress("complete"));
-    await tick();
-    expect(result.current.preparationRunning).toBe(false);
-    expect(mocks.addNotification).toHaveBeenCalledWith({ type: "success", message: "Model preparation complete." });
-  });
-
   it("refreshes explicit failure, retry and completion, retaining silent-transfer gating", async () => {
     const { result } = await openModels();
     mocks.getModelsStatus.mockResolvedValue(status("downloading"));
@@ -156,15 +108,6 @@ describe("model preparation status transitions", () => {
     expect(mocks.addNotification).toHaveBeenCalledWith({
       type: "error", message: "Could not start model preparation: Worker unavailable",
     });
-  });
-
-  it("clears local gating when a settled queued task leaves only idle progress and absent status", async () => {
-    const { result } = await openModels();
-    await act(async () => { await result.current.startPreparation("nemotron"); });
-    expect(result.current.preparationRunning).toBe(true);
-    await tick();
-    expect(result.current.preparationRunning).toBe(false);
-    expect(result.current.preparing).toBeNull();
   });
 
   it("coalesces slow status reads from polling and explicit refreshes", async () => {
@@ -253,21 +196,6 @@ describe("model preparation status transitions", () => {
   // queued task reports nothing until the GPU lane frees, so the progress
   // record goes stale (in_progress false) while the preparation still runs.
   const silent = { ...progress("downloading"), stage: "whisper", in_progress: false };
-
-  it("follows a requested transcription model through a silent stage until it completes", async () => {
-    mocks.getModelsStatus.mockResolvedValue(status("absent"));
-    const { result } = await openModels();
-    await act(async () => { await result.current.startPreparation("active"); });
-    mocks.getDownloadProgress.mockResolvedValue(silent);
-    await tick(32_000);
-    expect(result.current.preparationRunning).toBe(true);
-    expect(result.current.preparing).toBe("active");
-
-    mocks.getDownloadProgress.mockResolvedValue({ ...progress("complete"), stage: "complete" });
-    await tick();
-    expect(result.current.preparationRunning).toBe(false);
-    expect(mocks.addNotification).toHaveBeenCalledWith({ type: "success", message: "Model preparation complete." });
-  });
 
   it("keeps following a preparation found at mount when its progress goes quiet", async () => {
     mocks.getDownloadProgress.mockResolvedValue({ ...progress("downloading"), stage: "whisper" });

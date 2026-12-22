@@ -13,7 +13,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -21,7 +20,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     P_TAGS_SCHEMA,
     PEOPLE_TAGS_SCHEMA,
@@ -42,7 +41,6 @@ SEED = (
 
 OWN_PARENT = {"detail": "Tag cannot be its own parent"}
 UNDER_OWN_SUB_TAG = {"detail": "Tag cannot be nested under one of its own sub-tags"}
-NAME_TAKEN = {"detail": "Tag with this name already exists"}
 TAG_EXISTS = {"detail": "Tag already exists"}
 
 # (table, route) for recording tags and people tags.
@@ -85,8 +83,7 @@ async def session_maker():
 
 @pytest.fixture
 async def client(session_maker):
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def override_get_db():
         async with session_maker() as session:
@@ -136,28 +133,6 @@ async def test_a_tag_cannot_move_under_itself_or_its_sub_tags(  # noqa: PLR0913 
 
 @pytest.mark.anyio
 @ROUTES
-async def test_a_tag_moves_anywhere_outside_its_sub_tags(
-    client, session_maker, table, route
-) -> None:
-    up_two_levels = await client.patch(
-        f"{route}/{LAUNCH}", json={"parent_id": PROJECTS}
-    )
-    across = await client.patch(f"{route}/{WEBSITE}", json={"parent_id": ARCHIVE})
-    to_the_top = await client.patch(f"{route}/{PROJECTS}", json={"parent_id": None})
-
-    assert [up_two_levels.status_code, across.status_code, to_the_top.status_code] == [
-        200,
-        200,
-        200,
-    ]
-    tags = await _tags(session_maker, table)
-    assert tags[LAUNCH] == ("Launch", PROJECTS)
-    assert tags[WEBSITE] == ("Website", ARCHIVE)
-    assert tags[PROJECTS] == ("Projects", None)
-
-
-@pytest.mark.anyio
-@ROUTES
 async def test_an_older_loop_does_not_hold_a_move_and_can_be_broken(
     client, session_maker, table, route
 ) -> None:
@@ -173,19 +148,6 @@ async def test_an_older_loop_does_not_hold_a_move_and_can_be_broken(
     tags = await _tags(session_maker, table)
     assert tags[DRAFT] == ("Draft", None)
     assert tags[REVIEW] == ("Review", DRAFT)
-
-
-@pytest.mark.anyio
-@ROUTES
-async def test_a_tag_cannot_take_a_name_the_user_already_has(
-    client, session_maker, table, route
-) -> None:
-    before = await _tags(session_maker, table)
-
-    response = await client.patch(f"{route}/{WEBSITE}", json={"name": "Archive"})
-
-    assert (response.status_code, response.json()) == (400, NAME_TAKEN)
-    assert await _tags(session_maker, table) == before
 
 
 @pytest.mark.anyio

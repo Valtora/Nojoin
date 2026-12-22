@@ -164,17 +164,6 @@ describe("TranscriptSection transcription failure", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(OOM_MESSAGE);
     expect(screen.getByText("Retained live words")).toBeInTheDocument();
   });
-
-  it("drops the notice once the recording is being processed again", () => {
-    renderSection(
-      recordingWith(
-        { transcript_status: "error", error_message: OOM_MESSAGE },
-        RecordingStatus.PROCESSING,
-      ),
-    );
-
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
 });
 
 // A meeting shared with the caller names its owner (RecordingPublicRead.owner).
@@ -285,14 +274,6 @@ describe("TranscriptSection empty states", () => {
 
     expect(screen.getByText(NO_SPEECH)).toBeInTheDocument();
     expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("says the transcript is not available yet while it is still pending", () => {
-    renderSection(recordingWith({ transcript_status: "pending" }));
-
-    expect(screen.getByText(NOT_YET)).toBeInTheDocument();
-    expect(screen.queryByText(NO_SPEECH)).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

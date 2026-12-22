@@ -6,7 +6,6 @@ import importlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -17,6 +16,7 @@ from backend.api.v1.endpoints import system
 from backend.core.security import API_ACCESS_SCOPE, API_TOKEN_TYPE, create_access_token
 from backend.models.revoked_jwt import RevokedJwt
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import USERS_SCHEMA
 
 importlib.import_module("backend.models.registry")
@@ -42,8 +42,7 @@ async def settings_client() -> AsyncIterator[AsyncClient]:
                 token_version=owner.token_version,
                 user_id=owner.id,
             )
-        app = FastAPI()
-        app.include_router(system.router, prefix="/system")
+        app = shared_api_app(system.router, "/system")
 
         async def database() -> AsyncIterator[AsyncSession]:
             async with sessions() as session:

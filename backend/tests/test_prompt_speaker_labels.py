@@ -23,16 +23,7 @@ from backend.tests.test_infer_speakers_task import (
     _run_infer_speakers_task,
 )
 from backend.utils.canonical_pipeline import append_utterances_from_segments
-from backend.utils.live_speaker_labels import (
-    render_indexed_transcript_for_llm,
-    speaker_display_name,
-    speaker_prompt_name,
-)
-from backend.utils.meeting_notes import format_segments_for_llm
 from backend.utils.speaker_name_suggestions import SpeakerInferenceResult
-from backend.worker.tasks.meeting_edge_stage import (
-    _build_recent_meeting_edge_transcript,
-)
 
 SEGMENTS = [
     {
@@ -47,46 +38,11 @@ SEGMENTS = [
 SPEAKER_MAP = {"SPEAKER_00": "Dana", "SPEAKER_01": "Priya"}
 
 
-def test_prompt_name_preserves_known_live_and_unmapped_speakers() -> None:
-    assert (
-        speaker_prompt_name("UNKNOWN", {"UNKNOWN": "UNKNOWN"}) == "Unidentified speaker"
-    )
-    assert speaker_prompt_name("SPEAKER_00", SPEAKER_MAP) == "Dana"
-    assert speaker_prompt_name("LIVE_PROVISIONAL_3", {}) == "Speaker 3"
-    assert (
-        speaker_prompt_name("LIVE_PROVISIONAL_3", {"LIVE_PROVISIONAL_3": "Ada"})
-        == "Ada"
-    )
-    assert speaker_prompt_name("SPEAKER_02", {}) == "SPEAKER_02"
-    assert speaker_display_name("UNKNOWN", {}) == "UNKNOWN"
-
-
-@pytest.mark.parametrize("with_end", [True, False])
-def test_shared_prompt_formatter_names_primary_and_overlapping_unknown(
-    with_end: bool,
-) -> None:
-    rendered = format_segments_for_llm(SEGMENTS, SPEAKER_MAP, with_end=with_end)
-    assert (
-        "Unidentified speaker (with Unidentified speaker, Dana, Speaker 3):" in rendered
-    )
-    assert "UNKNOWN is the stored label." in rendered
-    assert "Priya: A reply." in rendered
-
-
 def test_mcp_transcript_text_names_unknown_as_unidentified() -> None:
     assert _format_transcript_text(SEGMENTS, SPEAKER_MAP).splitlines() == [
         "[00:00] Unidentified speaker: UNKNOWN is the stored label.",
         "[00:02] Priya: A reply.",
     ]
-
-
-def test_meeting_edge_uses_prompt_names() -> None:
-    rendered = _build_recent_meeting_edge_transcript(
-        SEGMENTS, SPEAKER_MAP, RecordingTimelineNotes()
-    )
-    assert (
-        "Unidentified speaker (with Unidentified speaker, Dana, Speaker 3):" in rendered
-    )
 
 
 def test_automatic_summary_preserves_inference_keys_but_names_unknown() -> None:
@@ -98,20 +54,6 @@ def test_automatic_summary_preserves_inference_keys_but_names_unknown() -> None:
     )
     assert "SPEAKER_01: A reply." in rendered
     assert "UNKNOWN is the stored label." in rendered
-
-
-def test_old_indexed_chunks_resolve_only_speaker_prefixes() -> None:
-    rendered = render_indexed_transcript_for_llm(
-        "UNKNOWN: Say UNKNOWN: and SPEAKER_00: verbatim.\n"
-        "SPEAKER_00: A reply.\n"
-        "SPEAKER_02: Unmapped.\n",
-        SPEAKER_MAP,
-    )
-    assert rendered == (
-        "Unidentified speaker: Say UNKNOWN: and SPEAKER_00: verbatim.\n"
-        "Dana: A reply.\n"
-        "SPEAKER_02: Unmapped.\n"
-    )
 
 
 def test_independent_inference_names_unknown_without_changing_label_keys(

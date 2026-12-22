@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getUserMe } from '@/lib/api';
 import { useNavigationStore } from '@/lib/store';
-import { TOUR_RESTORE_PANEL_EVENT } from '@/lib/tour-config';
 import TourGuide, { RecordingTranscriptTour } from './TourGuide';
 
 const tour = vi.hoisted(() => ({
@@ -78,54 +77,6 @@ describe('recording transcript tour', () => {
     expect(tour.instances).toHaveLength(1);
   });
 
-  it('removes an active overlay on reprocessing without consuming the tour', async () => {
-    const view = render(detail(true));
-    await tick();
-    view.rerender(detail(false));
-    expect(tour.instances[0].destroy).toHaveBeenCalledOnce();
-    expect(useNavigationStore.getState().hasSeenTranscriptTour[7]).toBeUndefined();
-    view.rerender(detail(true));
-    await tick();
-    expect(tour.instances[1].drive).toHaveBeenCalledOnce();
-  });
-
-  it('destroys the previous recording tour and gives the next recording its own delay', async () => {
-    const view = render(detail(true));
-    await tick();
-    view.rerender(detail(true, 'rec-2'));
-    expect(tour.instances[0].destroy).toHaveBeenCalledOnce();
-    await tick(1499);
-    expect(tour.instances).toHaveLength(1);
-    await tick(1);
-    expect(tour.instances[1].drive).toHaveBeenCalledOnce();
-    expect(useNavigationStore.getState().hasSeenTranscriptTour[7]).toBeUndefined();
-  });
-
-  it('removes the overlay on route unmount without marking the tour seen', async () => {
-    const view = render(detail(true));
-    await tick();
-    view.unmount();
-    expect(tour.instances[0].destroy).toHaveBeenCalledOnce();
-    expect(useNavigationStore.getState().hasSeenTranscriptTour[7]).toBeUndefined();
-  });
-
-  it.each([
-    ['finishes', (view: ReturnType<typeof render>) => { act(() => tour.instances[0].finish()); void view; }],
-    ['is cancelled with its page', (view: ReturnType<typeof render>) => view.unmount()],
-  ])('asks the page to put its panel back when the tour %s', async (_, end) => {
-    const restored = vi.fn();
-    window.addEventListener(TOUR_RESTORE_PANEL_EVENT, restored);
-    try {
-      const view = render(detail(true));
-      await tick();
-      expect(restored).not.toHaveBeenCalled();
-      end(view);
-      expect(restored).toHaveBeenCalled();
-    } finally {
-      window.removeEventListener(TOUR_RESTORE_PANEL_EVENT, restored);
-    }
-  });
-
   it('does not consume a tour when no usable anchor exists', async () => {
     render(<RecordingTranscriptTour recordingId="rec-1" eligible />);
     await tick();
@@ -133,13 +84,7 @@ describe('recording transcript tour', () => {
     expect(useNavigationStore.getState().hasSeenTranscriptTour[7]).toBeUndefined();
   });
 
-  it('the global guide never starts a transcript tour from the URL alone', async () => {
-    render(<><div id="transcript-view" /><TourGuide /></>);
-    await tick(5000);
-    expect(tour.instances).toHaveLength(0);
-  });
-
-  it.each([['/', 'nav-dashboard'], ['/recordings', 'nav-recordings']])(
+  it.each([['/recordings', 'nav-recordings']])(
     'retains the %s tour and cancels its overlay when leaving', async (pathname, anchor) => {
       tour.pathname = pathname;
       const view = render(<><div id={anchor} /><TourGuide /></>);

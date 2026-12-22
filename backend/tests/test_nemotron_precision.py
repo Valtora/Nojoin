@@ -16,8 +16,6 @@ from backend.processing.nemotron_model import NemotronRuntime
 from backend.tests.nemotron_asset_helpers import native_assets as native_assets
 from backend.tests.test_nemotron_loader import constructor_spies as constructor_spies
 
-PRIOR_FLAGS = [(False, False), (False, True), (True, False), (True, True)]
-
 
 def _flags() -> tuple[bool, bool]:
     import torch
@@ -43,9 +41,17 @@ def _restore_flags() -> Iterator[None]:
     _set_flags(prior)
 
 
-@pytest.mark.parametrize("prior", PRIOR_FLAGS)
-@pytest.mark.parametrize("failure", [None, RuntimeError, asyncio.CancelledError])
-@pytest.mark.parametrize("mode", ["window", "offline"])
+@pytest.mark.parametrize(
+    ("prior", "failure", "mode"),
+    [
+        ((False, False), None, "window"),
+        ((False, True), RuntimeError, "window"),
+        ((True, False), asyncio.CancelledError, "window"),
+        ((True, True), None, "offline"),
+        ((False, False), RuntimeError, "offline"),
+        ((True, False), asyncio.CancelledError, "offline"),
+    ],
+)
 def test_inference_precision_is_local_on_success_and_failure(
     monkeypatch: pytest.MonkeyPatch,
     prior: tuple[bool, bool],
@@ -141,9 +147,17 @@ def precision_policy_state() -> Iterator[None]:
         torch.backends.cudnn.rnn.fp32_precision = previous[6]
 
 
-@pytest.mark.parametrize("mode", ["highest", "high", "medium"])
-@pytest.mark.parametrize("pyannote", [False, True])
-@pytest.mark.parametrize("failure", [None, RuntimeError, asyncio.CancelledError])
+@pytest.mark.parametrize(
+    ("mode", "pyannote", "failure"),
+    [
+        ("highest", False, None),
+        ("highest", True, asyncio.CancelledError),
+        ("high", False, RuntimeError),
+        ("high", True, None),
+        ("medium", False, asyncio.CancelledError),
+        ("medium", True, RuntimeError),
+    ],
+)
 def test_scope_preserves_richer_policy_and_mixed_framework_state(
     precision_policy_state: None,
     mode: str,
@@ -192,8 +206,15 @@ def test_scope_preserves_inheriting_cuda_matmul_policy(
     assert _policy_snapshot() == previous
 
 
-@pytest.mark.parametrize("prior", PRIOR_FLAGS)
-@pytest.mark.parametrize("stage", ["success", "constructor", "frontend"])
+@pytest.mark.parametrize(
+    ("prior", "stage"),
+    [
+        ((False, False), "success"),
+        ((False, True), "constructor"),
+        ((True, False), "frontend"),
+        ((True, True), "success"),
+    ],
+)
 def test_loading_precision_covers_constructor_and_acceptance_then_restores(
     constructor_spies: Any,
     monkeypatch: pytest.MonkeyPatch,

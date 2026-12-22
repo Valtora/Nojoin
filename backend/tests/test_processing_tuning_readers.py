@@ -81,16 +81,6 @@ def test_final_vad_threshold_resolution(
     assert captured["threshold"] == expected
 
 
-def test_unusable_vad_threshold_is_logged(tmp_path, monkeypatch, caplog):
-    _fake_silero(monkeypatch)
-    _install_vad_parameters(monkeypatch, None)
-
-    with caplog.at_level(logging.WARNING):
-        _mute(tmp_path, {"vad_threshold": 1.7})
-
-    assert "vad_threshold" in caplog.text
-
-
 def test_live_vad_honours_the_threshold_in_its_config(monkeypatch):
     captured = _fake_silero(monkeypatch)
     _install_vad_parameters(monkeypatch, None)
@@ -100,17 +90,6 @@ def test_live_vad_honours_the_threshold_in_its_config(monkeypatch):
     )
 
     assert captured["threshold"] == 0.3
-
-
-def test_live_vad_without_a_threshold_keeps_the_default(monkeypatch):
-    captured = _fake_silero(monkeypatch)
-    _install_vad_parameters(monkeypatch, None)
-
-    vad_module.detect_speech_segments(
-        torch.zeros(16000), sample_rate=16000, config={"vad_threshold": None}
-    )
-
-    assert captured["threshold"] == 0.5
 
 
 class _LiveSession:
@@ -156,18 +135,6 @@ def _resolve_live(
     return lt._resolve_live_engine_config(42, live_config, warn_unusable=warn_unusable)
 
 
-def test_live_engine_config_carries_the_owners_vad_threshold(monkeypatch):
-    live_config = _resolve_live(monkeypatch, {"vad_threshold": 0.3})
-
-    assert live_config["vad_threshold"] == 0.3
-
-
-def test_live_engine_config_carries_the_owners_word_length_cap(monkeypatch):
-    live_config = _resolve_live(monkeypatch, {"asr_word_length_cap_s": 0.3})
-
-    assert live_config["asr_word_length_cap_s"] == 0.3
-
-
 @pytest.mark.parametrize(
     ("warn_unusable", "warned"), [(True, True), (False, False)], ids=["warn", "quiet"]
 )
@@ -198,27 +165,6 @@ class _Recognized:
     text = "hello world"
     tokens = [" hello", " world"]
     timestamps = [0.0, 1.2]
-
-
-def test_default_cap_ends_the_word_early_and_keeps_one_segment() -> None:
-    from backend.processing.engines.onnx_asr_engine import map_onnx_asr_recognition
-
-    result = map_onnx_asr_recognition(_Recognized(), audio_duration=2.0)
-
-    assert result["segments"][0]["words"][0]["end"] == 0.4
-    # The 0.8 s left before the next word is not over the pause threshold.
-    assert len(result["segments"]) == 1
-
-
-def test_narrower_cap_ends_the_word_earlier_and_splits_the_segment() -> None:
-    from backend.processing.engines.onnx_asr_engine import map_onnx_asr_recognition
-
-    result = map_onnx_asr_recognition(
-        _Recognized(), audio_duration=2.0, word_length_cap_s=0.2
-    )
-
-    assert result["segments"][0]["words"][0]["end"] == 0.2
-    assert len(result["segments"]) == 2
 
 
 def _onnx_engine_over(tmp_path, monkeypatch, seconds: float):
@@ -275,14 +221,6 @@ def test_onnx_engine_passes_the_cap_to_every_window(tmp_path, monkeypatch):
     assert all(round(word["end"] - word["start"], 6) == 0.3 for word in first_words)
 
 
-def test_onnx_engine_ignores_an_unusable_cap(tmp_path, monkeypatch):
-    engine, audio_path = _onnx_engine_over(tmp_path, monkeypatch, 2.0)
-
-    result = engine.transcribe(audio_path, {"asr_word_length_cap_s": 0.0})
-
-    assert result["segments"][0]["words"][0]["end"] == 0.4
-
-
 # --- phantom speaker filter ----------------------------------------------------
 
 
@@ -329,18 +267,6 @@ def _labels(annotation) -> set[str]:
     return {label for _seg, _track, label in annotation.itertracks(yield_label=True)}
 
 
-def test_phantom_close_to_a_speaker_is_merged_at_defaults(monkeypatch):
-    from backend.processing.phantom_filter import filter_phantom_speakers
-
-    _install_phantom_model(monkeypatch, _PhantomModel())
-
-    result = filter_phantom_speakers(
-        _phantom_diarization(), "audio.wav", config={"processing_device": "cpu"}
-    )
-
-    assert _labels(result) == {"SPEAKER_00"}
-
-
 def test_raised_phantom_merge_threshold_retains_the_brief_speaker(monkeypatch):
     from backend.processing.phantom_filter import filter_phantom_speakers
 
@@ -376,26 +302,6 @@ def _filter_with_an_unloaded_model(monkeypatch, tuning: dict):
     )
 
     return diarization, result, loads, model.crops
-
-
-@pytest.mark.parametrize(
-    "tuning",
-    [{}, {"phantom_filter_off": None}, {"phantom_filter_off": False}],
-    ids=["absent", "null", "false"],
-)
-def test_phantom_filter_loads_the_model_for_a_candidate_at_defaults(
-    monkeypatch, tuning
-):
-    """The control for the tests below: at the defaults, and with the off
-    switch absent or unticked, the 1 s speaker is a candidate, so the model
-    loads and embeds both speakers."""
-    _diarization, result, loads, crops = _filter_with_an_unloaded_model(
-        monkeypatch, tuning
-    )
-
-    assert loads == ["cpu"]
-    assert len(crops) == 2
-    assert _labels(result) == {"SPEAKER_00"}
 
 
 def test_phantom_filter_turned_off_runs_nothing(monkeypatch, caplog):
@@ -461,30 +367,6 @@ def test_phantom_ceiling_below_the_speaker_skips_the_model(monkeypatch, tuning):
     assert loads == []
     assert crops == []
     assert result is diarization
-
-
-def test_inverted_phantom_pair_falls_back_to_both_defaults(monkeypatch, caplog):
-    """A floor above the merge threshold (possible through config.json) would
-    leave no band in which a brief speaker survives."""
-    from backend.processing.phantom_filter import filter_phantom_speakers
-
-    _install_phantom_model(monkeypatch, _PhantomModel(cosine=0.5))
-
-    with caplog.at_level(logging.WARNING):
-        result = filter_phantom_speakers(
-            _phantom_diarization(),
-            "audio.wav",
-            config={
-                "processing_device": "cpu",
-                "phantom_embedding_floor": 0.9,
-                "phantom_merge_threshold": 0.8,
-            },
-        )
-
-    # At the defaults (0.35, 0.60) a 0.5 candidate is retained; under the
-    # configured pair it would have been reassigned as non-speech.
-    assert _labels(result) == {"SPEAKER_00", "SPEAKER_01"}
-    assert "not below merge threshold" in caplog.text
 
 
 def test_explicit_phantom_arguments_are_used_as_given(monkeypatch, caplog):

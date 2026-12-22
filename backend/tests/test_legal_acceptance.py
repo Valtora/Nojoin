@@ -18,7 +18,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
@@ -28,10 +27,10 @@ from backend.api.deps import (
     enforce_legal_acceptance,
     get_db,
 )
-from backend.api.v1.api import api_router
 from backend.api.v1.endpoints.login import _build_login_metadata
 from backend.core import security
 from backend.models.user import User, UserRead, needs_legal_acceptance
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import USERS_SCHEMA
 from backend.tests.test_recording_pause_resume import (  # noqa: F401 -- fixture
     TRUSTED_ORIGIN,
@@ -139,8 +138,7 @@ async def client(
         async with session_maker() as session:
             yield session
 
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     app.dependency_overrides[get_db] = override_get_db
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url=TRUSTED_ORIGIN

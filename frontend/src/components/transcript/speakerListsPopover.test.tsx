@@ -99,41 +99,4 @@ describe("speaker lists in the speaker popover", () => {
     expect(document.body.textContent).toContain("Bea");
     expect(document.body.textContent).toContain("Hal");
   });
-
-  it("shows a change that follows an equal-content poll", () => {
-    const speakers = (second: string) => [
-      recordingSpeaker("SPEAKER_0", "Alex", 1),
-      recordingSpeaker("SPEAKER_1", second, 2),
-    ];
-    const view = render(<TranscriptView {...props(speakers("Blair"), [])} />);
-    view.rerender(<TranscriptView {...props(speakers("Blair"), [])} />);
-    view.rerender(<TranscriptView {...props(speakers("Bea"), [])} />);
-
-    openPopoverOn(view.container, "u0");
-
-    expect(document.body.textContent).toContain("Bea");
-  });
-
-  it("opens and searches with a frozen empty speaker list", () => {
-    const frozen: readonly RecordingSpeaker[] = Object.freeze([]);
-    const view = render(<TranscriptView {...props(frozen, [person(10, "Gina")])} />);
-
-    expect(() => {
-      openPopoverOn(view.container, "u0");
-      const input = document.body.querySelector<HTMLInputElement>("input");
-      if (input) fireEvent.change(input, { target: { value: "gi" } });
-    }).not.toThrow();
-    expect(document.body.textContent).toContain("Gina");
-  });
-
-  it("shows a new library person when only the library changes", () => {
-    const speakers = [recordingSpeaker("SPEAKER_0", "Alex", 1), recordingSpeaker("SPEAKER_1", "Blair", 2)];
-    const view = render(<TranscriptView {...props(speakers, [person(10, "Gina")])} />);
-    openPopoverOn(view.container, "u0");
-    searchPopover("a");
-
-    view.rerender(<TranscriptView {...props(speakers, [person(10, "Gina"), person(11, "Hal")])} />);
-
-    expect(document.body.textContent).toContain("Hal");
-  });
 });

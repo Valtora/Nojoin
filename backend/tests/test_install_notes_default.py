@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -24,6 +23,7 @@ from backend.api.deps import get_current_user, get_db
 from backend.api.v1.endpoints import settings as settings_ep
 from backend.models.notes_template import NotesTemplate, NotesTemplateScope
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import NOTES_TEMPLATES_SCHEMA, USERS_SCHEMA
 from backend.utils.config_manager import ConfigManager
 
@@ -109,8 +109,7 @@ async def _build_app(*, role: str = "owner", is_superuser: bool = True):
     await session.commit()
     user = (await session.execute(select(User))).scalars().one()
 
-    app = FastAPI()
-    app.include_router(settings_ep.router, prefix="/settings")
+    app = shared_api_app(settings_ep.router, "/settings")
 
     async def override_db():
         yield session
@@ -165,15 +164,6 @@ def test_an_unknown_structure_cannot_become_the_install_default(fake_config):
 
     assert response.status_code == 400
     assert "install_notes_template_id" not in fake_config.config
-
-
-def test_clearing_the_install_default_is_allowed(fake_config):
-    fake_config.config["install_notes_template_id"] = INSTALL_TEMPLATE_ID
-
-    response = asyncio.run(_post_install_default(None))
-
-    assert response.status_code == 200
-    assert fake_config.config["install_notes_template_id"] is None
 
 
 def test_a_non_admin_write_is_dropped_before_it_reaches_the_config(fake_config):

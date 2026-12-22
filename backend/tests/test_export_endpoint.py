@@ -16,7 +16,6 @@ from types import SimpleNamespace
 
 import pytest
 from docx import Document as WordDocument
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import text
@@ -40,6 +39,7 @@ from backend.tests.export_fixtures import (
     analytics_payload,
     exported_text,
 )
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
     GLOBAL_SPEAKERS_SCHEMA,
@@ -69,8 +69,7 @@ def api(monkeypatch):
         poolclass=StaticPool,
     )
     maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    app = FastAPI()
-    app.include_router(router, prefix="/transcripts")
+    app = shared_api_app(router, "/transcripts")
 
     async def override_db():
         async with maker() as session:
@@ -191,16 +190,6 @@ def _run(api, notes: str | None = NOTES_WITH_TABLES, **params):
         return await api.export(recording, **params)
 
     return asyncio.run(go())
-
-
-def test_any_combination_of_sections_comes_back_in_the_fixed_order(api) -> None:
-    response = _run(api, sections=["transcript", "notes"], export_format="txt")
-
-    assert response.status_code == 200, response.text
-    body = response.text
-    assert body.index("MEETING NOTES") < body.index("TRANSCRIPT")
-    assert "[00:00] Peter: Let us begin." in body
-    assert 'NotesAndTranscript.txt"' in response.headers["content-disposition"]
 
 
 def test_a_file_is_named_for_its_sections_and_dated_in_the_readers_zone() -> None:

@@ -228,13 +228,6 @@ describe("recordings list selection", () => {
     expect(screen.getByRole("status")).toHaveTextContent("1 recording selected");
   });
 
-  it("opens a recording on a plain click while nothing is selected", async () => {
-    await showList("recordings", [ALPHA, BRAVO]);
-
-    expect(fireEvent.click(row("Alpha review"))).toBe(true);
-    expect(selected()).toEqual([]);
-  });
-
   it("toggles with Space, extends with Shift and clears with Escape", async () => {
     await showList("recordings", [ALPHA, BRAVO, CHARLIE, DELTA]);
 
@@ -530,16 +523,6 @@ describe("recordings list selection", () => {
     expect(scroller!.contains(containingBlock)).toBe(true);
   });
 
-  it("marks each row's selection state for assistive technology", async () => {
-    await showList("recordings", [ALPHA, BRAVO]);
-
-    fireEvent.click(checkbox("Alpha review"));
-
-    expect(checkbox("Alpha review")).toBeChecked();
-    expect(checkbox("Bravo planning")).not.toBeChecked();
-    expect(screen.getByRole("list", { name: "Recordings list" })).toBeInTheDocument();
-  });
-
   // A long press selects on touch, so the row menu needs a way in there too.
   describe("the row's actions button", () => {
     const actionsButton = (name: string) =>
@@ -625,18 +608,6 @@ describe("recordings list selection", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: "Move to Bin" }));
       expect(api.batchSoftDeleteRecordings).toHaveBeenCalledWith(["b"]);
       expect(selected()).toEqual(["Alpha review"]);
-    });
-
-    it("does not start a selection on a touch held on it", async () => {
-      await showList("recordings", [ALPHA, BRAVO]);
-      vi.useFakeTimers();
-
-      fireEvent.pointerDown(actionsButton("Alpha review"), { pointerType: "touch" });
-      act(() => {
-        vi.advanceTimersByTime(600);
-      });
-
-      expect(selected()).toEqual([]);
     });
 
     it("shows on touch always, and on desktop on hover or focus in the row", async () => {

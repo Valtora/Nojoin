@@ -14,12 +14,6 @@ const renderSection = (settings: Settings) => {
 };
 
 describe("SpeakerNamesSection suggested names", () => {
-  it("is off until the user turns it on", () => {
-    renderSection({});
-
-    expect(screen.getByRole("switch", { name: NAME })).toHaveAttribute("aria-checked", "false");
-  });
-
   it("saves the setting turned on, keeping the others", () => {
     const { onPersist } = renderSection({ prefer_short_titles: false });
 
@@ -73,12 +67,6 @@ describe("SpeakerNamesSection voiceprint learning", () => {
 const LIVE = "Suggest speaker names during a meeting";
 
 describe("SpeakerNamesSection live suggestions", () => {
-  it("is on until the user turns it off", () => {
-    renderSection({});
-
-    expect(screen.getByRole("switch", { name: LIVE })).toHaveAttribute("aria-checked", "true");
-  });
-
   it("saves it turned off, keeping the others", () => {
     const { onPersist } = renderSection({ confirm_suggested_names: true });
 

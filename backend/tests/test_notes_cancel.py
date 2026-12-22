@@ -17,7 +17,6 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 import requests
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.engine import make_url
@@ -25,13 +24,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlmodel import Session, select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.models.recording import Recording
 from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.services.timeline_note_service import load_recording_timeline_notes
 from backend.tests.postgres_setup import migrate_empty_database
+from backend.tests.shared_app import shared_api_app
 from backend.tests.test_ollama_context_window import (
     FITS,
     _answer,
@@ -157,8 +156,7 @@ async def maker(
 
 @pytest.fixture
 async def client(maker: async_sessionmaker[AsyncSession]) -> AsyncIterator[AsyncClient]:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def db() -> AsyncIterator[AsyncSession]:
         async with maker() as session:

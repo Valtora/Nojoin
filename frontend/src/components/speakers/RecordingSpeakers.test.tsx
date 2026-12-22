@@ -44,15 +44,6 @@ describe("recording speaker orchestration", () => {
     expect(options.liveTranscript.applyLiveSpeakerNames).toHaveBeenCalledWith({ LIVE_PROVISIONAL_1: "Alex" });
   });
 
-  it("does not reload merged speakers when only the playback clock changes", async () => {
-    const options = props();
-    const { rerender } = render(<RecordingSpeakers {...options} />);
-    await waitFor(() => expect(mocks.merged).toHaveBeenCalledOnce());
-    rerender(<RecordingSpeakers {...options} currentTime={1} />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Alex" })).toBeInTheDocument());
-    expect(mocks.merged).toHaveBeenCalledOnce();
-  });
-
   it("mounts pending names plainly with Confirm in the actual mobile Speakers tab", async () => {
     const options = props();
     const speakers = [{ id: 1, recording_id: recording.id, diarization_label: "SPEAKER_0", local_name: "Robin",

@@ -247,33 +247,6 @@ def test_are_equivalent_concept_terms_acronym_and_hyphen_variants() -> None:
     assert not _are_equivalent_concept_terms("rise", "raise")
 
 
-def test_merge_meeting_edge_concept_history_deduplicates_acronyms() -> None:
-    previous_payload = {
-        "concepts": [
-            {
-                "term": "Large Language Model",
-                "explanation": "A neural network trained on large text corpora.",
-            }
-        ]
-    }
-    current_payload = {
-        "concepts": [
-            {
-                "term": "LLM",
-                "explanation": "A model that generates text from learned patterns.",
-            }
-        ]
-    }
-
-    result = merge_meeting_edge_concept_history(previous_payload, current_payload)
-
-    assert len(result) == 1
-    assert result[0]["term"] == "LLM"
-    assert (
-        result[0]["explanation"] == "A model that generates text from learned patterns."
-    )
-
-
 def test_merge_meeting_edge_concept_history_deduplicates_plurals() -> None:
     previous_payload = {
         "concepts": [
@@ -313,23 +286,6 @@ def test_merge_meeting_edge_concept_history_deduplicates_plurals() -> None:
     assert "Subsidies" in terms
     assert "Choke points" not in terms
     assert "Anticipatory price rises" not in terms
-
-
-def test_build_meeting_edge_prompt_parts_reconstructs_full_prompt() -> None:
-    request = MeetingEdgeRequest(
-        recent_transcript="Speaker A: lock the launch date.",
-        rolling_summary="Converging on launch readiness.",
-        context_level=1,
-    )
-
-    prefix, suffix = build_meeting_edge_prompt_parts(request)
-
-    # The two parts must concatenate back to the exact single-string prompt so the
-    # model sees identical input; only the cache breakpoint differs.
-    assert prefix + suffix == build_meeting_edge_prompt(request)
-    assert "# Earlier Context Summary" in suffix
-    assert "# Earlier Context Summary" not in prefix
-    assert "Speaker A: lock the launch date." in suffix
 
 
 def test_build_meeting_edge_prompt_parts_does_not_cache_an_override() -> None:

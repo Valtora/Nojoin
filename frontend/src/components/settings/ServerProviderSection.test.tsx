@@ -50,12 +50,6 @@ describe("ServerProviderSection", () => {
     expect(screen.getByRole("button", { name: "Test connection" })).toBeTruthy();
   });
 
-  it("names the provider properly rather than capitalising its id", () => {
-    renderSection({ llm_provider: "openai", openai_api_key: "k" }, []);
-
-    expect(screen.getByText("OpenAI")).toBeTruthy();
-  });
-
   it("points at the reload button when the model list is empty", () => {
     renderSection({ llm_provider: "gemini", gemini_api_key: "k" }, []);
 

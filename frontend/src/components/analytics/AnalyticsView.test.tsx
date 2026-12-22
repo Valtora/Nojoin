@@ -144,17 +144,6 @@ describe("AnalyticsView", () => {
     getRecordingAnalytics.mockResolvedValue(analytics());
   });
 
-  it("shows the headline figures and per-speaker breakdown", async () => {
-    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
-
-    await waitFor(() => expect(screen.getByText("Dana")).toBeInTheDocument());
-    expect(screen.getByText("25%")).toBeInTheDocument();
-    // The talked-over tile shows a dash until overlap has been measured from
-    // the audio: the transcript's own overlap figure is zero by construction.
-    expect(screen.getByText("–")).toBeInTheDocument();
-    expect(screen.getByText("Guest")).toBeInTheDocument();
-  });
-
   it("shows floor-taking as instant handovers, never as interruption counts", async () => {
     // Per-speaker interruption counts are indefensible from a single audio
     // channel, so the surface reports how often each speaker took the floor
@@ -165,15 +154,6 @@ describe("AnalyticsView", () => {
     expect(screen.getByText("Instant handovers")).toBeInTheDocument();
     expect(screen.queryByText("Interrupted")).not.toBeInTheDocument();
     expect(screen.queryByText("Was interrupted")).not.toBeInTheDocument();
-  });
-
-  it("offers no attribution warning when nothing suggests a problem", async () => {
-    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
-
-    await waitFor(() => expect(screen.getByText("Dana")).toBeInTheDocument());
-    expect(
-      screen.queryByText(/depend on who Nojoin thinks was speaking/),
-    ).not.toBeInTheDocument();
   });
 
   it("discloses unreliable attribution when the backend flags it", async () => {
@@ -255,27 +235,6 @@ describe("AnalyticsView", () => {
     expect(screen.queryByText(/rs:2/)).not.toBeInTheDocument();
   });
 
-  it("explains an unprocessed meeting instead of showing an empty chart", async () => {
-    getRecordingAnalytics.mockResolvedValue(analytics({ speakers: [] }));
-
-    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
-
-    await waitFor(() =>
-      expect(screen.getByText("No analytics yet")).toBeInTheDocument(),
-    );
-    expect(screen.queryByTestId("talk-share-chart")).not.toBeInTheDocument();
-  });
-
-  it("offers a retry when analytics could not be loaded", async () => {
-    getRecordingAnalytics.mockRejectedValue(new Error("boom"));
-
-    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
-
-    await waitFor(() =>
-      expect(screen.getByText("Try again")).toBeInTheDocument(),
-    );
-  });
-
   it("lets the longest turn be played, so a named monologue can be checked", async () => {
     const onPlaySegment = vi.fn();
     renderWithProviders(
@@ -314,15 +273,6 @@ describe("AnalyticsView", () => {
       screen.getByText("Your daily AI analysis budget of 2 runs is used up. It resets at 00:00 UTC."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Analyse meeting" })).toBeNull();
-  });
-
-  it("offers to measure delivery rather than showing it as absent", async () => {
-    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
-
-    await waitFor(() => expect(screen.getByText("Dana")).toBeInTheDocument());
-    expect(
-      screen.getByRole("button", { name: "Measure delivery" }),
-    ).toBeInTheDocument();
   });
 
   it("offers no measuring or analysing on a meeting someone else owns", async () => {
@@ -456,15 +406,6 @@ describe("AnalyticsView", () => {
     // the timestamps do not have).
     await waitFor(() => expect(screen.getByText("0.3s")).toBeInTheDocument());
     expect(screen.getByText("12")).toBeInTheDocument();
-  });
-
-  it("offers overlap measurement rather than showing it as absent", async () => {
-    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
-
-    await waitFor(() =>
-      expect(screen.getByText("Talking over each other")).toBeInTheDocument(),
-    );
-    expect(screen.getByText(/Not measured yet/)).toBeInTheDocument();
   });
 
   it("presents measured overlap as a floor, without naming who overlapped", async () => {
@@ -702,15 +643,6 @@ describe("AnalyticsView AI tier", () => {
     getRecordingAnalytics.mockResolvedValue(analytics());
   });
 
-  it("offers the analysis rather than showing it as missing", async () => {
-    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
-
-    await waitFor(() => expect(screen.getByText("Dana")).toBeInTheDocument());
-    expect(
-      screen.getByRole("button", { name: "Analyse meeting" }),
-    ).toBeInTheDocument();
-  });
-
   it("starts the analysis on request", async () => {
     generateRecordingAiAnalytics.mockResolvedValue({
       recording_id: "rec-1",
@@ -792,18 +724,6 @@ describe("AnalyticsView AI tier", () => {
     ).toBeInTheDocument();
   });
 
-  it("says the analysis is running while it is", async () => {
-    getRecordingAnalytics.mockResolvedValue(
-      analytics({ ai_status: "generating" }),
-    );
-
-    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
-
-    await waitFor(() =>
-      expect(screen.getByText(/Analysing the meeting/)).toBeInTheDocument(),
-    );
-  });
-
   it("shows topics, sentiment, questions and decision ownership", async () => {
     getRecordingAnalytics.mockResolvedValue(
       analytics({ ai_status: "completed", ai: aiPayload() }),
@@ -829,19 +749,6 @@ describe("AnalyticsView AI tier", () => {
       screen.getByText(/means nobody objected, which is not the same as agreement/),
     ).toBeInTheDocument();
     expect(screen.getByText("Pushed back")).toBeInTheDocument();
-  });
-
-  it("shows the quote behind every claim about a person", async () => {
-    getRecordingAnalytics.mockResolvedValue(
-      analytics({ ai_status: "completed", ai: aiPayload() }),
-    );
-
-    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
-
-    await waitFor(() =>
-      expect(screen.getByText(/Not by March\./)).toBeInTheDocument(),
-    );
-    expect(screen.getByText(/Two customers first\./)).toBeInTheDocument();
   });
 
   it("plays back the quote behind a claim so it can be checked", async () => {

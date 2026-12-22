@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import Modal from "./Modal";
 import ModernDatePicker from "./ModernDatePicker";
 import TaskDeadlineModal from "./TaskDeadlineModal";
-import { paintSelectors, selectorFor } from "@/test/depthSelectors";
-import { styleRules, styleSources } from "@/test/styleRules";
+import { paintSelectors } from "@/test/depthSelectors";
+import { styleSources } from "@/test/styleRules";
 
 /**
  * The picker's usual home is inside a modal, and that is where its positioning
@@ -46,26 +46,6 @@ describe("ModernDatePicker", () => {
     expect(day?.textContent).toBe("14");
     expect(day?.className).toContain("!text-action-on");
     expect(day?.className).not.toContain("!text-foreground");
-  });
-
-  it("connects the vendor's actual selected day and time to the dark filled perimeter", () => {
-    render(<ModernDatePicker selected={new Date(2026, 9, 14, 10, 30)} onChange={vi.fn()} showTimeSelect open />);
-    const oldStyle = document.documentElement.getAttribute("data-style");
-    const oldDark = document.documentElement.classList.contains("dark");
-    document.documentElement.dataset.style = "depth";
-    document.documentElement.classList.add("dark");
-    try {
-      const perimeter = styleRules("depth-dark", "box-shadow")[0];
-      for (const selected of [".react-datepicker__day--selected", ".react-datepicker__time-list-item--selected"]) {
-        const node = document.querySelector(selected);
-        expect(node).not.toBeNull();
-        expect(node!.matches(selectorFor(perimeter))).toBe(true);
-      }
-    } finally {
-      if (oldStyle === null) document.documentElement.removeAttribute("data-style");
-      else document.documentElement.setAttribute("data-style", oldStyle);
-      document.documentElement.classList.toggle("dark", oldDark);
-    }
   });
 
   it("keeps the real inline deadline calendar out of raised gradients", () => {

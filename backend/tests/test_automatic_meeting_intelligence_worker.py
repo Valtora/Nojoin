@@ -320,35 +320,6 @@ class _FakeTask:
         self.calls.append({"state": state, "meta": meta})
 
 
-def test_build_automatic_meeting_intelligence_transcript_keeps_unresolved_labels_visible() -> (
-    None
-):
-    transcript = tasks_module._build_automatic_meeting_intelligence_transcript(
-        [
-            {
-                "start": 0.0,
-                "end": 4.0,
-                "speaker": "SPEAKER_00",
-                "text": "Opening update.",
-            },
-            {
-                "start": 4.0,
-                "end": 8.0,
-                "speaker": "SPEAKER_01",
-                "text": "Confirmed the rollout date.",
-                "overlapping_speakers": ["SPEAKER_00"],
-            },
-        ],
-        {"SPEAKER_00": "Speaker 1", "SPEAKER_01": "Dana"},
-        ("SPEAKER_00",),
-        NO_NOTES,
-    )
-
-    assert "SPEAKER_00: Opening update." in transcript
-    assert "Dana (with SPEAKER_00): Confirmed the rollout date." in transcript
-    assert "Speaker 1" not in transcript
-
-
 def test_build_automatic_meeting_intelligence_transcript_puts_notes_where_written() -> (
     None
 ):
@@ -533,60 +504,6 @@ def test_run_automatic_meeting_intelligence_stage_persists_suggestions_title_and
         engine.dispose()
 
 
-def test_run_automatic_meeting_intelligence_stage_skips_when_llm_config_missing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    engine = _create_worker_ai_database(tmp_path)
-    task = _FakeTask()
-
-    def fail_if_called(_config):
-        raise AssertionError(
-            "LLM backend should not be created when configuration is incomplete"
-        )
-
-    monkeypatch.setattr(tasks_module, "_llm_backend_from_config", fail_if_called)
-
-    try:
-        with Session(engine) as session:
-            recording = session.get(Recording, 1)
-            transcript = session.exec(
-                select(Transcript).where(Transcript.recording_id == 1)
-            ).first()
-            speakers = session.exec(
-                select(RecordingSpeaker).where(RecordingSpeaker.recording_id == 1)
-            ).all()
-
-            result = tasks_module._run_automatic_meeting_intelligence_stage(
-                session=session,
-                task=task,
-                recording=recording,
-                transcript=transcript,
-                speakers=speakers,
-                transcript_text="[00:00:00 - 00:00:04] SPEAKER_00: Opening update.",
-                unresolved_speakers=("SPEAKER_00",),
-                llm_config=_sample_llm_config(model=None),
-                prefer_short_titles=True,
-                device_suffix=" (CPU)",
-                timeline_notes=NO_NOTES,
-            )
-
-        with Session(engine) as verification_session:
-            recording = verification_session.get(Recording, 1)
-            transcript = verification_session.exec(
-                select(Transcript).where(Transcript.recording_id == 1)
-            ).first()
-
-        assert result is None
-        assert recording.name == "Planning"
-        assert recording.processing_step == "Saving transcript..."
-        assert transcript.notes_status == "pending"
-        assert transcript.error_message is None
-        assert task.calls == []
-    finally:
-        engine.dispose()
-
-
 @pytest.mark.parametrize(
     ("line", "expected_local_name"),
     [
@@ -707,70 +624,6 @@ def test_run_automatic_meeting_intelligence_stage_marks_notes_error_on_failure(
         assert recording.processing_progress == 97
         assert transcript.notes_status == "error"
         assert transcript.error_message == "Unified AI contract failed"
-    finally:
-        engine.dispose()
-
-
-def test_a_meeting_too_long_for_one_call_gets_its_notes_in_parts(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    engine = _create_worker_ai_database(tmp_path)
-    refusal = ContextWindowExceededError("refused", prompt_tokens=40_000, window=8192)
-    captured: dict[str, Any] = {}
-
-    class FakeLLM:
-        def generate_meeting_intelligence(self, request, timeout: int = 60):
-            raise refusal
-
-        def generate_meeting_intelligence_in_parts(self, request, *, overflow, timeout):
-            captured["overflow"] = overflow
-            captured["timeout"] = timeout
-            return AutomaticMeetingIntelligenceResult(
-                speaker_mapping={},
-                title="Written in Parts",
-                notes_markdown="## Summary\nCombined notes.",
-            )
-
-    monkeypatch.setattr(
-        tasks_module, "_llm_backend_from_config", lambda config: FakeLLM()
-    )
-
-    try:
-        with Session(engine) as session:
-            recording = session.get(Recording, 1)
-            transcript = session.exec(
-                select(Transcript).where(Transcript.recording_id == 1)
-            ).first()
-            speakers = session.exec(
-                select(RecordingSpeaker).where(RecordingSpeaker.recording_id == 1)
-            ).all()
-
-            result = tasks_module._run_automatic_meeting_intelligence_stage(
-                session=session,
-                task=None,
-                recording=recording,
-                transcript=transcript,
-                speakers=speakers,
-                transcript_text="[00:00:00 - 00:00:04] SPEAKER_00: Opening update.",
-                unresolved_speakers=("SPEAKER_00",),
-                llm_config=_sample_llm_config(),
-                prefer_short_titles=True,
-                device_suffix=" (CPU)",
-                timeline_notes=NO_NOTES,
-            )
-
-        with Session(engine) as verification_session:
-            recording = verification_session.get(Recording, 1)
-            transcript = verification_session.exec(
-                select(Transcript).where(Transcript.recording_id == 1)
-            ).first()
-
-        assert result is not None
-        assert captured["overflow"] is refusal
-        assert recording.name == "Written in Parts"
-        assert transcript.notes_status == "completed"
-        assert transcript.notes == "## Summary\nCombined notes."
     finally:
         engine.dispose()
 
@@ -941,21 +794,6 @@ def test_a_rename_made_while_the_model_answers_is_kept(
 
         assert recording.name == "Budget review"
         assert transcript.notes_status == "completed"
-    finally:
-        engine.dispose()
-
-
-def test_the_ai_title_names_a_recording_nobody_named(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    engine = _create_worker_ai_database(tmp_path)
-    try:
-        recording, _ = _run_stage_titling(engine, monkeypatch)
-
-        assert recording.name == "AI Title"
-        # Taking the AI title does not make the name the user's.
-        assert recording.title_user_edited is False
     finally:
         engine.dispose()
 

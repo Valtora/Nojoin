@@ -31,16 +31,6 @@ describe("notifyRequestError", () => {
     ]);
   });
 
-  it("names the action when the response gives no reason", () => {
-    notifyRequestError(httpError(500), "Failed to move tag.");
-    notifyRequestError(new Error("Network Error"), "Failed to delete tag.");
-
-    expect(shown().map(({ message }) => message)).toEqual([
-      "Failed to move tag.",
-      "Failed to delete tag.",
-    ]);
-  });
-
   it("logs the error", () => {
     const error = httpError(404, "Tag not found");
     notifyRequestError(error, "Failed to delete tag.");

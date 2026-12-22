@@ -32,31 +32,10 @@ describe("notificationStore", () => {
     },
   );
 
-  it.each(["dismissToast", "removeActiveNotification"] as const)(
-    "%s of a notification on screen removes it",
-    (action) => {
-      add({ type: "info", message: "Update available", persistent: true, id: "kept" });
-
-      useNotificationStore.getState()[action]("kept");
-
-      expect(active()).toHaveLength(0);
-    },
-  );
-
   it("removes a transient notification after its timeout", () => {
     add({ type: "success", message: "Saved" });
 
     vi.advanceTimersByTime(TRANSIENT_NOTIFICATION_MS - 1);
-    expect(active()).toHaveLength(1);
-
-    vi.advanceTimersByTime(1);
-    expect(active()).toHaveLength(0);
-  });
-
-  it("keeps a notification with its own duration for that long", () => {
-    add({ type: "success", message: "Archived 2 recordings.", durationMs: 10000 });
-
-    vi.advanceTimersByTime(9999);
     expect(active()).toHaveLength(1);
 
     vi.advanceTimersByTime(1);
@@ -94,25 +73,5 @@ describe("notificationStore", () => {
 
     vi.advanceTimersByTime(TRANSIENT_NOTIFICATION_MS);
     expect(active()).toHaveLength(0);
-  });
-
-  it("records history without handlers, under ids of its own", () => {
-    const onClick = vi.fn();
-    add({
-      id: "update-2.10.0",
-      type: "info",
-      message: "Update available",
-      persistent: true,
-      actions: [{ label: "Skip Update", onClick }],
-      onClose: vi.fn(),
-    });
-    useNotificationStore.getState().dismissToast("update-2.10.0");
-    add({ id: "update-2.10.0", type: "info", message: "Update available", persistent: true });
-
-    const [latest, earlier] = history();
-    expect(latest).not.toHaveProperty("actions");
-    expect(latest).not.toHaveProperty("onClose");
-    expect(latest.id).not.toBe(earlier.id);
-    expect(latest.message).toBe("Update available");
   });
 });

@@ -18,7 +18,6 @@ from collections.abc import AsyncIterator
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -26,12 +25,12 @@ from sqlalchemy.pool import NullPool, StaticPool
 from sqlmodel import Session
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.celery_app import celery_app
 from backend.core.db import driver_urls
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.user import User, UserRole
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     RECORDING_RESTORE_REQUESTS_SCHEMA,
     RECORDING_TAGS_SCHEMA,
@@ -100,8 +99,7 @@ async def session_maker() -> AsyncIterator[async_sessionmaker]:
 
 @pytest.fixture
 async def client(session_maker: async_sessionmaker) -> AsyncIterator[AsyncClient]:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def override_get_db():
         async with session_maker() as session:
@@ -279,8 +277,7 @@ def pg(postgres_test_url, tmp_path, monkeypatch, stub_celery_dispatch):
         session.refresh(owner)
     user = owner
 
-    app = FastAPI()
-    app.include_router(api_router)
+    app = shared_api_app(prefix="")
 
     async def override_db():
         async with maker() as session:

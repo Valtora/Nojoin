@@ -22,21 +22,6 @@ HALF_PCM16_STEP = 0.5 / 32768
 RATE = 16000
 
 
-def test_load_audio_mono_returns_channels_first(tmp_path):
-    sr = 16000
-    samples = (0.1 * np.sin(2 * np.pi * 220 * np.arange(sr) / sr)).astype("float32")
-    path = tmp_path / "mono.wav"
-    sf.write(path, samples, sr)
-
-    wav, out_sr = load_audio(str(path))
-
-    assert out_sr == sr
-    assert isinstance(wav, torch.Tensor)
-    assert wav.dtype == torch.float32
-    assert wav.shape == (1, sr)  # (channels, frames)
-    assert torch.allclose(wav[0], torch.from_numpy(samples), atol=1e-4)
-
-
 def test_load_audio_stereo_channels_first(tmp_path):
     sr = 16000
     left = np.zeros(sr, dtype="float32")

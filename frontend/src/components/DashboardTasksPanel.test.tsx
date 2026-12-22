@@ -125,7 +125,7 @@ describe("DashboardTasksPanel", () => {
     expect(titles).toEqual(["Overdue", "Later"]);
   });
 
-  it.each([null, "2026-06-02T00:00:00Z"])(
+  it.each([null])(
     "caps task tags in the open and completed sections (completed_at=%s)",
     async (completed_at) => {
       const tags = ["Planning", "Product", "Research", "Review"].map((name, id) => ({

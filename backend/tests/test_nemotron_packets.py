@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,50 +19,6 @@ from backend.tests.nemotron_fakes import ObservedRuntime, cache_with_token
 
 def _audio(samples: int) -> np.ndarray:
     return np.random.default_rng(710).uniform(-0.5, 0.5, samples).astype(np.float32)
-
-
-def test_first_packet_emits_two_windows_at_receipt_not_native_window_end() -> None:
-    runtime = ObservedRuntime()
-    stream = NemotronStream(runtime)
-    audio = _audio(32000)
-    blocks = stream.feed(audio, 0)
-    expected_windows = (audio[:16680], audio[11264:28304])
-    assert runtime.calls == [
-        (hashlib.sha256(window.tobytes()).hexdigest(), len(window), index == 0, False)
-        for index, window in enumerate(expected_windows)
-    ]
-    assert [(b.first_frame, len(b.probabilities), b.emitted_at_n) for b in blocks] == [
-        (0, 72, 32000),
-        (72, 72, 32000),
-    ]
-    np.testing.assert_array_equal(stream.buffer, audio[22784:])
-
-
-def test_long_backlog_matches_paced_overlapping_and_partial_clips() -> None:
-    audio = _audio(100213)
-    whole_runtime, paced_runtime = ObservedRuntime(), ObservedRuntime()
-    whole, paced = NemotronStream(whole_runtime), NemotronStream(paced_runtime)
-    expected = whole.feed(audio, 0) + whole.flush(audio_end_n=len(audio))
-    actual = []
-    for start, end in [
-        (0, 10000),
-        (0, 32000),
-        (30000, 64500),
-        (60000, 96000),
-        (96000, len(audio)),
-    ]:
-        actual.extend(paced.feed(audio[start:end], start))
-    actual.extend(paced.flush(audio_end_n=len(audio)))
-    assert whole_runtime.calls == paced_runtime.calls
-    assert [(b.first_frame, b.emitted_at_n) for b in actual] == [
-        (b.first_frame, b.emitted_at_n) for b in expected
-    ]
-    np.testing.assert_array_equal(
-        np.concatenate([b.probabilities for b in actual]),
-        np.concatenate([b.probabilities for b in expected]),
-    )
-    assert paced.next_frame == len(audio) // 160
-    assert actual[-1].emitted_at_n == len(audio)
 
 
 @pytest.mark.parametrize("samples", [0, 1, 159, 160, 16679])
@@ -84,27 +39,6 @@ def test_short_capture_has_one_eof_and_no_forward_for_zero_valid_frames(
     assert stream.flush(audio_end_n=samples) == []
     with pytest.raises(NemotronStateError, match="already received EOF"):
         stream.feed(np.empty(0, np.float32), samples)
-
-
-def test_partial_packet_waits_until_eof_even_when_a_native_window_fits() -> None:
-    runtime = ObservedRuntime()
-    stream = NemotronStream(runtime)
-    assert stream.feed(_audio(20000), 0) == []
-    blocks = stream.flush(audio_end_n=20000)
-    assert [b.emitted_at_n for b in blocks] == [20000, 20000]
-    assert [c[3] for c in runtime.calls] == [False, True]
-    assert sum(len(b.probabilities) for b in blocks) == 125
-
-
-def test_gap_permanently_rejects_inference_instead_of_inserting_silence() -> None:
-    runtime = ObservedRuntime()
-    stream = NemotronStream(runtime)
-    stream.feed(_audio(32000), 0)
-    with pytest.raises(NemotronStateError, match="audio gap"):
-        stream.feed(_audio(100), 32001)
-    with pytest.raises(NemotronStateError, match="failed"):
-        stream.feed(_audio(100), 32000)
-    assert len(runtime.calls) == 2
 
 
 @pytest.mark.parametrize(

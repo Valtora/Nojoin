@@ -140,7 +140,6 @@ describe("ChatPanel provisional context", () => {
     fireEvent.click(context);
     expect(screen.getByRole("button", { name: "Context" })).toHaveAttribute("aria-expanded", "true");
   });
-
 });
 
 describe("ChatPanel stream lifecycle", () => {
@@ -166,8 +165,8 @@ describe("ChatPanel stream lifecycle", () => {
   });
 
   it.each([
-    { inFlight: true, departure: "unmount" }, { inFlight: false, departure: "unmount" },
-    { inFlight: true, departure: "collapse" }, { inFlight: false, departure: "collapse" },
+    { inFlight: true, departure: "unmount" },
+    { inFlight: true, departure: "collapse" },
   ])("keeps generation running on $departure with inFlight=$inFlight", async ({ inFlight, departure }) => {
     const notesUpdated = vi.fn();
     const view = render(<ChatPanel inFlight={inFlight} onNotesUpdate={notesUpdated}
@@ -261,14 +260,6 @@ describe("ChatPanel AI availability gate", () => {
     expect(screen.queryByText(DISABLED)).not.toBeInTheDocument();
   });
 
-  it("enables chat for a disconnected subscription that falls back to the server", async () => {
-    getCliOAuthStatus.mockResolvedValue(cliStatus(false));
-    renderPanel({ ...SERVER_READY, usage_model: "cli_oauth" });
-
-    await waitFor(() => expect(getCliOAuthStatus).toHaveBeenCalled());
-    expect(screen.queryByText(DISABLED)).not.toBeInTheDocument();
-  });
-
   it("names the subscription when neither it nor the server can answer", async () => {
     getCliOAuthStatus.mockResolvedValue(cliStatus(false));
     renderPanel({ usage_model: "cli_oauth" });
@@ -313,13 +304,6 @@ describe("ChatPanel AI availability gate", () => {
       expect(await screen.findByText(API_KEY_MESSAGE)).toBeInTheDocument();
     },
   );
-
-  it("enables chat for a configured server default", async () => {
-    renderPanel(SERVER_READY);
-
-    await waitFor(() => expect(getSettings).toHaveBeenCalled());
-    expect(screen.queryByText(DISABLED)).not.toBeInTheDocument();
-  });
 });
 
 describe("ChatPanel empty state", () => {

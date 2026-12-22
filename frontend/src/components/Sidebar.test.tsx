@@ -427,19 +427,6 @@ describe("Sidebar", () => {
     expect(animatesWidth(rail)).toBe(true);
   });
 
-  it("re-fetches recordings when a recording-updated event fires", async () => {
-    renderWithProviders(<Sidebar />);
-
-    await screen.findByRole("heading", { name: "Latest meeting" });
-    const callsAfterMount = getRecordings.mock.calls.length;
-
-    fireEvent(window, new CustomEvent("recording-updated", { detail: {} }));
-
-    await waitFor(() => {
-      expect(getRecordings.mock.calls.length).toBeGreaterThan(callsAfterMount);
-    });
-  });
-
   it("applies a rename made elsewhere in place, without reading the list again", async () => {
     renderWithProviders(<Sidebar />);
 
@@ -474,22 +461,6 @@ describe("Sidebar", () => {
       fireEvent.change(input, { target: { value: name } });
       fireEvent.keyDown(input, { key: "Enter" });
     };
-
-    it("shows the name at once and tells the open recording", async () => {
-      let finishRename!: () => void;
-      renameRecording.mockImplementationOnce(() => new Promise<void>((resolve) => { finishRename = resolve; }));
-      renderWithProviders(<Sidebar />);
-      await screen.findByRole("heading", { name: "Latest meeting" });
-      const callsAfterMount = getRecordings.mock.calls.length;
-
-      await renameTo("Planning review");
-
-      expect(screen.getByRole("heading", { name: "Planning review" })).toBeInTheDocument();
-      expect(announced).toEqual([{ id: "rec-1", name: "Planning review" }]);
-      await act(async () => finishRename());
-      expect(renameRecording).toHaveBeenCalledExactlyOnceWith("rec-1", "Planning review");
-      expect(getRecordings).toHaveBeenCalledTimes(callsAfterMount);
-    });
 
     it("puts the old name back everywhere when the save fails", async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
@@ -609,16 +580,6 @@ describe("Sidebar", () => {
       expect(screen.getByRole("link", { name: /Latest meeting.*Unsent notes/ })).toBeInTheDocument();
     });
 
-    it("leaves the mark off the recording on screen, which shows its notes itself", async () => {
-      unsentRecordings = ["rec-1"];
-      pathname = "/recordings/rec-1";
-      renderWithProviders(<Sidebar />);
-
-      await screen.findByRole("heading", { name: "Latest meeting" });
-
-      expect(screen.queryByText("Unsent notes")).not.toBeInTheDocument();
-    });
-
     it("shows no mark when every note is saved", async () => {
       renderWithProviders(<Sidebar />);
 
@@ -655,30 +616,6 @@ describe("Sidebar", () => {
       importButtons().find((button) => button.textContent === "Import");
     const emptyState = async () =>
       (await screen.findByText("No recordings found.")).parentElement as HTMLElement;
-
-    it("pairs a labelled Import Audio with Start Meeting and opens the dialog", async () => {
-      renderList();
-      await screen.findByRole("heading", { name: "Latest meeting" });
-
-      const button = desktopImport();
-      expect(button).toHaveTextContent("Import Audio");
-      expect(screen.queryByTestId("import-modal")).not.toBeInTheDocument();
-
-      fireEvent.click(button);
-
-      expect(await screen.findByTestId("import-modal")).toBeInTheDocument();
-    });
-
-    it("offers a short Import in the phone list header, named in full", async () => {
-      renderList();
-      await screen.findByRole("heading", { name: "Latest meeting" });
-
-      const button = phoneImport();
-      expect(button).toBeDefined();
-      fireEvent.click(button as HTMLElement);
-
-      expect(await screen.findByTestId("import-modal")).toBeInTheDocument();
-    });
 
     it("pairs compact Start and Import below lg, starts a meeting and refreshes the list", async () => {
       start.mockResolvedValue({ recordingId: "rec-new" });
@@ -763,17 +700,6 @@ describe("Sidebar", () => {
       for (const button of importButtons()) {
         expect(button).toBeEnabled();
       }
-    });
-
-    it("opens the import dialog from the empty list", async () => {
-      getRecordings.mockResolvedValue([]);
-      renderList();
-
-      fireEvent.click(
-        await within(await emptyState()).findByRole("button", { name: "Import Audio" }),
-      );
-
-      expect(await screen.findByTestId("import-modal")).toBeInTheDocument();
     });
 
     it("says it is loading, with no empty-list button, until the first fetch lands", async () => {

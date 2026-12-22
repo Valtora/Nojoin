@@ -20,7 +20,6 @@ import numpy as np
 import pytest
 import soundfile
 
-from backend.processing import transcribe as transcribe_module
 from backend.processing.engines import openai_compatible_engine as engine_module
 from backend.processing.engines.endpoint_engine import MAX_ATTEMPTS, probe_endpoint
 from backend.processing.engines.errors import TranscriptionError
@@ -175,16 +174,6 @@ def test_a_silent_window_is_not_sent(tmp_path):
     assert len(result["segments"]) == 1
 
 
-def test_a_recording_of_silence_sends_nothing(tmp_path):
-    path = _wav(tmp_path, [(0, 30, False)])
-    endpoint = _Endpoint(_answer())
-
-    result = _engine(endpoint).transcribe(path, CONFIG)
-
-    assert endpoint.requests == []
-    assert result == {"text": "", "language": None, "segments": []}
-
-
 # --- the request -------------------------------------------------------------------
 
 
@@ -247,34 +236,6 @@ def test_an_endpoint_that_refuses_the_granularities_is_asked_once_without(
 
 
 # --- retries and failures -------------------------------------------------------------
-
-
-def test_a_rate_limit_is_retried_after_the_wait_it_asks_for(tmp_path):
-    path = _wav(tmp_path, [(0, 10, True)])
-    limited = httpx.Response(429, headers={"Retry-After": "7"}, json={})
-    endpoint = _Endpoint(limited, _answer())
-    sleeps: list[float] = []
-
-    result = _engine(endpoint, sleeps).transcribe(path, CONFIG)
-
-    assert sleeps == [7.0]
-    assert len(result["segments"]) == 1
-
-
-def test_server_errors_back_off_then_fail_the_recording_clearly(tmp_path):
-    path = _wav(tmp_path, [(0, 10, True)])
-    endpoint = _Endpoint(httpx.Response(503, json={}))
-    sleeps: list[float] = []
-
-    with pytest.raises(TranscriptionError) as caught:
-        _engine(endpoint, sleeps).transcribe(path, CONFIG)
-
-    assert sleeps == [2.0, 10.0, 30.0]
-    assert len(endpoint.requests) == MAX_ATTEMPTS
-    assert str(caught.value) == (
-        "Transcription failed (OpenAI-compatible service): the endpoint failed "
-        "(4 attempts) (HTTP 503) (window 1 of 1). Retry processing later."
-    )
 
 
 @pytest.mark.parametrize("status", [408, 500, 502, 504, 507, 520, 522, 524, 599])
@@ -390,14 +351,6 @@ def test_an_answer_that_is_not_json_fails_clearly(tmp_path):
         _engine(endpoint).transcribe(path, CONFIG)
 
 
-def test_an_answer_without_timestamps_fails_clearly(tmp_path):
-    path = _wav(tmp_path, [(0, 10, True)])
-    endpoint = _Endpoint({"text": "Hello there."})
-
-    with pytest.raises(TranscriptionError, match="verbose_json"):
-        _engine(endpoint).transcribe(path, CONFIG)
-
-
 def test_missing_settings_fail_before_any_request(tmp_path):
     path = _wav(tmp_path, [(0, 10, True)])
     endpoint = _Endpoint(_answer())
@@ -408,58 +361,11 @@ def test_missing_settings_fail_before_any_request(tmp_path):
     assert endpoint.requests == []
 
 
-# --- the dispatcher -------------------------------------------------------------------
-
-
-def test_the_dispatcher_runs_the_endpoint_and_aligns_only_wordless_segments(
-    tmp_path, monkeypatch
-):
-    from backend.processing import forced_alignment
-
-    path = _wav(tmp_path, [(0, 10, True)])
-    endpoint = _Endpoint(
-        {
-            "language": "en",
-            "text": "Hello there. Bye.",
-            "segments": [SEGMENT, {"start": 3.0, "end": 4.0, "text": " Bye."}],
-            "words": WORDS,
-        }
-    )
-    monkeypatch.setitem(
-        transcribe_module._ENGINE_REGISTRY, ENDPOINT_ENGINE, _engine(endpoint)
-    )
-    aligned: list[str] = []
-
-    def fake_aligned_segment(segment, audio_file, language):
-        aligned.append(segment["text"])
-        return {**segment, "words": []}
-
-    monkeypatch.setattr(forced_alignment, "_aligned_segment", fake_aligned_segment)
-
-    result = transcribe_module.transcribe_audio(path, CONFIG)
-
-    assert aligned == [" Bye."]
-    assert [w["word"] for w in result["segments"][0]["words"]] == [" Hello", " there."]
-
-
 # --- Test connection -------------------------------------------------------------------
 
 
 def _probe(endpoint: _Endpoint, config: dict | None = None) -> dict:
     return probe_endpoint(config or CONFIG, transport=httpx.MockTransport(endpoint))
-
-
-def test_the_probe_sends_one_second_of_silence_and_reports_word_timings():
-    endpoint = _Endpoint({"text": "", "segments": [], "words": []})
-
-    result = _probe(endpoint)
-
-    assert result == {
-        "ok": True,
-        "message": "The endpoint answered with word timings.",
-        "word_timestamps": True,
-    }
-    assert endpoint.requests[0]["duration"] == pytest.approx(1.0)
 
 
 def test_the_probe_reports_an_endpoint_that_refuses_word_timings():

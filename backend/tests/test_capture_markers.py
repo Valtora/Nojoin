@@ -12,7 +12,6 @@ from backend.utils.capture_markers import (
     capture_marker_id,
     capture_marker_ids,
     edit_around_capture_markers,
-    replace_capture_ids,
     without_capture_markers,
 )
 
@@ -54,12 +53,3 @@ def test_notes_without_markers_are_edited_whole():
     seen = []
     edit_around_capture_markers("One.\n\nTwo.", lambda text: seen.append(text) or text)
     assert seen == ["One.\n\nTwo."]
-
-
-def test_only_the_ids_given_are_replaced():
-    notes = f"{capture_marker(FIRST)}\n\nSee {FIRST}.\n\n{capture_marker(SECOND)}"
-    new_id = "11111111-2222-4333-8444-555555555555"
-    assert replace_capture_ids(notes, {FIRST: new_id}) == (
-        f"{capture_marker(new_id)}\n\nSee {FIRST}.\n\n{capture_marker(SECOND)}"
-    )
-    assert replace_capture_ids(notes, {}) is notes

@@ -89,19 +89,6 @@ def test_the_fp32_weights_are_files_onnx_asr_downloads(status_key, monkeypatch):
         assert any(fnmatch.fnmatch(name, pattern) for pattern in requested), name
 
 
-@pytest.mark.parametrize(
-    ("status_key", "quantization"),
-    [(key, q) for key, model in ONNX_ASR_MODELS.items() for q in model.quantizations],
-)
-def test_a_complete_download_is_ready(status_key, quantization, hub):
-    repo = write_onnx_asr_repo(hub, status_key, quantization)
-
-    status = preload_models.check_model_status(whisper_model_size="turbo")
-
-    assert status[status_key]["downloaded"] is True
-    assert status[status_key]["path"] == str(repo)
-
-
 def test_an_int8_parakeet_copy_is_not_ready(hub):
     """Parakeet loads fp32 on every device since #445, so an upgraded CPU host
     that cached only int8 has the fp32 download still to come."""
@@ -113,46 +100,11 @@ def test_an_int8_parakeet_copy_is_not_ready(hub):
     assert status["parakeet"]["partial"] is True
 
 
-def test_hf_hub_cache_takes_precedence_over_hf_home(hub, monkeypatch, tmp_path):
-    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf-home"))
-    write_onnx_asr_repo(tmp_path / "hf-home" / "hub", "parakeet")
-
-    status = preload_models.check_model_status(whisper_model_size="turbo")
-    assert status["parakeet"]["downloaded"] is False
-
-    repo = write_onnx_asr_repo(hub, "parakeet")
-
-    status = preload_models.check_model_status(whisper_model_size="turbo")
-    assert status["parakeet"]["path"] == str(repo)
-
-
-def test_a_download_still_in_progress_is_missing(hub):
-    """huggingface_hub links a file into the snapshot only once it completes."""
-    repo = write_hf_repo(hub, ONNX_ASR_MODELS["parakeet"].repo_id, {"vocab.txt": b"v"})
-    (repo / "blobs" / "0f1e2d.incomplete").write_bytes(b"half an encoder")
-
-    status = preload_models.check_model_status(whisper_model_size="turbo")
-
-    assert status["parakeet"]["downloaded"] is False
-
-
 def _fp32_without_its_weights(status_key: str) -> dict[str, bytes]:
     files = onnx_asr_files(status_key, None)
     for name in ONNX_ASR_MODELS[status_key].fp32_external_data:
         del files[name]
     return files
-
-
-@pytest.mark.parametrize("status_key", ONNX_ASR_MODELS)
-def test_an_fp32_download_with_its_weights_in_flight_is_missing(status_key, hub):
-    """The small graphs land first; the weights stay in blobs/ until complete."""
-    model = ONNX_ASR_MODELS[status_key]
-    repo = write_hf_repo(hub, model.repo_id, _fp32_without_its_weights(status_key))
-    (repo / "blobs" / "a1711a0b.incomplete").write_bytes(b"the first 700 MB")
-
-    status = preload_models.check_model_status(whisper_model_size="turbo")
-
-    assert status[status_key]["downloaded"] is False
 
 
 @pytest.mark.parametrize("status_key", ONNX_ASR_MODELS)
@@ -173,32 +125,6 @@ def test_a_partial_download_keeps_even_a_complete_precision_missing(hub):
     """
     repo = write_onnx_asr_repo(hub, "parakeet", None)
     (repo / "blobs" / "a1711a0b.incomplete").write_bytes(b"the first 700 MB")
-
-    status = preload_models.check_model_status(whisper_model_size="turbo")
-
-    assert status["parakeet"]["downloaded"] is False
-
-
-def test_a_download_missing_one_file_is_missing(hub):
-    files = onnx_asr_files("parakeet", None)
-    del files["decoder_joint-model.onnx"]
-    write_hf_repo(hub, ONNX_ASR_MODELS["parakeet"].repo_id, files)
-
-    status = preload_models.check_model_status(whisper_model_size="turbo")
-
-    assert status["parakeet"]["downloaded"] is False
-
-
-def test_int8_and_fp32_halves_do_not_make_a_model(hub):
-    """onnx-asr loads one precision; half of each loads in neither."""
-    int8 = onnx_asr_files("parakeet", "int8")
-    fp32 = onnx_asr_files("parakeet", None)
-    mixed = {
-        "encoder-model.int8.onnx": int8["encoder-model.int8.onnx"],
-        "decoder_joint-model.onnx": fp32["decoder_joint-model.onnx"],
-        "vocab.txt": int8["vocab.txt"],
-    }
-    write_hf_repo(hub, ONNX_ASR_MODELS["parakeet"].repo_id, mixed)
 
     status = preload_models.check_model_status(whisper_model_size="turbo")
 

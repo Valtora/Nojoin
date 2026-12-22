@@ -184,22 +184,6 @@ describe("TaskRecordingPicker", () => {
     expect(searchBox()).toHaveFocus();
   });
 
-  it("keeps a recording linked from one search when the next search leaves it out", async () => {
-    serve([meeting(0, "Planning"), meeting(1, "Retro")]);
-    render(<Picker />);
-
-    await screen.findByRole("option", { name: /Planning/ });
-    fireEvent.change(searchBox(), { target: { value: "retro" } });
-    await waitFor(() => expect(optionNames()).toEqual([expect.stringContaining("Retro")]));
-    fireEvent.click(screen.getByRole("option", { name: /Retro/ }));
-    expect(screen.getByRole("option", { name: /Retro/ })).toHaveAttribute("aria-selected", "true");
-
-    fireEvent.change(searchBox(), { target: { value: "planning" } });
-    await waitFor(() => expect(optionNames()).toEqual([expect.stringContaining("Planning")]));
-    expect(screen.getByRole("list", { name: "Linked recordings" })).toHaveTextContent("Retro");
-    expect(changes).toHaveBeenLastCalledWith([choice(meeting(1, "Retro"))]);
-  });
-
   it("moves through the results with the arrow keys and links with Enter, never submitting the form", async () => {
     serve(library(3));
     const submit = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());

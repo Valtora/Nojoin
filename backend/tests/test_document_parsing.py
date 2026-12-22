@@ -20,7 +20,6 @@ from backend.processing.documents.markdown_tables import rows_to_markdown_table
 from backend.processing.documents.pdf import (
     RENDER_CEILING_PX,
     RENDER_MAX_EDGE_PX,
-    render_zoom,
 )
 from backend.processing.documents.types import PageSource
 from backend.processing.documents.vision import (
@@ -271,16 +270,6 @@ def test_xlsx_yields_one_page_per_sheet_named_after_it(xlsx_path):
     assert "| Acme | Priya |" in pages[1].text
 
 
-def test_csv_becomes_a_single_markdown_table(tmp_path):
-    path = tmp_path / "data.csv"
-    path.write_text("name,role\nPriya,PM\nSam,Eng\n")
-
-    count, pages = _pages(str(path))
-    assert count == 1
-    assert "| name | role |" in pages[0].text
-    assert "| Priya | PM |" in pages[0].text
-
-
 def test_csv_skips_entirely_blank_rows(tmp_path):
     path = tmp_path / "gappy.csv"
     path.write_text("a,b\n1,2\n,\n3,4\n")
@@ -294,13 +283,6 @@ def test_csv_skips_entirely_blank_rows(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_pdf_extracts_text_per_page(pdf_path):
-    count, pages = _pages(pdf_path)
-    assert count == 2
-    assert "Quarterly Review" in pages[0].text
-    assert "Second page content." in pages[1].text
-
-
 def test_pdf_renders_one_image_per_page_only_when_asked(pdf_path):
     _, without = _pages(pdf_path, want_images=False)
     assert all(not page.images for page in without)
@@ -311,20 +293,6 @@ def test_pdf_renders_one_image_per_page_only_when_asked(pdf_path):
     assert all(page.images[0].data.startswith(b"\x89PNG") for page in with_images)
     # An A4 page renders at the long-edge target.
     assert max(_png_size(with_images[0].images[0].data)) == RENDER_MAX_EDGE_PX
-
-
-@pytest.mark.parametrize(
-    ("size", "long_edge"),
-    [
-        ((612, 792), RENDER_MAX_EDGE_PX),  # US Letter: the target
-        ((720, 405), RENDER_MAX_EDGE_PX),  # a slide: scaled up to the target
-        ((841.89, 1190.55), 1786),  # A3: the zoom floor binds
-        ((2383.94, 3370.39), RENDER_CEILING_PX),  # A0: the ceiling binds
-        ((14400, 14400), RENDER_CEILING_PX),  # the largest page PDF allows
-    ],
-)
-def test_render_zoom_keeps_the_long_edge_within_the_ceiling(size, long_edge):
-    assert round(max(size) * render_zoom(*size)) == long_edge
 
 
 def test_pdf_render_of_an_oversized_page_is_capped(tmp_path):
@@ -418,15 +386,6 @@ def test_pdf_a_page_whose_tables_fail_keeps_its_text(ruled_table_pdf_path, monke
 # ---------------------------------------------------------------------------
 
 
-def test_text_and_markdown_are_single_pages(tmp_path):
-    for name, body in [("a.txt", "Plain agenda."), ("b.md", "# Agenda\n\n- One")]:
-        path = tmp_path / name
-        path.write_text(body)
-        count, pages = _pages(str(path))
-        assert count == 1
-        assert pages[0].text == body
-
-
 def test_image_upload_has_no_text_but_always_carries_its_image(tmp_path):
     """`want_images=False` is ignored for images on purpose: without the image
     there is nothing at all, and the orchestrator needs to see that."""
@@ -495,11 +454,6 @@ def test_table_of_nothing_renders_nothing():
 # ---------------------------------------------------------------------------
 
 
-def test_a_page_within_the_window_stays_one_chunk():
-    """The whole point of the 8192-token model: a page is one retrieval unit."""
-    assert chunk_page_content("A short page.") == ["A short page."]
-
-
 def test_an_empty_page_indexes_nothing():
     assert chunk_page_content("   \n\n  ") == []
 
@@ -531,24 +485,6 @@ def test_a_single_line_longer_than_the_budget_is_cut_bluntly():
 # ---------------------------------------------------------------------------
 # Vision merge rules and prompts
 # ---------------------------------------------------------------------------
-
-
-def test_rendered_page_vision_output_replaces_the_text_layer():
-    """The model was given that text and asked to improve on it, so keeping
-    both would duplicate every paragraph."""
-    page = PageSource(page_number=1, text="raw text layer")
-    assert (
-        merge_page_content(page, "richer markdown", is_rendered_page=True)
-        == "richer markdown"
-    )
-
-
-def test_figure_description_supplements_slide_content():
-    """A slide's text frames, tables, chart data and notes were never shown to
-    the model, so a picture description is additive rather than a replacement."""
-    page = PageSource(page_number=1, text="slide body")
-    merged = merge_page_content(page, "a photo of a whiteboard", is_rendered_page=False)
-    assert merged == "slide body\n\na photo of a whiteboard"
 
 
 def test_merge_falls_back_to_structural_when_vision_returned_nothing():

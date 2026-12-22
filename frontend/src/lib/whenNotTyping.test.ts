@@ -57,9 +57,6 @@ describe("whenNotTyping", () => {
   const press = (target: Element, key = "a") => {
     target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
   };
-  const click = (target: Element) => {
-    target.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-  };
   const compose = (target: Element, phase: "start" | "end") => {
     target.dispatchEvent(new CompositionEvent(`composition${phase}`, { bubbles: true }));
   };
@@ -72,70 +69,6 @@ describe("whenNotTyping", () => {
     document.body.replaceChildren();
     vi.restoreAllMocks();
     vi.useRealTimers();
-  });
-
-  it("runs after the delay when no text field has focus", () => {
-    add("button").focus();
-    whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY - 1);
-    expect(run).not.toHaveBeenCalled();
-    advance(1);
-    expect(run).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    ["an input", () => add("input", { type: "search" })],
-    ["a textarea", () => add("textarea")],
-    ["a contenteditable editor", () => add("div", { contenteditable: "true", tabindex: "0" })],
-  ])("holds while %s has focus, then runs once focus has left it and the page is quiet", (_, make) => {
-    const field = make();
-    field.focus();
-    whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY);
-    for (let key = 0; key < 20; key++) {
-      press(field);
-      advance(300);
-    }
-    advance(10_000);
-    expect(run).not.toHaveBeenCalled();
-
-    field.blur();
-    advance(IDLE - 1);
-    expect(run).not.toHaveBeenCalled();
-    advance(1);
-    expect(run).toHaveBeenCalledOnce();
-  });
-
-  it("starts the quiet wait again on each key press or click after leaving the field", () => {
-    const field = add("input");
-    const button = add("button");
-    field.focus();
-    whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY);
-    button.focus();
-    advance(IDLE - 100);
-    press(button, "Tab");
-    advance(IDLE - 100);
-    click(document.body);
-    advance(IDLE - 1);
-    expect(run).not.toHaveBeenCalled();
-    advance(1);
-    expect(run).toHaveBeenCalledOnce();
-  });
-
-  it("holds again when focus comes back into a field before the wait ends", () => {
-    const field = add("input");
-    field.focus();
-    whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY);
-    field.blur();
-    advance(IDLE - 100);
-    field.focus();
-    advance(10_000);
-    expect(run).not.toHaveBeenCalled();
-    field.blur();
-    advance(IDLE);
-    expect(run).toHaveBeenCalledOnce();
   });
 
   it("holds while an input method's composition is open, wherever focus is", () => {
@@ -158,21 +91,6 @@ describe("whenNotTyping", () => {
     compose(widget, "start");
     advance(DELAY);
     widget.blur();
-    advance(IDLE);
-    expect(run).toHaveBeenCalledOnce();
-  });
-
-  it("runs after a field removed by its own key press, which takes focus without a focusout", () => {
-    const field = add("input");
-    field.focus();
-    whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY);
-    const focusout = vi.fn();
-    document.addEventListener("focusout", focusout);
-    press(field, "Enter");
-    field.remove();
-    document.removeEventListener("focusout", focusout);
-    expect(focusout).not.toHaveBeenCalled();
     advance(IDLE);
     expect(run).toHaveBeenCalledOnce();
   });

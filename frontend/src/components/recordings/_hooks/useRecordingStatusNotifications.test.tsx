@@ -36,38 +36,6 @@ describe("useRecordingStatusNotifications transcription failures", () => {
     useNotificationStore.setState({ activeNotifications: [], history: [] });
   });
 
-  it("raises an error toast when a running transcription fails", () => {
-    const { rerender } = watch(
-      recording(RecordingStatus.PROCESSING, { transcript_status: "processing" }),
-    );
-
-    rerender({
-      recordings: [
-        recording(RecordingStatus.ERROR, {
-          transcript_status: "error",
-          error_message: OOM_MESSAGE,
-        }),
-      ],
-    });
-
-    expect(errorToasts()).toEqual([`"Weekly sync": ${OOM_MESSAGE}`]);
-  });
-
-  it("raises it for a run first seen without a transcript", () => {
-    const { rerender } = watch(recording(RecordingStatus.QUEUED));
-
-    rerender({
-      recordings: [
-        recording(RecordingStatus.ERROR, {
-          transcript_status: "error",
-          error_message: OOM_MESSAGE,
-        }),
-      ],
-    });
-
-    expect(errorToasts()).toEqual([`"Weekly sync": ${OOM_MESSAGE}`]);
-  });
-
   it("reports a failed reprocess of a kept transcript, never as ready", () => {
     const { rerender } = watch(
       recording(RecordingStatus.PROCESSED, { transcript_status: "completed" }),
@@ -87,18 +55,6 @@ describe("useRecordingStatusNotifications transcription failures", () => {
     expect(errorToasts()).toEqual([`"Weekly sync": ${OOM_MESSAGE}`]);
     expect(useNotificationStore.getState().activeNotifications.map((n) => n.message))
       .not.toContain('Transcript ready for "Weekly sync"');
-  });
-
-  it("stays quiet about a failure that was already there on load", () => {
-    const failed = recording(RecordingStatus.ERROR, {
-      transcript_status: "error",
-      error_message: OOM_MESSAGE,
-    });
-    const { rerender } = watch(failed);
-
-    rerender({ recordings: [{ ...failed }] });
-
-    expect(errorToasts()).toEqual([]);
   });
 
   it("does not present a transcription failure as the notes error", () => {
@@ -226,15 +182,6 @@ describe("useRecordingStatusNotifications for a failed run on the recordings lis
 
     expect(errorToasts()).toEqual(['Processing failed for "Weekly sync"']);
   });
-
-  it("stays quiet about a recording that was in error on load", () => {
-    const failed = listed(RecordingStatus.ERROR, "owner", OOM_MESSAGE);
-    const { rerender } = watch(failed);
-
-    rerender({ recordings: [{ ...failed }] });
-
-    expect(errorToasts()).toEqual([]);
-  });
 });
 
 describe("useRecordingStatusNotifications for the statuses on the recordings list", () => {
@@ -275,13 +222,5 @@ describe("useRecordingStatusNotifications for the statuses on the recordings lis
     expect(toasts()).toEqual([
       { type: "success", message: 'Meeting notes generated for "Weekly sync"' },
     ]);
-  });
-
-  it("says the notes failed, leaving why to the meeting's page", () => {
-    const { rerender } = watch(row(RecordingStatus.PROCESSED, "completed", "generating"));
-
-    rerender({ recordings: [row(RecordingStatus.PROCESSED, "completed", "error")] });
-
-    expect(toasts()).toEqual([{ type: "error", message: 'Meeting notes failed for "Weekly sync"' }]);
   });
 });

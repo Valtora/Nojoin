@@ -201,48 +201,5 @@ def test_cli_provider_dispatches_and_relays_byte_identical(monkeypatch):
     asyncio.run(_run())
 
 
-def test_non_cli_provider_is_not_dispatched(monkeypatch):
-    async def _run():
-        engine, maker = await _make_session_maker()
-        dispatched: list = []
-        ollama = ResolvedLLMConfig(
-            provider="ollama",
-            api_key=None,
-            model="llama3",
-            api_url="http://x",
-            merged_config={},
-        )
-        monkeypatch.setattr(
-            routes_chat, "resolve_llm_config_async", lambda *a, **k: _fake_async(ollama)
-        )
-        monkeypatch.setattr(
-            celery_app, "send_task", _rag_and_dispatch_stubs(dispatched)
-        )
-        monkeypatch.setattr(routes_chat, "async_session_maker", maker)
-
-        class _FakeBackend:
-            def ask_question_streaming(self, **kwargs):
-                yield "answer"
-
-        monkeypatch.setattr(
-            "backend.api.v1.endpoints.transcripts.get_llm_backend_with_secondary",
-            lambda cfg: _FakeBackend(),
-        )
-
-        user = SimpleNamespace(id=1, settings={})
-        async with maker() as session:
-            response = await routes_chat.chat_with_meeting(
-                "p1", ChatRequest(message="Hi"), db=session, current_user=user
-            )
-            frames = [chunk async for chunk in response.body_iterator]
-
-        # Inline (non-CLI) path streamed, and no chat task was dispatched.
-        assert any('"token": "answer"' in f for f in frames)
-        assert not any(name.endswith("meeting_chat_task") for name, _ in dispatched)
-        await engine.dispose()
-
-    asyncio.run(_run())
-
-
 async def _fake_async(value):
     return value

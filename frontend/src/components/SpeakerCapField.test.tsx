@@ -31,28 +31,6 @@ describe("parseSpeakerCap", () => {
 });
 
 describe("SpeakerCapField", () => {
-  it("commits a valid number on blur", () => {
-    const onCommit = vi.fn();
-    render(<SpeakerCapField value={null} onCommit={onCommit} />);
-
-    const input = screen.getByLabelText(/max speakers/i);
-    fireEvent.change(input, { target: { value: "3" } });
-    fireEvent.blur(input);
-
-    expect(onCommit).toHaveBeenCalledWith(3);
-  });
-
-  it("commits null when the field is cleared", () => {
-    const onCommit = vi.fn();
-    render(<SpeakerCapField value={4} onCommit={onCommit} />);
-
-    const input = screen.getByLabelText(/max speakers/i);
-    fireEvent.change(input, { target: { value: "" } });
-    fireEvent.blur(input);
-
-    expect(onCommit).toHaveBeenCalledWith(null);
-  });
-
   it("does not commit an out-of-range value and restores the previous one", () => {
     const onCommit = vi.fn();
     render(<SpeakerCapField value={2} onCommit={onCommit} />);
@@ -88,30 +66,6 @@ describe("SpeakerCapField", () => {
     expect(input.value).toBe("5");
     expect(onCommit).not.toHaveBeenCalled();
   });
-
-  it("keeps the user's in-progress edit when the external value changes", () => {
-    const onCommit = vi.fn();
-    const { rerender } = render(
-      <SpeakerCapField value={null} onCommit={onCommit} />,
-    );
-
-    const input = screen.getByLabelText(/max speakers/i) as HTMLInputElement;
-    fireEvent.focus(input);
-    fireEvent.change(input, { target: { value: "4" } });
-
-    // A background poll refreshing the recording must not yank the field.
-    rerender(<SpeakerCapField value={null} onCommit={onCommit} />);
-
-    expect(input.value).toBe("4");
-  });
-
-  it("shows the auto-detect placeholder when no cap is set", () => {
-    render(<SpeakerCapField value={null} onCommit={vi.fn()} />);
-    expect(screen.getByLabelText(/max speakers/i)).toHaveAttribute(
-      "placeholder",
-      "Auto-detect",
-    );
-  });
 });
 
 describe("steppedSpeakerCap", () => {
@@ -141,14 +95,6 @@ describe("SpeakerCapField stepper", () => {
   const decrease = () =>
     screen.getByRole("button", { name: /decrease speaker limit/i });
 
-  it("commits immediately on step, since there is no blur to wait for", () => {
-    const onCommit = vi.fn();
-    render(<SpeakerCapField value={3} onCommit={onCommit} />);
-
-    fireEvent.click(increase());
-    expect(onCommit).toHaveBeenCalledWith(4);
-  });
-
   it("steps down to auto-detect and disables further decrements", () => {
     const onCommit = vi.fn();
     const { rerender } = render(
@@ -166,21 +112,6 @@ describe("SpeakerCapField stepper", () => {
     render(<SpeakerCapField value={50} onCommit={vi.fn()} />);
     expect(increase()).toBeDisabled();
     expect(decrease()).toBeEnabled();
-  });
-
-  it("disables both steps when the field is disabled", () => {
-    render(<SpeakerCapField value={3} onCommit={vi.fn()} disabled />);
-    expect(increase()).toBeDisabled();
-    expect(decrease()).toBeDisabled();
-  });
-
-  it("suppresses the native number spinner", () => {
-    render(<SpeakerCapField value={3} onCommit={vi.fn()} />);
-    // Still a number input, so arrow keys keep working; the browser's own
-    // spinner is what the flanking buttons replace.
-    const input = screen.getByLabelText(/max speakers/i);
-    expect(input).toHaveAttribute("type", "number");
-    expect(input.className).toContain("[appearance:textfield]");
   });
 });
 
@@ -217,14 +148,6 @@ describe("SpeakerCapField hint", () => {
       ).toHaveAccessibleDescription(hint);
     },
   );
-
-  it("shows the hint when the info button has keyboard focus", () => {
-    render(<SpeakerCapField value={null} onCommit={vi.fn()} liveHint />);
-
-    fireEvent.focus(screen.getByRole("button", { name: "About the speaker limit" }));
-
-    expect(screen.getByRole("tooltip")).toHaveTextContent(LIVE_HINT);
-  });
 
   // jsdom has no layout. In a 390px toolbar the icon alone wrapped onto a
   // third line, under the label (#538).

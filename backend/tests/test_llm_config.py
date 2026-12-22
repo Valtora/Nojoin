@@ -53,25 +53,6 @@ def test_merge_llm_config_uses_meeting_edge_model_when_present() -> None:
     assert resolved.model == "gpt-4.1-mini"
 
 
-def test_merge_llm_config_falls_back_to_main_model_without_meeting_edge_override() -> (
-    None
-):
-    resolved = _merge_llm_config(
-        base_config={
-            "llm_provider": "anthropic",
-            "anthropic_model": "claude-sonnet-4",
-            "anthropic_live_model": None,
-        },
-        system_keys={"anthropic_api_key": "sk-system"},
-        owner_settings=None,
-        user_settings=None,
-        purpose=LLM_PURPOSE_MEETING_EDGE,
-    )
-
-    assert resolved.provider == "anthropic"
-    assert resolved.model == "claude-sonnet-4"
-
-
 def test_merge_llm_config_prefers_user_meeting_edge_override() -> None:
     resolved = _merge_llm_config(
         base_config={
@@ -131,29 +112,6 @@ def test_merge_llm_config_resolves_secondary_ollama_context_window() -> None:
     assert secondary is not None
     assert secondary.provider == "ollama"
     assert secondary.context_window == 65536
-
-
-def test_merge_llm_config_prefers_config_backed_model_defaults_over_owner_settings() -> (
-    None
-):
-    resolved = _merge_llm_config(
-        base_config={
-            "llm_provider": "openai",
-            "openai_model": "gpt-4.1",
-            "openai_live_model": "gpt-4.1-mini",
-        },
-        system_keys={},
-        owner_settings={
-            "llm_provider": "anthropic",
-            "openai_live_model": "gpt-4.1-nano",
-            "anthropic_model": "claude-sonnet-4",
-        },
-        user_settings=None,
-        purpose=LLM_PURPOSE_MEETING_EDGE,
-    )
-
-    assert resolved.provider == "openai"
-    assert resolved.model == "gpt-4.1-mini"
 
 
 def test_cli_oauth_resolves_to_cli_provider_with_async_model() -> None:
@@ -256,13 +214,6 @@ def test_cli_config_never_blocks_missing_configuration() -> None:
     assert cli.api_key is None
     assert cli.model is None
     assert cli.missing_configuration_message() is None
-
-
-def test_non_cli_usage_model_falls_through() -> None:
-    for usage_model in (None, "", "byok", "ollama"):
-        user_settings = None if usage_model is None else {"usage_model": usage_model}
-        merged = _merged_with(user_settings)
-        assert _maybe_cli_config(merged, LLM_PURPOSE_DEFAULT) is None
 
 
 def test_owner_usage_model_does_not_leak_to_user() -> None:

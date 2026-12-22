@@ -91,11 +91,19 @@ jobs:
             proton:
               - 'proton/**'
 
-  backend-tests:
-    name: Backend tests
+  # The suite runs in parts, one job each, with four pytest-xdist workers to a
+  # job. backend/tests/suite_shards.py deals the test files out, and
+  # `Backend tests` below proves the parts add up to the whole suite.
+  backend-test-shards:
+    name: Backend tests, part ${{ matrix.shard }}
     needs: detect-changes
     if: needs.detect-changes.outputs.backend == 'true' || needs.detect-changes.outputs.scripts == 'true' || needs.detect-changes.outputs.deployment == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The number of parts follows from this list.
+        shard: [1, 2]
 
     # The suite runs on SQLite, which cannot stand in for Postgres on driver
     # behaviour. The bind parameter ceiling that broke finalize on a two-hour
@@ -118,7 +126,10 @@ jobs:
           POSTGRES_DB: nojoin_test
         ports:
           - 5432:5432
+        # In memory: the suite makes and drops databases throughout, and on
+        # disk each waits for its files to be synced.
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
@@ -132,13 +143,15 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: requirements/test.txt
 
+      # The runners have no GPU, so torch comes from PyTorch's CPU index, which
+      # spares 4 GB of CUDA libraries. uv installs the rest from PyPI as pip
+      # would, and is quicker without a cache than pip was with one.
       - name: Install backend test dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements/test.txt
+          python -m pip install uv==0.14.0
+          uv pip install --system --torch-backend cpu \
+            -r requirements/test.txt pytest-xdist==3.9.0
 
       # The images ship ffmpeg, and the tests that run real media through it
       # skip where it is missing. The images compile their own trimmed 8.1
@@ -184,7 +197,40 @@ jobs:
       - name: Run backend tests
         env:
           NOJOIN_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/nojoin_test
-        run: pytest
+        run: >-
+          pytest -n 4 --dist worksteal
+          --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+          --shard-report=backend-tests-${{ matrix.shard }}.json
+
+      - name: Upload the list of tests run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-tests-${{ matrix.shard }}
+          path: backend-tests-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Fails if a test ran in no part, or in two, so a mistake in the split can't
+  # drop one unseen.
+  backend-tests:
+    name: Backend tests
+    needs: backend-test-shards
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the lists of tests run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: backend-tests-*
+          path: ${{ runner.temp }}/backend-tests
+          merge-multiple: true
+
+      - name: Check every test ran once
+        run: python3 scripts/check_test_shards.py "$RUNNER_TEMP"/backend-tests/*.json
 
   migration-tests:
     name: Migrations (Postgres)
@@ -593,6 +639,7 @@ jobs:
     if: always()
     needs:
       - detect-changes
+      - backend-test-shards
       - backend-tests
       - migration-tests
       - python-quality
@@ -613,6 +660,8 @@ jobs:
       - name: Verify required jobs passed or were skipped
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          BACKEND_NEEDED: ${{ needs.detect-changes.outputs.backend == 'true' || needs.detect-changes.outputs.scripts == 'true' || needs.detect-changes.outputs.deployment == 'true' }}
+          BACKEND_TESTS: ${{ needs.backend-tests.result }}
         run: |
           set -euo pipefail
           echo "dependency results: ${RESULTS}"
@@ -622,4 +671,9 @@ jobs:
               exit 1
             fi
           done
+          # Anything short of a pass here means a part of the suite went missing.
+          if [[ "${BACKEND_NEEDED}" == "true" && "${BACKEND_TESTS}" != "success" ]]; then
+            echo "The backend tests were needed and did not all run (${BACKEND_TESTS})." >&2
+            exit 1
+          fi
           echo "All required jobs passed or were skipped."

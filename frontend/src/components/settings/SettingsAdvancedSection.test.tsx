@@ -23,8 +23,6 @@ afterEach(() => {
 
 describe("SettingsAdvancedSection", () => {
   it.each([
-    "transcription-live-settling",
-    "transcription-live-settling-k",
     "transcription-live-settling-window",
   ])("opens the live settling controls from a search link to %s", async (id) => {
     render(

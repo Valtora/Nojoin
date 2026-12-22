@@ -9,7 +9,6 @@ from datetime import datetime
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.ext.asyncio import (
@@ -21,7 +20,6 @@ from sqlalchemy.ext.asyncio import (
 from sqlmodel import Session
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.core.db import driver_urls
 from backend.core.security import MCP_READ_SCOPE
 from backend.mcp_server.auth import current_mcp_scopes, current_mcp_user
@@ -34,6 +32,7 @@ from backend.models.user import User
 from backend.services.meeting_analytics.query import compute_recording_analytics
 from backend.services.person_meetings import _MEETINGS, COUNTED_SPEAKER_STATUS
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 from backend.utils.canonical_pipeline.speaker import (
     refresh_recording_speaker_usage_state,
 )
@@ -97,8 +96,7 @@ async def history(postgres_test_url: str) -> AsyncIterator[HistoryDatabase]:
 
 @pytest.fixture
 async def client(history: HistoryDatabase) -> AsyncIterator[AsyncClient]:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def database() -> AsyncIterator[AsyncSession]:
         async with history.sessions() as session:

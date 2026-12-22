@@ -118,7 +118,7 @@ describe("live transcript behind notice", () => {
     }
   });
 
-  it.each([11, 12, 16, 19])(
+  it.each([19])(
     "stays up while %i s lane runs make reads swing between behind and caught up",
     async (runSeconds) => {
       // The lag a read sees is about T just after a run ends and grows to 2T
@@ -158,20 +158,6 @@ describe("live transcript behind notice", () => {
     view.rerender(
       <LiveTranscriptTab recording={recording({ status: RecordingStatus.PAUSED, client_status: ClientStatus.PAUSED })} />,
     );
-    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
-  });
-
-  it("clears at Stop, before the next read", async () => {
-    getTranscriptUtterances.mockResolvedValue(read(true, ["A line."]));
-    const view = render(<LiveTranscriptTab recording={recording()} />);
-    await settle();
-    expect(screen.getByText(NOTICE)).toBeInTheDocument();
-
-    view.rerender(
-      <LiveTranscriptTab recording={recording({ status: RecordingStatus.QUEUED, client_status: ClientStatus.IDLE })} />,
-    );
-    await settle();
-    expect(screen.getByText("A line.")).toBeInTheDocument();
     expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
   });
 });

@@ -72,9 +72,11 @@ The `CI` workflow in [ci.yml](../.github/workflows/ci.yml) runs on pull requests
 | `Docs validation`, `Alembic validation`, `Whitespace check`, `Held pin drift check` | always run |
 | `Dependency vulnerability scan` (Trivy) | always runs, never fails |
 
+The backend suite runs in two jobs at once, `Backend tests, part 1` and `part 2`, each with four pytest-xdist workers. [suite_shards.py](../backend/tests/suite_shards.py) gives each test file to one part, and every part reports what it collected and what it ran. `Backend tests` then reads the reports with [check_test_shards.py](../scripts/check_test_shards.py) and fails unless every test collected ran in exactly one part. A skipped test counts as run, so the job also names every skip: more than usual means the runner has lost something, such as ffmpeg or Postgres. To change the number of parts, edit the `shard` list in `ci.yml`. The runners have no GPU, so these jobs install torch from PyTorch's CPU index.
+
 A change to a deployment path (`docker/**`, `docker-compose*.yml`, `nginx/**` or `.github/workflows/ci.yml`) also runs the first seven jobs. Other workflow files run only the always-on jobs.
 
-The one required status check is `CI gate`. It depends on every job except the dependency scan, fails if any of them failed or was cancelled, and counts a skipped job as a pass, so it reports on every pull request, documentation-only ones included.
+The one required status check is `CI gate`. It depends on every job except the dependency scan, fails if any of them failed or was cancelled, and counts a skipped job as a pass, so it reports on every pull request, documentation-only ones included. `Backend tests` is the exception: when its paths changed, the gate needs a pass, because a skip there means a part never reported.
 
 Local equivalents:
 
@@ -96,6 +98,8 @@ npm ci
 npm run typecheck
 npm test
 ```
+
+`pytest` alone runs the suite in one process. With pytest-xdist installed (`pip install pytest-xdist`), `pytest -n 4 --dist worksteal` runs it as a CI job does, and `pytest --shard=1/2` runs one part.
 
 The check names are `lint`, `format`, `whitespace`, `filesize`, `blindexcept`, `heldpins`, `typecheck`, `docs`, `alembic` and `tests`. The demo server's tests are in [demo/README.md](../demo/README.md#tests).
 
@@ -350,6 +354,8 @@ NOJOIN_TEST_POSTGRES_URL=postgresql://postgres:postgres@localhost:55432/nojoin_t
 
 ### Test Reliability
 
+- **Parallel runs.** Under `pytest -n`, [xdist_worker.py](../backend/tests/xdist_worker.py) gives each worker its own database on the `NOJOIN_TEST_POSTGRES_URL` server, named after the worker (`nojoin_test_gw0`), and its own temporary directory, and removes both at the end. The data directory is each process's own already. A run that was killed leaves its databases behind, and the next one replaces them. `pg_locks` and `pg_stat_activity` cover the whole server, so the tests that wait for a lock count only sessions on `current_database()`.
+- **Shared API app.** FastAPI resolves an app's routes on its first request, 0.1 to 0.3 s for the whole API. `shared_api_app` in [shared_app.py](../backend/tests/shared_app.py) hands a test an app that keeps its resolved routes from the last one. `conftest.py` clears its dependency overrides after each test, and drops an app the test changed in any other way.
 - **Durations.** `pyproject.toml` sets `--durations=15`, so every `pytest` run lists the fifteen slowest tests. If a test you touched is near the top, trim its fixtures or narrow it. A slow test worth keeping gets a tracking issue with the `slow-test` label.
 - **Flaky tests.** Report a test that passes and fails with no code change as described in [CONTRIBUTING.md](../.github/CONTRIBUTING.md#reporting-issues); triage adds the `flaky` label. Fix it by removing the nondeterminism (timing, ordering, shared state, network), not by re-running it. A skip or `xfail` needs a linked issue and a stated condition for removing it.
 - **No Redis.** `backend/tests/conftest.py` fails any test that opens a Redis connection, printing `Test opened a real Redis connection` and the call site. Take the `stub_celery_dispatch` fixture for a Celery dispatch, `stub_meeting_edge_dispatch` for transcript mutations, or stub the client the code uses. Stub an attribute on a shared object (`celery_app.send_task`) or a function in its defining module; a stub on a package that re-exports a helper misses callers that imported the name earlier.

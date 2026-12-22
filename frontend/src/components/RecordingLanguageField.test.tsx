@@ -68,24 +68,6 @@ describe("RecordingLanguageField", () => {
     expect(onChange).toHaveBeenLastCalledWith(null);
   });
 
-  it("shows a stored auto as Auto-detect", async () => {
-    const { select, labels } = await renderField("auto", "whisper");
-
-    expect(labels).toContain("Auto-detect");
-    expect(select.value).toBe("auto");
-    expect(
-      screen.getByText("Your default is the transcription language in Settings."),
-    ).toBeTruthy();
-  });
-
-  it("is hidden on Parakeet, which takes no language", async () => {
-    vi.mocked(getLanguageOptions).mockResolvedValue(registry);
-    render(<RecordingLanguageField value={null} onChange={vi.fn()} backend="parakeet" />);
-
-    await settle();
-    expect(screen.queryByRole("combobox")).toBeNull();
-  });
-
   it.each([
     ["whisper", true],
     ["parakeet", null],

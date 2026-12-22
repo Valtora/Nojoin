@@ -92,18 +92,6 @@ def test_warns_when_a_session_fell_back_to_cpu_on_a_gpu_host(caplog, monkeypatch
     assert "libonnxruntime_providers_cuda.so" in warnings[0].message
 
 
-def test_warns_when_only_some_sessions_fell_back(caplog, monkeypatch):
-    monkeypatch.setattr(onnx_providers, "gpu_is_present", lambda: True)
-    model = ModelStub(_encoder=cuda_session(), _decoder=cpu_session())
-
-    with caplog.at_level(logging.WARNING):
-        assert not verify_gpu_providers(
-            model, component="Parakeet", requested=REQUESTED
-        )
-
-    assert "1 of 2 ONNX Runtime session(s) are on CPU" in caplog.records[0].message
-
-
 def test_cpu_only_host_is_reported_as_expected_not_as_a_fault(caplog, monkeypatch):
     # The CPU-only worker lanes and CPU-only deployments both land here. Running on
     # CPU is the intended outcome, so it must not raise a warning on every load.

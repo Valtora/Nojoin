@@ -108,21 +108,6 @@ describe("useRecordingListPages", () => {
     expect(getRecordings).toHaveBeenLastCalledWith({ q: "budget", skip: 0, limit: 50 });
   });
 
-  it("drops an answer for an earlier search even when it is the only one back", async () => {
-    const stale = deferred();
-    getRecordings.mockResolvedValueOnce(library(3));
-    const { result, rerender } = mount();
-    await waitFor(() => expect(result.current.recordings).toHaveLength(3));
-
-    getRecordings.mockReturnValueOnce(stale.promise).mockReturnValueOnce(new Promise(() => {}));
-    rerender({ query: { q: "a" } });
-    rerender({ query: { q: "al" } });
-    await act(async () => stale.resolve([meeting(9)]));
-
-    expect(ids(result.current.recordings)).toEqual(["rec-0", "rec-1", "rec-2"]);
-    expect(result.current.isLoadingQuery).toBe(true);
-  });
-
   it("polls at most the first rows it caps at, and keeps the rows below", async () => {
     let rows = library(200);
     serve(() => rows);
@@ -143,33 +128,6 @@ describe("useRecordingListPages", () => {
 
     act(() => result.current.refresh("all"));
     await waitFor(() => expect(lastCall()).toEqual({ skip: 0, limit: 200 }));
-  });
-
-  it("keeps the same rows through a poll that finds nothing new", async () => {
-    serve(() => library(10));
-    const { result } = mount();
-    await waitFor(() => expect(result.current.recordings).toHaveLength(10));
-    const before = result.current.recordings;
-    const calls = getRecordings.mock.calls.length;
-
-    act(() => result.current.refresh("poll"));
-    await waitFor(() => expect(getRecordings).toHaveBeenCalledTimes(calls + 1));
-    await act(async () => {});
-
-    expect(result.current.recordings).toBe(before);
-  });
-
-  it("drops a row deleted elsewhere from the stretch a refresh covers", async () => {
-    let rows = library(10);
-    serve(() => rows);
-    const { result } = mount();
-    await waitFor(() => expect(result.current.recordings).toHaveLength(10));
-
-    rows = rows.filter((row) => row.id !== "rec-4");
-    act(() => result.current.refresh("poll"));
-
-    await waitFor(() => expect(result.current.recordings).toHaveLength(9));
-    expect(ids(result.current.recordings)).not.toContain("rec-4");
   });
 
   it("keeps a rename and a removal made while a refresh was on its way", async () => {

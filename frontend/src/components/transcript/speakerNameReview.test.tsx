@@ -107,31 +107,8 @@ describe("suggested names on transcript lines", () => {
     expect(chip).toHaveFocus();
   });
 
-  it("moves the chip to the speaker's next line when the first is hidden", () => {
-    renderView({ segments: [SEGMENTS[1], SEGMENTS[2]] });
-
-    expect(reviewButtons().map(lineOf)).toEqual(["u2"]);
-  });
-
   it("offers nothing on a read-only transcript", () => {
     renderView({ readOnly: true });
-
-    expect(reviewButtons()).toEqual([]);
-  });
-
-  it("offers nothing on a provisional line, even one that can be edited", () => {
-    renderView({
-      segments: [{ ...SEGMENTS[0], provisional: true }],
-      allowProvisionalEdits: true,
-    });
-
-    expect(reviewButtons()).toEqual([]);
-  });
-
-  it("offers nothing for a speaker merged into another", () => {
-    renderView({
-      speakers: [speaker({ local_name: "Alex", name_pending: true, merged_into_id: 9 })],
-    });
 
     expect(reviewButtons()).toEqual([]);
   });

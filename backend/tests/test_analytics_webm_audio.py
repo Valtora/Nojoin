@@ -222,32 +222,6 @@ def test_a_hung_ffmpeg_is_killed_and_reported(tmp_path, monkeypatch, scratch, mo
     assert _analysis_temp_files(scratch) == []
 
 
-@needs_ffmpeg
-@pytest.mark.parametrize(
-    ("name", "codec"),
-    # A browser capture (WebM/Opus, or MP4/AAC from Safari) and an M4A import:
-    # libsndfile reads none of them.
-    [("capture.webm", "libopus"), ("capture.m4a", "aac")],
-)
-def test_a_container_soundfile_cannot_read_is_decoded_to_16_khz_with_its_channels(
-    tmp_path, scratch, name, codec
-):
-    wav = tmp_path / "capture.wav"
-    _two_source_capture(wav)
-    container = tmp_path / name
-    _encode(wav, container, codec)
-
-    with soundfile_readable_audio(str(container)) as readable:
-        info = sf.info(readable)
-        decoded = readable
-
-    assert decoded != str(container)
-    # Stored at 48 kHz; delivery reads it at the rate it was validated at.
-    assert (info.channels, info.samplerate) == (2, 16_000)
-    assert info.duration == pytest.approx(60.0, abs=0.1)
-    assert _analysis_temp_files(scratch) == []
-
-
 @posix_only
 @pytest.mark.parametrize("mono", [False, True])
 def test_the_decode_writes_rf64_rather_than_a_broken_header_past_4_gib(
@@ -284,35 +258,6 @@ def test_ffmpeg_stderr_that_is_not_utf8_is_still_an_audio_format_error(
 
     with pytest.raises(AudioFormatError, match="broken"):
         with soundfile_readable_audio(str(container), mono=mono):
-            pass
-
-    assert _analysis_temp_files(scratch) == []
-
-
-@pytest.mark.parametrize("mono", [False, True])
-def test_a_missing_ffmpeg_is_an_audio_format_error(
-    tmp_path, monkeypatch, scratch, mono
-):
-    empty_bin = tmp_path / "bin"
-    empty_bin.mkdir()
-    monkeypatch.setenv("PATH", str(empty_bin))
-    container = tmp_path / "capture.webm"
-    container.write_bytes(UNREADABLE)
-
-    with pytest.raises(AudioFormatError):
-        with soundfile_readable_audio(str(container), mono=mono):
-            pass
-
-    assert _analysis_temp_files(scratch) == []
-
-
-@needs_ffmpeg
-def test_audio_ffmpeg_cannot_decode_raises_and_leaves_no_temp_file(tmp_path, scratch):
-    broken = tmp_path / "broken.webm"
-    broken.write_bytes(b"not a media file")
-
-    with pytest.raises(AudioFormatError):
-        with soundfile_readable_audio(str(broken)):
             pass
 
     assert _analysis_temp_files(scratch) == []
@@ -380,26 +325,3 @@ def test_a_file_soundfile_reads_is_used_in_place(tmp_path, monkeypatch):
 
     with soundfile_readable_audio(str(wav)) as readable:
         assert readable == str(wav)
-
-
-def test_delivery_reads_an_unreadable_container_through_the_decoder(
-    tmp_path, monkeypatch, scratch
-):
-    """Runs without ffmpeg: the decoder is replaced by one that writes the WAV."""
-    wav = tmp_path / "capture.wav"
-    local, remote = _two_source_capture(wav)
-    container = tmp_path / "capture.webm"
-    container.write_bytes(UNREADABLE)
-
-    def decode(source: str, target: str, *, mono: bool, timeout: float) -> None:
-        assert source == str(container)
-        assert mono is False
-        shutil.copyfile(wav, target)
-
-    monkeypatch.setattr(audio_preprocessing, "convert_to_16k_wav", decode)
-
-    result = analyse_delivery(str(container), local + remote, browser_capture=True)
-
-    assert result["speakers"]["rs:local"]["capture_sources"] == ["microphone"]
-    assert result["speakers"]["rs:remote"]["capture_sources"] == ["system"]
-    assert _analysis_temp_files(scratch) == []

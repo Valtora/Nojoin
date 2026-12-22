@@ -23,7 +23,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, event, func, text
 from sqlalchemy.exc import OperationalError
@@ -32,7 +31,6 @@ from sqlalchemy.pool import NullPool
 from sqlmodel import Session, select
 
 from backend.api.deps import get_current_recording_client_user, get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.api.v1.endpoints import documents as documents_ep
 from backend.core.db import driver_urls
 from backend.models.document import Document, DocumentStatus
@@ -40,6 +38,7 @@ from backend.models.document_page import DocumentPage
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.user import User, UserRead, UserRole
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 from backend.utils import rate_limit
 from backend.worker.tasks import documents as document_tasks
 
@@ -99,8 +98,7 @@ def harness(postgres_test_url, tmp_path, monkeypatch, stub_celery_dispatch):
         async with maker() as session:
             yield session
 
-    app = FastAPI()
-    app.include_router(api_router)
+    app = shared_api_app(prefix="")
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user] = lambda: acting.user
     app.dependency_overrides[get_current_recording_client_user] = lambda: acting.user

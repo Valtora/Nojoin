@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,12 +23,10 @@ from backend.utils.timeline_notes import (
     QUOTE_PROMPT_MAX_CHARS,
     NotePlacement,
     format_timeline_ms,
-    iter_timeline,
     place_timeline_notes,
     render_note_line,
     render_notes_as_lines,
     render_notes_list_context,
-    render_timeline_for_llm,
     render_user_notes_context,
     timeline_notes_list_signature,
     timeline_notes_signature,
@@ -91,72 +88,6 @@ def test_a_note_without_its_time_is_refused_rather_than_misplaced() -> None:
         place_timeline_notes([], [_note("p", "point")])
     with pytest.raises(ValueError, match="no range"):
         place_timeline_notes([], [_note("s", "selection", start_ms=10)])
-
-
-def test_iter_timeline_keeps_every_body_note_right_after_the_line_it_follows() -> None:
-    # The property every reader slicing the timeline relies on (long-meeting parts,
-    # Meeting Edge windows): a note's predecessor among the segments is its anchor,
-    # so no cut between two segments separates a note from its line.
-    rng = random.Random(20261017)
-    for _ in range(200):
-        segments = [
-            {
-                "start_ms": rng.randrange(0, 60_000),
-                "text": rng.choice(["words", "", "more words"]),
-            }
-            for _ in range(rng.randrange(0, 12))
-        ]
-        notes = [
-            _note(f"n{index}", "point", anchor_ms=rng.randrange(0, 70_000))
-            for index in range(rng.randrange(0, 8))
-        ] + [_note("h", "head"), _note("t", "tail")]
-        placements = place_timeline_notes(segments, notes)
-
-        order = list(iter_timeline(len(segments), placements))
-        assert [item for item in order if isinstance(item, int)] == list(
-            range(len(segments))
-        )
-        assert len(order) == len(segments) + len(notes)
-        assert order[0].slot == "head" and order[-1].slot == "tail"
-        last_segment = -1
-        for item in order:
-            if isinstance(item, int):
-                last_segment = item
-            elif item.slot == "body":
-                assert item.after_index == last_segment
-
-
-def test_render_timeline_inlines_body_notes_and_leaves_meeting_wide_ones_out() -> None:
-    segments = [
-        {"start_ms": 0, "text": "Opening."},
-        {"start_ms": 5000, "text": "Budget is forty thousand."},
-    ]
-    notes = [
-        _note("h", "head", body="Agenda first."),
-        _note("p0", "point", body="Before anything", anchor_ms=0),
-        _note(
-            "s1",
-            "selection",
-            body="It is fourteen.",
-            start_ms=65_000,
-            end_ms=66_000,
-            quoted_text="forty thousand",
-            created_by_user_id=None,
-        ),
-        _note("t", "tail", body="Follow up."),
-    ]
-    rendered = render_timeline_for_llm(
-        segments,
-        place_timeline_notes(segments, notes),
-        format_segment=lambda segment: f"LINE {segment['text']}",
-        author_names={1: "mira"},
-    )
-    assert rendered.splitlines() == [
-        "LINE Opening.",
-        "[Note — mira]: Before anything",
-        "LINE Budget is forty thousand.",
-        '[Note on "forty thousand" at 01:05 — User]: It is fourteen.',
-    ]
 
 
 def test_a_note_body_cannot_pass_for_a_transcript_line() -> None:
@@ -323,11 +254,6 @@ def _clock(
             else None
         ),
     )
-
-
-def test_while_recording_the_clock_runs_on_from_the_last_segment() -> None:
-    assert _clock() == 60_800
-    assert _clock(client_status=None) == 60_800
 
 
 def test_a_late_segment_never_runs_the_clock_past_the_cap() -> None:

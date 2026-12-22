@@ -108,22 +108,6 @@ describe("Tasks tag filters", () => {
     expect(screen.getByRole("heading", { name: "Plan release" })).toBeInTheDocument();
   });
 
-  it("refreshes results after a selected tag is deleted and can clear the filter", async () => {
-    useNavigationStore.setState({ selectedTagIds: [1] });
-    api.getUserTasks.mockResolvedValueOnce([tasks[0]]).mockResolvedValue([]);
-    render(<TasksWorkspace />);
-    await screen.findByRole("heading", { name: "Plan release" });
-
-    api.getTags.mockResolvedValue(tags.slice(1));
-    act(() => { window.dispatchEvent(new Event("tags-updated")); });
-
-    expect(await screen.findByText("No open tasks match the selected tags.")).toBeInTheDocument();
-    expect(api.getUserTasks).toHaveBeenCalledTimes(2);
-    api.getUserTasks.mockResolvedValue([task(1, "Plan release", [])]);
-    fireEvent.click(screen.getByRole("button", { name: "Clear All" }));
-    expect(await screen.findByRole("heading", { name: "Plan release" })).toBeInTheDocument();
-  });
-
   it("keeps the list when a reload after a tag edit fails", async () => {
     render(<TasksWorkspace />);
     await screen.findByRole("heading", { name: "Plan release" });

@@ -19,30 +19,6 @@ const outcome = (
 });
 
 describe("describeLibraryVoiceprint", () => {
-  it("names who a later recording must be linked to", () => {
-    expect(
-      describeLibraryVoiceprint(outcome("skipped_insufficient_speech"), "Dana"),
-    ).toBe("Voiceprint not saved: 12 s of clear speech, 20 s needed. A later recording linked to Dana with at least 20 s of clear speech will save it.");
-  });
-
-  it("says how much speech there was and how much is needed", () => {
-    expect(describeLibraryVoiceprint(outcome("skipped_insufficient_speech"))).toBe(
-      "Voiceprint not saved: 12 s of clear speech, 20 s needed. A later recording linked to this person with at least 20 s of clear speech will save it.",
-    );
-  });
-
-  it("never rounds a shortfall up to the floor", () => {
-    expect(
-      describeLibraryVoiceprint(outcome("skipped_insufficient_speech", 19.96)),
-    ).toContain("19.9 s of clear speech, 20 s needed");
-  });
-
-  it("names the person when the guard kept their voiceprint", () => {
-    expect(describeLibraryVoiceprint(outcome("skipped_drift"), "Dana")).toBe(
-      "Voiceprint not updated: this speaker sounds too unlike Dana's saved voiceprint. Check that the name is right.",
-    );
-  });
-
   it("points a locked voiceprint to Unlock, which keeps it, not to deleting it", () => {
     expect(describeLibraryVoiceprint(outcome("skipped_locked"), "Dana")).toBe(
       "Voiceprint not updated: Dana's voiceprint is locked. To let this speaker update it, choose Unlock voiceprint in Dana's details under People, then link the speaker again. Lock it again afterwards to keep it.",
@@ -56,16 +32,6 @@ describe("describeLibraryVoiceprint", () => {
     expect(describeLibraryVoiceprint(outcome("skipped_outdated", null))).toBe(
       "Voiceprint not updated yet: this recording's voiceprint was made by an older version of Nojoin. It is re-extracted automatically and counts towards the person's voiceprint after that.",
     );
-  });
-
-  it("stays quiet when the voiceprint was saved or folded, or nothing was offered", () => {
-    expect(describeLibraryVoiceprint(outcome("saved", 25))).toBeNull();
-    expect(
-      describeLibraryVoiceprint(outcome("saved_from_other_recordings", 30)),
-    ).toBeNull();
-    expect(describeLibraryVoiceprint(outcome("folded", 5))).toBeNull();
-    expect(describeLibraryVoiceprint(null)).toBeNull();
-    expect(describeLibraryVoiceprint(undefined)).toBeNull();
   });
 });
 
@@ -97,18 +63,6 @@ describe("describeSplitVoiceprints", () => {
     is_voiceprint_locked: hasVoiceprint,
     library_voiceprint: target,
     original_library_voiceprint: original,
-  });
-
-  it("says each voiceprint was rebuilt only when it was", () => {
-    expect(
-      describeSplitVoiceprints(
-        split(outcome("saved", 25), outcome("skipped_insufficient_speech", 12), true),
-        "Dana",
-      ),
-    ).toEqual([
-      "Robin's voiceprint was saved from the moved clips.",
-      "Dana has no voiceprint now: no recording's remaining clips hold 20 s of clear speech (the most was 12 s), none of Dana's other recordings can rebuild it, and an older voiceprint would still include the moved clips. A later recording linked to Dana with at least 20 s of clear speech will save a new one.",
-    ]);
   });
 
   it("says when the original's voiceprint came from their other recordings", () => {

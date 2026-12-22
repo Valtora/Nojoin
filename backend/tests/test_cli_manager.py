@@ -530,16 +530,6 @@ def test_record_usage_increments_daily_rollup(monkeypatch):
     assert cred.last_rate_limit_at is not None
 
 
-def test_record_usage_without_data_is_noop(monkeypatch):
-    engine = _sqlite_engine()
-    _seed(engine, expires_at=utc_now() + timedelta(hours=2))
-    monkeypatch.setattr(
-        "backend.processing.cli.manager.get_sync_session", lambda: Session(engine)
-    )
-    CliConversationManager()._record_usage(1, _TurnUsage())
-    assert _read_usage(engine) == []
-
-
 def test_codex_login_parses_verification_url_and_code():
     """The pty-output parsing is the fragile bit — lock it to real codex output."""
     from backend.processing.cli import codex_login

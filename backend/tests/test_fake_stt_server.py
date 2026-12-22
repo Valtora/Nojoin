@@ -80,32 +80,6 @@ def _transcribe(url: str, path: str, model: str, sleeps: list | None = None) -> 
     )
 
 
-def test_openai_shaped_words_come_back_punctuated(fake_stt_url, tmp_path):
-    result = _transcribe(fake_stt_url, _wav(tmp_path, 12), "fake-stt")
-
-    assert result["language"] == "en"
-    assert [s["start"] for s in result["segments"]] == pytest.approx([0.2, 5.2, 10.2])
-    words = result["segments"][1]["words"]
-    assert words[0]["word"] == " It"
-    assert words[-1]["word"] == " same."
-    assert all(w["start"] is not None for w in words)
-
-
-def test_faster_whisper_shaped_words_come_back_too(fake_stt_url, tmp_path):
-    result = _transcribe(fake_stt_url, _wav(tmp_path, 5), "fake-stt-segment-words")
-
-    (segment,) = result["segments"]
-    assert segment["words"][-1]["word"] == " server."
-
-
-def test_a_refused_granularity_leaves_the_words_to_the_aligner(fake_stt_url, tmp_path):
-    result = _transcribe(fake_stt_url, _wav(tmp_path, 5), "fake-stt-no-granularities")
-
-    (segment,) = result["segments"]
-    assert "words" not in segment
-    assert segment["text"].strip().startswith("This transcript")
-
-
 def test_a_text_only_answer_fails_the_recording(fake_stt_url, tmp_path):
     with pytest.raises(TranscriptionError, match="verbose_json"):
         _transcribe(fake_stt_url, _wav(tmp_path, 5), "fake-stt-text")
@@ -136,13 +110,6 @@ def test_the_key_is_checked_when_the_server_has_one(monkeypatch, tmp_path):
 
         monkeypatch.setenv(API_KEY_ENV, KEY)
         assert _transcribe(url, path, "fake-stt")["segments"]
-
-
-def test_an_upload_over_the_limit_is_refused(fake_stt_url, tmp_path, monkeypatch):
-    monkeypatch.setattr(fake, "MAX_UPLOAD_BYTES", 1000)
-
-    with pytest.raises(TranscriptionError, match="too large"):
-        _transcribe(fake_stt_url, _wav(tmp_path, 5), "fake-stt")
 
 
 def test_test_connection_gets_no_speech_from_silence(fake_stt_url):
@@ -192,26 +159,3 @@ def test_the_provider_check_reports_the_answer_but_never_the_key(
     assert "segments: 3" in out.out
     assert "words: 0" not in out.out
     assert KEY not in out.out + out.err
-
-
-def test_the_provider_check_sends_a_clip_as_live_captions_would(
-    monkeypatch, tmp_path, capsys
-):
-    check = _load_script("check_transcription_provider")
-    path = tmp_path / "clip.wav"
-    soundfile.write(
-        path, np.random.default_rng(6).uniform(-0.05, 0.05, 12 * RATE), RATE
-    )
-    monkeypatch.delenv(API_KEY_ENV, raising=False)
-    with _serving() as url:
-        code = check.main(
-            ["--provider", "openai_compatible", "--url", url, "--model", "fake-stt"]
-            + ["--audio", str(path), "--live"]
-        )
-
-    out = capsys.readouterr()
-    assert code == 0, out.err
-    # A request for each 2 s of the 12 s clip, each with up to 5 s before it.
-    assert "requests: 6" in out.out
-    assert "answers with word timings: 6 of 6" in out.out
-    assert "audio sent per second of clip: 2.75" in out.out

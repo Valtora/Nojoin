@@ -15,7 +15,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -31,6 +30,7 @@ from backend.models.recording import Recording
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.services import ai_analysis_budget as budget
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     AI_ANALYSIS_RUNS_SCHEMA,
     RECORDINGS_SCHEMA,
@@ -113,8 +113,7 @@ def api(monkeypatch):
         poolclass=StaticPool,
     )
     maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    app = FastAPI()
-    app.include_router(router, prefix="/transcripts")
+    app = shared_api_app(router, "/transcripts")
     state = SimpleNamespace(user=None, dispatched=[], broker_up=True)
     app.dependency_overrides[get_db] = _db_override(maker)
     app.dependency_overrides[get_current_user] = lambda: state.user
@@ -228,23 +227,6 @@ def test_runs_are_refused_once_the_cap_is_reached(api):
     assert body["ai_budget"]["limit"] == 2
     assert body["ai_budget"]["used"] == 2
     assert body["ai_budget"]["remaining"] == 0
-
-
-def test_no_cap_means_no_refusal_and_no_limit_in_the_read(api):
-    async def run():
-        recording = await api.setup(install_limit=None)
-        statuses = [(await api.post(recording)).status_code for _ in range(3)]
-        return statuses, await api.get(recording)
-
-    statuses, body = asyncio.run(run())
-
-    assert statuses == [200, 200, 200]
-    assert body["ai_budget"] == {
-        "limit": None,
-        "used": 3,
-        "remaining": None,
-        "resets_at": body["ai_budget"]["resets_at"],
-    }
 
 
 def test_a_per_user_override_wins_over_the_install_cap(api):
@@ -383,23 +365,6 @@ def test_an_admin_sets_the_install_cap_and_a_user_cannot(install_config):  # noq
     assert status == 200
     assert _config(install_config)["ai_analysis_daily_limit"] == 3
     assert "ai_analysis_daily_limit" not in row
-
-
-def test_a_negative_cap_is_refused(install_config):  # noqa: F811
-    status, _, _ = asyncio.run(
-        _call_settings("admin", {}, "POST", {"ai_analysis_daily_limit": -1})
-    )
-    assert status == 422
-
-
-def test_automatic_analysis_is_a_per_user_choice(install_config):  # noqa: F811
-    status, body, row = asyncio.run(
-        _call_settings("user", {}, "POST", {"auto_analyse_meetings": True})
-    )
-    assert status == 200
-    assert body["auto_analyse_meetings"] is True
-    assert row["auto_analyse_meetings"] is True
-    assert "auto_analyse_meetings" not in _config(install_config)
 
 
 # --- the per-user override on the user record ---

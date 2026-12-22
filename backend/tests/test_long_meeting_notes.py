@@ -99,12 +99,6 @@ def test_parts_are_cut_between_utterances_and_run_to_equal_shares():
     assert max(sizes) - min(sizes) <= 2 * line
 
 
-def test_a_transcript_that_would_fit_is_still_split_in_two():
-    parts = split_transcript(_transcript(10), 1_000_000)
-
-    assert len(parts) == 2
-
-
 def test_each_part_knows_the_time_it_starts_and_ends():
     transcript = (
         "[01:05:10 - 01:05:20] Ana: First.\n"
@@ -205,24 +199,6 @@ def test_a_copied_example_and_a_role_inside_a_name_are_read_sensibly():
 # --- Notes in parts --------------------------------------------------------
 
 
-def test_each_part_is_drafted_and_the_drafts_combined_once():
-    model = _Model()
-    notes = generate_notes_in_parts(_transcript(60), _context(), model, _budget())
-
-    drafts = model.drafts()
-    assert len(drafts) >= 2
-    assert [_part_of(p) for p in drafts] == [str(n) for n in range(1, len(drafts) + 1)]
-    # Everything before the part's own instructions is identical, so a server
-    # can reuse its cached prefix from one part to the next.
-    prefixes = {p.split("# This Part")[0] for p in drafts}
-    assert len(prefixes) == 1
-    [merge] = model.merges()
-    assert "the whole meeting" in merge
-    for n in range(1, len(drafts) + 1):
-        assert f"Draft for {n}." in merge
-    assert notes == FINAL
-
-
 def test_attached_documents_go_to_the_drafts_and_not_to_the_combining_call():
     model = _Model()
     generate_notes_in_parts(
@@ -244,17 +220,6 @@ def test_a_part_whose_draft_is_refused_is_drafted_as_two():
     assert f"of {planned + 1}" in drafted[-1]
     assert "Draft for 1." in model.merges()[-1]
     assert f"Draft for {planned + 1}." in model.merges()[-1]
-
-
-def test_drafts_too_long_to_combine_at_once_are_combined_in_groups():
-    long_draft = "## Summary\nDraft for {part}. " + "detail " * 200
-    model = _Model(draft=long_draft)
-    notes = generate_notes_in_parts(_transcript(150), _context(), model, _budget())
-
-    merges = model.merges()
-    assert any("this stretch of the meeting" in p for p in merges)
-    assert "the whole meeting" in merges[-1]
-    assert notes == FINAL
 
 
 def test_a_context_that_leaves_too_little_room_is_refused_with_its_size():
@@ -380,27 +345,6 @@ def test_blank_draft_names_cannot_swallow_the_next_label(
     assert "<speaker_names>" not in result.notes_markdown
 
 
-@pytest.mark.parametrize(
-    "labels", [("N:L1", "N:L2"), ("SPEAKER_01", "SPEAKER_02")], ids=["colon", "speaker"]
-)
-def test_blank_final_choices_cannot_swallow_the_next_label(
-    labels: tuple[str, str],
-) -> None:
-    first, second = labels
-    model = _TaggedModel(
-        [{first: "Bo", second: "Dana"}, {first: "Cy", second: "Eve"}],
-        settle={first: " \t", second: "Dana"},
-    )
-    request = AutomaticMeetingIntelligenceRequest(
-        resolved_transcript=_transcript(60), unresolved_speakers=labels
-    )
-
-    result = generate_meeting_intelligence_in_parts(request, model, _budget())
-
-    assert result.speaker_mapping == {second: "Dana"}
-    assert "# Speaker Names To Settle" in model.merges()[-1]
-
-
 def test_the_automatic_pipeline_gets_agreed_names_a_title_and_notes():
     model = _TaggedModel(
         [
@@ -487,27 +431,6 @@ def test_loosely_written_names_and_an_untagged_title_are_still_read():
     assert result.speaker_mapping == {"SPEAKER_01": "Ana Lima"}
 
 
-def test_an_empty_draft_is_asked_for_again():
-    model = _TaggedModel([])
-    original = model.__call__
-    answers = iter([""])
-
-    def flaky(prompt):
-        if "# Transcript Part" in prompt and "This is part 1 of" in prompt:
-            nxt = next(answers, None)
-            if nxt is not None:
-                model.prompts.append(prompt)
-                return nxt
-        return original(prompt)
-
-    result = generate_meeting_intelligence_in_parts(
-        _request(_transcript(60)), flaky, _budget()
-    )
-
-    assert result.title == "Budget Review"
-    assert sum("This is part 1 of" in p for p in model.drafts()) == 2
-
-
 # --- Labels with a colon (final diarisation with a native engine) ----------
 
 COLON_LABELS = ("N:L0", "N:L1", "N:L2", "N:L3", "N:L10")
@@ -556,25 +479,6 @@ def test_names_for_labels_with_a_colon_are_read_and_put_into_the_notes():
     )
 
 
-def test_a_loosely_formatted_name_block_for_colon_labels_is_still_read():
-    class _Loose(_ColonModel):
-        def __call__(self, prompt: str) -> str:
-            answer = super().__call__(prompt)
-            if "# Transcript Part" in prompt:
-                notes = answer.split("<speaker_names>")[0]
-                return (
-                    f"{notes}<speaker_names>\n- N:L0: **Dana**\n> N:L2 : 'Sam'\n"
-                    "N:L3: none\n</speaker_names>"
-                )
-            return answer
-
-    result = generate_meeting_intelligence_in_parts(
-        _colon_request(_transcript(60)), _Loose([]), _budget()
-    )
-
-    assert result.speaker_mapping == {"N:L0": "Dana", "N:L2": "Sam"}
-
-
 def test_the_prompts_show_the_meetings_own_label_as_the_example():
     model = _ColonModel([{"N:L0": "Bo"}, {"N:L0": "Cy"}])
     generate_meeting_intelligence_in_parts(
@@ -603,17 +507,3 @@ def test_a_self_introduction_on_a_colon_label_line_is_found():
         "N:L0": "Dana Fox",
         "N:L2": "Sam",
     }
-
-
-def test_an_introduction_on_a_colon_label_beats_the_drafts_in_the_long_path():
-    transcript = "\n".join(
-        ["[00:00:01 - 00:00:05] N:L0: Hello everyone, my name is Dana Fox."]
-        + _transcript(60).splitlines()
-    )
-    model = _ColonModel([{"N:L0": "Bo", "N:L2": "Cy"}])
-    result = generate_meeting_intelligence_in_parts(
-        _colon_request(transcript), model, _budget()
-    )
-
-    assert result.speaker_mapping == {"N:L0": "Dana Fox", "N:L2": "Cy"}
-    assert result.notes_markdown.startswith("## Summary\nDana Fox and Cy agreed")

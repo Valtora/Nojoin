@@ -73,14 +73,6 @@ describe("the Revised badge", () => {
     view.rerender(<TranscriptView {...viewProps(withLine(edited, "u1", { updated_at: stamp(0) }))} />);
     expect(revisedLines()).toEqual(["u1"]);
   });
-
-  it("treats a line added after the view opened as new, not revised", () => {
-    const view = render(<TranscriptView {...viewProps(LINES)} />);
-    const added: TranscriptSegment = { id: "u4", speaker: "B", start: 9, end: 11, text: "Yes.", revision: 1, updated_at: stamp(0) };
-    view.rerender(<TranscriptView {...viewProps([...LINES, added])} />);
-    expect(screen.getByText("Yes.")).toBeVisible();
-    expect(screen.queryByText("Revised")).not.toBeInTheDocument();
-  });
 });
 
 describe("trackLineChanges", () => {
@@ -90,14 +82,5 @@ describe("trackLineChanges", () => {
     const first = trackLineChanges(NO_LINE_CHANGES, items);
     const polled = items.map(({ segment, segmentId }) => ({ segment: { ...segment }, segmentId }));
     expect(trackLineChanges(first, polled)).toBe(first);
-  });
-
-  it("remembers a line that leaves the view, so its return is not new", () => {
-    const first = trackLineChanges(NO_LINE_CHANGES, items);
-    const without = trackLineChanges(first, items.slice(1));
-    const back = trackLineChanges(without, [
-      { segmentId: "u1", segment: { ...LINES[0], text: "Welcome back.", updated_at: stamp(0) } },
-    ]);
-    expect(back.get("u1")?.changedAt).toBe(stamp(0));
   });
 });

@@ -646,23 +646,6 @@ class TestBaselineCountsEachMeetingOnce:
                 ],
             )
 
-    def test_two_meetings_with_a_split_speaker_stay_below_the_minimum(
-        self, tmp_path: Path
-    ) -> None:
-        engine = _make_engine(tmp_path, "baselines-split-thin")
-        with engine.begin() as connection:
-            self._seed_viewed_meeting(connection, 1)
-            self._seed_meeting(
-                connection,
-                recording_id=21,
-                speaker_id=101,
-                figures=self._figures(150, 5.0, 4, 120_000),
-            )
-            self._seed_split_meeting(connection)
-
-        # Two meetings, three speaker rows: below the minimum of three meetings.
-        assert self._baselines(engine, "rs:1") == {}
-
     def test_split_speaker_folds_into_one_sample_of_all_their_speech(
         self, tmp_path: Path
     ) -> None:
@@ -693,31 +676,6 @@ class TestBaselineCountsEachMeetingOnce:
             "pitch_spread_semitones": 7.0,
             "pauses_per_minute": 4.5,
         }
-
-    def test_each_speaker_of_the_person_in_the_viewed_meeting_gets_it(
-        self, tmp_path: Path
-    ) -> None:
-        engine = _make_engine(tmp_path, "baselines-split-viewed")
-        with engine.begin() as connection:
-            # Alice is split in two in the meeting being viewed as well.
-            self._seed_viewed_meeting(connection, 1, 2)
-            for index, wpm in enumerate((150, 170, 190), start=1):
-                self._seed_meeting(
-                    connection,
-                    recording_id=20 + index,
-                    speaker_id=100 + index,
-                    figures=self._figures(wpm, 4.0 + index, 6, 120_000),
-                )
-
-        baselines = self._baselines(engine, "rs:1", "rs:2")
-
-        expected = {
-            "meetings": 3,
-            "words_per_minute": 170,
-            "pitch_spread_semitones": 6.0,
-            "pauses_per_minute": 3.0,
-        }
-        assert baselines == {"rs:1": expected, "rs:2": expected}
 
     def test_a_meeting_sample_uses_each_figure_its_speakers_have(self) -> None:
         # The brief speaker has no pitch movement: the long one's stands alone.

@@ -199,22 +199,3 @@ def test_offline_flag_after_hub_import_prevents_any_download_call(
         assets.prepare_nemotron_model()
     assert not (assets.nemotron_repo_path() / "nojoin-verification.json").exists()
     assert not hub_transport.transfers
-
-
-def test_valid_offline_files_rebuild_receipt_without_hub(
-    native_assets: tuple[Path, dict[str, bytes]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import huggingface_hub
-
-    snapshot, payloads = native_assets
-    local_files(snapshot, payloads)
-    receipt = assets.nemotron_repo_path() / "nojoin-verification.json"
-    receipt.write_text("invalid receipt")
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-
-    def forbidden(**kwargs: Any) -> None:
-        pytest.fail("Valid offline files called hf_hub_download")
-
-    monkeypatch.setattr(huggingface_hub, "hf_hub_download", forbidden)
-    assert assets.prepare_nemotron_model() == snapshot
-    assert assets.inspect_nemotron_model().state == "verified"

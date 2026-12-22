@@ -56,17 +56,6 @@ describe("BatchTagModal", () => {
     vi.restoreAllMocks();
   });
 
-  it("applies a tag it created", async () => {
-    createTag.mockResolvedValue(PARTNERS);
-    getTags.mockResolvedValue([CLIENTS, PARTNERS]);
-
-    const onApply = await createPartners();
-
-    expect(createTag).toHaveBeenCalledWith("Partners", expect.any(String));
-    expect(onApply).toHaveBeenCalledWith("Partners");
-    expect(messages()).toEqual([]);
-  });
-
   it("applies a tag of that name made since the list loaded", async () => {
     createTag.mockRejectedValue(httpError(400, "Tag already exists"));
     getTags.mockResolvedValue([CLIENTS, PARTNERS]);

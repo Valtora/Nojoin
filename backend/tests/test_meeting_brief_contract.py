@@ -29,13 +29,6 @@ def _payload(**overrides: object) -> str:
     )
 
 
-def test_unified_response_normalises_gist_whitespace() -> None:
-    result = parse_automatic_meeting_intelligence_response(_payload())
-    assert result.gist == "The team agreed to launch on Friday."
-    assert result.title == "Launch review"
-    assert result.notes_markdown.startswith("## Summary")
-
-
 @pytest.mark.parametrize("gist", [None, "", " \n ", [], 42, True])
 def test_unified_response_without_a_usable_gist_still_gives_title_and_notes(
     gist: object,

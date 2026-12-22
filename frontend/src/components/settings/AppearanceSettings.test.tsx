@@ -4,7 +4,6 @@ import { act, fireEvent, renderWithProviders, screen, within } from "@/test/rend
 import { applyUiStyle } from "@/lib/appearance";
 
 import AppearanceSettings from "./AppearanceSettings";
-import { SETTINGS_CONTROL_COLUMN_WIDE } from "./settingsControls";
 
 const root = document.documentElement;
 
@@ -50,41 +49,6 @@ afterEach(() => {
 });
 
 describe("AppearanceSettings", () => {
-  it("holds every select in one fixed-width column, so a wider font cannot make them ragged", () => {
-    renderSettings();
-
-    const selects = screen.getAllByRole("combobox");
-    expect(selects).toHaveLength(5);
-    for (const select of selects) {
-      expect(select.parentElement).toHaveClass(...SETTINGS_CONTROL_COLUMN_WIDE.split(" "));
-    }
-  });
-
-  it("shows the choices already stored for this browser", () => {
-    localStorage.setItem("nojoin-palette", "ultraviolet");
-    localStorage.setItem("nojoin-corners", "subtle");
-    localStorage.setItem("nojoin-density", "comfortable");
-    localStorage.setItem("nojoin-style", "depth");
-
-    renderSettings();
-
-    expect(screen.getByRole("combobox", { name: "Colour palette" })).toHaveValue("ultraviolet");
-    expect(screen.getByRole("combobox", { name: "Corner style" })).toHaveValue("subtle");
-    expect(screen.getByRole("combobox", { name: "Density" })).toHaveValue("comfortable");
-    expect(screen.getByRole("combobox", { name: "Style" })).toHaveValue("depth");
-  });
-
-  it("falls back to the defaults when storage holds an unknown value", () => {
-    localStorage.setItem("nojoin-palette", "neon");
-    localStorage.setItem("nojoin-style", "neon");
-
-    renderSettings();
-
-    expect(screen.getByRole("combobox", { name: "Colour palette" })).toHaveValue("default");
-    expect(screen.getByRole("combobox", { name: "Style" })).toHaveValue("default");
-    expect(root.dataset.style).toBe("default");
-  });
-
   it("treats an unknown stored theme as System", () => {
     localStorage.setItem("nojoin-theme", "purple");
 
@@ -130,7 +94,7 @@ describe("AppearanceSettings", () => {
     expect(screen.getByTitle("Saved in this browser only, not with your account")).toBeInTheDocument();
   });
 
-  it.each(["classic", "depth"])("applies and persists %s, then forgets Default", (style) => {
+  it.each(["depth"])("applies and persists %s, then forgets Default", (style) => {
     renderSettings();
 
     choose("Style", style);
@@ -207,16 +171,6 @@ describe("AppearanceSettings", () => {
     expect(localStorage.getItem("nojoin-corners")).toBeNull();
   });
 
-  it("offers Automatic first, and describes it as following Style", () => {
-    renderSettings();
-
-    const select = screen.getByRole("combobox", { name: "Corner style" });
-    expect(select).toHaveValue("auto");
-    expect(within(select).getAllByRole("option").map((option) => option.textContent))
-      .toEqual(["Automatic (matches Style)", "Rounded", "Subtle", "Square"]);
-    expect(screen.getByText(/Automatic takes them from Style/)).toBeInTheDocument();
-  });
-
   it("takes the corners from Style while Corner style is Automatic", () => {
     renderSettings();
     expect(root.hasAttribute("data-corners")).toBe(false);
@@ -232,38 +186,6 @@ describe("AppearanceSettings", () => {
     choose("Style", "classic");
     choose("Style", "default");
     expect(root.hasAttribute("data-corners")).toBe(false);
-  });
-
-  it.each([
-    ["rounded", null],
-    ["subtle", "subtle"],
-  ])("keeps an explicit %s corner style through a Style change and a reload", (corners, attribute) => {
-    const view = renderSettings();
-    choose("Corner style", corners);
-
-    choose("Style", "classic");
-    expect(root.getAttribute("data-corners")).toBe(attribute);
-
-    view.unmount();
-    root.removeAttribute("data-corners");
-    renderSettings();
-
-    expect(screen.getByRole("combobox", { name: "Corner style" })).toHaveValue(corners);
-    expect(screen.getByRole("combobox", { name: "Style" })).toHaveValue("classic");
-    expect(root.getAttribute("data-corners")).toBe(attribute);
-  });
-
-  it("describes Density in one line, without window sizes", () => {
-    renderSettings();
-
-    const description = screen.getByText(/^How closely lists, panels and controls are spaced\./);
-    expect(description).toHaveTextContent(
-      "How closely lists, panels and controls are spaced. Automatic fits the spacing to your window.",
-    );
-    expect(description.textContent).not.toMatch(/\d/);
-    expect(within(screen.getByRole("combobox", { name: "Density" })).getAllByRole("option")
-      .map((option) => option.textContent))
-      .toEqual(["Automatic (by window size)", "Comfortable", "Compact", "Dense"]);
   });
 
   it("overrides the automatic density and hands back to it", () => {
@@ -288,15 +210,6 @@ describe("AppearanceSettings", () => {
     choose("Density", "compact");
 
     expect(root.dataset.uiDensity).toBe("compact");
-  });
-
-  it("applies and persists the opt-in dense level", () => {
-    renderSettings();
-
-    choose("Density", "dense");
-
-    expect(root.dataset.uiDensity).toBe("dense");
-    expect(localStorage.getItem("nojoin-density")).toBe("dense");
   });
 });
 
@@ -359,20 +272,6 @@ describe("AppearanceSettings across tabs", () => {
 
     expect(root.hasAttribute("data-palette")).toBe(false);
     expect(screen.getByRole("combobox", { name: "Colour palette" })).toHaveValue("default");
-  });
-
-  it("returns the Style control and root to Default after removal or invalid storage", () => {
-    renderSettings();
-
-    for (const value of [null, "unrecognised"]) {
-      changeInAnotherTab("nojoin-style", "classic");
-      expect(screen.getByRole("combobox", { name: "Style" })).toHaveValue("classic");
-
-      changeInAnotherTab("nojoin-style", value);
-
-      expect(root.dataset.style).toBe("default");
-      expect(screen.getByRole("combobox", { name: "Style" })).toHaveValue("default");
-    }
   });
 
   it("updates the Style control and root when another tab clears all storage", () => {

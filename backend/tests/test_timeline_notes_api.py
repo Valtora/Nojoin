@@ -23,10 +23,10 @@ from sqlalchemy.pool import StaticPool
 
 import backend.api.v1.endpoints.transcripts.routes_timeline_notes as notes_routes
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.models.timeline_note_public import TimelineNoteErrorCode
 from backend.models.user import User
 from backend.services.timeline_note_service import load_recording_timeline_notes_async
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
     GLOBAL_SPEAKERS_SCHEMA,
@@ -157,8 +157,7 @@ def edge_refreshes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 @pytest.fixture
 async def app(session_maker, edge_refreshes) -> FastAPI:
-    application = FastAPI()
-    application.include_router(api_router, prefix="/api/v1")
+    application = shared_api_app()
 
     async def _db():
         async with session_maker() as session:

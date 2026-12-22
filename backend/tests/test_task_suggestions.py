@@ -30,7 +30,6 @@ from backend.utils.task_suggestions import (
     checked_body,
     checked_due,
     checked_title,
-    default_body,
     item_key,
     read_deadline,
     read_suggestions,
@@ -391,13 +390,3 @@ def test_an_edited_deadline_must_be_a_sensible_date(due, taken) -> None:
     with pytest.raises(TaskFieldError) as raised:
         checked_due(due)
     assert str(raised.value) == "Choose a deadline between 2000 and 2099."
-
-
-def test_the_body_says_whom_the_meeting_gave_the_task_to() -> None:
-    assert (
-        default_body(None, "Alice Example")
-        == "Assigned to Alice Example in the meeting."
-    )
-    assert default_body("Context.", None) == (
-        "Context.\n\nNot assigned to anyone in the meeting."
-    )

@@ -9,7 +9,6 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlmodel import Session, select
@@ -20,6 +19,7 @@ from backend.models.recording import Recording
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 from backend.utils.canonical_pipeline.core import (
     finalize_utterances_from_segments,
     refresh_transcript_projection_from_canonical,
@@ -368,8 +368,7 @@ def _http_utterances(
         commit=AsyncMock(),
         refresh=AsyncMock(),
     )
-    app = FastAPI()
-    app.include_router(routes.router, prefix="/transcripts")
+    app = shared_api_app(routes.router, "/transcripts")
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1)
     app.dependency_overrides[get_db] = lambda: db
     with TestClient(app) as client:

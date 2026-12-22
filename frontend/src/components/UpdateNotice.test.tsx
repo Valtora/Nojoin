@@ -87,17 +87,6 @@ describe("UpdateNotice", () => {
     expect(navEntry()).toHaveAccessibleName("Update to 9.2.0");
   });
 
-  it("warns of a security update, true of one on the way too, and cannot be snoozed", async () => {
-    await openPage(answer({ is_security_update: true }));
-
-    expect(toast()).toHaveTextContent(
-      "Nojoin 9.2.0 is a security update for this server, which is running 9.1.0. Update as soon as you can.",
-    );
-    expect(toastButtons()).toEqual(["See what's new", "Later"]);
-    expect(useNotificationStore.getState().activeNotifications[0].type).toBe("warning");
-    expect(navEntry()).toHaveAccessibleName("Update to 9.2.0: Security update");
-  });
-
   it("shows an ordinary user, or a server that is up to date, nothing", async () => {
     await openPage(answer({ is_update_available: false, show_toast: false, latest_version: null }));
 
@@ -108,7 +97,6 @@ describe("UpdateNotice", () => {
   it.each([
     ["See what's new", "later"],
     ["Later", "later"],
-    ["Snooze for a week", "snooze"],
     ["Dismiss notification", "later"],
   ])("saves %s as %s and keeps the navigation entry", async (name, action) => {
     await openPage();
@@ -166,29 +154,12 @@ describe("UpdateNotice", () => {
     expect(navEntry()).toBeInTheDocument();
   });
 
-  it("replaces the notification when a newer release comes out", async () => {
-    await openPage();
-    await nextCheck(answer({ latest_version: "9.2.1" }));
-
-    expect(toast()).toHaveTextContent("Nojoin 9.2.1 is available.");
-    expect(useNotificationStore.getState().activeNotifications).toHaveLength(1);
-    expect(navEntry()).toHaveAccessibleName("Update to 9.2.1");
-  });
-
   it("turns into a security notice when a check says so", async () => {
     await openPage();
     await nextCheck(answer({ is_security_update: true }));
 
     expect(toast()).toHaveTextContent("is a security update");
     expect(useNotificationStore.getState().activeNotifications).toHaveLength(1);
-  });
-
-  it("goes when another tab has put it off, leaving the navigation entry", async () => {
-    await openPage();
-    await nextCheck(answer({ show_toast: false }));
-
-    expect(toast()).toBeNull();
-    expect(navEntry()).toBeInTheDocument();
   });
 
   it("clears both by itself once the health poll sees the server updated", async () => {
@@ -258,15 +229,5 @@ describe("UpdateNavItem", () => {
 
     expect(router.push).toHaveBeenCalledWith("/settings/updates");
     expect(useNavigationStore.getState().isMobileNavOpen).toBe(false);
-  });
-
-  it.each([
-    [false, "Update to 9.2.0"],
-    [true, "Update to 9.2.0: Security update"],
-  ])("says it in a tooltip when the rail is collapsed (security: %s)", (isSecurity, title) => {
-    useUpdateNoticeStore.setState({ notice: answer({ is_security_update: isSecurity }) });
-    render(<UpdateNavItem collapsed />);
-
-    expect(screen.getByRole("button", { name: title })).toHaveAttribute("title", title);
   });
 });

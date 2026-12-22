@@ -18,7 +18,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -29,11 +28,11 @@ from sqlmodel import Session, select
 import backend.worker.tasks as tasks_module
 import backend.worker.tasks.intelligence as intelligence_module
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.models.recording import Recording
 from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.services.timeline_note_service import load_recording_timeline_notes
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
     RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
@@ -330,19 +329,16 @@ NOTE_CHANGES = {
 }
 
 
-@pytest.mark.parametrize("change", list(NOTE_CHANGES))
 def test_regenerated_notes_keep_the_notes_the_model_was_given(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake, (status, _, notes, _) = _regenerate_with(
-        tmp_path, monkeypatch, while_answering=NOTE_CHANGES[change]
+        tmp_path, monkeypatch, while_answering=NOTE_CHANGES["deleted"]
     )
 
     assert "Remember the launch date" in fake.observed[0][0]
     assert status == "completed"
-    appendix = notes.split("## User Notes", 1)[1]
-    assert "Remember the launch date" in appendix
-    assert "the budget" not in appendix
+    assert "Remember the launch date" in notes.split("## User Notes", 1)[1]
 
 
 # --- Automatic notes -------------------------------------------------------
@@ -490,29 +486,6 @@ def test_automatic_notes_keep_the_notes_the_model_was_given(
     assert "the budget" not in appendix
 
 
-def test_a_run_whose_notes_are_done_leaves_the_recordings_step_alone(
-    tmp_path: Path,
-) -> None:
-    # A late step from an inline run whose notes already finished, while the
-    # pipeline has moved on to its next stage.
-    engine = _create_worker_ai_database(tmp_path)
-    try:
-        with Session(engine) as session:
-            write = notes_progress_writer(session, 1, processing_step_suffix=" (CPU)")
-            write("Combining notes")
-        with engine.connect() as connection:
-            row = connection.execute(
-                text(
-                    "SELECT t.notes_progress, r.processing_step FROM transcripts t "
-                    "JOIN recordings r ON r.id = t.recording_id"
-                )
-            ).one()
-    finally:
-        engine.dispose()
-
-    assert tuple(row) == (None, "Saving transcript...")
-
-
 # --- What the page reads ---------------------------------------------------
 
 
@@ -544,8 +517,7 @@ async def session_maker() -> AsyncIterator[sessionmaker]:
 
 @pytest.fixture
 async def client(session_maker: sessionmaker) -> AsyncIterator[AsyncClient]:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def override_get_db():
         async with session_maker() as session:

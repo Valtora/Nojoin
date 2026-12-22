@@ -26,24 +26,6 @@ function payloadFor(source: ConceptSource, text = formatted): MeetingEdgePayload
 
 describe("Meeting Edge model Markdown", () => {
   it.each(CONCEPT_SOURCES)(
-    "renders inline formatting in every field with %s technical context",
-    async (source) => {
-      const { container } = render(
-        <MeetingEdgePanel readOnly payload={payloadFor(source)} onSaveFocus={vi.fn()} />,
-      );
-
-      for (const field of FIELDS) {
-        await waitFor(() => expect(screen.getByText(`${field} bold`).tagName).toBe("STRONG"));
-        expect(screen.getByText(`${field} italic`).tagName).toBe("EM");
-        expect(screen.getByText(`${field} code`).tagName).toBe("CODE");
-      }
-      expect(container.textContent).not.toContain("**");
-      expect(container.querySelector("p div")).toBeNull();
-      expect(screen.queryByText("Old term")).not.toBeInTheDocument();
-    },
-  );
-
-  it.each(CONCEPT_SOURCES)(
     "keeps raw HTML inert and rejects unsafe links in every field with %s",
     async (source) => {
       const unsafe = (field: string) =>

@@ -5,6 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+
+# Here, not on first use: torch loads once per process, and a test below swaps
+# modules in and out of sys.modules around the code that would import it.
+import torch  # noqa: F401
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
@@ -13,7 +17,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     SPEAKER_NAME_EVENTS_SCHEMA,
     TIMELINE_NOTES_SCHEMA,
@@ -416,8 +420,7 @@ async def test_session_maker() -> sessionmaker:
 
 @pytest.fixture
 async def api_app() -> FastAPI:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     return app
 
 

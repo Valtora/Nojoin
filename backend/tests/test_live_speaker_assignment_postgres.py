@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import shutil
 import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
@@ -16,7 +17,6 @@ import numpy as np
 import pytest
 import soundfile as sf
 import whisper
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pyannote.core import Annotation, Segment
 from sqlalchemy import create_engine, func, text
@@ -25,7 +25,6 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.core import db as core_db
 from backend.core.db import driver_urls
 from backend.models.pipeline import TranscriptUtterance
@@ -38,6 +37,7 @@ from backend.processing import transcribe as transcription_dispatch
 from backend.processing.engines import whisper_engine
 from backend.tests.live_naming_fixtures import ONE, THREE, TWO, seed_live_lines
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 from backend.utils.canonical_pipeline import (
     finalize_utterances_from_segments,
     refresh_transcript_projection_from_canonical,
@@ -106,8 +106,7 @@ async def live_api(
             }
         await db.run_sync(refresh_transcript_projection_from_canonical, recording.id)
         await db.commit()
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def database() -> AsyncIterator[AsyncSession]:
         async with sessions() as db:
@@ -648,6 +647,7 @@ def final_task_edges(monkeypatch: pytest.MonkeyPatch, stub_celery_dispatch: Any)
         yield stub_celery_dispatch
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
 async def test_a_named_live_choice_survives_the_complete_final_task(
     live_api: tuple[Any, ...],
     postgres_test_url: str,

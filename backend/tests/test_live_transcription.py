@@ -19,9 +19,9 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.api.deps import get_current_recording_client_user, get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.processing import live_persistence
 from backend.processing.live_state import _STATE_FILENAME
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA
 from backend.utils.config_defaults import DEFAULT_SYSTEM_CONFIG
 from backend.utils.config_manager import (
@@ -291,8 +291,7 @@ async def test_session_maker() -> sessionmaker:
 
 @pytest.fixture
 async def api_app() -> FastAPI:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     return app
 
 

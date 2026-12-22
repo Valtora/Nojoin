@@ -43,18 +43,6 @@ def test_thanking_someone_by_name_is_evidence_for_the_previous_speaker() -> None
     assert thanked.confidence == 0.72
 
 
-def test_addressing_someone_by_name_is_evidence_for_the_next_speaker() -> None:
-    segments = [
-        _turn("SPEAKER_00", "That covers the roadmap.", 0.0),
-        _turn("SPEAKER_01", "Priya, what do you think?", 2.0),
-        _turn("SPEAKER_02", "Looks right to me.", 4.0),
-    ]
-
-    answerer = _suggestion_for("SPEAKER_02", "Priya", segments)
-    assert "transcript_name_mention" in answerer.signals
-    assert answerer.confidence == 0.72
-
-
 def test_mentioning_a_colleague_throughout_is_not_evidence_for_the_speaker() -> None:
     segments = [
         _turn("SPEAKER_00", "I talked to Priya yesterday about the launch.", 0.0),

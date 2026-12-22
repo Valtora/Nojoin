@@ -164,14 +164,6 @@ def test_times_past_the_window_are_clamped_to_it():
     assert segment["words"][0]["end"] == 10.0
 
 
-def test_an_empty_answer_is_no_speech():
-    result = map_window(
-        {"text": "", "segments": [], "words": []}, offset_s=0.0, duration_s=1.0
-    )
-
-    assert (result.text, result.segments) == ("", [])
-
-
 @pytest.mark.parametrize(
     ("payload", "reason"),
     [

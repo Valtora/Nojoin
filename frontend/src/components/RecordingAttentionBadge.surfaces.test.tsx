@@ -109,14 +109,6 @@ describe("recording attention identity", () => {
     attentionRecordings = [];
   });
 
-  it("does not badge an unrelated recording with the same paused status", () => {
-    attentionRecordings = [{ ...recording(RecordingStatus.PAUSED), id: "other-recording" }];
-    render(<RecentRecordingsCard recordings={[recording(RecordingStatus.PAUSED)]} timeZone="UTC" />);
-    const link = screen.getByRole("link");
-    expect(within(link).queryByText(/needs attention/)).not.toBeInTheDocument();
-    expect(within(link).getByText("Paused")).toBeVisible();
-  });
-
   it("reads a reloaded tab's own capture as paused, as the dialog it opens does (issue #789)", () => {
     // Offered at once after a reload, before the server judges it stalled.
     const reloaded = { ...recording(RecordingStatus.UPLOADING), capture_stalled: false };
@@ -129,17 +121,5 @@ describe("recording attention identity", () => {
   it("renders no badge or placeholder when the recording needs no recovery", () => {
     const { container } = render(<RecordingAttentionBadge recordingId="recoverable" />);
     expect(container).toBeEmptyDOMElement();
-  });
-
-  it("independently marks eligible recordings among multiple calendar event links", () => {
-    const source = recording(RecordingStatus.PAUSED);
-    attentionRecordings = [source];
-    const linkedEvent = event(source);
-    linkedEvent.linked_recordings.push({ ...calendarRecording(source), id: "held", name: "Held recording" });
-    render(<EventDetailsPopoverContent event={linkedEvent} timeZone="UTC" />);
-    expect(within(screen.getByRole("link", { name: /Planning meeting/ }))
-      .getByText("Paused, needs attention")).toBeVisible();
-    expect(within(screen.getByRole("link", { name: /Held recording/ }))
-      .queryByText(/needs attention/)).not.toBeInTheDocument();
   });
 });

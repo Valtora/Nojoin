@@ -12,7 +12,6 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -24,6 +23,7 @@ from backend.api.v1.endpoints import documents as documents_ep
 from backend.models.document import Document
 from backend.models.recording import Recording
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
     RECORDINGS_SCHEMA,
@@ -41,8 +41,7 @@ def api():
         poolclass=StaticPool,
     )
     maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    app = FastAPI()
-    app.include_router(documents_ep.router)
+    app = shared_api_app(documents_ep.router, "")
 
     async def override_db():
         async with maker() as session:

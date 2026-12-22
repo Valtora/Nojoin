@@ -153,7 +153,8 @@ def _wait_for_lock_wait(engine: Engine, tab: str) -> None:
             waiting = connection.execute(
                 text(
                     "SELECT count(*) FROM pg_stat_activity "
-                    "WHERE application_name = :tab AND wait_event_type = 'Lock'"
+                    "WHERE datname = current_database() "
+                    "AND application_name = :tab AND wait_event_type = 'Lock'"
                 ),
                 {"tab": tab},
             ).scalar_one()

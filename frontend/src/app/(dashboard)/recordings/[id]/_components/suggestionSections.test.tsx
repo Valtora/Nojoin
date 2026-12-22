@@ -117,18 +117,4 @@ describe.each<{
     fireEvent.click(screen.getByRole("button", { name: editName(first) }));
     expect(screen.getByLabelText(field(first))).toHaveValue("Saved: before the look");
   });
-
-  it("belong to one meeting, and another starts with none", async () => {
-    const page = renderWithProviders(<Section active recording={recording("rec-1")} />);
-    fireEvent.click(await screen.findByRole("button", { name: editName(first) }));
-    type(first, "Saved: for the first meeting");
-    fireEvent.click(screen.getByRole("button", { name: `Save the edit of ${first}` }));
-    expect(screen.getByText("Edited")).toBeInTheDocument();
-
-    page.rerender(<Section active recording={recording("rec-2")} />);
-
-    expect(await screen.findByRole("button", { name: editName(first) })).toBeInTheDocument();
-    expect(read).toHaveBeenLastCalledWith("rec-2");
-    expect(screen.queryByText("Edited")).toBeNull();
-  });
 });

@@ -358,24 +358,6 @@ def test_writing_the_ai_tier_preserves_the_measured_delivery_tier(
     assert _row(engine)[3] == "pending"
 
 
-def test_a_failure_mid_run_does_not_leave_the_transcript_generating(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Generating is the one state the interface cannot recover from on its own."""
-    engine = _make_engine(tmp_path, "boom")
-    with engine.begin() as connection:
-        _seed(connection)
-
-    backend = FakeBackend(error=RuntimeError("provider exploded"))
-    result = _run(engine, monkeypatch, config=_configured(), backend=backend)
-
-    assert result["status"] == "error"
-    status, message, payload, _ = _row(engine)
-    assert status == "error"
-    assert message
-    assert payload is None
-
-
 def test_an_unparseable_response_is_an_error_not_an_empty_analysis(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

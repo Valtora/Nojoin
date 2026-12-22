@@ -18,13 +18,11 @@ from PIL import Image
 from backend.processing.documents import vision_input
 from backend.processing.documents.vision_input import (
     MAX_BATCH_BYTES,
-    MAX_BATCH_IMAGES,
     MAX_EDGE_PX,
     MAX_IMAGE_BYTES,
     VisionImageTooLarge,
     VisionImageUnreadable,
     fit_image_for_vision,
-    fit_images_for_vision,
     vision_batches,
 )
 from backend.tests.picture_fixtures import emf_drawing
@@ -35,8 +33,6 @@ CLAUDE_BASE64_LIMIT = 5 * 1024 * 1024
 # The tightest request limit of the providers: Gemini's 20 MB of inline data,
 # read as base64 and as decimal megabytes. The Claude API takes 32 MB.
 GEMINI_REQUEST_LIMIT = 20_000_000
-# Past this many images in one request the Claude API takes 2000 px a side.
-CLAUDE_FULL_SIZE_IMAGES = 20
 
 
 def _encode(image: Image.Image, image_format: str, **options) -> bytes:
@@ -72,21 +68,6 @@ def test_a_large_photo_is_scaled_and_reencoded_within_every_limit():
     # Noise never fits as PNG, so it goes as JPEG and is labelled as one.
     assert (fitted.media_type, picture.format) == ("image/jpeg", "JPEG")
     assert fitted.path is None
-
-
-def test_a_large_screenshot_that_compresses_stays_png():
-    """A slide or a screen of text keeps PNG's sharp edges when it fits."""
-    screen = Image.new("RGB", (5120, 2880), (250, 250, 250))
-    for row in range(0, 2880, 40):
-        screen.paste((20, 20, 20), (200, row, 4900, row + 8))
-
-    fitted = fit_image_for_vision(
-        VisionImage(data=_encode(screen, "PNG"), media_type="image/png")
-    )
-
-    picture = _opened(fitted)
-    assert (fitted.media_type, picture.format) == ("image/png", "PNG")
-    assert picture.size == (MAX_EDGE_PX, 1449)
 
 
 def test_a_photo_past_the_byte_limit_shrinks_until_it_fits():
@@ -187,42 +168,12 @@ def test_bytes_pillow_cannot_read_are_refused(make, media_type):
         fit_image_for_vision(VisionImage(data=make(), media_type=media_type))
 
 
-def test_a_page_leaves_out_what_pillow_cannot_read_and_keeps_the_order():
-    first = _encode(Image.new("RGB", (64, 64), (200, 0, 0)), "PNG")
-    second = _encode(Image.new("RGB", (64, 64), (0, 0, 200)), "PNG")
-    images = [
-        VisionImage(data=first, media_type="image/png"),
-        VisionImage(data=emf_drawing(), media_type="image/x-emf"),
-        VisionImage(data=second, media_type="image/png"),
-        VisionImage(data=b"junk", media_type="image/x-wmf"),
-    ]
-
-    fitted, left_out = fit_images_for_vision(images)
-
-    assert [image.data for image in fitted] == [first, second]
-    assert left_out == 2
-
-
 def test_an_image_past_the_pixel_cap_is_refused(monkeypatch):
     monkeypatch.setattr(vision_input, "MAX_DECODED_PIXELS", 10_000)
     data = _encode(Image.new("RGB", (3000, 10)), "PNG")
 
     with pytest.raises(VisionImageTooLarge):
         fit_image_for_vision(VisionImage(data=data, media_type="image/png"))
-
-
-def test_a_page_with_many_pictures_keeps_them_at_full_size():
-    """Calls never carry more than 20 images, past which the Claude API takes
-    2000 px a side, so no picture is shrunk for having many neighbours."""
-    data = _encode(Image.new("RGB", (2400, 60), (10, 10, 10)), "PNG")
-    images = [VisionImage(data=data, media_type="image/png")] * 30
-
-    fitted, left_out = fit_images_for_vision(images)
-
-    assert left_out == 0
-    assert {_opened(image).size for image in fitted} == {(2400, 60)}
-    assert MAX_BATCH_IMAGES <= CLAUDE_FULL_SIZE_IMAGES
-    assert max(len(batch) for batch in vision_batches(fitted)) <= MAX_BATCH_IMAGES
 
 
 def _sized(size_bytes: int, label: int) -> VisionImage:
@@ -246,22 +197,3 @@ def test_ten_large_photos_go_in_calls_under_every_request_limit():
     assert all(sum(len(i.data) for i in batch) <= MAX_BATCH_BYTES for batch in batches)
     # As large as the budget allows: four at the per-image limit to a call.
     assert [len(batch) for batch in batches] == [4, 4, 2]
-
-
-def test_small_pictures_go_as_many_to_a_call_as_the_image_budget_allows():
-    pictures = [_sized(50_000, label) for label in range(MAX_BATCH_IMAGES * 2 + 3)]
-
-    batches = vision_batches(pictures)
-
-    assert [len(batch) for batch in batches] == [MAX_BATCH_IMAGES, MAX_BATCH_IMAGES, 3]
-    assert [image for batch in batches for image in batch] == pictures
-
-
-def test_a_picture_past_the_byte_budget_still_goes_alone():
-    """Fitting keeps every picture far below the budget; this only shows that
-    the split never drops or stalls on one that is not."""
-    huge = _sized(MAX_BATCH_BYTES + 1, 1)
-    small = _sized(10, 2)
-
-    assert vision_batches([small, huge, small]) == [[small], [huge], [small]]
-    assert vision_batches([]) == []

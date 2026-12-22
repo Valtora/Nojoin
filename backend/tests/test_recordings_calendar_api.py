@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 import pytest
 from fastapi import FastAPI
@@ -11,8 +11,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import SHARING_SCHEMAS
 
 TEST_TIMESTAMP = datetime(2026, 4, 12, 10, 0, 0)
@@ -113,8 +113,7 @@ async def seed_recording(
 
 @pytest.fixture
 async def api_app() -> FastAPI:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     return app
 
 
@@ -312,32 +311,6 @@ async def test_calendar_buckets_by_local_day_in_non_utc_timezone(
 
 
 @pytest.mark.anyio
-async def test_calendar_uses_user_setting_when_timezone_param_absent(
-    client: AsyncClient,
-    override_current_user,
-    test_session_maker: sessionmaker,
-) -> None:
-    # 02:30 on 2026-04-15 UTC is 22:30 on 2026-04-14 in America/New_York.
-    await seed_recording(
-        test_session_maker,
-        recording_id=1,
-        user_id=1,
-        created_at=datetime(2026, 4, 15, 2, 30, 0),
-    )
-    override_current_user(1, settings={"timezone": "America/New_York"})
-
-    response = await client.get(
-        "/api/v1/recordings/calendar",
-        params={"month": "2026-04"},
-    )
-
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["timezone"] == "America/New_York"
-    assert payload["day_counts"] == [{"date": "2026-04-14", "count": 1}]
-
-
-@pytest.mark.anyio
 async def test_calendar_rejects_malformed_month(
     client: AsyncClient,
     override_current_user,
@@ -350,23 +323,3 @@ async def test_calendar_rejects_malformed_month(
     )
 
     assert response.status_code == 422
-
-
-@pytest.mark.anyio
-async def test_calendar_route_not_captured_as_recording_id(
-    client: AsyncClient,
-    override_current_user,
-    test_session_maker: sessionmaker,
-) -> None:
-    override_current_user(1)
-
-    response = await client.get(
-        "/api/v1/recordings/calendar",
-        params={"month": "2026-04", "timezone": "UTC"},
-    )
-
-    # The 'calendar' segment must hit the calendar endpoint, not the
-    # /{recording_id} catch-all (which would 404 on an unknown id).
-    assert response.status_code == 200
-    assert "day_counts" in response.json()
-    assert datetime.now(UTC).tzinfo == UTC

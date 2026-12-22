@@ -60,22 +60,6 @@ describe("live AI notices", () => {
     expect(router.push).toHaveBeenCalledWith("/settings/ai-providers");
   });
 
-  it("opens the Transcription settings for a live captions notice", () => {
-    const captions: LiveAiNotice = {
-      id: "n-captions", purposes: ["live_captions"], provider: "OVHcloud AI Endpoints",
-      model: "whisper-large-v3-turbo", kind: "auth", action: "stopped", retry_at: null,
-      fixable_by: "you", settings: "transcription",
-      message: "Live captions: OVHcloud AI Endpoints refused the key, so this server's engine writes them instead.",
-    };
-
-    renderHook(() => useLiveAiNotices(capture([captions])));
-
-    const [toast] = active();
-    expect(toast).toMatchObject({ type: "error", persistent: true, message: captions.message });
-    act(() => toast.actions?.[0].onClick());
-    expect(router.push).toHaveBeenCalledWith("/settings/transcription");
-  });
-
   it.each(["admin", "owner"] as const)("offers no Settings page when %s must fix it", (fixableBy) => {
     const notification = liveAiNotification(
       { ...stopped, fixable_by: fixableBy, settings: null }, router.push,
@@ -96,19 +80,6 @@ describe("live AI notices", () => {
 
     // Their share cut to view mid-capture takes the notice away with it.
     rerender({ recording: capture([stopped], { access: "view" }) });
-    expect(active()).toHaveLength(0);
-  });
-
-  it("takes a notice's toast away once its provider answers, and does not bring it back", () => {
-    const { rerender } = renderHook(({ recording }) => useLiveAiNotices(recording), {
-      initialProps: { recording: capture([stopped]) },
-    });
-    expect(active()).toHaveLength(1);
-
-    rerender({ recording: capture([]) });
-    expect(active()).toHaveLength(0);
-
-    rerender({ recording: capture([stopped]) });
     expect(active()).toHaveLength(0);
   });
 

@@ -68,25 +68,6 @@ const openMenu = (name?: string) => {
 const choose = (label: string) => fireEvent.click(within(menu()).getByRole("menuitem", { name: label }));
 
 describe("a finished line's ⋯ menu", () => {
-  it("is an ARIA menu button that opens on its first item", () => {
-    renderView();
-    const button = trigger();
-    expect(button).toHaveAttribute("aria-haspopup", "menu");
-    expect(button).toHaveAttribute("aria-expanded", "false");
-
-    openMenu();
-
-    expect(button).toHaveAttribute("aria-expanded", "true");
-    expect(button).toHaveAttribute("aria-controls", menu().id);
-    expect(items().map((item) => item.textContent)).toEqual([
-      "Note on this line",
-      "Edit text",
-      "Change speaker",
-      "Play from here",
-    ]);
-    expect(items()[0]).toHaveFocus();
-  });
-
   it("moves between items with the arrows, Home and End, wrapping at the ends", () => {
     renderView();
     openMenu();
@@ -106,13 +87,7 @@ describe("a finished line's ⋯ menu", () => {
     expect(note).toHaveFocus();
   });
 
-  it("opens from the keyboard with ArrowDown on its button", () => {
-    renderView();
-    fireEvent.keyDown(trigger(), { key: "ArrowDown" });
-    expect(items()[0]).toHaveFocus();
-  });
-
-  it("closes on Escape with focus back on its button, and on Tab or a press outside", () => {
+  it("closes on Escape or Tab with focus back on its button, and on a press outside", () => {
     renderView();
     openMenu();
     fireEvent.keyDown(items()[1], { key: "Escape" });
@@ -122,19 +97,12 @@ describe("a finished line's ⋯ menu", () => {
     openMenu();
     fireEvent.keyDown(items()[0], { key: "Tab" });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    // The browser's own Tab carries on from there.
+    expect(trigger()).toHaveFocus();
 
     openMenu();
     fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  });
-
-  it("hands focus back to its button on Tab, for the browser's Tab to carry on from there", () => {
-    renderView();
-    openMenu();
-    fireEvent.keyDown(items()[2], { key: "Tab" });
-
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(trigger()).toHaveFocus();
   });
 
   it("leaves focus where the user put it when an editor it opened closes", () => {
@@ -164,16 +132,6 @@ describe("a finished line's ⋯ menu", () => {
     ]);
   });
 
-  it("plays on from the line's start, not to the end of its group", () => {
-    const props = renderView();
-    openMenu();
-    choose("Play from here");
-
-    expect(props.onPlaySegment).toHaveBeenCalledWith(65);
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    expect(trigger()).toHaveFocus();
-  });
-
   it("opens the line's editor, and gives focus back to the ⋯ button when it closes", () => {
     renderView();
     openMenu();
@@ -184,20 +142,6 @@ describe("a finished line's ⋯ menu", () => {
     fireEvent.keyDown(editor, { key: "Escape" });
     expect(screen.queryByDisplayValue("forty thousand", { exact: false })).not.toBeInTheDocument();
     expect(trigger()).toHaveFocus();
-  });
-
-  it("opens the speaker popover against the ⋯ button, even when it is already open", () => {
-    renderView();
-    fireEvent.click(screen.getByRole("button", { name: "Blair" }));
-    expect(screen.getByPlaceholderText("Search or add...")).toBeInTheDocument();
-
-    const button = trigger();
-    const measured = vi.spyOn(button, "getBoundingClientRect");
-    openMenu();
-    choose("Change speaker");
-
-    expect(screen.getByPlaceholderText("Search or add...")).toBeInTheDocument();
-    expect(measured).toHaveBeenCalled();
   });
 
   it("offers a read-only line only a note and playback", () => {

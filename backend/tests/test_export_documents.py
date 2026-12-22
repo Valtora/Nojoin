@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import replace
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -119,14 +118,6 @@ def test_sections_follow_notes_analytics_transcript_whatever_the_request_order()
         "analytics",
         "transcript",
     ]
-
-
-def test_unrequested_sections_are_left_out() -> None:
-    text = _txt(sections=["notes"])
-
-    assert "MEETING NOTES" in text
-    assert "ANALYTICS" not in text
-    assert "TRANSCRIPT" not in text
 
 
 def _picture(width: int = 1280, height: int = 720) -> RenderedImage:
@@ -244,30 +235,6 @@ def test_a_capture_that_cannot_be_drawn_is_a_line_of_text(export_format: str) ->
     assert "[[capture" not in text
 
 
-def test_a_capture_stays_in_the_notes_when_my_notes_are_left_out() -> None:
-    note = _note(1)
-    parts = _with_captures(
-        f"## Fees\n\n{_marker(note)}\n\n## User Notes\n- [User] 01:05 Budget slide",
-        (note, NoteFile("slide.png", _picture())),
-    )
-
-    def pictures(parts) -> list[list[bool]]:
-        """For each section, whether each picture's caption is under it."""
-        return [
-            [
-                block.caption_below
-                for block in section.blocks
-                if type(block) is ImageBlock
-            ]
-            for section in build_document(parts, ["notes", "transcript"]).sections
-        ]
-
-    assert pictures(parts) == [[True], [False]]
-    left_out = replace(parts, include_user_notes=False)
-    assert pictures(left_out) == [[True], []]
-    assert "User Notes" not in _txt(left_out, ["notes"])
-
-
 def test_a_heading_moves_to_the_next_page_with_its_picture() -> None:
     note = _note(1)
     # The headings would fit under these, and the picture would not.
@@ -318,16 +285,6 @@ def test_short_sections_with_pictures_share_pages() -> None:
         assert len(with_heading) == 1 and f"Still{number}." in with_heading[0]
     for text, pictures in pages:
         assert pictures == text.count("Topic") == text.count("Still")
-
-
-def test_a_caption_longer_than_its_page_leaves_no_heading_behind() -> None:
-    note = _note(1, "word " * 700)
-    parts = _with_captures(
-        "\n\n".join([*["They rose."] * 20, "## Topics", _marker(note)]),
-        (note, NoteFile("slide.png", _picture())),
-    )
-
-    assert [pictures for text, pictures in _pages(parts) if "Topics" in text] == [1]
 
 
 def _word_numbers(payload: bytes) -> dict[str, int]:
@@ -476,12 +433,6 @@ def test_the_meeting_time_is_in_the_readers_timezone() -> None:
     assert format_meeting_datetime(datetime(2026, 1, 5, 9, 30), "America/New_York") == (
         "5 January 2026, 04:30 EST"
     )
-
-
-def test_transcript_lines_keep_the_documented_stamp_and_speaker() -> None:
-    text = _txt(sections=["transcript"])
-
-    assert "[00:00] Peter: Let us begin.\n[01:05] Anna: Agreed." in text
 
 
 # -- branding --------------------------------------------------------------------

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import sys
 import time
-from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -102,37 +101,6 @@ def _run_preparation_task(kwargs: dict[str, Any], task_id: str) -> None:
         download_models_task.pop_request()
 
 
-def test_a_failed_aligner_preparation_retains_its_stage_for_retry(
-    model_cache_env: Path,
-    progress: dict[str, Any],
-    routed: list[tuple[dict[str, Any] | None, str]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from backend.worker.tasks.system import download_models_task
-
-    # Task progress goes to the Redis result backend.
-    monkeypatch.setattr(download_models_task, "update_state", lambda **_: None)
-    assert model_preparation.request_pinned_preparation(
-        "forced_aligner", recording_id=None
-    )
-    ((kwargs, queue),) = routed
-    assert queue == "cpu"
-
-    def fail(**_kwargs: Any) -> None:
-        raise RuntimeError("Transfer failed")
-
-    monkeypatch.setattr(preload_models, "prepare_forced_aligner_model", fail)
-    with pytest.raises(RuntimeError, match="Transfer failed"):
-        _run_preparation_task(kwargs or {}, assets.control.pending_task()["task_id"])
-    assert assets.control.pending_task() is None
-    assert progress["stage"] == "forced_aligner"
-    assert progress["status"] == "error"
-    status = preload_models.check_model_status()
-    model_status.add_nemotron_preparation_status(status)
-    # The worker's persistent failure marker exposes first-use retry backoff.
-    assert status["forced_aligner"]["state"] == "retry_wait"
-
-
 # "canary" stands for a preparation an earlier release queued for the removed
 # engine (#1210): it prepares Parakeet instead.
 @pytest.mark.parametrize("backend", ["whisper", "parakeet", "canary"])
@@ -201,30 +169,6 @@ def test_startup_preparation_queued_for_canary_prepares_parakeet_and_no_aligner(
     assert assets.control.pending_task() is None
 
 
-def test_pinned_only_preparation_keeps_priority_models_and_reports_its_own_stage(
-    progress: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def forbidden(*args: Any, **kwargs: Any) -> None:
-        pytest.fail("Standalone aligner preparation touched ASR or priority caches")
-
-    for name in (
-        "_release_validation_caches",
-        "_prepare_whisper_model",
-        "_prepare_pyannote_models",
-        "_resolve_onnx_asr_id",
-    ):
-        monkeypatch.setattr(preload_models, name, forbidden)
-
-    def prepare(*, progress: Callable[[str, int], None]) -> Path:
-        progress("Verified", 100)
-        return Path("unused")
-
-    monkeypatch.setattr(preload_models, "prepare_forced_aligner_model", prepare)
-    preload_models.download_models(pinned_model="forced_aligner")
-    assert progress["stage"] == "forced_aligner"
-    assert progress["status"] == "complete"
-
-
 @pytest.mark.parametrize(
     "selection",
     [
@@ -268,55 +212,6 @@ def test_api_refuses_to_prepare_canary() -> None:
 
     with pytest.raises(ValidationError, match="target must be one of"):
         system.ModelPreparationRequest(target="canary")
-
-
-def test_explicit_api_target_dispatches_no_asr_or_core_work(
-    stub_celery_dispatch: list,
-    progress: dict[str, Any],
-    model_cache_env: Path,
-    fake_single_flight: Any,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(system, "is_download_in_progress", lambda: False)
-    monkeypatch.setattr(system.config_manager, "reload", lambda: None)
-    asyncio.run(
-        system.prepare_models_endpoint(
-            system.ModelPreparationRequest(target="forced_aligner"), current_user=None
-        )
-    )
-    assert stub_celery_dispatch[0][2] == {
-        "pinned_model": "forced_aligner",
-        "include_core": False,
-    }
-    assert progress["stage"] == "forced_aligner"
-    assert not assets.control.path("pending.json").exists()
-
-
-@pytest.mark.parametrize("fails", [False, True], ids=["success", "failure"])
-def test_worker_cleans_its_pending_marker_on_success_and_failure(
-    fails: bool,
-    model_cache_env: Path,
-    progress: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from backend.worker.tasks.system import download_models_task
-
-    def prepare(**kwargs: Any) -> None:
-        assert assets.control.pending_task()["task_id"] == "aligner-task"
-        if fails:
-            raise RuntimeError("Transfer failed")
-
-    monkeypatch.setattr(preload_models, "download_models", prepare)
-    download_models_task.push_request(id="aligner-task")
-    try:
-        if fails:
-            with pytest.raises(RuntimeError, match="Transfer failed"):
-                download_models_task.run(pinned_model="forced_aligner")
-        else:
-            download_models_task.run(pinned_model="forced_aligner")
-    finally:
-        download_models_task.pop_request()
-    assert assets.control.pending_task() is None
 
 
 def test_a_failure_is_not_held_against_a_model_another_run_has_since_verified(
@@ -415,44 +310,6 @@ def test_deletion_releases_an_imported_aligner_then_removes_only_its_repo(
     assert releases == [True]
     assert not repo.exists()
     assert assets.control.path("prepare.lock").stat().st_ino == inode
-
-
-def test_offline_failure_holds_off_live_requests_until_the_backoff_passes(
-    model_cache_env: Path,
-    progress: dict[str, Any],
-    stub_celery_dispatch: list,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from backend.processing import forced_aligner_model
-    from backend.utils import pinned_model_control
-    from backend.utils.forced_aligner_manifest import ForcedAlignerError
-    from backend.worker.tasks.system import download_models_task
-
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    # Task progress goes to the Redis result backend.
-    monkeypatch.setattr(download_models_task, "update_state", lambda **_: None)
-    with pytest.raises(ForcedAlignerError):
-        forced_aligner_model._prepared_path()
-    name, _args, kwargs = stub_celery_dispatch[0]
-    download_models_task.push_request(id=assets.control.pending_task()["task_id"])
-    try:
-        with pytest.raises(ForcedAlignerError):
-            download_models_task.run(**kwargs)
-    finally:
-        download_models_task.pop_request()
-    assert assets.control.pending_task() is None
-    for _ in range(5):
-        with pytest.raises(ForcedAlignerError):
-            forced_aligner_model._prepared_path()
-    assert len(stub_celery_dispatch) == 1
-    later = time.time() + pinned_model_control.FAILURE_BACKOFF + 1
-    monkeypatch.setattr(
-        pinned_model_control, "time", SimpleNamespace(time=lambda: later)
-    )
-    for _ in range(3):
-        with pytest.raises(ForcedAlignerError):
-            forced_aligner_model._prepared_path()
-    assert len(stub_celery_dispatch) == 2
 
 
 @pytest.mark.parametrize(

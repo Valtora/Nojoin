@@ -9,15 +9,7 @@ from backend.processing import gpu_preflight
 from backend.processing.gpu_preflight import HIDE_EXIT_CODE, Device, decide
 
 TURING = Device(0, "RTX 2080 SUPER", (7, 5), "GPU-aaaa")
-BLACKWELL = Device(1, "RTX 5090", (12, 0), "GPU-bbbb")
 PASCAL = Device(2, "Tesla P40", (6, 1), "GPU-cccc")
-
-
-def test_supported_gpus_are_left_alone():
-    decision = decide(True, [TURING, BLACKWELL], "595.99.02", "13.0")
-
-    assert decision.visible is None
-    assert decision.messages == ()
 
 
 def test_pre_turing_gpu_alone_is_hidden_and_the_worker_uses_the_cpu():

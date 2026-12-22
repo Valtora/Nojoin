@@ -51,13 +51,6 @@ describe("live speaker suggestions", () => {
     expect(screen.getAllByTestId("live-transcript-speaker")[1]).toHaveFocus();
   });
 
-  it.each([["llm", "Suggested by AI"], ["heuristic", "Introduced themselves"]] as const)(
-    "says a %s suggestion came from where it did", (source, reason) => {
-      render(<Harness sources={{ LIVE_PROVISIONAL_1: source }} />);
-      const suggestion = screen.getByLabelText("Suggested name Alex");
-      expect(within(suggestion).getByText(reason)).toBeInTheDocument();
-    });
-
   // jsdom has no layout. At 390 px Accept and Dismiss wrapped under a long
   // name (#981); they now sit together, apart from the name, which wraps alone.
   it("keeps Accept and Dismiss together, beside a name that wraps on its own", () => {

@@ -16,7 +16,6 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import backend.models.task as task_models
@@ -28,6 +27,7 @@ from backend.core.backup.format import (
     EXPORT_STALL_SECONDS,
     RESTORE_LOCK_KEY,
 )
+from backend.tests.shared_app import shared_api_app
 
 
 class FakeRedis:
@@ -89,8 +89,7 @@ class Harness:
 
         monkeypatch.setattr(task_models, "register_task_ownership", _no_ownership)
 
-        app = FastAPI()
-        app.include_router(backup_endpoints.router, prefix="/backup")
+        app = shared_api_app(backup_endpoints.router, "/backup")
 
         async def _superuser():
             return MagicMock(id=1, is_superuser=True, role="admin")

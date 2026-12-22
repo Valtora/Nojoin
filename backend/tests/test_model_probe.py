@@ -283,16 +283,6 @@ def test_provider_detail_carries_no_server_address(raw, expected) -> None:
     assert detail == expected
 
 
-def test_a_timeout_anywhere_in_the_chain_is_a_timeout() -> None:
-    try:
-        try:
-            raise requests.ReadTimeout("read timed out")
-        except requests.ReadTimeout as inner:
-            raise RuntimeError("Ollama API error (probe)") from inner
-    except RuntimeError as outer:
-        assert classify_probe_error(outer) == "timeout"
-
-
 # -- each provider's probe through its installed SDK -------------------------
 
 
@@ -660,30 +650,6 @@ async def test_a_public_request_never_carries_provider_text(monkeypatch) -> None
     assert row["kind"] == "unknown_model"
     assert row["message"] == "OpenAI does not serve missing. Choose another model."
     assert "provider" not in response.text.replace("provider_role", "")
-
-
-@pytest.mark.anyio
-async def test_no_model_is_probed_twice_and_no_more_than_three(monkeypatch) -> None:
-    calls: dict = {}
-    app = _route_app(monkeypatch, public=False, calls=calls)
-
-    response = await _post(
-        app,
-        {
-            "provider": "gemini",
-            "probe_models": [
-                {"model": "a", "role": "main"},
-                {"model": "a", "role": "meeting_edge"},
-                {"model": "b"},
-                {"model": "c"},
-                {"model": "d"},
-            ],
-        },
-    )
-
-    assert response.status_code == 200
-    assert calls == {"a": 1, "b": 1, "c": 1}
-    assert [row["model"] for row in response.json()["results"]] == ["a", "b", "c"]
 
 
 @pytest.mark.anyio

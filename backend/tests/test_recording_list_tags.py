@@ -15,7 +15,6 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
@@ -23,10 +22,10 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.tag import RecordingTag, Tag
 from backend.services.recording_tag_reads import load_tags_by_recording
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     RECORDING_SPEAKERS_SCHEMA,
     RECORDING_TAGS_SCHEMA,
@@ -72,8 +71,7 @@ def session_maker(engine: AsyncEngine) -> sessionmaker:
 
 @pytest.fixture
 async def client(session_maker: sessionmaker) -> AsyncIterator[AsyncClient]:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def override_get_db():
         async with session_maker() as session:

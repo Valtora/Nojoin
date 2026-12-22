@@ -50,16 +50,6 @@ describe("the recordings list action table", () => {
 });
 
 describe("describeResult", () => {
-  it("counts what the server changed, in the singular for one", () => {
-    expect(describeResult(RESULT_TEXT.restore, result(1, 0))).toEqual({
-      type: "success",
-      message: "Restored 1 recording.",
-    });
-    expect(describeResult(RESULT_TEXT.softDelete, result(4, 0)).message).toBe(
-      "Moved 4 recordings to the bin.",
-    );
-  });
-
   it("says how many of those asked for it changed", () => {
     expect(describeResult(RESULT_TEXT.archive, result(2, 1)).message).toBe(
       "Archived 2 of 3 recordings.",

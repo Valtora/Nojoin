@@ -13,7 +13,6 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -26,6 +25,7 @@ from backend.api.v1.endpoints import settings as settings_ep
 from backend.api.v1.endpoints import system
 from backend.models.user import User
 from backend.services import model_preparation
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import NOTES_TEMPLATES_SCHEMA, USERS_SCHEMA
 
 DOWNLOAD_TASK = "backend.worker.tasks.download_models_task"
@@ -73,8 +73,7 @@ def prepare_app(monkeypatch, fake_single_flight):
     monkeypatch.setattr(system, "is_download_in_progress", lambda: False)
     monkeypatch.setattr(system, "config_manager", _FakeConfigManager())
 
-    app = FastAPI()
-    app.include_router(system.router, prefix="/system")
+    app = shared_api_app(system.router, "/system")
     return app, calls
 
 
@@ -160,17 +159,6 @@ def test_active_target_on_an_onnx_engine_skips_the_core_batch(prepare_app, monke
     assert calls[0]["target"] == "active"
 
 
-def test_a_missing_row_can_be_repaired_on_its_own(prepare_app):
-    app, calls = prepare_app
-    _as_user(app, settings={"transcription_backend": "whisper"})
-
-    response = asyncio.run(_post_prepare(app, {"target": "parakeet"}))
-
-    assert response.status_code == 200
-    assert calls[0]["transcription_backend"] == "parakeet"
-    assert calls[0]["target"] == "active"
-
-
 def test_canary_is_not_a_target(prepare_app):
     """Canary was removed (#1210)."""
     app, calls = prepare_app
@@ -180,17 +168,6 @@ def test_canary_is_not_a_target(prepare_app):
 
     assert response.status_code == 422
     assert calls == []
-
-
-def test_the_core_target_prepares_whisper_and_the_pyannote_models(prepare_app):
-    app, calls = prepare_app
-    _as_user(app, settings={"transcription_backend": "parakeet"})
-
-    response = asyncio.run(_post_prepare(app, {"target": "core"}))
-
-    assert response.status_code == 200
-    assert calls[0]["transcription_backend"] == "whisper"
-    assert calls[0]["target"] == "core"
 
 
 def test_a_second_preparation_is_refused_while_one_is_running(prepare_app, monkeypatch):
@@ -220,16 +197,6 @@ def test_native_target_is_exclusive_and_keeps_core_targets_unchanged(prepare_app
     ]
 
 
-def test_an_unknown_target_is_rejected(prepare_app):
-    app, calls = prepare_app
-    _as_user(app)
-
-    response = asyncio.run(_post_prepare(app, {"target": "everything"}))
-
-    assert response.status_code == 422
-    assert calls == []
-
-
 @pytest.fixture()
 def queue_app(monkeypatch, fake_single_flight, download_progress_in_memory):
     """The real check and enqueue, with a publish the test can hold open.
@@ -250,8 +217,7 @@ def queue_app(monkeypatch, fake_single_flight, download_progress_in_memory):
     monkeypatch.setattr(model_preparation, "dispatch_task", publish)
     monkeypatch.setattr(system, "config_manager", _FakeConfigManager())
     monkeypatch.setattr(model_preparation, "config_manager", _FakeConfigManager())
-    app = FastAPI()
-    app.include_router(system.router, prefix="/system")
+    app = shared_api_app(system.router, "/system")
     _as_user(app)
     return app, entered, release, published
 
@@ -330,8 +296,7 @@ async def _build_settings_app():
     await session.commit()
     user = (await session.execute(select(User))).scalars().one()
 
-    app = FastAPI()
-    app.include_router(settings_ep.router, prefix="/settings")
+    app = shared_api_app(settings_ep.router, "/settings")
 
     async def override_db():
         yield session

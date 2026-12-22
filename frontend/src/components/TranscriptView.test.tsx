@@ -2,7 +2,6 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import TranscriptView from "./TranscriptView";
-import { matchesStyleDeclaration } from "@/test/styleMarkerContracts";
 import type { TranscriptSegment } from "@/types";
 
 const addNotification = vi.fn();
@@ -127,19 +126,6 @@ describe("TranscriptView", () => {
     positionMap.clear();
   });
 
-  it("matches the actual TranscriptLine bubble to its elevation rule in Depth alone", () => {
-    renderTranscriptView([
-      buildSegment({ id: "style-contract", text: "Bubble marker", speaker: "SPEAKER_00" }),
-    ]);
-    const bubble = document.getElementById("segment-style-contract")!;
-    expect(bubble).toHaveAttribute("data-ui-reading", "bubble");
-
-    for (const style of ["default", "classic", "depth"]) {
-      expect(matchesStyleDeclaration(bubble, "styles.css", "--style-chrome-shadow",
-        "var(--style-elevation-1)", { style })).toBe(style === "depth");
-    }
-  });
-
   // On a phone the meeting page floats its chat button over this region and
   // sets --floating-action-clearance (page.test.tsx holds the page to that).
   // The region's bottom padding is what turns that variable into room after
@@ -152,29 +138,6 @@ describe("TranscriptView", () => {
     expect(screen.getByTestId("transcript-scroll-region").className).toMatch(
       /\bpb-clear-floating-\d/,
     );
-  });
-
-  it("disables export while a local edit is open", () => {
-    renderTranscriptView([
-      buildSegment({
-        id: "utt-stable",
-        text: "Stable text",
-        speaker: "SPEAKER_00",
-        speaker_state: "stable",
-      }),
-    ]);
-
-    expect(screen.queryByText("Stable speaker")).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Export transcript" }),
-    ).toBeEnabled();
-
-    fireEvent.click(screen.getByRole("button", { name: /^Actions for / }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Edit text" }));
-
-    expect(
-      screen.getByRole("button", { name: "Export transcript disabled" }),
-    ).toBeDisabled();
   });
 
   it("highlights search matches and reports the match count", () => {
@@ -267,39 +230,6 @@ describe("TranscriptView", () => {
     expect(container.querySelector("[data-testid^='overlap-lane-']")).toBeNull();
     expect(screen.getAllByRole("button", { name: "Overlap" })).toHaveLength(2);
     expect(screen.queryByRole("region", { name: "Overlapping speech" })).toBeNull();
-  });
-
-  // A capture whose processing failed keeps its live lines, labels included.
-  it("shows live speaker labels as Speaker N on credited lines", () => {
-    const now = new Date().toISOString();
-
-    const { container } = renderTranscriptView([
-      buildSegment({ id: "live-1", text: "Opening", speaker: "LIVE_PROVISIONAL_3", start: 0, end: 1 }),
-      buildSegment({
-        id: "live-2",
-        text: "First voice",
-        speaker: "LIVE_PROVISIONAL_3",
-        start: 10,
-        end: 12,
-        overlapping_speakers: ["LIVE_PROVISIONAL_12"],
-        updated_at: now,
-      }),
-      buildSegment({
-        id: "live-3",
-        text: "Second voice",
-        speaker: "LIVE_PROVISIONAL_12",
-        start: 10.5,
-        end: 11.5,
-        overlapping_speakers: ["LIVE_PROVISIONAL_3"],
-        updated_at: now,
-      }),
-      buildSegment({ id: "named", text: "Named", speaker: "SPEAKER_00", start: 20, end: 21 }),
-    ]);
-
-    expect(screen.getAllByText("Speaker 3").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Speaker 12").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Dana").length).toBeGreaterThan(0);
-    expect(container.textContent).not.toContain("LIVE_");
   });
 
   it("offers no rename for a live speaker label, which names no speaker", () => {

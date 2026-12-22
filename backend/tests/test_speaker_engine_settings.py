@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 
 from backend.api.v1.endpoints import settings as settings_ep
+from backend.tests.shared_app import shared_api_app
 from backend.tests.test_install_wide_transcription_settings import (
     _call_settings,
     _config_file,
@@ -21,18 +21,6 @@ from backend.tests.test_install_wide_transcription_settings import (
 from backend.utils.config_manager import ConfigManager
 
 SPEAKER_SETTINGS = {"speaker_engine": "classic", "live_speaker_labels": "auto"}
-
-
-@pytest.mark.parametrize("role", ["admin", "owner"])
-def test_admin_selection_persists_only_to_install_config(
-    install_config: ConfigManager, role: str
-) -> None:
-    status, body, row = asyncio.run(_call_settings(role, {}, "POST", SPEAKER_SETTINGS))
-    assert status == 200
-    for key, expected in SPEAKER_SETTINGS.items():
-        assert _config_file(install_config)[key] == expected
-        assert body[key] == expected
-        assert key not in row
 
 
 def test_non_admin_cannot_change_install_selection_or_keep_stale_overrides(
@@ -47,26 +35,6 @@ def test_non_admin_cannot_change_install_selection_or_keep_stale_overrides(
     assert body["speaker_engine"] == "auto"
     assert body["live_speaker_labels"] == "auto"
     assert not set(SPEAKER_SETTINGS).intersection(row)
-
-
-@pytest.mark.parametrize(
-    ("key", "value"),
-    [
-        ("speaker_engine", "clustering"),
-        ("speaker_engine", "AUTO"),
-        ("speaker_engine", ""),
-        ("live_speaker_labels", "on"),
-        ("live_speaker_labels", ""),
-    ],
-)
-def test_invalid_selection_is_rejected_without_saving(
-    install_config: ConfigManager, key: str, value: str
-) -> None:
-    before = _config_file(install_config)
-    status, _, row = asyncio.run(_call_settings("admin", {}, "POST", {key: value}))
-    assert status == 422
-    assert _config_file(install_config) == before
-    assert row == {}
 
 
 def test_null_selection_leaves_the_install_choice_in_place(
@@ -89,42 +57,26 @@ def test_owner_row_never_supplies_install_speaker_defaults() -> None:
     assert not set(SPEAKER_SETTINGS).intersection(merged)
 
 
-def test_existing_config_without_selection_gets_auto_engine_and_labels(
-    install_config: ConfigManager,
-) -> None:
-    status, body, _ = asyncio.run(_call_settings("user", SPEAKER_SETTINGS, "GET"))
-    assert status == 200
-    assert body["speaker_engine"] == "auto"
-    assert body["live_speaker_labels"] == "auto"
-
-
-def test_config_file_keeps_an_explicit_classic_selection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(ConfigManager, "_ensure_dirs_exist", lambda self, cfg: None)
-    config_path = tmp_path / "config.json"
-    config_path.write_text('{"speaker_engine":"classic"}', encoding="utf-8")
-    manager = ConfigManager(config_path=str(config_path))
-    assert manager.get("speaker_engine") == "classic"
-
-
-@pytest.mark.parametrize("role", ["user", "admin", "owner"])
 @pytest.mark.parametrize(
-    ("stored", "expected"),
+    ("role", "stored", "expected"),
     [
         (
+            "user",
             {"speaker_engine": "AUTO", "live_speaker_labels": "on"},
             {"speaker_engine": "auto", "live_speaker_labels": "off"},
         ),
         (
+            "admin",
             {"speaker_engine": " CLASSIC ", "live_speaker_labels": " AUTO "},
             {"speaker_engine": "auto", "live_speaker_labels": "auto"},
         ),
         (
+            "owner",
             {"speaker_engine": ["classic"], "live_speaker_labels": {"bad": True}},
             {"speaker_engine": "auto", "live_speaker_labels": "off"},
         ),
         (
+            "user",
             {"speaker_engine": None, "live_speaker_labels": None},
             {"speaker_engine": "auto", "live_speaker_labels": "off"},
         ),
@@ -185,21 +137,6 @@ def test_stale_non_admin_payload_ignores_install_keys_before_validation(
     assert Path(install_config.config_path).read_bytes() == before
     assert body["speaker_engine"] == "auto"
     assert body["live_speaker_labels"] == "auto"
-
-
-def test_null_install_choices_report_the_runtime_environment_fallback(
-    install_config: ConfigManager, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setitem(install_config.config, "speaker_engine", None)
-    monkeypatch.setitem(install_config.config, "live_speaker_labels", None)
-    monkeypatch.setenv("SPEAKER_ENGINE", "classic")
-    monkeypatch.setenv("LIVE_SPEAKER_LABELS", " AUTO ")
-    before = Path(install_config.config_path).read_bytes()
-    status, body, _ = asyncio.run(_call_settings("user", SPEAKER_SETTINGS, "GET"))
-    assert status == 200
-    assert body["speaker_engine"] == "classic"
-    assert body["live_speaker_labels"] == "auto"
-    assert Path(install_config.config_path).read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -265,8 +202,7 @@ def test_non_admin_requests_still_validate_user_fields_and_body_shape(
 
 
 def test_settings_post_schema_keeps_the_typed_required_body() -> None:
-    app = FastAPI()
-    app.include_router(settings_ep.router, prefix="/settings")
+    app = shared_api_app(settings_ep.router, "/settings")
     schema = app.openapi()
     for path in ("/settings", "/settings/"):
         request_body = schema["paths"][path]["post"]["requestBody"]

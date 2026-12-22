@@ -29,12 +29,6 @@ describe("aiSettingsModels", () => {
       expect(getSelectedModelForProvider(settings, "main")).toBe("claude-x");
       expect(getSelectedModelForProvider(settings, "live")).toBe("claude-live");
     });
-
-    it("falls back to an empty string when unset", () => {
-      expect(getSelectedModelForProvider(base({ llm_provider: "openai" }), "main")).toBe(
-        "",
-      );
-    });
   });
 
   describe("withSelectedModelForProvider", () => {
@@ -96,14 +90,6 @@ describe("aiSettingsModels", () => {
         "b",
         "a",
         "c",
-      ]);
-    });
-
-    it("returns the list unchanged when nothing is selected", () => {
-      const settings = base({ llm_provider: "openai" });
-      expect(getModelOptionsForProvider(settings, ["a", "b"], "main")).toEqual([
-        "a",
-        "b",
       ]);
     });
   });

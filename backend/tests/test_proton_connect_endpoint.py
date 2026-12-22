@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
@@ -25,6 +24,7 @@ from backend.tests.proton_fake_helper import (
     helper_event,
     install_fake_helper,
 )
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import CALENDAR_PUSH_CHANNELS_SCHEMA
 
 SESSION = {
@@ -97,8 +97,7 @@ async def client(
         "list_events", {"events": [helper_event("planning@nojoin")], "cursor": "c1"}
     )
 
-    app = FastAPI()
-    app.include_router(calendar_endpoints.router, prefix="/api/v1/calendar")
+    app = shared_api_app(calendar_endpoints.router, "/api/v1/calendar")
 
     async def override_db():
         async with maker() as session:

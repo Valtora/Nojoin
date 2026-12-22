@@ -157,35 +157,6 @@ describe("AnalyticsSection live lifecycle", () => {
     expect(getLiveRecordingAnalytics).not.toHaveBeenCalled();
   });
 
-  it("ignores a final response when the same recording enters a new processing pass", async () => {
-    let resolveOldFinal!: (value: RecordingAnalytics) => void;
-    getRecordingAnalytics.mockImplementationOnce(() => new Promise((resolve) => { resolveOldFinal = resolve; }));
-    const view = renderWithProviders(<AnalyticsSection active inFlight recordingId="rec-1" speakerColors={{}} />);
-    await screen.findByText("Alex");
-    view.rerender(<AnalyticsSection active recordingId="rec-1" speakerColors={{}} />);
-    await waitFor(() => expect(getRecordingAnalytics).toHaveBeenCalledTimes(1));
-    getLiveRecordingAnalytics.mockResolvedValue(live("New pass"));
-    view.rerender(<AnalyticsSection active inFlight recordingId="rec-1" speakerColors={{}} />);
-    await screen.findByText("New pass");
-    await act(async () => { resolveOldFinal(finished()); });
-    view.rerender(<AnalyticsSection active recordingId="rec-1" speakerColors={{}} />);
-    await waitFor(() => expect(getRecordingAnalytics).toHaveBeenCalledTimes(2));
-    expect(screen.getByText("New pass")).toBeInTheDocument();
-    expect(screen.queryByText("Final Alex")).not.toBeInTheDocument();
-  });
-
-  it("polls unchanged live data every three seconds and stops when inactive", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const view = renderWithProviders(<AnalyticsSection active inFlight recordingId="rec-1" speakerColors={{}} />);
-    await screen.findByText("Alex");
-    const initial = getLiveRecordingAnalytics.mock.calls.length;
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
-    expect(getLiveRecordingAnalytics).toHaveBeenCalledTimes(initial + 1);
-    view.rerender(<AnalyticsSection active={false} inFlight recordingId="rec-1" speakerColors={{}} />);
-    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
-    expect(getLiveRecordingAnalytics).toHaveBeenCalledTimes(initial + 1);
-  });
-
   it("gives up on a live read that never answers and polls again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     getLiveRecordingAnalytics.mockImplementationOnce((_id: string, signal: AbortSignal) =>

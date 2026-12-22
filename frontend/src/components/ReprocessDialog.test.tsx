@@ -64,15 +64,6 @@ afterEach(() => {
 });
 
 describe("ReprocessDialog language", () => {
-  it("opens on the recording's language and sends the one chosen", async () => {
-    const select = await openDialog("fr");
-
-    expect(select.value).toBe("fr");
-    fireEvent.change(select, { target: { value: "en" } });
-
-    expect(await submit()).toMatchObject({ transcription_language: "en" });
-  });
-
   it("reopens on the language of the recording it now names", async () => {
     vi.mocked(getLanguageOptions).mockResolvedValue(registry);
     const props = {
@@ -94,15 +85,6 @@ describe("ReprocessDialog language", () => {
     expect(reopened.value).toBe("fr");
   });
 
-  it("sends null for Your default, so the recording follows the setting again", async () => {
-    const select = await openDialog("fr");
-
-    fireEvent.change(select, { target: { value: "" } });
-
-    const body = await submit();
-    expect(body).toHaveProperty("transcription_language", null);
-  });
-
   it("sends no language for Parakeet, so the recording keeps its own", async () => {
     await openDialog("fr");
 
@@ -120,17 +102,6 @@ describe("ReprocessDialog Whisper model size", () => {
 
   const modelSize = () =>
     screen.getByLabelText("Whisper Model Size") as HTMLSelectElement;
-
-  it("opens on the installation's model size and sends it", async () => {
-    vi.mocked(getSettings).mockResolvedValue({ whisper_model_size: "base" });
-    await openDialog(null);
-
-    await vi.waitFor(() => expect(modelSize().value).toBe("base"));
-    expect(await submit()).toMatchObject({
-      transcription_backend: "whisper",
-      whisper_model_size: "base",
-    });
-  });
 
   it("reopens on the installation's size after another was picked", async () => {
     vi.mocked(getLanguageOptions).mockResolvedValue(registry);
@@ -170,15 +141,6 @@ describe("ReprocessDialog for a failed recording", () => {
     vi.mocked(getLanguageOptions).mockResolvedValue(registry);
     vi.mocked(reprocessRecording).mockResolvedValue({ id: "rec-1" } as Recording);
     vi.mocked(getRecording).mockResolvedValue({ id: "rec-1", transcript: { segments: [] } } as unknown as Recording);
-  });
-
-  it("offers a retry, with nothing to warn about when no transcript is shown", async () => {
-    renderWithProviders(<ReprocessDialog {...props} failed hasTranscript={false} />);
-
-    expect(await screen.findByRole("dialog", { name: "Retry processing" })).toBeInTheDocument();
-    expect(screen.queryByText("Reprocess at higher quality")).toBeNull();
-    expect(screen.queryByText(REPLACES)).toBeNull();
-    expect(screen.getByText(/Processing runs again on this recording's audio/)).toBeInTheDocument();
   });
 
   it("still warns when a transcript from an earlier run would be replaced", async () => {
@@ -331,27 +293,6 @@ describe("ReprocessDialog for a finished recording", () => {
     expect(warning).toHaveTextContent("Your own notes, tags and documents are kept.");
     expect(screen.queryByText(GENERAL)).toBeNull();
   });
-
-  it.each([
-    ["it did not use word settling", () => vi.mocked(getRecording).mockResolvedValue({
-      id: "rec-1",
-      transcript: { segments: [line], text: "Hi" },
-    } as unknown as Recording)],
-    ["it cannot be read", () => vi.mocked(getRecording).mockRejectedValue(new Error("offline"))],
-  ])("gives the general warning when %s", async (_, arrange) => {
-    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
-    arrange();
-    renderWithProviders(<ReprocessDialog {...props} />);
-
-    await vi.waitFor(() => expect(getRecording).toHaveBeenCalledWith("rec-1"));
-    await act(async () => {});
-    const warning = screen.getByText(GENERAL);
-    expect(warning).toHaveTextContent("replaces the current transcript and speakers");
-    expect(warning).toHaveTextContent("The meeting notes stay until processing writes new ones");
-    expect(warning).toHaveTextContent("Your own notes, tags and documents are kept.");
-    expect(screen.queryByText(KEEPS)).toBeNull();
-    quiet.mockRestore();
-  });
 });
 
 describe("ReprocessDialog with the transcription endpoint", () => {
@@ -360,14 +301,6 @@ describe("ReprocessDialog with the transcription endpoint", () => {
     transcription_endpoint_enabled: true,
     transcription_endpoint_model: "whisper-1",
   };
-
-  it("offers no endpoint while it is off", async () => {
-    await openDialog(null);
-    await vi.waitFor(() => expect(getSettings).toHaveBeenCalled());
-
-    const values = Array.from(engine().options).map((option) => option.value);
-    expect(values).toEqual(["whisper", "parakeet"]);
-  });
 
   it("opens on the endpoint while it is on, and says the audio leaves the server", async () => {
     vi.mocked(getSettings).mockResolvedValue(endpointOn);

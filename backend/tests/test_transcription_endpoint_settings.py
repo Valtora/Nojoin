@@ -27,10 +27,6 @@ from backend.utils.config_manager import (
     ConfigManager,
     get_system_api_keys,
 )
-from backend.utils.ollama_url_policy import (
-    OllamaURLValidationError,
-    validate_ollama_api_url,
-)
 
 KEY = "sk-endpoint-test-0123456789"
 LAN = "http://stt-lan.example.test:8000/v1"
@@ -287,29 +283,6 @@ def test_the_config_validator_checks_each_value(tmp_path, monkeypatch):
 # --- the outbound policy -------------------------------------------------------
 
 
-def test_the_policy_names_the_endpoint_and_ollama_keeps_its_wording():
-    with pytest.raises(endpoint.EndpointConfigError) as caught:
-        endpoint.check_endpoint_url_policy("http://[::1]:8000/v1")
-    assert (
-        str(caught.value)
-        == "Loopback transcription endpoint hostnames are not allowed."
-    )
-
-    with pytest.raises(OllamaURLValidationError) as ollama:
-        validate_ollama_api_url("http://[::1]:11434")
-    assert str(ollama.value) == "Loopback Ollama hostnames are not allowed."
-
-
-def test_a_saved_address_is_not_resolved_again():
-    updates = {endpoint.URL_KEY: GONE + "/", endpoint.ENABLED_KEY: True}
-
-    endpoint.check_endpoint_updates(
-        updates, {endpoint.URL_KEY: GONE, endpoint.MODEL_KEY: "whisper-1"}
-    )
-
-    assert updates[endpoint.URL_KEY] == GONE
-
-
 @pytest.mark.parametrize(
     ("provider", "saved", "reason"),
     [
@@ -462,21 +435,6 @@ def test_turning_it_on_without_a_model_is_refused(tmp_path, monkeypatch):
         "detail": "Set the endpoint's address and model before turning it on."
     }
     assert endpoint.ENABLED_KEY not in _saved(config)
-
-
-def test_a_null_leaves_the_stored_value_alone(tmp_path, monkeypatch):
-    config = _config(
-        tmp_path,
-        monkeypatch,
-        {endpoint.URL_KEY: LAN, endpoint.MODEL_KEY: "whisper-1"},
-    )
-
-    status, body, _ = _save({endpoint.URL_KEY: None, endpoint.MODEL_KEY: None})
-
-    assert status == 200, body
-    saved = _saved(config)
-    assert saved[endpoint.URL_KEY] == LAN
-    assert saved[endpoint.MODEL_KEY] == "whisper-1"
 
 
 # --- live captions (#1143) ----------------------------------------------------

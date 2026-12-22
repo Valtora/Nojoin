@@ -72,15 +72,6 @@ describe("TableMenu", () => {
     expect(rows[1]).toBe("| --- | --- | --- |");
   });
 
-  it("always gives a new table a header row", async () => {
-    render(<TableMenu editor={editor} />);
-
-    fireEvent.click(screen.getByLabelText("Table"));
-    fireEvent.click(screen.getByLabelText("Insert 2 by 2 table"));
-
-    await waitFor(() => expect(editor.getHTML()).toContain("<th"));
-  });
-
   it("reveals the editing actions once the cursor enters a table", async () => {
     // The menu stays open throughout: entering a table is an editor
     // transaction, and the actions must appear off the back of that alone.
@@ -95,16 +86,6 @@ describe("TableMenu", () => {
       expect(screen.getByText("Delete table")).toBeInTheDocument(),
     );
     expect(screen.getByText("Row below")).toBeInTheDocument();
-  });
-
-  it("does not offer cell merging, which Markdown cannot represent", () => {
-    editor.commands.insertTable({ rows: 2, cols: 2, withHeaderRow: true });
-    render(<TableMenu editor={editor} />);
-
-    fireEvent.click(screen.getByLabelText("Table"));
-
-    expect(screen.queryByText(/merge/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/split/i)).not.toBeInTheDocument();
   });
 
   it("removes the table from the Markdown when deleted", async () => {

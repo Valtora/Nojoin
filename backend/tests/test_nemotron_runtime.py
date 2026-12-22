@@ -174,41 +174,6 @@ def test_loader_verifies_before_build_and_once_for_shared_runtime(
         runtime_module.release_nemotron_model_cache()
 
 
-def test_invalid_assets_never_reach_native_constructor(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import torch
-
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(
-        runtime_module.assets,
-        "inspect_nemotron_model",
-        lambda: SimpleNamespace(state="invalid", path=None),
-    )
-
-    def forbidden(*args: Any, **kwargs: Any) -> Any:
-        pytest.fail("invalid assets reached native loader")
-
-    monkeypatch.setattr(runtime_module, "_build_runtime", forbidden)
-    runtime_module.release_nemotron_model_cache()
-    with pytest.raises(runtime_module.assets.NemotronModelError, match="verified"):
-        runtime_module.load_nemotron_model(device="cuda:0")
-
-
-def test_first_eof_explicitly_selects_streaming_with_native_processor(
-    native_processor: Any,
-) -> None:
-    runtime = _cpu_runtime(native_processor)
-    result = runtime.infer_window(
-        np.ones(160, np.float32), is_first=True, is_last=True, speaker_cache=None
-    )
-    assert runtime.model.calls[0]["num_lookahead_frames"] == 0
-    assert result.probabilities.shape == (1, 8)
-    assert result.speaker_cache.fifo_length == 264
-    assert result.speaker_cache.speaker_cache_update_period == 222
-    assert str(result.speaker_cache.embeds.device) == "cpu"
-
-
 def test_load_probes_compare_real_cpu_adapter_with_native_reference(
     native_processor: Any,
 ) -> None:

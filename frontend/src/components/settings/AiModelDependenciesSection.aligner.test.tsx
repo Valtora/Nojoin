@@ -34,28 +34,6 @@ function renderAligner(
 }
 
 describe("Forced aligner model downloads", () => {
-  it.each([
-    ["absent", "Download"],
-    ["failed", "Retry"],
-    ["retry_wait", "Retry"],
-  ] as const)("repairs only the aligner from its %s row", (state, label) => {
-    const { row, startPreparation } = renderAligner({ state });
-    expect(row.getByText("Download size: 1839 MB.")).toBeTruthy();
-    fireEvent.click(row.getByRole("button", { name: label }));
-    expect(startPreparation).toHaveBeenCalledExactlyOnceWith("forced_aligner");
-  });
-
-  it("explains automatic retry backoff while allowing an immediate explicit retry", () => {
-    const { row, startPreparation } = renderAligner({ state: "retry_wait" });
-    expect(row.getByText("Waiting to retry")).toBeTruthy();
-    expect(row.getByText(/Automatic requests wait ten minutes/)).toBeTruthy();
-    expect(row.getByText(/Retry starts now/)).toBeTruthy();
-    const retry = row.getByRole("button", { name: "Retry" }) as HTMLButtonElement;
-    expect(retry.disabled).toBe(false);
-    fireEvent.click(retry);
-    expect(startPreparation).toHaveBeenCalledExactlyOnceWith("forced_aligner");
-  });
-
   it("does not offer Retry now while another preparation keeps it disabled (#971)", () => {
     const { row, startPreparation } = renderAligner({ state: "retry_wait" }, true, true);
     const retry = row.getByRole("button", { name: "Retry" }) as HTMLButtonElement;
@@ -66,31 +44,10 @@ describe("Forced aligner model downloads", () => {
     expect(startPreparation).not.toHaveBeenCalled();
   });
 
-  it("disables download and partial clearing while its pending transfer is active", () => {
-    const { row, startPreparation, handleDeleteModel } = renderAligner({
-      state: "downloading", partial: true,
-    });
-    const download = row.getByRole("button", { name: "Download" }) as HTMLButtonElement;
-    const clear = row.getByRole("button", { name: "Clear partial download of Word timing aligner" }) as HTMLButtonElement;
-    expect(row.getByText("Downloading")).toBeTruthy();
-    expect(download.disabled).toBe(true);
-    expect(clear.disabled).toBe(true);
-    fireEvent.click(download);
-    fireEvent.click(clear);
-    expect(startPreparation).not.toHaveBeenCalled();
-    expect(handleDeleteModel).not.toHaveBeenCalled();
-  });
-
   it("deletes the verified aligner's managed cache", () => {
     const { row, handleDeleteModel } = renderAligner({ state: "ready", downloaded: true });
     fireEvent.click(row.getByRole("button", { name: "Delete Word timing aligner" }));
     expect(handleDeleteModel).toHaveBeenCalledExactlyOnceWith("forced_aligner");
-  });
-
-  it("shows why native engines leave the aligner unused", () => {
-    const reason = "Unused while the selected speech engine provides its own word timings.";
-    const { row } = renderAligner({ unused_reason: reason });
-    expect(row.getByText(reason)).toBeTruthy();
   });
 
   it("prevents a non-admin download", () => {

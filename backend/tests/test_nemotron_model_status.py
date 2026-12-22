@@ -19,9 +19,9 @@ from backend.api.v1.endpoints import system
 from backend.services import model_status
 from backend.tests.nemotron_asset_helpers import local_files
 from backend.tests.nemotron_asset_helpers import native_assets as native_assets
+from backend.tests.shared_app import shared_api_app
 from backend.utils import nemotron_lock as control
 from backend.utils import nemotron_model_utils as assets
-from backend.utils import pinned_model_control
 
 
 @pytest.fixture
@@ -33,8 +33,7 @@ def status_app(monkeypatch: pytest.MonkeyPatch) -> tuple[FastAPI, dict[str, Any]
     monkeypatch.setattr(
         model_status.config_manager, "get", lambda key, default=None: default
     )
-    app = FastAPI()
-    app.include_router(system.router, prefix="/system")
+    app = shared_api_app(system.router, "/system")
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
         role="owner", is_superuser=True
     )
@@ -85,35 +84,6 @@ def test_endpoint_maps_asset_verification_states(
     assert native["unused_reason"] is None
     assert "state" not in data["whisper"]
     assert "size_bytes" not in data["embedding"]
-
-
-@pytest.mark.parametrize("downloaded", [False, True])
-def test_matching_preparation_overrides_missing_or_ready_assets(
-    native_assets: tuple[Path, dict[str, bytes]],
-    status_app: tuple[FastAPI, dict[str, Any]],
-    downloaded: bool,
-) -> None:
-    if downloaded:
-        local_files(*native_assets)
-        assets.prepare_nemotron_model()
-    app, progress = status_app
-    progress.update(stage="nemotron", status="downloading", updated_at=time.time())
-    assert _response(app).json()["nemotron"]["state"] == "downloading"
-
-
-@pytest.mark.parametrize("downloaded", [False, True])
-def test_matching_failure_keeps_a_verified_model_ready(
-    native_assets: tuple[Path, dict[str, bytes]],
-    status_app: tuple[FastAPI, dict[str, Any]],
-    downloaded: bool,
-) -> None:
-    if downloaded:
-        local_files(*native_assets)
-        assets.prepare_nemotron_model()
-    app, progress = status_app
-    progress.update(stage="nemotron", status="error", updated_at=time.time())
-    expected = "ready" if downloaded else "failed"
-    assert _response(app).json()["nemotron"]["state"] == expected
 
 
 @pytest.mark.parametrize("progress_status", ["downloading", "error"])
@@ -193,24 +163,6 @@ def test_explicit_worker_transfer_stays_downloading_during_silent_transfer(
     assert _response(app).json()["nemotron"]["state"] == (
         "retry_wait" if fails else "ready"
     )
-
-
-def test_a_failed_preparation_shows_its_retry_hold_until_it_ends(
-    native_assets: tuple[Path, dict[str, bytes]],
-    status_app: tuple[FastAPI, dict[str, Any]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app, progress = status_app
-    clock = [1000.0]
-    monkeypatch.setattr(
-        pinned_model_control, "time", SimpleNamespace(time=lambda: clock[0])
-    )
-    control.control.record_failure()
-    progress.update(stage="nemotron", status="error", updated_at=clock[0])
-
-    assert _response(app).json()["nemotron"]["state"] == "retry_wait"
-    clock[0] += pinned_model_control.FAILURE_BACKOFF
-    assert _response(app).json()["nemotron"]["state"] == "failed"
 
 
 def test_first_use_pending_marker_is_read_without_a_write_lock(

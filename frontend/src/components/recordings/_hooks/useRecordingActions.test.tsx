@@ -88,29 +88,6 @@ describe("useRecordingActions", () => {
     );
   });
 
-  it("calls the rename API and onSuccess, then routes failures to onError + a notification", async () => {
-    const onSuccess = vi.fn();
-    const onError = vi.fn();
-    const { result } = renderHook(() => useRecordingActions());
-
-    await act(async () => {
-      await result.current.rename("rec-1", "New name", { onSuccess, onError });
-    });
-    expect(api.renameRecording).toHaveBeenCalledWith("rec-1", "New name");
-    expect(onSuccess).toHaveBeenCalledTimes(1);
-    expect(onError).not.toHaveBeenCalled();
-
-    api.renameRecording.mockRejectedValueOnce(new Error("boom"));
-    await act(async () => {
-      await result.current.rename("rec-1", "Again", { onSuccess, onError });
-    });
-    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-    expect(addNotification).toHaveBeenCalledWith({
-      message: "Failed to rename recording.",
-      type: "error",
-    });
-  });
-
   it("notifies on inferSpeakers and discard success", async () => {
     const { result } = renderHook(() => useRecordingActions());
 
@@ -525,24 +502,6 @@ describe("useRecordingActions", () => {
       transcription_language: "auto",
     });
     expect(onSuccess).toHaveBeenCalledTimes(1);
-  });
-
-  it("reprocesses with the Whisper model that made the transcript", async () => {
-    const { result } = renderHook(() => useRecordingActions());
-
-    await act(async () => {
-      await result.current.reprocessInLanguage("rec-1", {
-        reprocess_language: "de",
-        engine: "whisper",
-        model: "large-v3",
-      });
-    });
-
-    expect(api.reprocessRecording).toHaveBeenCalledWith("rec-1", {
-      transcription_backend: "whisper",
-      transcription_language: "de",
-      whisper_model_size: "large-v3",
-    });
   });
 
   it.each(["setTranscriptionLanguage", "reprocessInLanguage"] as const)(

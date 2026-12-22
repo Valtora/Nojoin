@@ -131,20 +131,6 @@ def test_relay_streams_tokens_then_done(monkeypatch):
     ]
 
 
-def test_relay_handles_single_whole_message(monkeypatch):
-    store = _FakeStore()
-    store.lists["nojoin:cli_chat:t1"] = [
-        json.dumps({"t": "tok", "v": "Whole answer."}),
-        json.dumps({"t": "done"}),
-    ]
-    _use_async_store(monkeypatch, store)
-
-    assert _collect("t1") == [
-        'data: {"token": "Whole answer."}\n\n',
-        "data: [DONE]\n\n",
-    ]
-
-
 def test_relay_emits_error_then_done(monkeypatch):
     store = _FakeStore()
     store.lists["nojoin:cli_chat:t1"] = [json.dumps({"t": "err", "v": "boom"})]

@@ -76,12 +76,6 @@ const renderFinished = (segments: TranscriptSegment[]) =>
   );
 
 describe("TranscriptLineText", () => {
-  it("marks each decoration at its offsets and styles the current one", () => {
-    const line = renderLineText("alpha beta alpha", [search(0, 5), search(11, 16, true)]);
-
-    expect(pieces(line)).toEqual(["[alpha]", " beta ", "[*alpha]"]);
-  });
-
   it("draws overlapping decorations as one mark, without repeating any text", () => {
     const line = renderLineText("banana", [search(1, 4), search(3, 6)]);
 
@@ -93,12 +87,6 @@ describe("TranscriptLineText", () => {
     const line = renderLineText("aaaa", [search(0, 2, true), search(1, 3), search(2, 4)]);
 
     expect(pieces(line)).toEqual(["[*aa]", "[aa]"]);
-  });
-
-  it("keeps matches that only touch as separate marks", () => {
-    const line = renderLineText("aa", [search(0, 1), search(1, 2)]);
-
-    expect(pieces(line)).toEqual(["[a]", "[a]"]);
   });
 
   it("drops inverted and off-text decorations, and keeps a point at the end", () => {

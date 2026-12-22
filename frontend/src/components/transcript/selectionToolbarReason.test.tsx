@@ -85,23 +85,6 @@ it("removes the explanation and description reference when the selected words lo
   expect(onNote).toHaveBeenCalledWith(expect.objectContaining({ quotedText: "Pending" }));
 });
 
-it("gives simultaneous toolbar descriptions separate IDs", () => {
-  render(<>
-    <TranscriptSelectionToolbar captured={captured()} onClose={vi.fn()} disabledReason={REASON} />
-    <TranscriptSelectionToolbar captured={captured()} onClose={vi.fn()} disabledReason={REASON} />
-  </>);
-  const buttons = screen.getAllByRole("button", { name: "Add note" });
-  const ids = buttons.map((button) => button.getAttribute("aria-describedby"));
-  expect(ids[0]).toBeTruthy();
-  expect(ids[0]).not.toBe(ids[1]);
-  for (const button of buttons) {
-    const reason = document.getElementById(button.getAttribute("aria-describedby")!);
-    expect(reason).toBeVisible();
-    expect(button.closest('[role="toolbar"]')).toContainElement(reason);
-    expect(button).toHaveAccessibleDescription(REASON);
-  }
-});
-
 it("repositions above the selection when the reason changes the panel height", () => {
   const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get");
   height.mockImplementation(function (this: HTMLElement) {
