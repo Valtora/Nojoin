@@ -62,6 +62,10 @@ updates:
       # cannot resolve in the worker. Remove when fastembed allows 0.8.
       - dependency-name: "loguru"
         versions: [">=0.8.0"]
+      # librosa 1.1.0 needs Python 3.13, and the worker runs its base image's
+      # 3.12. Remove when that image moves to 3.13.
+      - dependency-name: "librosa"
+        versions: [">=1.1.0"]
 
   # --- Frontend npm dependencies ---
   - package-ecosystem: npm
