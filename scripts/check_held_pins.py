@@ -92,7 +92,7 @@ class Hold:
 MATCHED_STACKS: tuple[MatchedStack, ...] = (
     MatchedStack(
         package="torch",
-        version="2.15.0",
+        version="2.16.0",
         rationale=(
             "The worker image takes torch from its pytorch/pytorch base, while "
             "CI and the GPU host setup install it from the requirements files. "
@@ -111,9 +111,9 @@ MATCHED_STACKS: tuple[MatchedStack, ...] = (
 # docs/DEVELOPMENT.md before adding one.
 HOLDS: tuple[Hold, ...] = ()
 
-# torch==2.15.0 --index-url https://...
+# torch==2.16.0 --index-url https://...
 PIN_RE_TEMPLATE = r"^{package}==([^\s;#]+)"
-# FROM pytorch/pytorch:2.15.0-cuda13.2-cudnn9-runtime@sha256:...
+# FROM pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime@sha256:...
 IMAGE_TAG_RE = re.compile(r"^FROM\s+pytorch/pytorch:([^\s@]+)", re.MULTILINE)
 
 
@@ -135,7 +135,7 @@ class Declaration:
 # The Python minor that every surface running backend/ must agree on.
 #
 # This is derived, not chosen. The worker inherits only its Python minor from
-# the PyTorch base image (the torch MatchedStack above), and the 2.15.0 image
+# the PyTorch base image (the torch MatchedStack above), and the 2.16.0 image
 # ships Python 3.12. Dockerfile.worker installs a python-build-standalone
 # CPython of whatever minor the base's own python3 is, so the base's packages
 # load into it. The worker's Python minor therefore changes only when that base
@@ -269,7 +269,7 @@ def check_drift(stack: MatchedStack) -> list[str]:
             )
 
     for relative, line, package, version in pins:
-        # An image tag carries a suffix (2.15.0-cuda13.2-...), so compare the
+        # An image tag carries a suffix (2.16.0-cuda13.2-...), so compare the
         # leading version component rather than the whole string.
         actual = version.split("-", 1)[0] if package == "pytorch/pytorch" else version
         if actual != stack.version:
