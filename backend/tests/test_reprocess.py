@@ -5,6 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+
+# Here, not on first use: torch loads once per process, and a test below swaps
+# modules in and out of sys.modules around the code that would import it.
+import torch  # noqa: F401
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
