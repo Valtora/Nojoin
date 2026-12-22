@@ -163,8 +163,8 @@ def network_contact_guard(monkeypatch):
 def fresh_worker_caches() -> Iterator[None]:
     """Start and end every test with no Silero model or settling flags kept.
 
-    A worker keeps one VAD model per device and each live line's settling
-    flags for its life (#776). Tests replace the VAD loader with fakes and
+    A worker keeps its VAD model and each live line's settling flags for its
+    life (#776). Tests replace the VAD loader with fakes and
     reuse row ids across schemas, so what one test kept would otherwise reach
     the next. The modules are only looked up, never imported, so a test that
     never runs them does not pay for torch.
@@ -173,7 +173,7 @@ def fresh_worker_caches() -> Iterator[None]:
     def clear() -> None:
         vad = sys.modules.get("backend.processing.vad")
         if vad is not None:
-            vad._VAD_MODELS.clear()
+            vad._vad_model.cache_clear()
         flags = sys.modules.get("backend.utils.canonical_pipeline.live_settling_flags")
         if flags is not None:
             flags.clear_flags()

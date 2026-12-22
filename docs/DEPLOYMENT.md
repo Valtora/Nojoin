@@ -84,7 +84,7 @@ Parakeet transcribes in windows of 15 to 30 seconds that close at a pause, on ev
 
 #### Diagnosing a CPU Fallback
 
-If ONNX Runtime cannot load its CUDA provider, it builds the session on the CPU and reports success. The symptom is slow transcription, with `worker-gpu` using several cores while `nvidia-smi` shows 0% GPU utilisation. PyTorch loads CUDA separately, so `torch.cuda.is_available()`, VAD logging `Model loaded successfully on cuda` and a working `nvidia-smi` in the container say nothing about ONNX Runtime. Nor does `onnxruntime.get_available_providers()`, which lists the providers the build includes even on a host with no GPU.
+If ONNX Runtime cannot load its CUDA provider, it builds the session on the CPU and reports success. The symptom is slow transcription, with `worker-gpu` using several cores while `nvidia-smi` shows 0% GPU utilisation. PyTorch loads CUDA separately, so `torch.cuda.is_available()` and a working `nvidia-smi` in the container say nothing about ONNX Runtime. Nor does `onnxruntime.get_available_providers()`, which lists the providers the build includes even on a host with no GPU.
 
 Check what each model got:
 

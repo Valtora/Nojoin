@@ -1,4 +1,4 @@
-"""Silero VAD is loaded once per worker process and device (#776).
+"""Silero VAD is loaded once per worker process (#776).
 
 The live lane ran VAD on every 2 s chunk and loaded the model each time. The
 fakes here count loads; the real model, which ships inside the silero_vad
@@ -20,25 +20,13 @@ from backend.processing import vad
 RATE = 16000
 
 
-class _FakeModel:
-    def __init__(self, fail_on: str | None = None) -> None:
-        self.fail_on = fail_on
-        self.devices: list[str] = []
-
-    def to(self, device: torch.device) -> _FakeModel:
-        if device.type == self.fail_on:
-            raise RuntimeError(f"no {device.type}")
-        self.devices.append(str(device))
-        return self
-
-
 @pytest.fixture
-def loads(monkeypatch: pytest.MonkeyPatch) -> list[_FakeModel]:
+def loads(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     """Count model loads; VAD itself answers with one fixed region."""
-    made: list[_FakeModel] = []
+    made: list[object] = []
 
-    def load(*_args: Any, **_kwargs: Any) -> _FakeModel:
-        made.append(_FakeModel())
+    def load(*_args: Any, **_kwargs: Any) -> object:
+        made.append(object())
         return made[-1]
 
     monkeypatch.setattr(vad.silero_vad, "load_silero_vad", load)
@@ -50,7 +38,7 @@ def loads(monkeypatch: pytest.MonkeyPatch) -> list[_FakeModel]:
     return made
 
 
-def test_live_chunks_load_the_model_once(loads: list[_FakeModel]) -> None:
+def test_live_chunks_load_the_model_once(loads: list[object]) -> None:
     for _ in range(3):
         assert vad.detect_speech_segments(torch.zeros(RATE)) == [
             {"start": 0.5, "end": 1.0}
@@ -60,7 +48,7 @@ def test_live_chunks_load_the_model_once(loads: list[_FakeModel]) -> None:
 
 
 def test_the_final_vad_stage_reuses_the_live_model(
-    loads: list[_FakeModel], tmp_path, monkeypatch: pytest.MonkeyPatch
+    loads: list[object], tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import soundfile
 
@@ -82,40 +70,21 @@ def test_the_final_vad_stage_reuses_the_live_model(
     assert len(loads) == 1
 
 
-def test_a_failed_gpu_load_falls_back_to_the_cpu_and_tries_the_gpu_again(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_failed_load_is_tried_again(
+    loads: list[object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from backend.utils.config_manager import config_manager
+    load = vad.silero_vad.load_silero_vad
 
-    made: list[_FakeModel] = []
+    def fail(**_kwargs: Any) -> object:
+        raise RuntimeError("no model")
 
-    def load(*_args: Any, **_kwargs: Any) -> _FakeModel:
-        made.append(_FakeModel(fail_on="cuda"))
-        return made[-1]
-
-    seen: list[str] = []
-
-    def timestamps(audio: torch.Tensor, model: _FakeModel, **_kwargs: Any) -> list:
-        seen.append(str(audio.device))
-        return []
+    monkeypatch.setattr(vad.silero_vad, "load_silero_vad", fail)
+    with pytest.raises(RuntimeError):
+        vad.detect_speech_segments(torch.zeros(RATE))
 
     monkeypatch.setattr(vad.silero_vad, "load_silero_vad", load)
-    monkeypatch.setattr(vad.silero_vad, "get_speech_timestamps", timestamps)
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(
-        config_manager,
-        "get",
-        lambda key, default=None: "cuda" if key == "processing_device" else default,
-    )
-
-    vad.detect_speech_segments(torch.zeros(RATE))
-    vad.detect_speech_segments(torch.zeros(RATE))
-
-    # Each call tries the GPU (a load that fails) and then runs on the one
-    # CPU model, which is cached; the GPU never is.
-    assert [model.devices for model in made] == [[], ["cpu"], []]
-    assert list(vad._VAD_MODELS) == ["cpu"]
-    assert seen == ["cpu", "cpu"]
+    assert vad.detect_speech_segments(torch.zeros(RATE))
+    assert len(loads) == 1
 
 
 VOWELS = ((730, 1090, 2440), (270, 2290, 3010), (530, 1840, 2480), (300, 870, 2240))
@@ -155,7 +124,7 @@ def _fresh(audio: torch.Tensor) -> list[dict[str, float]]:
         {"start": float(item["start"]), "end": float(item["end"])}
         for item in vad.silero_vad.get_speech_timestamps(
             audio,
-            vad.silero_vad.load_silero_vad(),
+            vad.silero_vad.load_silero_vad(onnx=True),
             sampling_rate=RATE,
             return_seconds=True,
             threshold=config["threshold"],
@@ -177,7 +146,7 @@ def test_a_reused_model_finds_the_same_speech_as_a_fresh_one() -> None:
         for audio in inputs
     ]
 
-    assert len(vad._VAD_MODELS) == 1
+    assert vad._vad_model.cache_info().misses == 1
     assert reused == [_fresh(audio) for audio in inputs]
     assert all(reused), "the synthetic input must hold speech Silero can find"
 
