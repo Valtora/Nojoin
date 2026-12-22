@@ -187,6 +187,14 @@ RESTORE_FOREIGN_KEYS: Dict[str, Tuple[_ForeignKeySpec, ...]] = {
         _own("recording_id", "recordings"),
         _own("user_id", "users"),
     ),
+    "task_suggestion_lists": (
+        _own("recording_id", "recordings"),
+        _enrich("requested_by_user_id", "users"),
+    ),
+    "task_suggestion_choices": (
+        _own("recording_id", "recordings"),
+        _own("user_id", "users"),
+    ),
     # A note's file whose note is not restored stays as a document of its meeting.
     "documents": (
         _own("recording_id", "recordings"),

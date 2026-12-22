@@ -20,6 +20,7 @@ from .pipeline import *
 from .side_runs import *
 from .speaker_assignment import *
 from .system import *
+from .task_suggestions import *
 from .voiceprint_rebuild import *
 
 # Dynamically construct __all__ to include all names from this package's namespace

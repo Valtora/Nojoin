@@ -10,14 +10,13 @@ vi.mock("@/components/ChatPanel", () => ({
   default: () => <div data-testid="chat-panel" />,
 }));
 
-const column = (allowChat = true, showTasks = false) =>
+const column = (allowChat = true) =>
     <RecordingSideColumn
       allowChat={allowChat}
       speakers={<div data-testid="speaker-panel" />}
       myNotes={<div data-testid="my-notes-list" />}
       captures={<div data-testid="captures-list" />}
       meetingEdge={<div data-testid="meeting-edge" />}
-      tasks={showTasks ? <div data-testid="linked-tasks" /> : undefined}
       chatPanelHeight={40}
       onChatPanelHeightChange={vi.fn()}
       onNotesUpdate={vi.fn()}
@@ -151,21 +150,18 @@ describe("the side column's Speakers, Your notes, Captures and Meeting Edge tabs
     }
   });
 
-  it("includes linked Tasks in keyboard navigation and falls back when they are absent", () => {
-    const { rerender } = render(column(true, true));
-    // A fifth tab needs a wider column before the other labels give way to icons.
-    expect(tab("Tasks").querySelector("span")).toHaveClass("@max-[30rem]:sr-only");
-    fireEvent.keyDown(tab("Speakers"), { key: "End" });
-    expect(tab("Tasks")).toHaveFocus();
-    expect(tab("Tasks")).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByTestId("linked-tasks")).toBeVisible();
-    fireEvent.keyDown(tab("Tasks"), { key: "ArrowRight" });
-    expect(tab("Speakers")).toHaveFocus();
-    fireEvent.click(tab("Tasks"));
+  it("has no Tasks tab, and a remembered one opens on Speakers (#1336)", () => {
+    // Tasks was a side tab before it became a main tab, so a browser may still
+    // remember it.
+    useNavigationStore.setState({ sideTab: "tasks" as never });
+    renderColumn();
 
-    rerender(column(true, false));
-    expect(screen.queryByRole("tab", { name: "Tasks" })).not.toBeInTheDocument();
+    expect(within(tablist()).getAllByRole("tab").map((item) => item.textContent)).toEqual([
+      "Speakers", "Your notes", "Captures", "Meeting Edge",
+    ]);
     expect(tab("Speakers")).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(tab("Speakers"), { key: "End" });
+    expect(tab("Meeting Edge")).toHaveFocus();
   });
 
   it("collapses both tabs together, and the bar left brings them back", () => {
@@ -195,25 +191,16 @@ describe("the side column's Speakers, Your notes, Captures and Meeting Edge tabs
     expect(screen.getByRole("button", { name: "Speakers, Your notes and Captures" })).toBeInTheDocument();
   });
 
-  it("names Tasks in the collapsed bar only where the meeting has linked tasks", () => {
-    useNavigationStore.setState({ isSpeakerPanelCollapsed: true });
-    const { rerender } = render(column(true, true));
-    expect(screen.getByRole("button", { name: "Speakers, Your notes, Captures, Meeting Edge and Tasks" })).toBeInTheDocument();
-
-    rerender(column(true, false));
-    expect(screen.getByRole("button", { name: "Speakers, Your notes, Captures and Meeting Edge" })).toBeInTheDocument();
-  });
-
   it("shows each panel's icon in the collapsed bar, with the names in its tooltip, so none is cut short", () => {
     useNavigationStore.setState({ isSpeakerPanelCollapsed: true });
-    render(column(true, true));
-    const bar = screen.getByRole("button", { name: "Speakers, Your notes, Captures, Meeting Edge and Tasks" });
+    render(column(true));
+    const bar = screen.getByRole("button", { name: "Speakers, Your notes, Captures and Meeting Edge" });
 
     // No text to truncate in a narrow column (#973).
     expect(bar).toHaveTextContent(/^$/);
-    expect(bar).toHaveAttribute("title", "Speakers, Your notes, Captures, Meeting Edge and Tasks");
+    expect(bar).toHaveAttribute("title", "Speakers, Your notes, Captures and Meeting Edge");
     expect([...bar.querySelectorAll("[data-side-panel-icon]")].map((icon) => icon.getAttribute("data-side-panel-icon")))
-      .toEqual(["speakers", "my-notes", "captures", "meeting-edge", "tasks"]);
+      .toEqual(["speakers", "my-notes", "captures", "meeting-edge"]);
   });
 
   it("shows the tabs over Chat's bar when Chat is collapsed", () => {
