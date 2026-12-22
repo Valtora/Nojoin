@@ -240,7 +240,7 @@ describe("calendar dashboard modules", () => {
     ).toBeInTheDocument();
   });
 
-  it.each([ true])("shows linked recordings below the day timeline once, also in unlinked list=%s", async (duplicate) => {
+  it.each([true])("shows linked recordings below the day timeline once, also in unlinked list=%s", async (duplicate) => {
     const linked = makeRecording({ name: "Linked launch", gist: "Choosing the launch date." });
     getCalendarDashboardSummary.mockResolvedValue(makeSummary({
       agenda_items: [makeEvent({ linked_recordings: [linked] })],

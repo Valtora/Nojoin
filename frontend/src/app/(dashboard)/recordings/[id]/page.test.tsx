@@ -489,7 +489,7 @@ describe("RecordingPage (detail)", () => {
     expect(screen.getByRole("link", { name: linkedTask.title })).toBeVisible();
   });
 
-  it.each([390,])("shows a failed linked-tasks load in the Tasks tab, with Try again, at width %s", async (width) => {
+  it.each([390])("shows a failed linked-tasks load in the Tasks tab, with Try again, at width %s", async (width) => {
     vi.stubGlobal("innerWidth", width);
     activePanel = "tasks";
     getUserTasks.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValueOnce([linkedTask]);
@@ -788,7 +788,7 @@ describe("RecordingPage (detail)", () => {
     expect(screen.getByTestId("chat-panel")).toBeInTheDocument();
   });
 
-  it.each([RecordingStatus.UPLOADING,])(
+  it.each([RecordingStatus.UPLOADING])(
     "collapses and reopens the side column while %s with Chat's expanded preference", async (status) => {
       vi.stubGlobal("innerWidth", 1440);
       sidePanelsCollapsed = false;
@@ -1408,7 +1408,7 @@ describe("RecordingPage (detail)", () => {
     expect(setSideTab).not.toHaveBeenCalled();
   });
 
-  it.each([360,])("ties each tab to the panel it shows, at %i px", async (width) => {
+  it.each([360])("ties each tab to the panel it shows, at %i px", async (width) => {
     const tablist = await openTabs(width);
 
     for (const tab of within(tablist).getAllByRole("tab")) {

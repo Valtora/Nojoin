@@ -84,7 +84,7 @@ describe('recording transcript tour', () => {
     expect(useNavigationStore.getState().hasSeenTranscriptTour[7]).toBeUndefined();
   });
 
-  it.each([ ['/recordings', 'nav-recordings']])(
+  it.each([['/recordings', 'nav-recordings']])(
     'retains the %s tour and cancels its overlay when leaving', async (pathname, anchor) => {
       tour.pathname = pathname;
       const view = render(<><div id={anchor} /><TourGuide /></>);

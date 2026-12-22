@@ -94,7 +94,7 @@ describe("AppearanceSettings", () => {
     expect(screen.getByTitle("Saved in this browser only, not with your account")).toBeInTheDocument();
   });
 
-  it.each([ "depth"])("applies and persists %s, then forgets Default", (style) => {
+  it.each(["depth"])("applies and persists %s, then forgets Default", (style) => {
     renderSettings();
 
     choose("Style", style);

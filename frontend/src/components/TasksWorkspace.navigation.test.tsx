@@ -90,7 +90,7 @@ describe("task links", () => {
     expect(await screen.findByRole("heading", { name: "Archived meeting follow-up" })).toBeInTheDocument();
   });
 
-  it.each([ "0"])("ignores invalid task query %s", async (task) => {
+  it.each(["0"])("ignores invalid task query %s", async (task) => {
     render(await TasksPage({ searchParams: Promise.resolve({ task }) }));
     expect(await screen.findByRole("heading", { name: "Unrelated open task" })).toBeInTheDocument();
   });

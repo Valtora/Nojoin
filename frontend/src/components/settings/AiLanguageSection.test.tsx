@@ -54,7 +54,7 @@ describe("AiLanguageSection", () => {
     );
   });
 
-  it.each([ "parakeet"])("offers and shows Auto-detect for %s", (backend) => {
+  it.each(["parakeet"])("offers and shows Auto-detect for %s", (backend) => {
     const { select, labels } = renderSection({
       transcription_backend: backend,
       transcription_language: "auto",

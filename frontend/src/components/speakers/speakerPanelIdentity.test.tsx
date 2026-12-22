@@ -180,7 +180,7 @@ describe("speaker row controls", () => {
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: "error", message: "Please rename them first." }));
   });
 
-  it.each([ "name-match"])("leaves promotion out of the menu for %s rows", (kind) => {
+  it.each(["name-match"])("leaves promotion out of the menu for %s rows", (kind) => {
     const entry = speaker("A", "Alex");
     if (kind === "linked") entry.global_speaker_id = 7;
     render(<SpeakerPanel {...panelProps()} speakers={[entry]} globalSpeakers={[person(7, "Alex")]} />);

@@ -124,7 +124,7 @@ it("lists live speakers for this line only, never for the whole transcript", asy
   expect(await patch.json()).toMatchObject({ diarization_label: TWO, scope: "utterance_only" });
 });
 
-it.each([ true])("offers no live speaker on a processed meeting that kept a live line (rerun feed: %s)",
+it.each([true])("offers no live speaker on a processed meeting that kept a live line (rerun feed: %s)",
   async (feed) => {
     read = {
       recording_id: "rec-1", revision: 9, settling_required: true, tombstones: [], live_speaker_names: {},

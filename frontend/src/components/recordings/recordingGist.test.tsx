@@ -90,7 +90,7 @@ describe("recording gist surfaces", () => {
     onPause: vi.fn(),
   });
 
-  it.each([false,])("shows the gist as text under the title, not only as a tooltip, on mobile=%s", (isMobile) => {
+  it.each([false])("shows the gist as text under the title, not only as a tooltip, on mobile=%s", (isMobile) => {
     const props = headerProps(isMobile);
     const { rerender } = render(<RecordingHeader {...props} />);
     const heading = screen.getByRole("heading", { level: 1 });

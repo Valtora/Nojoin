@@ -118,7 +118,7 @@ describe("live transcript behind notice", () => {
     }
   });
 
-  it.each([ 19])(
+  it.each([19])(
     "stays up while %i s lane runs make reads swing between behind and caught up",
     async (runSeconds) => {
       // The lag a read sees is about T just after a run ends and grows to 2T

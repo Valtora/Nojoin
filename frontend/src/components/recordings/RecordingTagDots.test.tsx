@@ -65,7 +65,7 @@ describe("RecordingTagDots", () => {
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
 
-  it.each([ TAG_DOT_ROWS])(
+  it.each([TAG_DOT_ROWS])(
     "draws %i tag(s) as one column, one dot per tag, in order, in its colour",
     (count) => {
       const { container } = render(<RecordingTagDots tags={tags(count)} />);
