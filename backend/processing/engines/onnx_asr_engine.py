@@ -4,7 +4,6 @@
 import gc
 import logging
 import os
-import re
 import traceback
 from collections.abc import Sequence
 from typing import Literal, NamedTuple, Protocol
@@ -62,9 +61,6 @@ MAX_CHUNK_DURATION_S = 30.0
 # (onnx_asr_backstop). A longer hole is split like a window, so the retry
 # cannot itself run long enough to skip speech.
 HOLE_REDECODE_WINDOW_S = 20.0
-
-# The spacing rule onnx-asr applies to the text it decodes from its tokens.
-_DECODE_SPACE_PATTERN = re.compile(r"\A\s|\s\B|(\s)\b")
 
 
 class Recognition(Protocol):
@@ -239,9 +235,7 @@ def _shift_segment(segment: dict, offset_s: float) -> dict:
 
 def _join_tokens(tokens: Sequence[str]) -> str:
     """The text of decoded tokens, spaced exactly as onnx-asr spaces its own."""
-    return _DECODE_SPACE_PATTERN.sub(
-        lambda match: " " if match.group(1) else "", "".join(tokens)
-    )
+    return "".join(tokens).lstrip(" ")
 
 
 def _words_of(result: dict) -> list[dict]:

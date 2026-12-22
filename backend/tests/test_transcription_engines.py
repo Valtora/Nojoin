@@ -2,8 +2,10 @@
 
 import logging
 import warnings
+from types import SimpleNamespace
 
 import pytest
+from onnx_asr.asr import _AsrWithDecoding
 
 from backend.processing import transcribe
 from backend.processing.engines.errors import TranscriptionError
@@ -287,6 +289,9 @@ def test_release_model_cache_calls_engines():
 # --- Parakeet mapper tests (pure function, no onnx / no mocks needed) ---
 
 from backend.processing.engines.onnx_asr_engine import (
+    _join_tokens,
+)
+from backend.processing.engines.onnx_asr_engine import (
     map_onnx_asr_result as map_parakeet_result,
 )
 
@@ -349,6 +354,25 @@ def test_parakeet_mapping_word_leading_space():
     for segment in result["segments"]:
         for word in segment["words"]:
             assert word["word"].startswith(" ")
+
+
+@pytest.mark.parametrize(
+    ("tokens", "text"),
+    [
+        ([" it", " costs", " \u00a3", "5", "."], "it costs \u00a35."),
+        ([" she", " said", " '", "yes", "'."], "she said 'yes'."),
+        (["so", ",", " Alice"], "so, Alice"),
+    ],
+)
+def test_joined_tokens_are_spaced_as_onnx_asr_spaces_its_own(tokens, text):
+    """A window whose skipped speech was heard again is joined here, not there."""
+    decoder = SimpleNamespace(
+        _vocab=dict(enumerate(tokens)), window_step=0.01, _subsampling_factor=8
+    )
+
+    decoded = _AsrWithDecoding._decode_tokens(decoder, range(len(tokens)), *[None] * 3)
+
+    assert _join_tokens(tokens) == decoded.text == text
 
 
 def test_parakeet_mapping_fallback_no_timestamps():

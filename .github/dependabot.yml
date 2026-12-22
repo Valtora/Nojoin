@@ -50,18 +50,15 @@ updates:
       # numpy hold above. Remove both together.
       - dependency-name: "pytorch-metric-learning"
         versions: [">=3.0.0"]
-      # fastembed 0.9.1, the newest release, declares huggingface-hub<2.0, so a
-      # 2.x pin cannot resolve in the worker. Remove when fastembed allows 2.x.
+      # Every model download and cache lookup goes through huggingface-hub, so its
+      # move to 2.x is made and tested on its own. Remove with that change;
+      # nothing in the worker's requirements caps it below 2.x any more.
       - dependency-name: "huggingface-hub"
         versions: [">=2.0.0"]
       # transformers 5.25.0 and later declare huggingface-hub>=2.4.0, so they
       # follow the huggingface-hub hold above. Remove both together.
       - dependency-name: "transformers"
         versions: [">=5.25.0"]
-      # fastembed 0.9.1, the newest release, declares loguru<0.8, so a 0.8 pin
-      # cannot resolve in the worker. Remove when fastembed allows 0.8.
-      - dependency-name: "loguru"
-        versions: [">=0.8.0"]
       # librosa 1.1.0 needs Python 3.13, and the worker runs its base image's
       # 3.12. Remove when that image moves to 3.13.
       - dependency-name: "librosa"

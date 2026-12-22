@@ -61,6 +61,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Deployment and dependencies
 
+- Indexing a document or a long transcript for search needs far less memory on the worker: a peak of about 0.5 GB for 155 transcript passages that took 4.7 GB before. Search results are unchanged and nothing is indexed again (#1342).
+
 ## Upgrade
 
 <!-- Steps beyond the usual upgrade commands, which the release body and DEPLOYMENT.md give. -->
