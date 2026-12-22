@@ -272,7 +272,12 @@ async def _until_blocked(db: Database, *tasks: asyncio.Task[Any]) -> None:
             assert not task.done(), task.result()
         with db.engine.connect() as connection:
             waiting = connection.execute(
-                text("SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted")
+                text(
+                    # The server holds every test worker's database.
+                    "SELECT count(DISTINCT pid) FROM pg_locks"
+                    " JOIN pg_stat_activity USING (pid)"
+                    " WHERE NOT granted AND datname = current_database()"
+                )
             ).scalar_one()
         if waiting >= len(tasks):
             return
