@@ -776,6 +776,23 @@ def test_whisper_oom_frees_the_model(monkeypatch):
     assert models[0]() is None
 
 
+def test_task_interruptions_pass_through_engine_and_dispatcher(tmp_path, monkeypatch):
+    """A Celery time limit is the task being stopped, not a failed transcription."""
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    audio_path = tmp_path / "meeting.wav"
+    _write_silence(audio_path, 1)
+    engine = _parakeet_with_model(
+        monkeypatch, _raising_onnx_model(SoftTimeLimitExceeded()), on_gpu=False
+    )
+    transcribe._ENGINE_REGISTRY["parakeet"] = engine
+
+    with pytest.raises(SoftTimeLimitExceeded):
+        transcribe.transcribe_audio(
+            str(audio_path), {"transcription_backend": "parakeet"}
+        )
+
+
 class _FakeSession:
     def __init__(self, providers):
         self._providers = providers

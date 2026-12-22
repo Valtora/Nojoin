@@ -8,6 +8,7 @@ from backend.utils.meeting_intelligence import (
     build_automatic_meeting_intelligence_prompt,
     build_automatic_meeting_intelligence_request,
     finalise_automatic_meeting_intelligence_result,
+    get_speakers_eligible_for_llm_renaming,
     parse_automatic_meeting_intelligence_response,
 )
 from backend.utils.meeting_notes import (
@@ -160,6 +161,15 @@ def test_notes_body_spec_prescribes_tables_for_decisions_and_actions() -> None:
     assert NOTES_BODY_SPEC.count("| --- |") >= 1
 
 
+def test_notes_body_spec_states_the_table_constraints() -> None:
+    # These constraints keep generated tables inside what Markdown storage and
+    # the DOCX and PDF exporters can carry: a merged cell or a real newline in a
+    # cell would drop the table out of one surface or another.
+    assert "never exceed six columns" in NOTES_BODY_SPEC
+    assert "<br>" in NOTES_BODY_SPEC
+    assert "Never merge or split cells" in NOTES_BODY_SPEC
+
+
 def test_build_automatic_meeting_intelligence_prompt_includes_shared_sections() -> None:
     request = AutomaticMeetingIntelligenceRequest(
         resolved_transcript="[00:00 - 00:05] Speaker 1: Status update.",
@@ -193,6 +203,55 @@ def test_automatic_meeting_intelligence_strips_localized_title_heading() -> None
     # The localized title heading is stripped; notes begin at the localized Summary.
     assert result.notes_markdown.startswith("## Résumé")
     assert "Notes de réunion" not in result.notes_markdown
+
+
+def test_get_speakers_eligible_for_llm_renaming_excludes_trusted_speakers() -> None:
+    speakers = [
+        SimpleNamespace(
+            diarization_label="SPEAKER_00",
+            local_name=None,
+            name="Speaker 1",
+            global_speaker_id=None,
+            global_speaker=None,
+            merged_into_id=None,
+        ),
+        SimpleNamespace(
+            diarization_label="SPEAKER_01",
+            local_name="Alice",
+            name="Alice",
+            global_speaker_id=None,
+            global_speaker=None,
+            merged_into_id=None,
+        ),
+        SimpleNamespace(
+            diarization_label="SPEAKER_02",
+            local_name=None,
+            name="Jordan",
+            global_speaker_id=None,
+            global_speaker=None,
+            merged_into_id=None,
+        ),
+        SimpleNamespace(
+            diarization_label="SPEAKER_03",
+            local_name=None,
+            name="Speaker 4",
+            global_speaker_id=99,
+            global_speaker=SimpleNamespace(name="Priya"),
+            merged_into_id=None,
+        ),
+        SimpleNamespace(
+            diarization_label="SPEAKER_04",
+            local_name=None,
+            name="Unknown",
+            global_speaker_id=None,
+            global_speaker=None,
+            merged_into_id=2,
+        ),
+    ]
+
+    labels = get_speakers_eligible_for_llm_renaming(speakers)
+
+    assert labels == ("SPEAKER_00",)
 
 
 def test_build_automatic_meeting_intelligence_request_uses_eligible_speakers() -> None:

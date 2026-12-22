@@ -8,8 +8,10 @@ layout (blobs, snapshot symlinks, refs) in a tmp directory.
 
 from __future__ import annotations
 
+import fnmatch
 from pathlib import Path
 
+import huggingface_hub
 import pytest
 from onnx_asr.loader import create_asr_resolver
 
@@ -20,7 +22,7 @@ from backend.tests.hf_cache_layout import (
     write_hf_repo,
     write_onnx_asr_repo,
 )
-from backend.utils.onnx_asr_cache import ONNX_ASR_MODELS
+from backend.utils.onnx_asr_cache import ONNX_ASR_MODELS, ONNX_ASR_QUANTIZATIONS
 from backend.utils.transcription_models import ENGINE_OVERRIDE_CHOICES
 
 ENGINES = {"parakeet": ParakeetEngine}
@@ -54,6 +56,37 @@ def test_the_repo_is_the_one_onnx_asr_downloads(status_key):
     model = ONNX_ASR_MODELS[status_key]
 
     assert model.repo_id == create_asr_resolver(model.onnx_asr_id).repo_id
+
+
+@pytest.mark.parametrize("quantization", ONNX_ASR_QUANTIZATIONS)
+@pytest.mark.parametrize("status_key", ONNX_ASR_MODELS)
+def test_the_files_are_the_ones_onnx_asr_opens(status_key, quantization):
+    model = ONNX_ASR_MODELS[status_key]
+    model_spec = create_asr_resolver(model.onnx_asr_id).model_spec
+
+    expected = set(model_spec.file_patterns(quantization).values())
+
+    assert set(model.files_for(quantization)) == expected
+
+
+@pytest.mark.parametrize("status_key", ONNX_ASR_MODELS)
+def test_the_fp32_weights_are_files_onnx_asr_downloads(status_key, monkeypatch):
+    """file_patterns leaves the external data out; the download fetches it."""
+    model = ONNX_ASR_MODELS[status_key]
+    requested: list[str] = []
+
+    def record_download(repo_id, *, allow_patterns, **kwargs):
+        requested.extend(allow_patterns)
+        return "snapshot"
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", record_download)
+    resolver = create_asr_resolver(model.onnx_asr_id)
+    resolver._download_model(None, local_files_only=True)
+
+    assert model.fp32_external_data
+    for name in model.fp32_external_data:
+        assert name.removesuffix(".data") in model.files_for(None)
+        assert any(fnmatch.fnmatch(name, pattern) for pattern in requested), name
 
 
 def test_an_int8_parakeet_copy_is_not_ready(hub):

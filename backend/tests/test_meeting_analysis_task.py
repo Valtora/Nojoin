@@ -317,6 +317,22 @@ def test_a_successful_run_stores_the_tier_with_its_watermark(
     assert block["transcript_truncated"] is False
 
 
+def test_the_model_is_given_only_the_meetings_own_speakers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = _make_engine(tmp_path, "allowlist")
+    with engine.begin() as connection:
+        _seed(connection)
+
+    backend = FakeBackend(MODEL_RESPONSE)
+    _run(engine, monkeypatch, config=_configured(), backend=backend)
+
+    assert set(backend.last_request.allowlist.names) == {"Priya Patel", "Alex Johnson"}
+    assert "Who owns the data migration once we cut over?" in (
+        backend.last_request.transcript
+    )
+
+
 def test_writing_the_ai_tier_preserves_the_measured_delivery_tier(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

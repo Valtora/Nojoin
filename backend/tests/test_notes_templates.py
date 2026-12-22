@@ -268,6 +268,18 @@ def test_resolution_degrades_to_builtin_rather_than_failing(session):
     )
 
 
+def test_install_templates_are_visible_to_every_user(session):
+    install = _make_template(
+        session,
+        scope=NotesTemplateScope.INSTALL.value,
+        user_id=None,
+    )
+    resolved = resolve_notes_template(
+        session, {"notes_template_id": install.id}, user_id=42
+    )
+    assert resolved.template_id == install.id
+
+
 def test_a_template_matching_the_builtin_is_not_treated_as_custom(session):
     template = _make_template(session, sections=DEFAULT_NOTES_SECTIONS)
     resolved = resolve_notes_template(

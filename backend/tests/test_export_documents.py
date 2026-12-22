@@ -26,6 +26,7 @@ from backend.models.timeline_note import TimelineNote
 from backend.services.exports import build_document, render, theme
 from backend.services.exports.analytics_blocks import overlap_blocks
 from backend.services.exports.builder import NoteFile
+from backend.services.exports.charts import Scene, TextShape
 from backend.services.exports.delivery_readings import (
     build_delivery_readings,
     pace_band,
@@ -50,6 +51,7 @@ from backend.services.exports.model import (
     inline_text,
     plain,
 )
+from backend.services.exports.paint import paint_png
 from backend.services.exports.render_docx import xml_safe
 from backend.services.exports.render_pdf import ChartFlowable, _StoryBuilder, _Styles
 from backend.services.exports.speaker_colors import (
@@ -649,6 +651,12 @@ def test_docx_text_drops_only_what_xml_cannot_hold() -> None:
 
     assert xml_safe(kept) == kept
     assert xml_safe("a\x00\x01\x08\x0b\x0c\x1f\ud800\udfff\ufffe\uffffb") == "ab"
+
+
+def test_a_png_chart_label_survives_a_paragraph_separator() -> None:
+    label = TextShape(0, 12, "Pe\rter\x85Anna\u2029Jon", 8.5, theme.FOREGROUND)
+
+    assert paint_png(Scene(80, 20, (label,), "")).startswith(b"\x89PNG")
 
 
 def test_a_docx_export_drops_control_characters_from_every_section() -> None:

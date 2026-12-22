@@ -420,6 +420,15 @@ def test_usage_limit_message_drops_a_window_label_it_would_not_repeat():
     assert "<" not in message
 
 
+def test_usage_limit_error_user_message_ignores_the_log_message():
+    exc = CliUsageLimitError(
+        "raw SDK failure text", resets_at=datetime(2026, 7, 7, 15, 30)
+    )
+    assert exc.user_message == _usage_limit_message(datetime(2026, 7, 7, 15, 30), None)
+    assert "raw SDK failure" not in exc.user_message
+    assert str(exc) == "raw SDK failure text"
+
+
 # --- token-usage accounting ---
 
 

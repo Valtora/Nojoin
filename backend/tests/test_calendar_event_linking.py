@@ -15,6 +15,7 @@ from sqlalchemy.pool import StaticPool
 from backend.api.deps import get_current_user, get_db
 from backend.models.recording import Recording
 from backend.services.calendar_link_service import (
+    AUTO_LINK_MIN_SCORE,
     auto_link_recording,
     score_event_match,
 )
@@ -842,3 +843,8 @@ def test_meeting_event_context_from_calendar_event_maps_attendee_names() -> None
 
 def test_meeting_event_context_from_calendar_event_none_for_missing_event() -> None:
     assert meeting_event_context_from_calendar_event(None) is None
+
+
+def test_auto_link_min_score_is_conservative() -> None:
+    # Sanity check that the threshold is not accidentally lowered to 0.
+    assert AUTO_LINK_MIN_SCORE >= 0.5

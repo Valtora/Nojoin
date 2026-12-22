@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.processing import phantom_filter
 from backend.processing.processing_tuning import (
     TUNING_SPECS,
     PhantomThresholdConflict,
@@ -16,6 +17,7 @@ from backend.processing.processing_tuning import (
     resolve_tuning,
     validate_tuning_candidate,
 )
+from backend.utils import transcript_utils
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_MIRROR = REPO_ROOT / "frontend" / "src" / "lib" / "processingTuning.json"
@@ -43,6 +45,13 @@ def test_unset_values_resolve_to_todays_literals(config) -> None:
     assert {key: type(value) for key, value in resolved.items()} == {
         key: type(value) for key, value in TODAYS_LITERALS.items()
     }
+
+
+def test_module_constants_keep_todays_literals() -> None:
+    assert phantom_filter.PHANTOM_EMBEDDING_FLOOR == 0.35
+    assert phantom_filter.PHANTOM_MERGE_THRESHOLD == 0.60
+    assert transcript_utils.ISOLATED_WORD_FLIP_MAX_DURATION_S == 0.45
+    assert transcript_utils.ISOLATED_WORD_FLIP_MAX_GAP_S == 0.25
 
 
 @pytest.mark.parametrize(

@@ -425,3 +425,14 @@ def test_parse_meeting_edge_response_skips_malformed_concepts(caplog) -> None:
     assert [record.getMessage() for record in caplog.records] == [
         "Meeting Edge dropped 3 malformed concept(s)"
     ]
+
+
+def test_meeting_edge_prompt_asks_for_plain_string_items() -> None:
+    prompt = build_meeting_edge_prompt(
+        MeetingEdgeRequest(recent_transcript="Alice Example: hello.")
+    )
+
+    assert (
+        "Each entry in `questions` and `points` is a plain JSON string, never an object."
+        in prompt
+    )

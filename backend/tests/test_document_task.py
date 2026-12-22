@@ -126,6 +126,20 @@ def test_provider_refusals_are_recognised_as_missing_vision(message):
     assert is_vision_unsupported_error(RuntimeError(message))
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "429 rate limit exceeded",
+        "connection reset by peer",
+        "500 internal server error",
+    ],
+)
+def test_transient_errors_are_not_mistaken_for_missing_vision(message):
+    """Getting this wrong would permanently downgrade a document over one
+    flaky call."""
+    assert not is_vision_unsupported_error(RuntimeError(message))
+
+
 def test_the_default_backend_reports_no_vision_and_no_capability_answer():
     backend = LLMBackend()
     assert backend.supports_vision() is None
