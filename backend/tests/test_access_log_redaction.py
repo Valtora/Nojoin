@@ -24,6 +24,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
+import httpx2
 import pytest
 import uvicorn
 from uvicorn.config import LOGGING_CONFIG
@@ -176,18 +177,20 @@ def test_uvicorn_websocket_line_masks_a_token(capture_logger) -> None:
     ]
 
 
-def test_httpx_does_not_log_each_request(caplog) -> None:
+@pytest.mark.parametrize("package", [httpx, httpx2])
+def test_httpx_does_not_log_each_request(caplog, package) -> None:
     # The URL of a calendar request holds the calendar's id, which for a Google
-    # account is its address, and the provider's sync cursor.
-    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    # account is its address, and the provider's sync cursor. A model download
+    # redirects to a signed URL.
+    transport = package.MockTransport(lambda request: package.Response(200))
 
-    with caplog.at_level(logging.INFO), httpx.Client(transport=transport) as client:
+    with caplog.at_level(logging.INFO), package.Client(transport=transport) as client:
         client.get(
             "https://www.googleapis.com/calendar/v3/calendars/alice%40example.com/events",
             params={"syncToken": "cursor-secret"},
         )
 
-    assert not [r for r in caplog.records if r.name == "httpx"]
+    assert not [r for r in caplog.records if r.name == package.__name__]
 
 
 def test_install_log_redaction_is_idempotent() -> None:

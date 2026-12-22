@@ -133,6 +133,7 @@ def test_native_constructors_are_local_safetensors_fp32_sdpa_and_processors_inde
                 "use_safetensors": True,
                 "dtype": torch.float32,
                 "attn_implementation": "sdpa",
+                "use_kernels": False,
             },
         ),
     ]

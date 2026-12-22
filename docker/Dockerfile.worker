@@ -281,8 +281,8 @@ RUN apt-get update && \
     # linux-libc-dev kernel headers, which it reports although a container runs
     # the host's kernel. An upgrade of named packages missed ca-certificates,
     # which left the distrusted emSign ECC Root CA - G3 in the OS bundle that
-    # the LLM SDKs verify against (#585). The upgrade takes the archive's newest
-    # builds whenever this layer is rebuilt.
+    # the LLM SDKs and huggingface_hub verify against (#585). The upgrade takes
+    # the archive's newest builds whenever this layer is rebuilt.
     apt-get upgrade -y && \
     apt-get install -y --no-install-recommends \
     # The two libraries the FFmpeg build copied in below links beyond the C
@@ -328,8 +328,9 @@ RUN --mount=type=bind,source=docker/check-ffmpeg.sh,target=/tmp/check-ffmpeg.sh 
 # The 2.16.0 base went back to 78.1.0, which has none of the three fixes.
 #
 # certifi is the exception: no requirements file pins it, and the venv has no
-# copy of its own, so this system copy is the CA bundle the worker verifies TLS
-# with. It takes the newest release at build time, as the api image's venv
+# copy of its own, so this system copy is the CA bundle httpx and requests
+# verify TLS with (the LLM SDKs and huggingface_hub read the OS bundle through
+# httpx2). It takes the newest release at build time, as the api image's venv
 # does; the floor keeps the GHSA-6q48-6c7w-9gw2 fix (#531).
 #
 # Then uninstall uv and remove that system pip. The worker runs Celery and never

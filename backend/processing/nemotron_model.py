@@ -375,6 +375,9 @@ def _build_runtime(path: Path, device: str) -> NemotronRuntime:
                 use_safetensors=True,
                 dtype=torch.float32,
                 attn_implementation="sdpa",
+                # On by default since Transformers 5.25: it swaps layers for
+                # kernels downloaded from the Hub, which are not in the manifest.
+                use_kernels=False,
             )
             .eval()
             .to(device)

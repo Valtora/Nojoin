@@ -168,8 +168,8 @@ class PinnedModelAssets:
 
     def download(self, destination: Path) -> None:
         """Fetch one pinned file without writing through a snapshot symlink."""
-        from httpx import HTTPError
         from huggingface_hub import constants, hf_hub_download
+        from huggingface_hub.utils import httpx
 
         flag = os.getenv("HF_HUB_OFFLINE")
         offline = (
@@ -191,5 +191,5 @@ class PinnedModelAssets:
                 force_download=repair,
                 local_files_only=False,
             )
-        except (OSError, ValueError, HTTPError) as exc:
+        except (OSError, ValueError, httpx.HTTPError) as exc:
             raise self.error_type(f"{self.label} asset transfer failed") from exc

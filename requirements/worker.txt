@@ -34,7 +34,7 @@ pytesseract==0.3.13
 # pyannote.audio dependencies (installed manually to avoid torch downgrade)
 asteroid-filterbanks==0.4.0
 einops==0.8.2
-huggingface_hub==1.33.0
+huggingface_hub==2.8.0
 # lightning 2.6.6 closes CVE-2026-58659 (GHSA-qqmf-gpg7-g8gw): a checkpoint could
 # name any import path as its `_instantiator` and have it called on load, even
 # under weights_only=True. pyannote.audio loads its checkpoints through
@@ -68,10 +68,12 @@ rich==15.0.0
 safetensors==0.8.0
 # Native Nemotron inference. No broad Transformers extras or NeMo dependency.
 # Dependabot moves this pin; run the opt-in Nemotron inference regression
-# (docs/DEVELOPMENT.md) to check a bump's outputs. Held below 5.25: 5.25.0 and
-# later require huggingface-hub>=2.4, and huggingface-hub is held on 1.x (see
-# the ignore entries in .github/dependabot.yml).
-transformers==5.24.1
+# (docs/DEVELOPMENT.md) to check a bump's outputs.
+transformers==5.27.1
+# transformers has required it since 5.25. Both model loads pass
+# use_kernels=False, so it never downloads or runs a kernel from the Hub.
+kernels==0.19.3
+tomlkit==0.15.3
 librosa==1.0.1
 soxr==1.2.0
 lazy-loader==0.6
