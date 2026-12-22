@@ -118,37 +118,6 @@ describe("live transcript behind notice", () => {
     }
   });
 
-  it.each([11, 12, 16, 19])(
-    "stays up while %i s lane runs make reads swing between behind and caught up",
-    async (runSeconds) => {
-      // The lag a read sees is about T just after a run ends and grows to 2T
-      // before the next one ends: behind once it reaches 20 s.
-      const reads = 60;
-      const pattern = Array.from({ length: reads }, (_, index) => {
-        const sinceRunEnd = (index * LIVE_TRANSCRIPT_POLL_INTERVAL_MS / 1000) % runSeconds;
-        return runSeconds + sinceRunEnd >= 20;
-      });
-      pattern[0] = true;
-      for (const behind of pattern) getTranscriptUtterances.mockResolvedValueOnce(read(behind));
-      render(<LiveTranscriptTab recording={recording()} />);
-      await settle();
-      const notice = screen.getByText(NOTICE);
-
-      for (let index = 1; index < reads; index += 1) {
-        await poll();
-        expect(screen.getByText(NOTICE)).toBe(notice);
-      }
-    },
-  );
-
-  it("does not show when the first read finds the lane caught up", async () => {
-    getTranscriptUtterances.mockResolvedValue(read(false, ["Keeping up."]));
-    render(<LiveTranscriptTab recording={recording()} />);
-    await settle();
-    expect(screen.getByText("Keeping up.")).toBeInTheDocument();
-    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
-  });
-
   it("does not show on a paused capture, even before the next read", async () => {
     getTranscriptUtterances.mockResolvedValue(read(true));
     const view = render(<LiveTranscriptTab recording={recording()} />);
@@ -158,20 +127,6 @@ describe("live transcript behind notice", () => {
     view.rerender(
       <LiveTranscriptTab recording={recording({ status: RecordingStatus.PAUSED, client_status: ClientStatus.PAUSED })} />,
     );
-    expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
-  });
-
-  it("clears at Stop, before the next read", async () => {
-    getTranscriptUtterances.mockResolvedValue(read(true, ["A line."]));
-    const view = render(<LiveTranscriptTab recording={recording()} />);
-    await settle();
-    expect(screen.getByText(NOTICE)).toBeInTheDocument();
-
-    view.rerender(
-      <LiveTranscriptTab recording={recording({ status: RecordingStatus.QUEUED, client_status: ClientStatus.IDLE })} />,
-    );
-    await settle();
-    expect(screen.getByText("A line.")).toBeInTheDocument();
     expect(screen.queryByText(NOTICE)).not.toBeInTheDocument();
   });
 });

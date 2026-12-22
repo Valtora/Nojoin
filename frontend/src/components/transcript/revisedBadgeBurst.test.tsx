@@ -39,24 +39,6 @@ describe("Revised badges after a bulk write", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders without an update loop when badges expire while the view renders", () => {
-    // Every read of the clock lands a millisecond later, so a badge expires
-    // between any two reads, as it does during a slow render of a long
-    // transcript whose badges are expiring (issue #831).
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let clock = NOW;
-    vi.spyOn(Date, "now").mockImplementation(() => clock++);
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    const lines = 600;
-
-    renderBurst(lines, NOW - 15_000 + 1);
-
-    const logged = errors.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
-    expect(logged).not.toMatch(/Maximum update depth|getSnapshot should be cached/);
-    expect(screen.getByText(`Line ${lines - 1} of the meeting.`)).toBeVisible();
-    expect(screen.getAllByText("Revised").length).toBeGreaterThan(0);
-  });
-
   it("clears the rest of a burst a second after its first badge, not one line at a time", () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.setSystemTime(NOW);

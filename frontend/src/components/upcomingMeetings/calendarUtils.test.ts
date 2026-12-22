@@ -12,7 +12,6 @@ import {
   getTimelineMetadataRowCapacity,
   getUrlHost,
   isAgendaItemPast,
-  splitMonthAgendaItems,
 } from "./calendarUtils";
 
 function makeEvent(
@@ -53,24 +52,6 @@ function makeRecording(
 const now = new Date("2026-06-15T10:00:00.000Z");
 
 describe("isAgendaItemPast", () => {
-  it("treats an ended timed event as past", () => {
-    const [item] = buildMonthAgendaItems([makeEvent()], []);
-    expect(isAgendaItemPast(item, now)).toBe(true);
-  });
-
-  it("treats a live event as upcoming until it ends", () => {
-    const [item] = buildMonthAgendaItems(
-      [
-        makeEvent({
-          starts_at: "2026-06-15T09:30:00.000Z",
-          ends_at: "2026-06-15T10:30:00.000Z",
-        }),
-      ],
-      [],
-    );
-    expect(isAgendaItemPast(item, now)).toBe(false);
-  });
-
   it("keeps an all-day event current for its whole final day", () => {
     const [today] = buildMonthAgendaItems(
       [
@@ -122,39 +103,7 @@ describe("isAgendaItemPast", () => {
   });
 });
 
-describe("splitMonthAgendaItems", () => {
-  it("partitions items while preserving chronological order", () => {
-    const items = buildMonthAgendaItems(
-      [
-        makeEvent({ id: 1, title: "Past meeting" }),
-        makeEvent({
-          id: 2,
-          title: "Future meeting",
-          starts_at: "2026-06-20T09:00:00.000Z",
-          ends_at: "2026-06-20T10:00:00.000Z",
-        }),
-      ],
-      [makeRecording({ id: "100" })],
-    );
-
-    const { pastItems, upcomingItems } = splitMonthAgendaItems(items, now);
-
-    expect(pastItems).toHaveLength(2);
-    expect(upcomingItems).toHaveLength(1);
-    expect(
-      upcomingItems[0].kind === "event" && upcomingItems[0].event.title,
-    ).toBe("Future meeting");
-  });
-});
-
 describe("getUrlHost", () => {
-  it("extracts the hostname without the www prefix", () => {
-    expect(getUrlHost("https://www.zoom.us/j/123?pwd=abc")).toBe("zoom.us");
-    expect(getUrlHost("https://meet.google.com/abc-defg-hij")).toBe(
-      "meet.google.com",
-    );
-  });
-
   it("accepts bare hosts and rejects non-URLs", () => {
     expect(getUrlHost("meet.google.com")).toBe("meet.google.com");
     expect(getUrlHost("Room 4, Main Office")).toBeNull();

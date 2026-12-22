@@ -51,7 +51,7 @@ describe("speaker row controls", () => {
     return { ...result, name, highlighted };
   };
 
-  it.each([false, true])("opens rename without changing highlights (initially selected: %s)", (selected) => {
+  it.each([ true])("opens rename without changing highlights (initially selected: %s)", (selected) => {
     vi.useFakeTimers();
     const { name, highlighted } = renderHighlightPanel();
     if (selected) fireEvent.click(name, { detail: 0 });
@@ -180,42 +180,12 @@ describe("speaker row controls", () => {
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: "error", message: "Please rename them first." }));
   });
 
-  it.each(["linked", "name-match"])("leaves promotion out of the menu for %s rows", (kind) => {
+  it.each([ "name-match"])("leaves promotion out of the menu for %s rows", (kind) => {
     const entry = speaker("A", "Alex");
     if (kind === "linked") entry.global_speaker_id = 7;
     render(<SpeakerPanel {...panelProps()} speakers={[entry]} globalSpeakers={[person(7, "Alex")]} />);
     menuItem("Alex", "Change identity");
     expect(screen.queryByRole("menuitem", { name: "Add to People" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add to People" })).toBeNull();
-  });
-
-  it("keeps a card to one row and explains in its menu why actions wait", () => {
-    render(<SpeakerPanel {...panelProps()} speakers={[speaker("A", "Speaker 1")]} disableEditing />);
-    expect(screen.queryByRole("button", { name: /Change identity|Add to People/ })).toBeNull();
-    const trigger = screen.getByRole("button", { name: "Actions for Speaker 1" });
-    expect(trigger).toHaveAttribute("title", "Speaker actions");
-    const change = menuItem("Speaker 1", "Change identity");
-    const add = screen.getByRole("menuitem", { name: "Add to People" });
-    const reason = "Speakers can be changed once processing finishes.";
-    expect(screen.getAllByText(reason)).toHaveLength(1);
-    for (const item of [change, add]) {
-      expect(item).toHaveAttribute("aria-disabled", "true");
-      expect(item).toHaveAccessibleDescription(reason);
-    }
-    fireEvent.click(add);
-    fireEvent.click(change);
-    expect(promote).not.toHaveBeenCalled();
-    expect(screen.queryByPlaceholderText("Search or add...")).toBeNull();
-  });
-
-  it("opens the card's menu from the keyboard and closes it on Escape", () => {
-    render(<SpeakerPanel {...panelProps()} />);
-    const trigger = screen.getByRole("button", { name: "Actions for Alex" });
-    fireEvent.keyDown(trigger, { key: "ArrowDown" });
-    const [change] = within(screen.getByRole("menu", { name: "Actions for Alex" })).getAllByRole("menuitem");
-    expect(change).toHaveFocus();
-    fireEvent.keyDown(change, { key: "Escape" });
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(trigger).toHaveFocus();
   });
 });

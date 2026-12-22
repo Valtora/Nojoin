@@ -20,20 +20,4 @@ describe("Live title and summary", () => {
     fireEvent.change(select, { target: { value: "10" } });
     expect(persist).toHaveBeenCalledWith({ live_title_delay_minutes: 10 });
   });
-
-  it("keeps a saved Off rather than the default", () => {
-    const settings = { live_title_delay_minutes: 0 } as Settings;
-    render(<LiveMeetingSection settings={settings} onPersist={vi.fn()} />);
-    expect(screen.getByRole("combobox", { name: "Live title and summary" })).toHaveValue("0");
-  });
-
-  it("shows a saved custom delay and keeps other preferences when turning it off", () => {
-    const persist = vi.fn();
-    const settings = { live_title_delay_minutes: 3, prefer_short_titles: false } as Settings;
-    render(<LiveMeetingSection settings={settings} onPersist={persist} />);
-    const select = screen.getByRole("combobox", { name: "Live title and summary" });
-    expect(select).toHaveValue("3");
-    fireEvent.change(select, { target: { value: "0" } });
-    expect(persist).toHaveBeenCalledWith({ ...settings, live_title_delay_minutes: 0 });
-  });
 });

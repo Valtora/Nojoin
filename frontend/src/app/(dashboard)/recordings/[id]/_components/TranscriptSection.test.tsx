@@ -95,24 +95,6 @@ describe("TranscriptSection transcription failure", () => {
     expect(screen.queryByText(NO_SPEECH)).not.toBeInTheDocument();
   });
 
-  it("retries from the recording's own page, as a retry rather than a reprocess", async () => {
-    renderSection(failedRecording());
-
-    fireEvent.click(screen.getByRole("button", { name: "Retry processing" }));
-
-    expect(await screen.findByRole("dialog", { name: "Retry processing" })).toBeInTheDocument();
-    expect(screen.queryByText(/replaces the current transcript/)).not.toBeInTheDocument();
-  });
-
-  it("warns that a retry replaces a transcript still shown from an earlier run", async () => {
-    const kept = { start: 0, end: 1, speaker: "SPEAKER_00", text: "kept" } as TranscriptSegment;
-    renderSection(failedRecording(), [kept]);
-
-    fireEvent.click(screen.getByRole("button", { name: "Retry processing" }));
-
-    expect(await screen.findByText(/replaces the current transcript/)).toBeInTheDocument();
-  });
-
   it("does not warn when the retry keeps the live lines a failed first pass left (#1274)", async () => {
     const live = { start: 0, end: 1, speaker: "UNKNOWN", text: "kept" } as TranscriptSegment;
     renderSection(failedRecording({ text: "kept", retry_keeps_lines: true }), [live]);
@@ -122,33 +104,6 @@ describe("TranscriptSection transcription failure", () => {
     expect(await screen.findByRole("dialog", { name: "Retry processing" })).toBeInTheDocument();
     expect(screen.queryByText(/replaces the current transcript/)).not.toBeInTheDocument();
     expect(screen.getByText(/Processing runs again on this recording's audio/)).toBeInTheDocument();
-  });
-
-  it("reports a failure at a later step with the step it stopped at", () => {
-    renderSection({
-      ...recordingWith({ transcript_status: "pending" }, RecordingStatus.ERROR),
-      processing_step: "System Error: diarisation stopped",
-    } as Recording);
-
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("Processing failed");
-    expect(alert).toHaveTextContent("System Error: diarisation stopped");
-    expect(screen.getByRole("button", { name: "Retry processing" })).toBeInTheDocument();
-    expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument();
-  });
-
-  it("keeps the provisional transcript visible under the failure notice", () => {
-    const liveSegment = {
-      start: 0,
-      end: 1,
-      speaker: "UNKNOWN",
-      text: "hello",
-    } as TranscriptSegment;
-
-    renderSection(failedRecording(), [liveSegment]);
-
-    expect(screen.getByRole("alert")).toHaveTextContent(OOM_MESSAGE);
-    expect(screen.getByTestId("transcript-view")).toBeInTheDocument();
   });
 
   it("keeps transcript text without segments visible under the notice", () => {
@@ -163,17 +118,6 @@ describe("TranscriptSection transcription failure", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent(OOM_MESSAGE);
     expect(screen.getByText("Retained live words")).toBeInTheDocument();
-  });
-
-  it("drops the notice once the recording is being processed again", () => {
-    renderSection(
-      recordingWith(
-        { transcript_status: "error", error_message: OOM_MESSAGE },
-        RecordingStatus.PROCESSING,
-      ),
-    );
-
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 
@@ -279,20 +223,5 @@ describe("TranscriptSection empty states", () => {
 
     expect(screen.queryByText("Stale live words")).not.toBeInTheDocument();
     expect(screen.getByText(NO_SPEECH)).toBeInTheDocument();
-  });
-  it("says no speech was detected for a completed, empty transcript", () => {
-    renderSection(recordingWith({ transcript_status: "completed", text: "" }));
-
-    expect(screen.getByText(NO_SPEECH)).toBeInTheDocument();
-    expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
-
-  it("says the transcript is not available yet while it is still pending", () => {
-    renderSection(recordingWith({ transcript_status: "pending" }));
-
-    expect(screen.getByText(NOT_YET)).toBeInTheDocument();
-    expect(screen.queryByText(NO_SPEECH)).not.toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

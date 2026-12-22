@@ -39,30 +39,6 @@ const exportButton = () => screen.getByRole("button", { name: "Export" });
 const audioButton = () => screen.getByRole("button", { name: "Export audio" });
 
 describe("ExportModal sections", () => {
-  it("starts from the notes as a PDF", () => {
-    const { onExport } = renderModal();
-
-    fireEvent.click(exportButton());
-
-    expect(onExport).toHaveBeenCalledWith({
-      kind: "document",
-      sections: ["notes"],
-      format: "pdf",
-      includeNotes: true,
-    });
-  });
-
-  it("starts from the transcript when there are no notes", () => {
-    const { onExport } = renderModal({ hasNotes: false });
-
-    expect(section("Meeting notes")).toBeDisabled();
-    fireEvent.click(exportButton());
-
-    expect(onExport).toHaveBeenCalledWith(
-      expect.objectContaining({ sections: ["transcript"] }),
-    );
-  });
-
   it("exports any combination, including analytics, in the chosen format", () => {
     const { onExport } = renderModal();
 

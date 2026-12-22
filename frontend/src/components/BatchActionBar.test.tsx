@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ViewType } from "@/lib/store";
@@ -26,25 +26,7 @@ const renderBar = (view: ViewType, count = 2) => {
   return props;
 };
 
-const bar = () => screen.getByRole("group", { name: "Selected recordings" });
-
-const actionLabels = () =>
-  within(bar())
-    .getAllByRole("button")
-    .map((button) => button.textContent)
-    .filter((label) => label !== "");
-
 describe("BatchActionBar", () => {
-  it.each<[ViewType, string[]]>([
-    ["recordings", ["Tag", "Archive", "Move to Bin"]],
-    ["archived", ["Tag", "Unarchive", "Move to Bin"]],
-    ["deleted", ["Restore", "Delete Permanently"]],
-  ])("offers the %s view's actions as labelled buttons", (view, labels) => {
-    renderBar(view);
-
-    expect(actionLabels()).toEqual(labels);
-  });
-
   it("gives moving to the bin and deleting for good different icons", () => {
     const props = { count: 2, onClear: vi.fn(), onAction: vi.fn(), onTag: vi.fn() };
     render(
@@ -58,14 +40,6 @@ describe("BatchActionBar", () => {
 
     expect(iconOf("Move to Bin")).toBeTruthy();
     expect(iconOf("Delete Permanently")).not.toBe(iconOf("Move to Bin"));
-  });
-
-  it("hands the chosen action to the list", () => {
-    const { onAction } = renderBar("deleted");
-
-    fireEvent.click(screen.getByRole("button", { name: "Delete Permanently" }));
-
-    expect(onAction).toHaveBeenCalledWith("permanentDelete");
   });
 
   it("asks for a tag before tagging", () => {

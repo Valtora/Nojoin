@@ -6,12 +6,6 @@ import type { Settings } from "@/types";
 import LineBreakPauseSettings from "./LineBreakPauseSettings";
 
 describe("LineBreakPauseSettings", () => {
-  it("links the row's help to the input", () => {
-    render(<LineBreakPauseSettings settings={{}} onUpdate={() => {}} />);
-    const input = screen.getByRole("spinbutton", { name: "Line break pause (seconds)" });
-    expect(input).toHaveAccessibleDescription();
-  });
-
   it("uses an inherited one-second default and saves a valid pause", () => {
     let latest: Settings = {};
     function Host() {

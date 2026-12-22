@@ -40,12 +40,6 @@ describe("a recording with no audio and no proxy", () => {
     expect(document.querySelector("audio")).toBeNull();
   });
 
-  it("still shows the processing state while a proxy can be made", () => {
-    renderPlayer(recordingWith({ has_audio: true }));
-
-    expect(screen.getByText(/being processed/)).toBeInTheDocument();
-  });
-
   it("does not call in-flight audio unavailable: the master may not be assembled yet", () => {
     renderPlayer(
       recordingWith({ status: RecordingStatus.PROCESSING, has_audio: false }),

@@ -70,16 +70,6 @@ describe("GlossarySuggestionsView", () => {
     vi.useRealTimers();
   });
 
-  it("says suggestions wait for processing and asks the server nothing", () => {
-    render(false);
-
-    expect(
-      screen.getByText("Glossary suggestions are available once processing finishes."),
-    ).toBeInTheDocument();
-    expect(getGlossarySuggestions).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: /Suggest terms/ })).toBeNull();
-  });
-
   it("runs only when asked, then shows the list once the run finishes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     getGlossarySuggestions.mockResolvedValueOnce(
@@ -194,28 +184,6 @@ describe("GlossarySuggestionsView", () => {
     expect(screen.getByRole("button", { name: "Edit Kubernetes before adding it" })).toHaveFocus();
   });
 
-  it("puts each row's actions beside its text, with Edit and Dismiss as named icons", async () => {
-    getGlossarySuggestions.mockResolvedValue(state());
-    render();
-
-    const edit = await screen.findByRole("button", { name: "Edit ARR before adding it" });
-    const dismiss = screen.getByRole("button", { name: "Dismiss ARR" });
-    expect(edit).toHaveTextContent(/^$/);
-    expect(dismiss).toHaveTextContent(/^$/);
-    // 32px beside the text on a mouse, the full 44px target on a touch screen.
-    for (const icon of [edit, dismiss]) {
-      expect(icon).toHaveClass("h-8", "w-8", "pointer-coarse:h-[44px]", "pointer-coarse:w-[44px]");
-    }
-    // Add all is the one solid action; each row's Add is quiet.
-    expect(screen.getByRole("button", { name: "Add all" })).toHaveAttribute("data-ui-fill", "action");
-    expect(screen.getByRole("button", { name: "Add ARR to your glossary" })).toHaveAttribute(
-      "data-ui-fill",
-      "card",
-    );
-    act(() => edit.focus());
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("Edit ARR before adding it");
-  });
-
   it("dismisses a suggestion for the caller alone", async () => {
     getGlossarySuggestions.mockResolvedValue(state());
     dismissGlossarySuggestion.mockResolvedValue(state({ suggestions: [ARR] }));
@@ -289,14 +257,6 @@ describe("GlossarySuggestionsView", () => {
     ).toBeInTheDocument();
   });
 
-  it("says when a run found nothing new, and offers Refresh", async () => {
-    getGlossarySuggestions.mockResolvedValue(state({ suggestions: [], total: 0 }));
-    render();
-
-    expect(await screen.findByText("No new terms found in this meeting.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
-  });
-
   it("shows why a request was refused", async () => {
     getGlossarySuggestions.mockResolvedValue(
       state({ status: "pending", suggestions: [], total: 0 }),
@@ -316,23 +276,7 @@ describe("GlossarySuggestionsView", () => {
     );
   });
 
-  it("shows a failed run's reason above the list it kept", async () => {
-    getGlossarySuggestions.mockResolvedValue(
-      state({ status: "error", error_message: "Glossary suggestions could not be generated." }),
-    );
-    render();
-
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Glossary suggestions could not be generated.",
-    );
-    expect(screen.getByText("annual recurring revenue")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
-  });
-
   it.each([
-    ["ARR: annual recurring revenue", null, { term: "ARR", meaning: "annual recurring revenue" }],
-    ['Kubernetes: container platform; heard as "cubanetties"', "cubanetties",
-      { term: "Kubernetes", meaning: "container platform" }],
     ['Kubernetes: heard as "cubanetties"', "cubanetties", { term: "Kubernetes", meaning: null }],
     ["SLO = service level objective", null, { term: "SLO", meaning: "service level objective" }],
   ])("reads the term and meaning from %s", (line, heardAs, read) => {

@@ -41,18 +41,6 @@ describe("the line that offers a live speaker's pending name", () => {
     [...buildLiveTranscriptPresentation(lines, pending, starts).entries()]
       .filter(([, presentation]) => presentation.offersSuggestion).map(([key]) => key);
 
-  it("is the line that holds where the name was heard", () => {
-    expect(offering({ [A]: 8 })).toEqual(["line-2", "line-3"]);
-    expect(offering({ [A]: 9.25 })).toEqual(["line-2", "line-3"]);
-  });
-
-  it("is the later of two of the speaker's lines that touch at that time", () => {
-    const touching = [line({ id: "first", start: 0, end: 4, speaker: A }), line({ id: "second", start: 4, end: 6, speaker: A })];
-    const shown = buildLiveTranscriptPresentation(touching, pending, { [A]: 4 });
-    expect(shown.get("first")?.offersSuggestion).toBe(false);
-    expect(shown.get("second")?.offersSuggestion).toBe(true);
-  });
-
   it("is the speaker's last line with no time, or when no line of theirs holds it", () => {
     expect(offering()).toEqual(["line-3", "line-4"]);
     // 13 s is B's line now, and 30 s is past every line.

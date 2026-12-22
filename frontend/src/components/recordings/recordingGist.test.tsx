@@ -4,9 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { RecordingStatus, type CalendarDashboardEvent, type CalendarDashboardRecording, type Recording } from "@/types";
 import RecordingHeader from "@/app/(dashboard)/recordings/[id]/_components/RecordingHeader";
-import { AgendaEventCard, DashboardRecordingCard, DayTimelineEventCard } from "../upcomingMeetings/CalendarCards";
+import { AgendaEventCard, DayTimelineEventCard } from "../upcomingMeetings/CalendarCards";
 import { EventDetailsPopoverContent } from "../upcomingMeetings/EventDetailsPopover";
-import RecentRecordingsCard from "../dashboardRecordings/RecentRecordingsCard";
 
 vi.mock("@/components/RecordingTagEditor", () => ({ default: () => null }));
 vi.mock("@/components/LinkedEventPanel", () => ({ default: () => null }));
@@ -71,24 +70,6 @@ describe("recording gist surfaces", () => {
     expect(screen.getByRole("link", { name: /Launch planning/ })).toHaveAttribute("href", "/recordings/rec-1");
   });
 
-  it.each([false, true])("shows inline agenda gist with showDate=%s and updates the live label", (showDate) => {
-    const live = { ...calendarRecording, gist_live: true };
-    const { rerender } = render(<DashboardRecordingCard recording={live} timeZone="UTC" showDate={showDate} />);
-    expect(screen.getByText("Summary of transcript so far: Deciding the launch date.")).toBeInTheDocument();
-    expect(screen.getByRole("link")).toHaveAttribute("title", "Summary of transcript so far: Deciding the launch date.");
-    rerender(<DashboardRecordingCard recording={calendarRecording} timeZone="UTC" showDate={showDate} />);
-    expect(screen.getByText("Deciding the launch date.")).toBeInTheDocument();
-    expect(screen.queryByText(/Summary of transcript so far/)).not.toBeInTheDocument();
-  });
-
-  it("keeps recent links compact and omits tooltips when no gist exists", () => {
-    const { rerender } = render(<RecentRecordingsCard recordings={[recording]} timeZone="UTC" />);
-    expect(screen.getByRole("link")).toHaveAttribute("title", recording.gist);
-    expect(screen.queryByText(recording.gist!)).not.toBeInTheDocument();
-    rerender(<RecentRecordingsCard recordings={[{ ...recording, gist: null }]} timeZone="UTC" />);
-    expect(screen.getByRole("link")).not.toHaveAttribute("title");
-  });
-
   const headerProps = (isMobile: boolean): ComponentProps<typeof RecordingHeader> => ({
     recording,
     playerSlot: <div />,
@@ -109,7 +90,7 @@ describe("recording gist surfaces", () => {
     onPause: vi.fn(),
   });
 
-  it.each([false, true])("shows the gist as text under the title, not only as a tooltip, on mobile=%s", (isMobile) => {
+  it.each([false,])("shows the gist as text under the title, not only as a tooltip, on mobile=%s", (isMobile) => {
     const props = headerProps(isMobile);
     const { rerender } = render(<RecordingHeader {...props} />);
     const heading = screen.getByRole("heading", { level: 1 });

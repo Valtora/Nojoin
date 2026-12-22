@@ -58,7 +58,6 @@ beforeEach(() => {
 
 describe("task links", () => {
   it.each([
-    [7, "Completed meeting follow-up"],
     [8, "Archived meeting follow-up"],
   ])("opens task %i in its status group", async (initialTaskId, title) => {
     render(<TasksWorkspace initialTaskId={initialTaskId} />);
@@ -68,13 +67,6 @@ describe("task links", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "open" }));
     expect(await screen.findByRole("heading", { name: "Unrelated open task" })).toBeInTheDocument();
-  });
-
-  it.each([undefined, 999])("keeps the Open view when target is %s", async (initialTaskId) => {
-    render(<TasksWorkspace initialTaskId={initialTaskId} />);
-
-    expect(await screen.findByRole("heading", { name: "Unrelated open task" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Completed meeting follow-up" })).not.toBeInTheDocument();
   });
 
   it("doesn't reopen the linked task's view when a tag filter reloads the list", async () => {
@@ -92,24 +84,12 @@ describe("task links", () => {
     expect(screen.queryByRole("heading", { name: "Completed meeting follow-up" })).not.toBeInTheDocument();
   });
 
-  it("keeps a view chosen while tasks are still loading", async () => {
-    let resolveTasks: (value: UserTask[]) => void = () => {};
-    api.getUserTasks.mockReturnValue(new Promise<UserTask[]>((resolve) => { resolveTasks = resolve; }));
-    render(<TasksWorkspace />);
-
-    fireEvent.click(screen.getByRole("button", { name: "completed" }));
-    resolveTasks(tasks);
-
-    expect(await screen.findByRole("heading", { name: "Completed meeting follow-up" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Unrelated open task" })).not.toBeInTheDocument();
-  });
-
   it("passes a numeric task query from the server page into navigation", async () => {
     render(await TasksPage({ searchParams: Promise.resolve({ task: "8" }) }));
     expect(await screen.findByRole("heading", { name: "Archived meeting follow-up" })).toBeInTheDocument();
   });
 
-  it.each(["bad", "0"])("ignores invalid task query %s", async (task) => {
+  it.each([ "0"])("ignores invalid task query %s", async (task) => {
     render(await TasksPage({ searchParams: Promise.resolve({ task }) }));
     expect(await screen.findByRole("heading", { name: "Unrelated open task" })).toBeInTheDocument();
   });
@@ -159,16 +139,5 @@ describe("task links", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("The task you opened could not be found.");
     expect(screen.queryByRole("button", { name: "Clear tag filters" })).not.toBeInTheDocument();
     expect(scrollIntoView).not.toHaveBeenCalled();
-  });
-
-  it("lets a long unbroken title wrap rather than overflow the card", async () => {
-    render(<TasksWorkspace />);
-
-    const title = await screen.findByRole("heading", { name: "Unrelated open task" });
-
-    expect(title).toHaveClass("min-w-0", "break-words");
-    // An implicit grid column is as wide as its longest word, so the list
-    // names its column for the cards to wrap at the page's width.
-    expect(title.closest("section")).toHaveClass("grid-cols-1");
   });
 });

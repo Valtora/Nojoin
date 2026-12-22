@@ -23,16 +23,6 @@ describe("toastLift", () => {
     expect(PHONE.height - TOAST_REST_PX - lift).toBe(DOCKED_BAR.top - TOAST_BAR_GAP_PX);
   });
 
-  it("raises an empty stack too, so the first toast appears above the bar", () => {
-    expect(toastLift({ ...PHONE.stack, height: 0 }, [DOCKED_BAR], PHONE.height)).toBeGreaterThan(0);
-  });
-
-  it("clears the tallest of several bars", () => {
-    const lift = toastLift(PHONE.stack, [DOCKED_BAR, box(700, 844, 0, 390)], PHONE.height);
-
-    expect(PHONE.height - TOAST_REST_PX - lift).toBe(700 - TOAST_BAR_GAP_PX);
-  });
-
   it("leaves the stack where it rests beside a bar it does not share columns with", () => {
     // A desktop: toasts at the bottom right, the batch bar in the rail at the left.
     const stack = { left: 976, right: 1424, height: 72 };

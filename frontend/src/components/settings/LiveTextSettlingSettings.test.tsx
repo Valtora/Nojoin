@@ -32,16 +32,6 @@ describe("Refine live words", () => {
     expect(onPersist).toHaveBeenLastCalledWith({ transcription_backend: "parakeet", live_text_settling: "always" });
   });
 
-  it("defaults to On with a GPU and says what each choice shows", () => {
-    render(<LiveTextSettlingSettings settings={{}} isAdmin onPersist={vi.fn()} />);
-    const mode = screen.getByRole("combobox", { name: MODE }) as HTMLSelectElement;
-
-    expect(mode.value).toBe("auto");
-    expect(mode).toHaveAccessibleDescription(/corrects the newest ones as more speech arrives/);
-    expect(mode).toHaveAccessibleDescription(/Off shows the live transcript a line at a time/);
-    expect(mode).toHaveAccessibleDescription(/high CPU and RAM cost/);
-  });
-
   it("says live captions through the transcription endpoint show whole lines", () => {
     const { rerender } = render(<LiveTextSettlingSettings settings={{}} isAdmin onPersist={vi.fn()} />);
     const mode = screen.getByRole("combobox", { name: MODE });

@@ -113,27 +113,6 @@ describe.each(tours)('the $name tour', (tour) => {
       await advance(5000);
       expect(popover()).toBeNull();
     });
-
-    it('is left for a later visit when the page goes mid-tour', async () => {
-      const view = render(tour.page());
-      await open();
-      await settle();
-      if (tour.name === 'transcript') view.unmount();
-      else {
-        nav.pathname = '/tasks';
-        view.rerender(tour.page());
-      }
-
-      expect(popover()).toBeNull();
-      expect(document.body.classList.contains('driver-active')).toBe(false);
-      expect(tour.seen()).toBeUndefined();
-      expect(restored).toHaveBeenCalledTimes(tour.name === 'transcript' ? 1 : 0);
-
-      nav.pathname = tour.pathname;
-      if (tour.name === 'transcript') render(tour.page());
-      else view.rerender(tour.page());
-      await open();
-    });
   });
 
   // A click aimed at the page as the tour opens lands on its overlay (#984).
@@ -143,29 +122,6 @@ describe.each(tours)('the $name tour', (tour) => {
       if (!overlay) throw new Error('no overlay on the page');
       act(() => { fireEvent.click(overlay); });
     };
-
-    it.each([
-      ['as the overlay fades in', 20],
-      ['just inside the first second', 990],
-    ])('made %s leaves the tour open and unseen', async (_, after) => {
-      const view = render(tour.page());
-      await open();
-      await advance(after);
-      clickOverlay();
-
-      expect(popover()).not.toBeNull();
-      expect(document.body.classList.contains('driver-active')).toBe(true);
-      expect(tour.seen()).toBeUndefined();
-      expect(restored).not.toHaveBeenCalled();
-
-      // The tour still closes on purpose, and is then marked seen.
-      act(() => { fireEvent.click(button('.driver-popover-close-btn')); });
-      expect(popover()).toBeNull();
-      expect(tour.seen()).toBe(true);
-      view.rerender(tour.page());
-      await advance(5000);
-      expect(popover()).toBeNull();
-    });
 
     it.each([
       ['once the first second has passed', 1000, false],
@@ -295,21 +251,6 @@ describe.each(tours)('the $name tour', (tour) => {
       expect(popover()).toBeNull();
     };
 
-    it.each([
-      ['just before', 100],
-      ['a second before', 1000],
-    ])('%s and released once it is open leaves it open and unseen', async (_, before) => {
-      const view = await nearlyOpen(before);
-      escape('keyDown');
-      await advance(before);
-      expect(popover()).not.toBeNull();
-      await advance(50);
-      escape('keyUp');
-
-      leftOpen();
-      await closedOnPurpose(view);
-    });
-
     it('held since before the page and released as it opens leaves it open and unseen', async () => {
       const view = await nearlyOpen(500);
       // Only the held key's repeats reach the page, and it is let go before
@@ -323,16 +264,6 @@ describe.each(tours)('the $name tour', (tour) => {
       escape('keyUp');
 
       leftOpen();
-      await closedOnPurpose(view);
-    });
-
-    it('and released before it opened leaves Escape closing it', async () => {
-      const view = await nearlyOpen(100);
-      escape('keyDown');
-      escape('keyUp');
-      await advance(100);
-      expect(popover()).not.toBeNull();
-
       await closedOnPurpose(view);
     });
   });

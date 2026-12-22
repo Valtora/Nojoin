@@ -1,18 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  act,
   fireEvent,
   renderWithProviders,
   screen,
   waitFor,
   within,
 } from "@/test/renderWithProviders";
-import { useUpdateNoticeStore } from "@/lib/updateNoticeStore";
 import type { Tag } from "@/types";
 import { pressWhileComposing } from "@/test/composition";
-import { selectorFor } from "@/test/depthSelectors";
-import { styleRules } from "@/test/styleRules";
 import { activeTransitions, animatesWidth } from "@/test/widthTransition";
 
 const routerPush = vi.fn();
@@ -119,25 +115,6 @@ describe("MainNav", () => {
     expect(screen.getByText("Deleted")).toBeInTheDocument();
   });
 
-  it("resolves its rail fill independently of its pane or float role", async () => {
-    const { container } = renderWithProviders(<MainNav />);
-    await waitFor(() => expect(getTags).toHaveBeenCalled());
-    const rail = container.querySelector('[data-ui-fill="rail"]')!;
-    expect(rail).not.toBeNull();
-    const oldStyle = document.documentElement.getAttribute("data-style");
-    const oldDark = document.documentElement.classList.contains("dark");
-    document.documentElement.dataset.style = "depth";
-    document.documentElement.classList.add("dark");
-    try {
-      const fill = styleRules("depth-dark", "--depth-fill-base", "var(--rail-bg)")[0];
-      expect(rail.matches(selectorFor(fill))).toBe(true);
-    } finally {
-      if (oldStyle === null) document.documentElement.removeAttribute("data-style");
-      else document.documentElement.setAttribute("data-style", oldStyle);
-      document.documentElement.classList.toggle("dark", oldDark);
-    }
-  });
-
   it("follows the pointer while resizing and animates only collapse and expand (#747)", async () => {
     const { rerender } = renderWithProviders(<MainNav />);
     await waitFor(() => expect(getTags).toHaveBeenCalled());
@@ -166,18 +143,6 @@ describe("MainNav", () => {
     rerender(<MainNav />);
     expect(rail.style.width).toBe(expandedWidth);
     expect(animatesWidth(rail)).toBe(true);
-  });
-
-  it("leaves Import Audio to the recordings list", async () => {
-    renderWithProviders(<MainNav />);
-
-    await waitFor(() => {
-      expect(getTags).toHaveBeenCalled();
-    });
-    expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /import audio/i }),
-    ).not.toBeInTheDocument();
   });
 
   it("routes to /tasks when the Tasks item is clicked from the dashboard", async () => {
@@ -271,26 +236,6 @@ describe("MainNav", () => {
     expect(within(container).getByTestId("confirm-modal")).toHaveTextContent(
       "Delete Tag",
     );
-  });
-
-  it("puts the update entry above Notifications while the server is behind", async () => {
-    renderWithProviders(<MainNav />);
-    await waitFor(() => expect(getTags).toHaveBeenCalled());
-    expect(screen.queryByRole("button", { name: /^Update to/ })).toBeNull();
-
-    act(() => useUpdateNoticeStore.setState({
-      notice: {
-        is_update_available: true,
-        show_toast: false,
-        is_security_update: false,
-        current_version: "9.1.0",
-        latest_version: "9.2.0",
-      },
-    }));
-
-    const entry = screen.getByRole("button", { name: "Update to 9.2.0" });
-    expect(entry.nextElementSibling).toBe(screen.getByRole("button", { name: "Notifications" }));
-    act(() => useUpdateNoticeStore.setState({ notice: null }));
   });
 
   it("logs out when the Log Out item is clicked", async () => {

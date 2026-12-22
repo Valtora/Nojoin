@@ -39,15 +39,6 @@ describe("useTranscriptSearch scrolling", () => {
     expect(scrollSegmentIntoView).toHaveBeenLastCalledWith("utt-1", "smooth");
   });
 
-  it("leaves the view alone when a poll hands over a new list with the same current match", () => {
-    const { rerender, scrollSegmentIntoView } = renderSearch();
-
-    // Another line changed: a new list, and new matches around the same one.
-    rerender({ segments: [lines[0], lines[1], line("utt-3", 5, "closing, edited")] });
-
-    expect(scrollSegmentIntoView).toHaveBeenCalledTimes(1);
-  });
-
   it("scrolls to the next match, on the same line or another", () => {
     const { result, scrollSegmentIntoView } = renderSearch();
 

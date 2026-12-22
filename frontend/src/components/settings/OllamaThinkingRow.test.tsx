@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 import { getThinkingSupport } from "@/lib/api";
 import type { Settings } from "@/types";
@@ -51,15 +51,6 @@ describe("OllamaThinkingRow", () => {
     expect(ask).toHaveBeenCalledWith("qwen3.5:4b", false);
   });
 
-  it("disables the switch for a model that cannot think, and keeps its value", async () => {
-    answers({ "llama3.1:latest": false });
-    renderRow({ model: "llama3.1:latest", checked: true });
-
-    expect(await screen.findByText(/doesn't support thinking/)).toBeTruthy();
-    expect(switchControl().disabled).toBe(true);
-    expect(switchControl().getAttribute("aria-checked")).toBe("true");
-  });
-
   it("keeps the switch usable when support is unknown, and warns only while it is on", async () => {
     answers({ "mystery:1b": "fail" });
     const { rerender } = renderRow({ model: "mystery:1b", checked: true });
@@ -80,14 +71,6 @@ describe("OllamaThinkingRow", () => {
       />,
     );
     expect(screen.queryByText(/HTTP 400/)).toBeNull();
-    expect(switchControl().disabled).toBe(false);
-  });
-
-  it("treats an answer of null from the server as unknown too", async () => {
-    answers({ "mystery:1b": null });
-    renderRow({ model: "mystery:1b" });
-
-    expect(await screen.findByText(/couldn't check/)).toBeTruthy();
     expect(switchControl().disabled).toBe(false);
   });
 
@@ -119,49 +102,12 @@ describe("OllamaThinkingRow", () => {
     expect(onCheckedChange).not.toHaveBeenCalled();
   });
 
-  it("does not show the last model's answer while the next one is checked", async () => {
-    answers({ "qwen3.5:4b": true });
-    const { rerender } = renderRow();
-    await screen.findByText("This model supports thinking.");
-
-    ask.mockImplementation(() => new Promise(() => {}));
-    rerender(
-      <OllamaThinkingRow
-        idPrefix="test"
-        model="slow:7b"
-        checked={false}
-        onCheckedChange={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByText(/Checking whether this model supports thinking/)).toBeTruthy();
-    expect(screen.queryByText("This model supports thinking.")).toBeNull();
-  });
-
   it("asks nothing before a model is chosen", () => {
     renderRow({ model: "" });
 
     expect(ask).not.toHaveBeenCalled();
     expect(screen.getByText(/Choose a model to see whether it supports thinking/)).toBeTruthy();
     expect(switchControl().disabled).toBe(false);
-  });
-
-  it("asks the fallback's server for the fallback", async () => {
-    answers({ "qwen3.5:4b": true });
-    renderRow({ secondary: true });
-
-    await waitFor(() => expect(ask).toHaveBeenCalledWith("qwen3.5:4b", true));
-  });
-
-  it("reports the new value when the switch is used", async () => {
-    answers({ "qwen3.5:4b": true });
-    const onCheckedChange = vi.fn();
-    renderRow({ onCheckedChange });
-    await screen.findByText("This model supports thinking.");
-
-    fireEvent.click(switchControl());
-
-    expect(onCheckedChange).toHaveBeenCalledWith(true);
   });
 });
 

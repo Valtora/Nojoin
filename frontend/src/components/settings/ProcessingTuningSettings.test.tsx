@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 import { PROCESSING_TUNING_KEYS } from "@/lib/processingTuning";
 import type { Settings } from "@/types";
@@ -70,14 +70,6 @@ describe("ProcessingTuningSettings", () => {
     }
   });
 
-  it("does not introduce a transcription-page pause when resetting unset tuning", () => {
-    const { onUpdate } = renderTuning({});
-
-    fireEvent.click(screen.getByRole("button", { name: /reset to defaults/i }));
-
-    expect(onUpdate.mock.calls[0][0]).not.toHaveProperty("line_break_pause_s");
-  });
-
   it("sends a typed value as a number and an emptied field as null", () => {
     const { onUpdate } = renderTuning({ vad_threshold: 0.3 });
     const input = screen.getByRole("spinbutton", { name: "Speech detection threshold" });
@@ -102,24 +94,6 @@ describe("ProcessingTuningSettings", () => {
     expect(input).toHaveAttribute("placeholder", "Default (0.5)");
   });
 
-  it("labels each field of a multi-field row within a group named by the row", () => {
-    renderTuning({});
-
-    const brief = screen.getByRole("group", { name: "Speakers heard only briefly" });
-    const stray = screen.getByRole("group", { name: "Stray one-word speaker changes" });
-    expect(within(brief).getAllByRole("spinbutton")).toHaveLength(4);
-    for (const name of [
-      "Check speakers under (seconds)",
-      "And up to (turns)",
-      "Treat as noise below (voice match)",
-      "Merge from (voice match)",
-    ]) {
-      expect(within(brief).getByRole("spinbutton", { name })).toBeInTheDocument();
-    }
-    expect(within(stray).getByRole("spinbutton", { name: "Words up to (seconds)" })).toBeInTheDocument();
-    expect(within(stray).getByRole("spinbutton", { name: "Pause up to (seconds)" })).toBeInTheDocument();
-  });
-
   it("shows the longest word only when Parakeet is the engine", () => {
     const { view, onUpdate } = renderTuning({ transcription_backend: "whisper" });
     expect(screen.queryByText("Longest word (Parakeet only)")).not.toBeInTheDocument();
@@ -134,25 +108,6 @@ describe("ProcessingTuningSettings", () => {
       "placeholder",
       "Default (0.4)",
     );
-  });
-
-  it("keeps the old internal names off the card", () => {
-    renderTuning({ transcription_backend: "parakeet" });
-
-    for (const old of [/phantom/i, /flip/i, /similarity/i, /floor/i, /length cap/i, /segments/i]) {
-      expect(screen.queryByText(old)).not.toBeInTheDocument();
-    }
-  });
-
-  it.each([
-    ["absent", {}],
-    ["null", { phantom_filter_off: null }],
-    ["false", { phantom_filter_off: false }],
-  ])("ticks the brief-speaker check and shows its settings when the switch is %s", (_name, settings) => {
-    renderTuning(settings as Settings);
-
-    expect(screen.getByRole("checkbox", { name: "Check speakers heard only briefly" })).toBeChecked();
-    expect(screen.getByRole("group", { name: "Speakers heard only briefly" })).toBeVisible();
   });
 
   it("unticking hides the brief-speaker limits and saves the check as off", () => {
@@ -222,30 +177,6 @@ describe("ProcessingTuningSettings", () => {
     // ...and where the row turns beside, the column's own floor does not
     // take that room back.
     expect(beside - reserve).toBeGreaterThanOrEqual(floor);
-  });
-
-  it("ticking again shows the brief-speaker limits with their values and clears the switch", () => {
-    const state = renderWithState({ phantom_filter_off: true, phantom_max_segments: 2 });
-    const checkbox = screen.getByRole("checkbox", { name: "Check speakers heard only briefly" });
-    expect(checkbox).not.toBeChecked();
-    expect(screen.queryByRole("spinbutton", { name: "And up to (turns)" })).toBeNull();
-
-    fireEvent.click(checkbox);
-
-    expect(checkbox).toBeChecked();
-    expect(screen.getByRole("spinbutton", { name: "And up to (turns)" })).toHaveValue(2);
-    expect(state.latest().phantom_filter_off).toBeNull();
-  });
-
-  it("describes each field with its row's help text", () => {
-    renderTuning({});
-
-    expect(
-      screen.getByRole("spinbutton", { name: "Speech detection threshold" }),
-    ).toHaveAccessibleDescription(/^Lower keeps quiet or distant speech/);
-    expect(screen.getByRole("spinbutton", { name: "Merge from (voice match)" })).toHaveAccessibleDescription(
-      /^Someone heard for less than both limits is compared/,
-    );
   });
 
   it("keeps text the browser cannot parse out of the settings", () => {

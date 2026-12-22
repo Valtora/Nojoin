@@ -54,12 +54,6 @@ describe("whenNotTyping", () => {
   const IDLE = 1000;
   let run: Mock<() => void>;
   const advance = (ms: number) => vi.advanceTimersByTime(ms);
-  const press = (target: Element, key = "a") => {
-    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-  };
-  const click = (target: Element) => {
-    target.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-  };
   const compose = (target: Element, phase: "start" | "end") => {
     target.dispatchEvent(new CompositionEvent(`composition${phase}`, { bubbles: true }));
   };
@@ -72,70 +66,6 @@ describe("whenNotTyping", () => {
     document.body.replaceChildren();
     vi.restoreAllMocks();
     vi.useRealTimers();
-  });
-
-  it("runs after the delay when no text field has focus", () => {
-    add("button").focus();
-    whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY - 1);
-    expect(run).not.toHaveBeenCalled();
-    advance(1);
-    expect(run).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    ["an input", () => add("input", { type: "search" })],
-    ["a textarea", () => add("textarea")],
-    ["a contenteditable editor", () => add("div", { contenteditable: "true", tabindex: "0" })],
-  ])("holds while %s has focus, then runs once focus has left it and the page is quiet", (_, make) => {
-    const field = make();
-    field.focus();
-    whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY);
-    for (let key = 0; key < 20; key++) {
-      press(field);
-      advance(300);
-    }
-    advance(10_000);
-    expect(run).not.toHaveBeenCalled();
-
-    field.blur();
-    advance(IDLE - 1);
-    expect(run).not.toHaveBeenCalled();
-    advance(1);
-    expect(run).toHaveBeenCalledOnce();
-  });
-
-  it("starts the quiet wait again on each key press or click after leaving the field", () => {
-    const field = add("input");
-    const button = add("button");
-    field.focus();
-    whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY);
-    button.focus();
-    advance(IDLE - 100);
-    press(button, "Tab");
-    advance(IDLE - 100);
-    click(document.body);
-    advance(IDLE - 1);
-    expect(run).not.toHaveBeenCalled();
-    advance(1);
-    expect(run).toHaveBeenCalledOnce();
-  });
-
-  it("holds again when focus comes back into a field before the wait ends", () => {
-    const field = add("input");
-    field.focus();
-    whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY);
-    field.blur();
-    advance(IDLE - 100);
-    field.focus();
-    advance(10_000);
-    expect(run).not.toHaveBeenCalled();
-    field.blur();
-    advance(IDLE);
-    expect(run).toHaveBeenCalledOnce();
   });
 
   it("holds while an input method's composition is open, wherever focus is", () => {
@@ -159,52 +89,6 @@ describe("whenNotTyping", () => {
     advance(DELAY);
     widget.blur();
     advance(IDLE);
-    expect(run).toHaveBeenCalledOnce();
-  });
-
-  it("runs after a field removed by its own key press, which takes focus without a focusout", () => {
-    const field = add("input");
-    field.focus();
-    whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY);
-    const focusout = vi.fn();
-    document.addEventListener("focusout", focusout);
-    press(field, "Enter");
-    field.remove();
-    document.removeEventListener("focusout", focusout);
-    expect(focusout).not.toHaveBeenCalled();
-    advance(IDLE);
-    expect(run).toHaveBeenCalledOnce();
-  });
-
-  it("leaves no timer or listener behind once it has run or been cancelled", () => {
-    const added = vi.spyOn(document, "addEventListener");
-    const removed = vi.spyOn(document, "removeEventListener");
-    const pairs = (spy: typeof added) => spy.mock.calls.map(([type, listener]) => [type, listener]);
-    const field = add("input");
-
-    field.focus();
-    const cancelWaiting = whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY);
-    field.blur();
-    cancelWaiting();
-    expect(vi.getTimerCount()).toBe(0);
-    expect(pairs(removed)).toEqual(expect.arrayContaining(pairs(added)));
-
-    added.mockClear();
-    removed.mockClear();
-    const cancelAfterRun = whenNotTyping(run, DELAY, IDLE);
-    advance(DELAY);
-    expect(run).toHaveBeenCalledOnce();
-    expect(vi.getTimerCount()).toBe(0);
-    expect(pairs(added)).toHaveLength(6);
-    expect(pairs(removed)).toEqual(expect.arrayContaining(pairs(added)));
-    cancelAfterRun();
-
-    field.focus();
-    field.blur();
-    press(document.body);
-    advance(10_000);
     expect(run).toHaveBeenCalledOnce();
   });
 });

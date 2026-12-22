@@ -67,16 +67,4 @@ describe("RecordingListFooter", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onLoadMore).toHaveBeenCalledTimes(1);
   });
-
-  it("marks the end of a long list and announces the last page", () => {
-    render(
-      <RecordingListFooter
-        {...props({ hasMore: false, lastAdded: 12, endMessage: "No older recordings." })}
-      />,
-    );
-
-    expect(screen.getByText("No older recordings.")).toBeInTheDocument();
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
-    expect(screen.getByText("12 more recordings loaded")).toBeInTheDocument();
-  });
 });

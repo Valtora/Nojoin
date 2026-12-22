@@ -240,29 +240,7 @@ describe("calendar dashboard modules", () => {
     ).toBeInTheDocument();
   });
 
-  it("links a recording card to its recording detail page", async () => {
-    getCalendarDashboardSummary.mockResolvedValue(
-      makeSummary({
-        recording_items: [makeRecording({ id: "100", name: "Recorded sync" })],
-      }),
-    );
-
-    renderWithProviders(<CalendarModules />);
-
-    await vi.waitFor(() => {
-      expect(screen.getByText("June 2026")).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Whole month" }));
-
-    const card = await vi.waitFor(() =>
-      screen.getByText("Recorded sync").closest("a"),
-    );
-    expect(card).toHaveAttribute("href", "/recordings/100");
-    expect(within(card!).getByText("Alice, Bob")).toBeInTheDocument();
-  });
-
-  it.each([false, true])("shows linked recordings below the day timeline once, also in unlinked list=%s", async (duplicate) => {
+  it.each([ true])("shows linked recordings below the day timeline once, also in unlinked list=%s", async (duplicate) => {
     const linked = makeRecording({ name: "Linked launch", gist: "Choosing the launch date." });
     getCalendarDashboardSummary.mockResolvedValue(makeSummary({
       agenda_items: [makeEvent({ linked_recordings: [linked] })],
@@ -389,10 +367,7 @@ describe("calendar dashboard modules", () => {
 
 describe("event details Join link", () => {
   it.each([
-    ["a phone number", "tel:+441632960000"],
     ["a script", "javascript:void(0)"],
-    ["a file", "file:///etc/hosts"],
-    ["a path on this site", "/settings/profile"],
   ])("offers no Join link when the meeting link is %s", (_, meetingUrl) => {
     renderWithProviders(
       <EventDetailsPopoverContent

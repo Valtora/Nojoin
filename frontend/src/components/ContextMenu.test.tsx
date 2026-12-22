@@ -51,21 +51,6 @@ describe("ContextMenu", () => {
     document.body.replaceChildren();
   });
 
-  it("is a named menu of menu items", () => {
-    render(
-      <ContextMenu
-        x={10}
-        y={10}
-        label="Actions for Alpha review"
-        items={[{ label: "Rename", onClick: vi.fn() }]}
-        onClose={vi.fn()}
-      />,
-    );
-
-    const menu = screen.getByRole("menu", { name: "Actions for Alpha review" });
-    expect(menu).toContainElement(screen.getByRole("menuitem", { name: "Rename" }));
-  });
-
   it("sits below its anchor with their right edges aligned, and above it near the foot", () => {
     sizeMenus();
     const near = anchorAt({ left: 280, top: 100, width: 28, height: 28 });

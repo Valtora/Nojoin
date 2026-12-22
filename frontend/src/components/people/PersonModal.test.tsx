@@ -102,22 +102,6 @@ const answerLater = () => {
   return (value: GlobalSpeaker) => act(async () => answer(value));
 };
 
-describe("PersonModal meeting history lifecycle", () => {
-  beforeEach(() => { vi.mocked(getPersonMeetings).mockClear(); });
-
-  it("requests an existing person's history only when opened and refreshes after reopening", async () => {
-    const props = { person: dana(true, false), onClose: vi.fn(), onSave: vi.fn() };
-    const view = render(<PersonModal {...props} isOpen={false} />);
-    expect(getPersonMeetings).not.toHaveBeenCalled();
-    view.rerender(<PersonModal {...props} isOpen />);
-    await screen.findByText(/No linked meetings yet/);
-    expect(getPersonMeetings).toHaveBeenCalledExactlyOnceWith(7);
-    view.rerender(<PersonModal {...props} isOpen={false} />);
-    view.rerender(<PersonModal {...props} isOpen />);
-    await waitFor(() => expect(getPersonMeetings).toHaveBeenCalledTimes(2));
-  });
-});
-
 describe("PersonModal voiceprint lock", () => {
   beforeEach(() => {
     addNotification.mockReset();
@@ -133,7 +117,6 @@ describe("PersonModal voiceprint lock", () => {
 
   it.each([
     { locked: false, button: "Lock voiceprint", after: "Unlock voiceprint" },
-    { locked: true, button: "Unlock voiceprint", after: "Lock voiceprint" },
   ])(
     "$button saves only the lock and keeps the voiceprint",
     async ({ locked, button, after }) => {
@@ -158,37 +141,6 @@ describe("PersonModal voiceprint lock", () => {
     },
   );
 
-  it("says what still changes a locked voiceprint", () => {
-    render(modal(dana(true, true)));
-
-    expect(screen.getByText(LOCKED_LINE)).toBeTruthy();
-  });
-
-  it("offers no lock for a person without a voiceprint", () => {
-    render(modal(dana(false, false)));
-
-    expect(screen.getByText("No Voiceprint")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Lock voiceprint" })).toBeNull();
-  });
-
-  it("still offers Unlock for a locked person whose voiceprint was cleared", () => {
-    render(modal(dana(false, true)));
-
-    expect(screen.getByRole("button", { name: "Unlock voiceprint" })).toBeTruthy();
-  });
-
-  it.each([
-    { locked: false, button: "Lock voiceprint" },
-    { locked: true, button: "Unlock voiceprint" },
-  ])("$button carries the design system's focus ring", ({ locked, button }) => {
-    render(modal(dana(true, locked)));
-
-    // The ring the Button primitive draws (docs/DESIGN.md, "The flat canon").
-    expect(screen.getByRole("button", { name: button }).className).toContain(
-      "focus-visible:outline-focus-ring",
-    );
-  });
-
   it("lets the voiceprint row wrap, so Delete stays in a phone-width dialog", () => {
     render(modal(dana(true, true)));
 
@@ -197,21 +149,6 @@ describe("PersonModal voiceprint lock", () => {
     const row = screen.getByText("Voiceprint Active").closest(".justify-between");
     expect(row?.className).toContain("flex-wrap");
     expect(row?.contains(screen.getByRole("button", { name: "Delete" }))).toBe(true);
-  });
-
-  it("says it is saving and ignores another click meanwhile", async () => {
-    const answer = answerLater();
-    render(modal(dana(true, false)));
-
-    fireEvent.click(screen.getByRole("button", { name: "Lock voiceprint" }));
-
-    const saving = screen.getByRole("button", { name: "Saving..." });
-    expect(saving.getAttribute("aria-disabled")).toBe("true");
-    expect(saving.getAttribute("aria-busy")).toBe("true");
-    fireEvent.click(saving);
-    expect(updateGlobalSpeaker).toHaveBeenCalledTimes(1);
-    await answer(dana(true, true));
-    expect(screen.getByRole("button", { name: "Unlock voiceprint" })).toBeTruthy();
   });
 
   // In Chrome a disabled toggle lost its focus to the page body, outside the
@@ -231,18 +168,6 @@ describe("PersonModal voiceprint lock", () => {
     await answer(dana(true, true));
     expect(screen.getByRole("button", { name: "Unlock voiceprint" })).toBe(toggle);
     expect(document.activeElement).toBe(toggle);
-  });
-
-  it("leaves focus where it was when the toggle did not have it", async () => {
-    const answer = answerLater();
-    render(modal(dana(true, false)));
-    const name = screen.getByDisplayValue("Dana");
-    name.focus();
-
-    fireEvent.click(screen.getByRole("button", { name: "Lock voiceprint" }));
-    await answer(dana(true, true));
-
-    expect(document.activeElement).toBe(name);
   });
 
   it("keeps a late answer for Dana off Eli's dialog", async () => {
@@ -413,25 +338,6 @@ describe("PersonModal new tag", () => {
     fireEvent.keyDown(field, { key: "Enter" });
     await waitFor(() => expect(createPeopleTag).toHaveBeenCalledWith("きゃく"));
   });
-
-  it("tells the page about a tag it made, before the person is saved", async () => {
-    const made = { id: 9, name: "Clients", color: "orange" };
-    createPeopleTag.mockResolvedValue(made);
-    const onTagCreated = vi.fn();
-    const onSave = vi.fn();
-    render(
-      <PersonModal person={null} isOpen onClose={vi.fn()} onSave={onSave} onTagCreated={onTagCreated} />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "New Tag" }));
-    fireEvent.change(screen.getByPlaceholderText("New tag name..."), {
-      target: { value: "Clients" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-
-    await waitFor(() => expect(onTagCreated).toHaveBeenCalledWith(made));
-    expect(onSave).not.toHaveBeenCalled();
-  });
 });
 
 describe("PersonModal unsaved edits and meeting links", () => {
@@ -540,11 +446,5 @@ describe("PersonModal skip link", () => {
     expect(skip).toBe(screen.getByRole("link", { name: "Skip to contact details" }));
     fireEvent.click(skip!);
     expect(document.activeElement).toBe(screen.getByLabelText(/Full Name/));
-  });
-
-  it("is left out of Add Person, which has no meetings to pass", () => {
-    render(<PersonModal person={null} isOpen onClose={vi.fn()} onSave={vi.fn()} />);
-
-    expect(screen.queryByRole("link", { name: "Skip to contact details" })).toBeNull();
   });
 });

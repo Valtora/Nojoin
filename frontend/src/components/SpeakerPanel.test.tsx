@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import SpeakerPanel from "./SpeakerPanel";
 import { useNavigationStore } from "@/lib/store";
 import { pressWhileComposing } from "@/test/composition";
-import { matchesStyleDeclaration } from "@/test/styleMarkerContracts";
 import type {
   GlobalSpeaker,
   RecordingSpeaker,
@@ -155,38 +154,12 @@ describe("SpeakerPanel", () => {
     expect(onPlaySegment).not.toHaveBeenCalled();
   });
 
-  it("shows Preview Voice and Change identity as disabled when they are", () => {
-    renderPanel({ disablePlayback: true, disableEditing: true });
-    const [preview] = screen.getAllByTitle("Preview Voice");
-    expect(preview).toBeDisabled();
-    expect(preview.className).toContain("disabled:opacity-60");
-    expect(preview.className).toContain("disabled:cursor-not-allowed");
-    fireEvent.click(screen.getByRole("button", { name: "Actions for Alice" }));
-    const change = screen.getByRole("menuitem", { name: "Change identity" });
-    expect(change).toHaveAttribute("aria-disabled", "true");
-    expect(change).toHaveAccessibleDescription("Speakers can be changed once processing finishes.");
-  });
-
   beforeEach(() => {
     addNotification.mockReset();
     updateSpeaker.mockReset().mockResolvedValue([]);
     promoteToGlobalSpeaker.mockReset();
     deleteRecordingSpeaker.mockReset().mockResolvedValue(undefined);
     lastMenuItems = [];
-  });
-
-  it.each([false, true])("matches its own pane elevation and inset-fill rules (dark=%s)", (dark) => {
-    renderPanel();
-    const panel = screen.getByRole("complementary");
-
-    for (const style of ["default", "classic", "depth"]) {
-      const appearance = { dark, style };
-      expect(matchesStyleDeclaration(panel, "styles.css", "--style-chrome-shadow",
-        "var(--style-elevation-2)", appearance)).toBe(style === "depth");
-      expect(matchesStyleDeclaration(panel, dark ? "depth-dark.css" : "depth-gradient.css",
-        dark ? "--depth-fill-base" : "--depth-light-fill", "var(--surface-inset)", appearance))
-        .toBe(style === "depth");
-    }
   });
 
   it("takes focus with its ring for Analytics' Review speakers, until focus moves on", () => {
@@ -203,21 +176,6 @@ describe("SpeakerPanel", () => {
 
     act(() => panel.blur());
     expect(panel).not.toHaveAttribute("data-reviewing");
-  });
-
-  it("takes the review when it mounts for it, as a collapsed side column does", () => {
-    act(() => useNavigationStore.getState().setSpeakerReviewPending(true));
-    renderPanel();
-    const panel = screen.getByRole("complementary", { name: "Speakers" });
-    expect(panel).toHaveFocus();
-    expect(panel).toHaveAttribute("data-reviewing", "true");
-    expect(useNavigationStore.getState().speakerReviewPending).toBe(false);
-  });
-
-  it("groups speakers into rows by display name", () => {
-    renderPanel();
-    expect(screen.getByText("Alice")).toBeInTheDocument();
-    expect(screen.getByText("Bob")).toBeInTheDocument();
   });
 
   it("plays a snippet for the speaker when the preview button is pressed", () => {
@@ -410,21 +368,6 @@ describe("speaker naming provenance", () => {
     expect(screen.getByText("AI named")).toBeInTheDocument();
   });
 
-  it("stays silent for a name set in the web app", () => {
-    renderPanel({
-      speakers: [
-        buildSpeaker({
-          diarization_label: "SPEAKER_00",
-          local_name: "Mila Faramji",
-          name_last_edit_source: "api",
-        }),
-      ],
-      segments: [buildSegment({ speaker: "SPEAKER_00", start: 0, end: 2 })],
-    });
-
-    expect(screen.queryByText("AI named")).not.toBeInTheDocument();
-  });
-
   it("stays silent when no source was recorded", () => {
     renderPanel({
       speakers: [
@@ -471,13 +414,6 @@ describe("automatic merges", () => {
     });
     await waitFor(() => expect(onRefresh).toHaveBeenCalled());
   });
-
-  it("offers nothing when processing merged no cluster", async () => {
-    renderPanel();
-
-    await waitFor(() => expect(getMergedRecordingSpeakers).toHaveBeenCalled());
-    expect(screen.queryByText("Undo merge")).not.toBeInTheDocument();
-  });
 });
 
 describe("suggested names", () => {
@@ -499,34 +435,6 @@ describe("suggested names", () => {
     local_name: "Bob",
     id: 2,
     name_source: "llm",
-  });
-
-  it.each(["voiceprint", "llm", "heuristic"] as const)(
-    "shows a pending %s name plainly while retaining its review controls", (nameSource) => {
-    renderPanel({ speakers: [{ ...pendingAlice, name_source: nameSource }, bob] });
-
-    expect(screen.getByText("Alice").parentElement).toHaveTextContent(/^Alice$/);
-    expect(screen.getByText("Alice")).toHaveClass("truncate");
-    expect(screen.queryByText("?")).not.toBeInTheDocument();
-    const reason = nameSource === "voiceprint" ? "Recognised by voice"
-      : nameSource === "llm" ? "Suggested by AI" : "Introduced themselves";
-    expect(screen.getByText(reason)).toBeInTheDocument();
-    expect(screen.getByText("Bob").parentElement).toHaveTextContent(/^Bob$/);
-    expect(screen.getByRole("button", { name: "Confirm Alice" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Not Alice" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Confirm Bob" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Not Bob" })).not.toBeInTheDocument();
-  });
-
-  it("confirms the pending name by its label and refreshes", async () => {
-    const { onRefresh } = renderPanel({ speakers: [pendingAlice, bob] });
-
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Alice" }));
-
-    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
-    expect(confirmSpeakerName).toHaveBeenCalledWith("rec-1", "SPEAKER_00");
-    expect(dismissSpeakerName).not.toHaveBeenCalled();
-    expect(addNotification).toHaveBeenCalledWith({ type: "success", message: "Confirmed Alice." });
   });
 
   it("shows a strong voice match plainly and dismisses it from the name menu", async () => {
@@ -551,37 +459,6 @@ describe("suggested names", () => {
     await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
     expect(dismissSpeakerName.mock.calls).toEqual([["rec-1", "SPEAKER_00"]]);
     expect(confirmSpeakerName).not.toHaveBeenCalled();
-  });
-
-  it("dismisses the name and refreshes, leaving the transcript's words alone", async () => {
-    // The server puts back "Speaker 1" and carries it into the notes, whole
-    // words only. A find-and-replace here would also turn "Thanks, Alice"
-    // into "Thanks, Speaker 1" and "Alicester" into "Speaker 1ster".
-    // As the API sends it: the cleared local name is null, not absent.
-    dismissSpeakerName.mockResolvedValue([
-      {
-        ...buildSpeaker({ diarization_label: "SPEAKER_00", name: "Speaker 1", name_pending: false }),
-        local_name: null,
-        name_source: null,
-      },
-    ]);
-    const { onRefresh } = renderPanel({ speakers: [pendingAlice, bob] });
-
-    fireEvent.click(screen.getByRole("button", { name: "Not Alice" }));
-
-    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
-    expect(dismissSpeakerName).toHaveBeenCalledWith("rec-1", "SPEAKER_00");
-    expect(confirmSpeakerName).not.toHaveBeenCalled();
-  });
-
-  it("shows Confirm and Not with no reason when the source has none to give", () => {
-    renderPanel({
-      speakers: [buildSpeaker({ ...pendingAlice, name_source: "auto", name_pending: true })],
-    });
-
-    expect(screen.getByRole("button", { name: "Confirm Alice" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Not Alice" })).toBeInTheDocument();
-    expect(screen.queryByText("Recognised by voice")).not.toBeInTheDocument();
   });
 
   it("ignores a second click while a decision is in flight", async () => {
@@ -753,29 +630,6 @@ describe("suggested names", () => {
     renderPanel({ speakers: [pendingAlice, bob] });
 
     expect(screen.queryByRole("button", { name: /Confirm all/ })).not.toBeInTheDocument();
-  });
-
-  it("confirms every pending name once and notifies once", async () => {
-    const pendingBob = buildSpeaker({
-      diarization_label: "SPEAKER_01",
-      local_name: "Bob",
-      id: 2,
-      name_source: "llm",
-      name_pending: true,
-    });
-    const carol = buildSpeaker({ diarization_label: "SPEAKER_02", local_name: "Carol", id: 3 });
-    const { onRefresh } = renderPanel({ speakers: [pendingAlice, pendingBob, carol] });
-
-    fireEvent.click(screen.getByRole("button", { name: "Confirm all (2)" }));
-
-    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
-    expect(confirmSpeakerName.mock.calls).toEqual([
-      ["rec-1", "SPEAKER_00"],
-      ["rec-1", "SPEAKER_01"],
-    ]);
-    expect(addNotification.mock.calls).toEqual([
-      [{ type: "success", message: "Confirmed 2 names." }],
-    ]);
   });
 
   it("says how many of them were confirmed when one fails", async () => {

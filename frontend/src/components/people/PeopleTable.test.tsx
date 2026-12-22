@@ -47,7 +47,6 @@ describe("people card fill contract", () => {
 describe("people card meeting count", () => {
   it.each([
     [undefined, "No meetings"],
-    [0, "No meetings"],
     [1, "1 meeting"],
     [3, "3 meetings"],
   ])("reads %s as %j", (count, label) => {

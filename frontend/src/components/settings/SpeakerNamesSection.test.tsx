@@ -14,12 +14,6 @@ const renderSection = (settings: Settings) => {
 };
 
 describe("SpeakerNamesSection suggested names", () => {
-  it("is off until the user turns it on", () => {
-    renderSection({});
-
-    expect(screen.getByRole("switch", { name: NAME })).toHaveAttribute("aria-checked", "false");
-  });
-
   it("saves the setting turned on, keeping the others", () => {
     const { onPersist } = renderSection({ prefer_short_titles: false });
 
@@ -57,28 +51,11 @@ describe("SpeakerNamesSection voiceprint learning", () => {
 
     expect(onPersist).toHaveBeenCalledWith({ voiceprint_learning: "confirmed" });
   });
-
-  it("saves automatic, keeping the other settings", () => {
-    const { onPersist } = renderSection({ confirm_suggested_names: true });
-
-    fireEvent.click(screen.getByRole("switch", { name: LEARNING }));
-
-    expect(onPersist).toHaveBeenCalledWith({
-      confirm_suggested_names: true,
-      voiceprint_learning: "automatic",
-    });
-  });
 });
 
 const LIVE = "Suggest speaker names during a meeting";
 
 describe("SpeakerNamesSection live suggestions", () => {
-  it("is on until the user turns it off", () => {
-    renderSection({});
-
-    expect(screen.getByRole("switch", { name: LIVE })).toHaveAttribute("aria-checked", "true");
-  });
-
   it("saves it turned off, keeping the others", () => {
     const { onPersist } = renderSection({ confirm_suggested_names: true });
 

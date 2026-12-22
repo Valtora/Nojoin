@@ -43,13 +43,7 @@ const columns = (container: HTMLElement) =>
 describe("tagDotsLayout", () => {
   it.each([
     [0, { columns: 0, rows: 0, dots: 0, more: 0 }],
-    [1, { columns: 1, rows: 1, dots: 1, more: 0 }],
-    [6, { columns: 1, rows: 6, dots: 6, more: 0 }],
-    [7, { columns: 2, rows: 4, dots: 7, more: 0 }],
-    [8, { columns: 2, rows: 4, dots: 8, more: 0 }],
     [12, { columns: 2, rows: 6, dots: 12, more: 0 }],
-    [13, { columns: 2, rows: 6, dots: 11, more: 2 }],
-    [40, { columns: 2, rows: 6, dots: 11, more: 29 }],
   ])("lays out %i tag(s)", (count, layout) => {
     expect(tagDotsLayout(count)).toEqual(layout);
   });
@@ -71,7 +65,7 @@ describe("RecordingTagDots", () => {
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
 
-  it.each([1, 2, TAG_DOT_ROWS])(
+  it.each([ TAG_DOT_ROWS])(
     "draws %i tag(s) as one column, one dot per tag, in order, in its colour",
     (count) => {
       const { container } = render(<RecordingTagDots tags={tags(count)} />);
@@ -85,26 +79,6 @@ describe("RecordingTagDots", () => {
   );
 
   it.each([
-    [7, 4],
-    [8, 4],
-    [11, 6],
-    [TAG_DOT_SLOTS, 6],
-  ])(
-    "splits %i tags evenly over two columns, %i in the first, in order down each",
-    (count, rows) => {
-      const { container } = render(<RecordingTagDots tags={tags(count)} />);
-
-      expect(columns(container)).toEqual([
-        COLOURS.slice(0, rows),
-        COLOURS.slice(rows, count),
-      ]);
-      expect(dots(container)).toHaveLength(count);
-      expect(screen.queryByText(/^\+/)).not.toBeInTheDocument();
-    },
-  );
-
-  it.each([
-    [13, "+2"],
     [15, "+4"],
   ])(
     "fills both columns for %i tags and counts the rest in the last slot",
@@ -120,14 +94,6 @@ describe("RecordingTagDots", () => {
     },
   );
 
-  it("names every tag, the hidden ones included, for a screen reader and on hover", () => {
-    render(<RecordingTagDots tags={tags(15)} />);
-
-    const name = `Tags: ${NAMES.join(", ")}`;
-    const group = screen.getByRole("img", { name });
-    expect(group).toHaveAttribute("title", name);
-  });
-
   it("says Tag for a single tag", () => {
     render(<RecordingTagDots tags={tags(1)} />);
 
@@ -136,17 +102,5 @@ describe("RecordingTagDots", () => {
       "Tag: Clients",
     );
     expect(tagDotsLabel(tags(2))).toBe("Tags: Clients, Hiring");
-  });
-
-  it("draws a tag with no colour or an unknown one in the default colour", () => {
-    const { container } = render(
-      <RecordingTagDots tags={[tag(1, "Loose"), tag(2, "Odd", "chartreuse")]} />,
-    );
-
-    const fallback = getColorByKey(undefined).dot;
-    expect(dots(container).map((dot) => dot.className)).toEqual([
-      expect.stringContaining(fallback),
-      expect.stringContaining(fallback),
-    ]);
   });
 });

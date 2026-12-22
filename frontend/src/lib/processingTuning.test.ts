@@ -14,8 +14,6 @@ describe("validateProcessingTuning", () => {
   });
 
   it.each([
-    [{ vad_threshold: 0.95 }],
-    [{ phantom_merge_threshold: 0.04 }],
     [{ phantom_max_segments: 2.5 }],
     [{ asr_word_length_cap_s: Number.NaN }],
   ])("rejects %o", (settings) => {

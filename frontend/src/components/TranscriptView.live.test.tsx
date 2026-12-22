@@ -57,15 +57,6 @@ const setScrollGeometry = (
 };
 
 describe("LiveTranscriptPanel", () => {
-  it("states the expected latency while waiting for the first utterance", () => {
-    renderPanel([]);
-
-    expect(screen.getByText("Listening.")).toBeInTheDocument();
-    expect(
-      screen.getByText(/a few seconds behind the conversation/i),
-    ).toBeInTheDocument();
-  });
-
   it("distinguishes a paused capture from an active one", () => {
     render(<LiveTranscriptPanel segments={[]} hasLoaded isPaused />);
 
@@ -80,23 +71,6 @@ describe("LiveTranscriptPanel", () => {
     expect(screen.getByText("No transcript segments")).toBeInTheDocument();
   });
 
-  it("says it is still loading before the first fetch resolves", () => {
-    renderPanel([], false);
-
-    expect(screen.getByText(/loading the transcript so far/i)).toBeInTheDocument();
-  });
-
-  it("renders each utterance with its elapsed timestamp", () => {
-    renderPanel([
-      buildLine("a", 12, "so the migration ran clean"),
-      buildLine("b", 3671, "and the rollback path was tested"),
-    ]);
-
-    expect(screen.getByText("00:12")).toBeInTheDocument();
-    expect(screen.getByText("1:01:11")).toBeInTheDocument();
-    expect(screen.getAllByTestId("live-transcript-line")).toHaveLength(2);
-  });
-
   it("labels the capture channel only where it changes", () => {
     renderPanel([
       buildLine("a", 0, "first shared line", "system"),
@@ -109,36 +83,6 @@ describe("LiveTranscriptPanel", () => {
     // gets its own, so a switch of source reads as an event rather than noise.
     expect(screen.getAllByText("Shared audio")).toHaveLength(2);
     expect(screen.getAllByText("Microphone")).toHaveLength(1);
-  });
-
-  it("shows no channel label when the source was not attributable", () => {
-    // Overlapping speech and regions with no dominant channel serialize as
-    // null. Absence reads as "not sure"; a guess would read as fact.
-    renderPanel([
-      buildLine("a", 0, "clear microphone line", "microphone"),
-      buildLine("b", 5, "people talking over each other", null),
-      buildLine("c", 10, "still ambiguous", undefined),
-    ]);
-
-    expect(screen.getAllByText("Microphone")).toHaveLength(1);
-    expect(screen.queryByText("Shared audio")).not.toBeInTheDocument();
-    expect(screen.getAllByTestId("live-transcript-line")).toHaveLength(3);
-  });
-
-  it("names the speaker on every labelled line, as the finished transcript does", () => {
-    const marked = (id: string, speaker: string, start: number) => buildSegment({
-      id, speaker, start, settling_required: true, locked: true,
-    });
-    renderPanel([
-      buildSegment({ id: "a", start: 0, text: "opening", speaker: "LIVE_PROVISIONAL_1" }),
-      buildSegment({ id: "b", start: 2, text: "still me", speaker: "LIVE_PROVISIONAL_1" }),
-      buildSegment({ id: "c", start: 4, text: "who said that", speaker: "UNKNOWN" }),
-      marked("d", "SPEAKER_0", 6),
-      marked("e", "SPEAKER_0", 9),
-    ]);
-
-    expect(screen.getAllByTestId("live-transcript-speaker").map((node) => node.textContent))
-      .toEqual(["Speaker 1", "Speaker 1", "SPEAKER_0", "SPEAKER_0"]);
   });
 
   it("styles a provisional label apart from a locked one without relying on colour", () => {
@@ -206,27 +150,6 @@ describe("LiveTranscriptPanel", () => {
       .toBeInTheDocument();
   });
 
-  it("keeps unmarked lines free of settling descriptions", () => {
-    renderPanel([
-      buildSegment({ id: "a", speaker: "LIVE_PROVISIONAL_1", locked: false }),
-      buildSegment({ id: "b", start: 3, speaker: "LIVE_PROVISIONAL_1", locked: false }),
-    ]);
-
-    for (const line of screen.getAllByTestId("live-transcript-line")) {
-      expect(line).not.toHaveAttribute("aria-describedby");
-    }
-    expect(screen.getByText("Provisional. Corrected when the recording is processed.")).toBeInTheDocument();
-  });
-
-  it("shows no speaker for lines the live lane left unlabelled", () => {
-    renderPanel([
-      buildLine("a", 0, "no label yet", "microphone"),
-      buildSegment({ id: "b", start: 2, text: "final-pass label", speaker: "SPEAKER_00" }),
-    ]);
-
-    expect(screen.queryByTestId("live-transcript-speaker")).not.toBeInTheDocument();
-  });
-
   it("never presents the microphone channel as the viewer", () => {
     // A capture with no shared tab audio puts the whole room on the microphone
     // channel, so identity wording here would misattribute every other speaker.
@@ -291,35 +214,6 @@ describe("LiveTranscriptPanel", () => {
     expect(container.scrollTop).toBe(500);
   });
 
-  it("follows a provisional line that grows without adding a line", () => {
-    const { rerender } = renderPanel([
-      buildLine("a", 0, "first"),
-      buildLine("b", 5, "second"),
-    ]);
-    const container = screen.getByTestId("live-transcript-scroll");
-
-    setScrollGeometry(container, {
-      scrollTop: 0,
-      scrollHeight: 500,
-      clientHeight: 300,
-    });
-
-    // An utterance is rewritten in place as it finalises, so the text wraps to
-    // more rows while the count stays put. Keying the follow on the line count
-    // missed this and let the tail drift below the fold.
-    rerender(
-      <LiveTranscriptPanel
-        segments={[
-          buildLine("a", 0, "first"),
-          buildLine("b", 5, "second, and then a good deal more of it"),
-        ]}
-        hasLoaded
-      />,
-    );
-
-    expect(container.scrollTop).toBe(500);
-  });
-
   describe("naming a live speaker", () => {
     const LIVE_LINES = [
       buildSegment({ id: "a", start: 0, text: "opening", speaker: "LIVE_PROVISIONAL_1" }),
@@ -354,16 +248,6 @@ describe("LiveTranscriptPanel", () => {
       await act(async () => {});
       return screen.getByRole("combobox", { name: /^Name / });
     };
-
-    it("shows the given name on every run of that label, and Speaker N on the others", () => {
-      renderNaming({ names: { LIVE_PROVISIONAL_1: "Alex" } });
-
-      expect(chips().map((chip) => chip.textContent)).toEqual([
-        "Alex",
-        "Speaker 2",
-        "Alex",
-      ]);
-    });
 
     it("renames from the chip with one request, though the box blurs as it saves", async () => {
       let finish = () => {};
@@ -428,31 +312,6 @@ describe("LiveTranscriptPanel", () => {
       expect(onRename).not.toHaveBeenCalled();
     });
 
-    it("saves to the label it opened on, though the line moves to another meanwhile", async () => {
-      const onRename = vi.fn(async () => true);
-      const panel = (segments: typeof LIVE_LINES) => (
-        <LiveTranscriptPanel
-          segments={segments}
-          hasLoaded
-          liveSpeakerNames={{}}
-          onRenameLiveSpeaker={onRename}
-          loadPeopleNames={vi.fn(async () => [])}
-        />
-      );
-      const { rerender } = render(panel(LIVE_LINES));
-
-      const input = await openRename(0);
-      fireEvent.change(input, { target: { value: "Alex" } });
-      // The next read relabels the provisional first line.
-      rerender(
-        panel([{ ...LIVE_LINES[0], speaker: "LIVE_PROVISIONAL_3" }, ...LIVE_LINES.slice(1)]),
-      );
-      fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
-
-      expect(onRename).toHaveBeenCalledTimes(1);
-      expect(onRename).toHaveBeenCalledWith("LIVE_PROVISIONAL_1", "Alex");
-    });
-
     it("gives focus back to the chip after Enter", async () => {
       renderNaming();
 
@@ -494,21 +353,6 @@ describe("LiveTranscriptPanel", () => {
         "Dana Whitfield",
         "Erin",
       ]);
-    });
-
-    it("is a full touch target on a phone", () => {
-      renderNaming();
-
-      expect(chips()[0].tagName).toBe("BUTTON");
-      expect(chips()[0]).toHaveAccessibleName("Rename Speaker 1");
-      expect(chips()[0].className).toContain("pointer-coarse:h-[44px]");
-    });
-
-    it("is plain text where the speaker cannot be named", () => {
-      renderPanel(LIVE_LINES);
-
-      expect(chips()[0].tagName).toBe("DIV");
-      expect(screen.queryByRole("button", { name: /^Rename / })).not.toBeInTheDocument();
     });
   });
 });

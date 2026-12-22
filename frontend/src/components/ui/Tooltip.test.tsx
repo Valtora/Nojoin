@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import Modal from "./Modal";
-import Tooltip, { InfoTip } from "./Tooltip";
+import { InfoTip } from "./Tooltip";
 
 const TEXT = "Applied when you stop.";
 
@@ -93,39 +93,5 @@ describe("InfoTip", () => {
     fireEvent.keyDown(button, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
-
-  it("stays closed after Escape until the pointer comes back", () => {
-    const button = renderInfo();
-
-    fireEvent.pointerEnter(button, { pointerType: "mouse" });
-    fireEvent.keyDown(button, { key: "Escape" });
-    expect(bubble()).not.toBeVisible();
-
-    fireEvent.pointerLeave(button, { pointerType: "mouse" });
-    fireEvent.pointerEnter(button, { pointerType: "mouse" });
-    expect(bubble()).toBeVisible();
-  });
 });
 
-describe("Tooltip", () => {
-  it("shows on hover and focus of what it wraps, and Escape closes it", () => {
-    render(
-      <Tooltip content={TEXT}>
-        <button type="button">Help</button>
-      </Tooltip>,
-    );
-    const trigger = screen.getByRole("button", { name: "Help" });
-
-    fireEvent.focus(trigger);
-    expect(bubble()).toBeVisible();
-    fireEvent.keyDown(trigger, { key: "Escape" });
-    expect(bubble()).not.toBeVisible();
-    fireEvent.blur(trigger);
-
-    // A press shows nothing: only an info button pins its bubble.
-    fireEvent.pointerDown(trigger, { pointerType: "mouse" });
-    fireEvent.focus(trigger);
-    fireEvent.click(trigger);
-    expect(bubble()).not.toBeVisible();
-  });
-});

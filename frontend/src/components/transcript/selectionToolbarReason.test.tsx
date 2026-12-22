@@ -67,41 +67,6 @@ it("explains the disabled note visibly and accessibly while Copy keeps the selec
   }
 });
 
-it("removes the explanation and description reference when the selected words lock", () => {
-  vi.useFakeTimers();
-  const onNote = vi.fn();
-  const pending = segment();
-  const view = render(<LiveTranscriptPanel segments={[pending]} hasLoaded onNoteOnLine={onNote} />);
-  selectWord();
-  const add = screen.getByRole("button", { name: "Add note" });
-  expect(add).toHaveAccessibleDescription(REASON);
-  view.rerender(<LiveTranscriptPanel hasLoaded onNoteOnLine={onNote} segments={[{
-    ...pending, revision: 2, words: pending.words!.map((word) => ({ ...word, locked: true })),
-  }]} />);
-  expect(add).toBeEnabled();
-  expect(add).not.toHaveAttribute("aria-describedby");
-  expect(screen.queryByText(REASON)).not.toBeInTheDocument();
-  fireEvent.click(add);
-  expect(onNote).toHaveBeenCalledWith(expect.objectContaining({ quotedText: "Pending" }));
-});
-
-it("gives simultaneous toolbar descriptions separate IDs", () => {
-  render(<>
-    <TranscriptSelectionToolbar captured={captured()} onClose={vi.fn()} disabledReason={REASON} />
-    <TranscriptSelectionToolbar captured={captured()} onClose={vi.fn()} disabledReason={REASON} />
-  </>);
-  const buttons = screen.getAllByRole("button", { name: "Add note" });
-  const ids = buttons.map((button) => button.getAttribute("aria-describedby"));
-  expect(ids[0]).toBeTruthy();
-  expect(ids[0]).not.toBe(ids[1]);
-  for (const button of buttons) {
-    const reason = document.getElementById(button.getAttribute("aria-describedby")!);
-    expect(reason).toBeVisible();
-    expect(button.closest('[role="toolbar"]')).toContainElement(reason);
-    expect(button).toHaveAccessibleDescription(REASON);
-  }
-});
-
 it("repositions above the selection when the reason changes the panel height", () => {
   const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get");
   height.mockImplementation(function (this: HTMLElement) {

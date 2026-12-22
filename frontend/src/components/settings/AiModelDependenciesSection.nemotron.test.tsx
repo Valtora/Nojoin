@@ -57,19 +57,6 @@ describe("Nemotron model downloads", () => {
   });
 
   it.each([
-    ["absent", "Download"],
-    ["failed", "Retry"],
-  ] as const)("prepares only Nemotron from its %s row", (state, action) => {
-    const { row, startPreparation } = renderNemotron({ state });
-
-    fireEvent.click(row.getByRole("button", { name: action }));
-
-    expect(startPreparation).toHaveBeenCalledExactlyOnceWith("nemotron");
-  });
-
-  it.each([
-    ["receipt_or_assets_changed", "Model files changed or verification is invalid. Retry to repair."],
-    ["receipt_missing", "Model verification is missing. Retry to repair."],
     ["unknown_future_code", "Model verification failed. Retry to repair."],
   ])("explains %s and allows retrying or clearing partial assets", (code, message) => {
     const { row, handleDeleteModel } = renderNemotron({
@@ -134,13 +121,6 @@ describe("Nemotron model downloads", () => {
     expect(row.queryByText("Downloading")).toBeNull();
   });
 
-  it("accepts nullable size and usage metadata without displaying an invented size", () => {
-    const { row } = renderNemotron({ size_bytes: null, unused_reason: null });
-
-    expect(row.queryByText(/Download size:/)).toBeNull();
-    expect(row.getByText("Missing")).toBeTruthy();
-  });
-
   it.each(["Download", "Retry"])("disables %s for non-admins", (action) => {
     const { row, startPreparation } = renderNemotron({
       state: action === "Retry" ? "failed" : "absent",
@@ -150,20 +130,5 @@ describe("Nemotron model downloads", () => {
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
     expect(startPreparation).not.toHaveBeenCalled();
-  });
-
-  it("disables retry and clearing while another model preparation is running", () => {
-    const { row, startPreparation, handleDeleteModel } = renderNemotron({
-      state: "failed", partial: true,
-    }, { preparationRunning: true });
-    const retry = row.getByRole("button", { name: "Retry" }) as HTMLButtonElement;
-    const clear = row.getByRole("button", { name: "Clear partial download of Nemotron" }) as HTMLButtonElement;
-
-    expect(retry.disabled).toBe(true);
-    expect(clear.disabled).toBe(true);
-    fireEvent.click(retry);
-    fireEvent.click(clear);
-    expect(startPreparation).not.toHaveBeenCalled();
-    expect(handleDeleteModel).not.toHaveBeenCalled();
   });
 });

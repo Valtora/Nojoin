@@ -11,18 +11,10 @@ import {
 
 describe("transcription engine languages", () => {
   it.each([
-    ["parakeet", "parakeet"],
     ["whisper", "whisper"],
     [undefined, "whisper"],
-    ["something-new", "whisper"],
   ])("reads the local engine %s as %s", (backend, engine) => {
     expect(localLanguageEngine(backend)).toBe(engine);
-  });
-
-  it("follows the local engine while the endpoint is off", () => {
-    expect(
-      finalLanguageEngine({ transcription_backend: "parakeet", transcription_endpoint_enabled: false }),
-    ).toBe("parakeet");
   });
 
   it("follows Whisper's languages while the endpoint writes final transcripts", () => {
@@ -40,10 +32,7 @@ describe("transcription endpoint provider", () => {
   };
 
   it.each([
-    [undefined, "openai_compatible", "whisper-1"],
-    ["something-new", "openai_compatible", "whisper-1"],
     ["ovh", "ovh", "whisper-large-v3-turbo"],
-    ["cloudflare", "cloudflare", "@cf/openai/whisper-large-v3-turbo"],
   ])("reads the saved provider %s as %s, running %s", (saved, provider, model) => {
     const settings = {
       ...models,

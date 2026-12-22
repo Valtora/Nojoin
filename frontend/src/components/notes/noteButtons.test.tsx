@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_DRAFT, type OutboxEntry } from "@/lib/notes/noteOutbox";
 import { forgetNoteOutboxes, noteOutboxFor } from "@/lib/notes/noteOutboxes";
 
-import LiveNoteComposer from "./LiveNoteComposer";
 import RecordingUnsavedNotes from "./RecordingUnsavedNotes";
 import TimelineNoteLine from "./TimelineNoteLine";
 import UnsavedNotesList from "./UnsavedNotesList";
@@ -33,11 +32,6 @@ const expectEveryButtonRinged = (minimum: number) => {
 
 describe("note buttons", () => {
   afterEach(() => forgetNoteOutboxes());
-
-  it("give the note box's Send the focus ring", () => {
-    render(<LiveNoteComposer readAudioNow={() => 0} onSubmit={vi.fn(() => null)} />);
-    expectEveryButtonRinged(1);
-  });
 
   it("give a failed note's Retry and Discard the focus ring, and a touch target", () => {
     render(

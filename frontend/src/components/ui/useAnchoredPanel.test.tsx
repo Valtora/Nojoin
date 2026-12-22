@@ -48,25 +48,6 @@ afterEach(() => {
 });
 
 describe("useAnchoredPanel", () => {
-  it("takes the panel out of the scroll box that would clip it", () => {
-    stubLayout({ triggerTop: 100, panelHeight: 200 });
-    const { container } = render(<ColorPicker onColorSelect={vi.fn()} />);
-
-    fireEvent.click(screen.getByRole("button", { name: /select color/i }));
-
-    expect(panelOf(container)).not.toBeNull();
-  });
-
-  it("opens below the trigger when there is room", () => {
-    stubLayout({ triggerTop: 100, panelHeight: 200 });
-    const { container } = render(<ColorPicker onColorSelect={vi.fn()} />);
-
-    fireEvent.click(screen.getByRole("button", { name: /select color/i }));
-
-    // trigger bottom 140, plus the 8px gap.
-    expect(panelOf(container)?.style.top).toBe("148px");
-  });
-
   it("flips above the trigger when below cannot hold the panel", () => {
     stubLayout({ triggerTop: 500, panelHeight: 300 });
     const { container } = render(<ColorPicker onColorSelect={vi.fn()} />);

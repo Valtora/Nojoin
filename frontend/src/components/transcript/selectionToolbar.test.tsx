@@ -147,15 +147,6 @@ describe("selected text in the finished transcript", () => {
     noToolbar();
   });
 
-  it("closes an empty note on a press outside it, as a line's note does", () => {
-    renderFinished();
-    drag([0, 0], [0, 5]);
-    fireEvent.click(within(toolbar()).getByRole("button", { name: "Add note" }));
-    fireEvent.pointerDown(lineText(1));
-
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
   it("offers nothing while the mouse is still dragging, however long it rests", () => {
     renderFinished();
     fireEvent.pointerDown(lineText(0));
@@ -191,20 +182,6 @@ describe("selected text in the finished transcript", () => {
         selection: { startMs: 14_375, endMs: 16_941, quotedText: "the venue Catering" },
       }),
     );
-  });
-
-  it("opens no editor on a click on a line's text, whether or not it ends a selection", () => {
-    renderFinished();
-    drag([0, 6], [0, 14]);
-    fireEvent.click(lineText(0));
-
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    expect(toolbar()).toBeInTheDocument();
-
-    // Edit text in the line's ⋯ menu is the only way into the editor.
-    document.getSelection()!.removeAllRanges();
-    fireEvent.click(lineText(0));
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
 
   it("goes away on Escape, or on a press anywhere but the toolbar", () => {

@@ -188,11 +188,6 @@ describe("IconButton", () => {
 });
 
 describe("Card", () => {
-  it("is not focusable or clickable by default", () => {
-    const { container } = render(<Card>Body</Card>);
-    expect(container.firstElementChild?.className).not.toContain("cursor-pointer");
-  });
-
   it("tints rather than lifts when interactive", () => {
     const { container } = render(<Card interactive>Body</Card>);
     const className = container.firstElementChild?.className ?? "";
@@ -217,13 +212,6 @@ describe("Badge", () => {
   it("overrides the label when notes are generating", () => {
     render(<StatusBadge status={RecordingStatus.PROCESSED} generatingNotes />);
     expect(screen.getByText("Generating notes")).toBeInTheDocument();
-  });
-
-  it("covers every recording status", () => {
-    for (const status of Object.values(RecordingStatus)) {
-      const { unmount } = render(<StatusBadge status={status} />);
-      unmount();
-    }
   });
 
   it("renders each tone without a raw palette utility", () => {

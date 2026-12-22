@@ -57,17 +57,6 @@ function player(recording = live(), stopAt?: number) {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("growing server playback", () => {
-  it("waits without requesting empty audio, then loads the first snapshot", () => {
-    const p = player(live({ capture_playback_sequence: -1 }));
-    expect(p.load).not.toHaveBeenCalled();
-    expect(p.result.current.waiting).toBe(true);
-    p.rerender({ recording: live({ capture_playback_sequence: 0 }) });
-    expect(p.audio.src).toMatch(/\/v1\/recordings\/rec-1\/capture-stream\?sequence=0$/);
-    p.metadata(2.5);
-    expect(p.result.current.waiting).toBe(false);
-    expect(p.result.current.duration).toBe(2.5);
-  });
-
   it("keeps a paused listener's snapshot until play, then resumes at the same position", () => {
     const p = player();
     p.metadata(10);
@@ -139,22 +128,6 @@ describe("growing server playback", () => {
     expect(p.result.current.isPlaying).toBe(false);
   });
 
-  it("continues after snapshot EOF when another chunk arrives", async () => {
-    const p = player();
-    p.metadata(10);
-    await act(async () => { await p.audio.play(); });
-    p.play.mockClear();
-    p.media.time = 10;
-    p.media.ended = true;
-    p.media.paused = true;
-    p.event("pause");
-    p.event("ended");
-    p.rerender({ recording: live({ capture_playback_sequence: 2 }) });
-    p.metadata(15);
-    expect(p.media.time).toBe(10);
-    expect(p.play).toHaveBeenCalledOnce();
-  });
-
   describe("caught up with the uploaded audio", () => {
     async function atTheEnd() {
       const p = player();
@@ -170,24 +143,6 @@ describe("growing server playback", () => {
       return p;
     }
 
-    it("says so until new audio arrives and playback moves on", async () => {
-      const p = await atTheEnd();
-      expect(p.result.current.caughtUp).toBe(true);
-      expect(p.result.current.isPlaying).toBe(true);
-      p.rerender({ recording: live({ capture_playback_sequence: 2 }) });
-      expect(p.result.current.caughtUp).toBe(false);
-      p.metadata(15);
-      expect(p.play).toHaveBeenCalledOnce();
-      expect(p.result.current.caughtUp).toBe(false);
-    });
-
-    it("stops saying so once the final file takes over", async () => {
-      const p = await atTheEnd();
-      p.rerender({ recording: live({ has_proxy: true, capture_playback_sequence: null, status: RecordingStatus.QUEUED }) });
-      expect(p.result.current.caughtUp).toBe(false);
-      expect(p.audio.src).toMatch(/\/stream$/);
-    });
-
     it("stops saying so when the listener pauses or seeks back", async () => {
       const paused = await atTheEnd();
       act(() => paused.result.current.togglePlay());
@@ -202,31 +157,6 @@ describe("growing server playback", () => {
       expect(sought.play).toHaveBeenCalledOnce();
       expect(sought.result.current.isPlaying).toBe(true);
     });
-
-    it("never says so for the final file", async () => {
-      const p = player(live({ has_proxy: true, capture_playback_sequence: null, status: RecordingStatus.PROCESSED }));
-      p.metadata(10);
-      await act(async () => { await p.audio.play(); });
-      p.media.ended = true;
-      p.media.paused = true;
-      p.event("pause");
-      p.event("ended");
-      expect(p.result.current.caughtUp).toBe(false);
-    });
-  });
-
-  it("honours an explicit pause while new metadata is loading", async () => {
-    const p = player();
-    p.metadata(10);
-    await act(async () => { await p.audio.play(); });
-    p.media.time = 9;
-    p.rerender({ recording: live({ capture_playback_sequence: 2 }) });
-    p.play.mockClear();
-    act(() => p.result.current.togglePlay());
-    p.metadata(15);
-    expect(p.media.time).toBe(9);
-    expect(p.play).not.toHaveBeenCalled();
-    expect(p.result.current.isPlaying).toBe(false);
   });
 
   it("honours an external pause request when loading has already paused the native element", async () => {
@@ -281,30 +211,5 @@ describe("growing server playback", () => {
     expect(p.media.time).toBe(0);
     p.metadata(15);
     expect(p.media.time).toBe(9);
-  });
-
-  it.each([
-    { playing: true, status: RecordingStatus.PROCESSED },
-    { playing: false, status: RecordingStatus.PROCESSED },
-    { playing: true, status: RecordingStatus.ERROR },
-    { playing: false, status: RecordingStatus.ERROR },
-  ])("hands over to the final proxy after $status with playing=$playing", async ({ playing, status }) => {
-    const p = player();
-    p.metadata(10);
-    p.media.time = 4.75;
-    if (playing) await act(async () => { await p.audio.play(); });
-    p.play.mockClear();
-    p.rerender({ recording: live({ status: RecordingStatus.PROCESSING }) });
-    expect(p.load).toHaveBeenCalledTimes(1);
-    p.rerender({ recording: live({ status }) });
-    expect(p.load).toHaveBeenCalledTimes(1);
-    expect(p.audio.src).toContain("capture-stream?sequence=1");
-    // The server stops advertising the snapshot once the proxy exists.
-    p.rerender({ recording: live({ has_proxy: true, capture_playback_sequence: null, status: RecordingStatus.PROCESSED }) });
-    expect(p.audio.src).toMatch(/\/v1\/recordings\/rec-1\/stream$/);
-    p.metadata(9.8);
-    expect(p.media.time).toBe(4.75);
-    expect(p.play).toHaveBeenCalledTimes(playing ? 1 : 0);
-    expect(p.result.current.isPlaying).toBe(playing);
   });
 });

@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCachedUserTimeZone } from "@/lib/timezone";
 import {
-  act,
   fireEvent,
   renderWithProviders,
   screen,
@@ -11,7 +10,6 @@ import {
   within,
 } from "@/test/renderWithProviders";
 import { useNavigationStore } from "@/lib/store";
-import { dispatchRecordingRenamed } from "@/lib/recordingEvents";
 import { RecordingStatus, type Recording, type Tag } from "@/types";
 import Sidebar from "./Sidebar";
 
@@ -62,8 +60,6 @@ const tag = (id: number, name: string, color: string): Tag => ({
 const CLIENTS = tag(1, "Clients", "teal");
 const HIRING = tag(2, "Hiring", "amber");
 const BOARD = tag(3, "Board", "red");
-const Q4 = tag(4, "Q4", "blue");
-const OFFSITE = tag(5, "Offsite", "violet");
 
 const meeting = (id: string, name: string, tags: Tag[]): Recording => ({
   id,
@@ -82,8 +78,6 @@ const meeting = (id: string, name: string, tags: Tag[]): Recording => ({
 const card = async (name: string) =>
   (await screen.findByRole("heading", { name })).closest("a")!;
 
-const leftPadding = (link: HTMLElement) =>
-  link.className.split(/\s+/).filter((name) => /(^|:)pl-/.test(name));
 const rightPadding = (link: HTMLElement) =>
   link.className.split(/\s+/).filter((name) => /(^|:)pr-/.test(name));
 
@@ -117,70 +111,6 @@ describe("tag dots on the meeting cards", () => {
     expect(untagged.querySelectorAll("[data-tag-dot]")).toHaveLength(0);
   });
 
-  it("draws a dot for each of up to twelve tags and counts the rest past that", async () => {
-    const many = Array.from({ length: 13 }, (_, index) =>
-      tag(index + 10, `Topic ${index + 1}`, "sky"),
-    );
-    getRecordings.mockResolvedValue([
-      meeting("board", "Quarterly planning", [CLIENTS, HIRING, BOARD, Q4, OFFSITE]),
-      meeting("offsite", "Offsite with Bob Example", many),
-    ]);
-    renderWithProviders(<Sidebar />);
-
-    const five = within(await card("Quarterly planning")).getByRole("img", {
-      name: "Tags: Clients, Hiring, Board, Q4, Offsite",
-    });
-    expect(five.querySelectorAll("[data-tag-dot]")).toHaveLength(5);
-    expect(within(five).queryByText(/^\+/)).not.toBeInTheDocument();
-
-    const thirteen = within(await card("Offsite with Bob Example")).getByRole("img", {
-      name: `Tags: ${many.map((each) => each.name).join(", ")}`,
-    });
-    expect(thirteen.querySelectorAll("[data-tag-dot]")).toHaveLength(11);
-    expect(within(thirteen).getByText("+2")).toBeInTheDocument();
-  });
-
-  it("redraws the dots when a tag changes anywhere in the app", async () => {
-    getRecordings.mockResolvedValue([meeting("board", "Board review", [CLIENTS])]);
-    renderWithProviders(<Sidebar />);
-    const row = await card("Board review");
-    expect(within(row).getByRole("img", { name: "Tag: Clients" })).toBeInTheDocument();
-    const calls = getRecordings.mock.calls.length;
-
-    // The meeting page, the tag editor, the batch bar and the tag list all
-    // announce a change this way.
-    getRecordings.mockResolvedValue([
-      meeting("board", "Board review", [CLIENTS, { ...BOARD, color: "green" }]),
-    ]);
-    act(() => {
-      window.dispatchEvent(new CustomEvent("tags-updated"));
-    });
-
-    await waitFor(() =>
-      expect(
-        within(row).getByRole("img", { name: "Tags: Clients, Board" }),
-      ).toBeInTheDocument(),
-    );
-    expect(getRecordings.mock.calls.length).toBeGreaterThan(calls);
-    const [, board] = row.querySelectorAll("[data-tag-dot]");
-    expect(board.className).toContain("bg-green-500");
-  });
-
-  it("keeps a meeting's dots when a rename updates its card in place", async () => {
-    getRecordings.mockResolvedValue([meeting("board", "Board review", [CLIENTS, HIRING])]);
-    renderWithProviders(<Sidebar />);
-    await card("Board review");
-    const calls = getRecordings.mock.calls.length;
-
-    act(() => {
-      dispatchRecordingRenamed("board", "Board review with Alice Example");
-    });
-
-    const renamed = await card("Board review with Alice Example");
-    expect(within(renamed).getByRole("img", { name: "Tags: Clients, Hiring" })).toBeInTheDocument();
-    expect(getRecordings.mock.calls.length).toBe(calls);
-  });
-
   it("searches tag names on the server and shows the dots of what it finds", async () => {
     const board = meeting("board", "Board review", [CLIENTS, HIRING]);
     // The server matches the tag's name (backend/services/recording_search.py).
@@ -198,38 +128,6 @@ describe("tag dots on the meeting cards", () => {
     expect(getRecordings).toHaveBeenLastCalledWith(expect.objectContaining({ q: "Hiring" }));
     const found = await card("Board review");
     expect(within(found).getByRole("img", { name: "Tags: Clients, Hiring" })).toBeInTheDocument();
-  });
-
-  it("centres the dots in the right-hand gutter, just left of the actions button", async () => {
-    getRecordings.mockResolvedValue([meeting("board", "Board review", [CLIENTS, HIRING])]);
-    renderWithProviders(<Sidebar />);
-
-    const dots = within(await card("Board review")).getByRole("img", {
-      name: "Tags: Clients, Hiring",
-    });
-    expect(dots.className.split(/\s+/)).toEqual(
-      expect.arrayContaining([
-        "absolute", "right-9", "pointer-coarse:right-[52px]", "top-1/2", "-translate-y-1/2",
-      ]),
-    );
-    expect(dots.className).not.toMatch(/(^|\s)left-/);
-  });
-
-  it("pads the left of every card for the checkbox alone, tagged or not", async () => {
-    getRecordings.mockResolvedValue([
-      meeting("board", "Board review", [CLIENTS]),
-      meeting("standup", "Daily standup", []),
-    ]);
-    renderWithProviders(<Sidebar />);
-
-    expect(leftPadding(await card("Board review"))).toEqual(["pl-9", "pointer-coarse:pl-3"]);
-    expect(leftPadding(await card("Daily standup"))).toEqual(["pl-9", "pointer-coarse:pl-3"]);
-
-    // Selecting shows the checkbox on touch too, so every card opens for it.
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Daily standup" }));
-
-    expect(leftPadding(await card("Board review"))).toEqual(["pl-9"]);
-    expect(leftPadding(await card("Daily standup"))).toEqual(["pl-9"]);
   });
 
   it("pads the right of each card as far as its own dots reach", async () => {

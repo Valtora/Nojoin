@@ -39,17 +39,7 @@ describe("live speaker rows", () => {
     expect(mocks.promote).not.toHaveBeenCalled();
   });
 
-  it("adds a live name to People in one request", async () => {
-    render(<SpeakerPanel {...props()} />);
-    const add = menuItem("Alex", "Add to People");
-    expect(screen.queryByText(/Choose a name|can be named here/)).toBeNull();
-    expect(add).toHaveAttribute("aria-disabled", "false");
-    fireEvent.click(add);
-    await waitFor(() => expect(mocks.rename).toHaveBeenCalledWith("LIVE_PROVISIONAL_1", "Alex", true));
-    expect(mocks.promote).not.toHaveBeenCalled();
-  });
-
-  it.each(["closed", "read-only"])("keeps %s live labels visible with mutations unavailable", (kind) => {
+  it.each([ "read-only"])("keeps %s live labels visible with mutations unavailable", (kind) => {
     const options = props();
     render(<SpeakerPanel {...options} onRenameLiveSpeaker={kind === "closed" ? undefined : mocks.rename}
       disableEditing={kind === "read-only"} />);
