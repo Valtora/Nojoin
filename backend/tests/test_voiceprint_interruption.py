@@ -13,7 +13,6 @@ error is still survived there. The live task's own handlers are tested in
 
 from __future__ import annotations
 
-import importlib
 import sys
 from types import ModuleType, SimpleNamespace
 
@@ -27,6 +26,7 @@ import backend.processing.embedding as embedding
 import backend.processing.embedding_core as embedding_core
 import backend.processing.phantom_filter as phantom_filter
 import backend.processing.speaker_merge as speaker_merge
+from backend.tests.pyannote_stub import import_diarize
 from backend.worker.tasks import embeddings as embedding_tasks
 from backend.worker.tasks import speaker_assignment, vad_stage
 from backend.worker.tasks.voiceprint_rebuild import _rebuild_recording_speakers
@@ -396,17 +396,7 @@ def test_a_failed_phantom_filter_keeps_the_unfiltered_diarisation(monkeypatch):
 
 @pytest.fixture
 def diarize(monkeypatch) -> ModuleType:
-    """``backend.processing.diarize``. CI installs pyannote.core without
-    pyannote.audio, which the module imports at the top, so there it is
-    imported over a stub, as ``test_diarization_speaker_cap.py`` does."""
-    try:
-        import pyannote.audio  # noqa: F401
-    except ImportError:
-        pyannote_audio = ModuleType("pyannote.audio")
-        pyannote_audio.Pipeline = object
-        monkeypatch.setitem(sys.modules, "pyannote.audio", pyannote_audio)
-        monkeypatch.delitem(sys.modules, "backend.processing.diarize", raising=False)
-    return importlib.import_module("backend.processing.diarize")
+    return import_diarize(monkeypatch)
 
 
 def _load_diarisation_model(monkeypatch, diarize, error: Exception):

@@ -8,6 +8,7 @@ it or take the place of the failure the run was ending in (#1311).
 
 from __future__ import annotations
 
+import importlib
 import sys
 from typing import Any
 
@@ -19,6 +20,7 @@ import backend.worker.tasks as tasks_module
 from backend.core.single_flight import claim
 from backend.models.recording import RecordingStatus
 from backend.processing import diarization_stats
+from backend.tests.pyannote_stub import import_diarize
 from backend.tests.test_pipeline_stages import (
     _FakeRecording,
     _FakeSession,
@@ -124,8 +126,7 @@ def _model_caches(
     monkeypatch: pytest.MonkeyPatch, failing: str, error: Exception
 ) -> list[str]:
     """Stand-ins for every cache the worker frees; ``failing`` raises ``error``."""
-    import importlib
-
+    import_diarize(monkeypatch)
     freed: list[str] = []
     for module, name in (
         ("final_diarization", "release_final_native"),

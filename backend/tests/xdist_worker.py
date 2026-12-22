@@ -21,6 +21,8 @@ from sqlalchemy.engine import make_url
 WORKER = os.environ.get("PYTEST_XDIST_WORKER")
 _URL_ENV = "NOJOIN_TEST_POSTGRES_URL"
 _server_url = os.environ.get(_URL_ENV)
+# Tests name paths here that they never create, and pytest keeps ``tmp_path`` here.
+SYSTEM_TEMP_DIR = tempfile.gettempdir()
 _temp_dir: str | None = None
 
 
