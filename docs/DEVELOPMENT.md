@@ -99,7 +99,7 @@ npm run typecheck
 npm test
 ```
 
-`pytest` runs the suite in one process, which takes about four times as long as CI. With pytest-xdist installed (`pip install pytest-xdist`), `pytest -n 4 --dist worksteal` runs it as a CI job does, and `pytest --shard=1/2` runs one part.
+`pytest` alone runs the suite in one process. With pytest-xdist installed (`pip install pytest-xdist`), `pytest -n 4 --dist worksteal` runs it as a CI job does, and `pytest --shard=1/2` runs one part.
 
 The check names are `lint`, `format`, `whitespace`, `filesize`, `blindexcept`, `heldpins`, `typecheck`, `docs`, `alembic` and `tests`. The demo server's tests are in [demo/README.md](../demo/README.md#tests).
 
