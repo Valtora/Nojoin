@@ -3,7 +3,7 @@
 
 Usage: check_test_shards.py REPORT...
 
-Each report comes from one job's ``pytest --shard I/N --shard-report FILE``
+Each report comes from one job's ``pytest --shard=I/N --shard-report=FILE``
 (backend/tests/suite_shards.py). Every job collects the whole suite, so the
 reports must agree on what it holds, and each test in it must have run in one
 job and no other.

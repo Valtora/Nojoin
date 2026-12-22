@@ -199,8 +199,8 @@ jobs:
           NOJOIN_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/nojoin_test
         run: >-
           pytest -n 4 --dist worksteal
-          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
-          --shard-report backend-tests-${{ matrix.shard }}.json
+          --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+          --shard-report=backend-tests-${{ matrix.shard }}.json
 
       - name: Upload the list of tests run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,11 +1,12 @@
 """Run part of the suite, and report which tests ran, so CI can split it by job.
 
-``pytest --shard 2/3`` runs the second of three parts. Whole files go to one
+``pytest --shard=2/3`` runs the second of three parts. (With a space pytest
+reads ``2/3`` as a path before it knows the option.) Whole files go to one
 part, so what a file builds once is built once, and the parts hold about the
 same number of tests. Every part collects the whole suite and works out the
 same split.
 
-``--shard-report FILE`` writes what this run collected and what it ran.
+``--shard-report=FILE`` writes what this run collected and what it ran.
 ``scripts/check_test_shards.py`` reads the reports of every part and fails
 unless each test collected ran in exactly one of them.
 
@@ -42,7 +43,9 @@ def files_of_shard(test_ids: Iterable[str], shard: int, shards: int) -> set[str]
 def _parse_shard(value: str) -> tuple[int, int]:
     shard, _, shards = value.partition("/")
     if not (shard.isdigit() and shards.isdigit() and 1 <= int(shard) <= int(shards)):
-        raise pytest.UsageError(f"--shard takes I/N, such as 2/3, not {value!r}")
+        raise pytest.UsageError(
+            f"--shard takes I/N, such as --shard=2/3, not {value!r}"
+        )
     return int(shard), int(shards)
 
 
