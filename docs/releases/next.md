@@ -30,6 +30,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
+- On a GPU, speaker separation no longer leaves long gaps where people are clearly speaking in some meetings of more than eight speakers. Where it hears nobody for 5 seconds or more, it listens to that part again, which adds up to about a tenth to the processing time of such a meeting (#1268).
+
 ### Meetings, tags and search
 
 ### Notes and AI providers
