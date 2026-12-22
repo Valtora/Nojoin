@@ -19,16 +19,16 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI
 
+# At import, so at collection: a test that stubs a backend module must not be
+# the first to import the routes that read it.
+from backend.api.v1.api import api_router
+
 _built: dict[tuple[int, str], list[tuple[FastAPI, tuple[Any, ...]]]] = defaultdict(list)
 _lent: dict[tuple[int, str], int] = defaultdict(int)
 
 
-def shared_api_app(router: APIRouter | None = None, prefix: str = "/api/v1") -> FastAPI:
+def shared_api_app(router: APIRouter = api_router, prefix: str = "/api/v1") -> FastAPI:
     """An app serving ``router`` (the whole API by default), with no overrides."""
-    if router is None:
-        from backend.api.v1.api import api_router
-
-        router = api_router
     key = (id(router), prefix)
     apps = _built[key]
     if _lent[key] == len(apps):

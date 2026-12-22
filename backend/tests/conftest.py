@@ -54,7 +54,6 @@ from backend.tests.redis_guard import (
     record_and_refuse,
     transcripts_route_modules,
 )
-from backend.tests.shared_app import reclaim_api_apps
 from backend.tests.suite_shards import (  # noqa: F401
     pytest_addoption,
     pytest_collection_modifyitems,
@@ -99,9 +98,14 @@ def pytest_collection_finish() -> None:
 
 @pytest.fixture(autouse=True)
 def shared_api_apps() -> Iterator[None]:
-    """Take back what ``shared_api_app`` handed out, once the test is over."""
+    """Take back what ``shared_api_app`` handed out, once the test is over.
+
+    Looked up, not imported: the module loads the whole API, and a run of a few
+    files that never call it should not wait for that.
+    """
     yield
-    reclaim_api_apps()
+    if shared_app := sys.modules.get("backend.tests.shared_app"):
+        shared_app.reclaim_api_apps()
 
 
 @pytest.fixture(autouse=True)
