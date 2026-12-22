@@ -32,6 +32,11 @@ ENV NODE_ENV=production
 ENV PORT=14141
 ENV HOSTNAME="0.0.0.0"
 
+# The Node image can trail Alpine's own fixes: its busybox lacked the one for
+# CVE-2026-124747 (HIGH), which the release's Trivy gate fails on. This takes
+# the archive's newest builds whenever this layer is rebuilt, as the worker does.
+RUN apk upgrade --no-cache
+
 # Create a non-root user for security
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
