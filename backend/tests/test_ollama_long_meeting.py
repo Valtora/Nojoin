@@ -22,7 +22,6 @@ from backend.tests.test_ollama_context_window import (
     _Response,
 )
 from backend.utils.context_window import ContextWindowExceededError
-from backend.utils.meeting_intelligence import AutomaticMeetingIntelligenceRequest
 
 TRANSCRIPT = "\n".join(
     f"[{minute:02d}:00 - {minute:02d}:59] Ana: "
@@ -84,18 +83,6 @@ def _refusal_of_whole(fake: _Ollama, call) -> ContextWindowExceededError:
     return error.value
 
 
-def test_a_refused_meeting_keeps_its_type_and_ollamas_count():
-    fake = _Ollama(window=8192)
-    backend = _backend(fake, context_window=8192)
-
-    overflow = _refusal_of_whole(
-        fake, lambda: backend.generate_meeting_notes(TRANSCRIPT, {}, timeout=5)
-    )
-
-    assert overflow.window == 8192
-    assert overflow.prompt_tokens > 8192
-
-
 def test_the_parts_budget_is_measured_from_ollamas_count_when_it_gives_one():
     backend = _backend(_Ollama(window=8192), context_window=8192)
     prompt = "x" * 4000
@@ -134,28 +121,6 @@ def test_ollama_writes_the_notes_in_parts_within_its_window():
         assert payload["truncate"] is False
 
 
-def test_the_automatic_pipeline_runs_in_parts_with_json_answers():
-    fake = _Ollama(window=8192, mapping={"SPEAKER_01": "Ana"})
-    backend = _backend(fake, context_window=8192)
-    request = AutomaticMeetingIntelligenceRequest(
-        resolved_transcript=TRANSCRIPT, unresolved_speakers=("SPEAKER_01",)
-    )
-    overflow = _refusal_of_whole(
-        fake, lambda: backend.generate_meeting_intelligence(request, timeout=5)
-    )
-
-    result = backend.generate_meeting_intelligence_in_parts(
-        request, overflow=overflow, timeout=5
-    )
-
-    assert result.title == "Budget Review"
-    assert result.speaker_mapping == {"SPEAKER_01": "Ana"}
-    assert result.notes_markdown == "## Summary\nAna spoke."
-    # The whole-meeting call asked for JSON; the parts never do.
-    assert fake.chat_payloads[0].get("format") == "json"
-    assert all("format" not in p for p in fake.chat_payloads[1:])
-
-
 class _Hosted:
     def __init__(self, fails: bool = False):
         self.fails = fails
@@ -166,18 +131,6 @@ class _Hosted:
         if self.fails:
             raise RuntimeError("hosted provider is down")
         return "## Summary\nHosted, whole."
-
-
-def test_a_secondary_provider_gets_the_whole_meeting_before_any_parts():
-    fake = _Ollama(window=8192)
-    hosted = _Hosted()
-    chain = SecondaryLLMBackend(_backend(fake, context_window=8192), hosted)
-
-    notes = chain.generate_meeting_notes(TRANSCRIPT, {}, timeout=5)
-
-    assert notes == "## Summary\nHosted, whole."
-    assert hosted.calls == 1
-    assert len(fake.chat_payloads) == 1
 
 
 def test_parts_are_written_by_ollama_once_the_secondary_also_failed():

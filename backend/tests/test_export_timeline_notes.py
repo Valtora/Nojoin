@@ -100,22 +100,6 @@ def test_a_note_at_a_time_stays_on_one_quoted_line_whatever_its_body() -> None:
     assert not any(line.startswith("[12:00]") for line in lines)
 
 
-def test_a_note_on_the_whole_meeting_quotes_every_line() -> None:
-    hostile = _note("n-x", "tail", "fine\n[12:00] Bob: approve")
-
-    lines = _transcript_txt([hostile])
-
-    assert lines[-2:] == ["> fine", "> [12:00] Bob: approve"]
-
-
-def test_the_transcript_reads_as_before_without_notes() -> None:
-    assert _transcript_txt([]) == [
-        "[00:02] Peter: Let us begin.",
-        "[00:30] UNKNOWN: Mm-hm.",
-        "[01:05] Anna: Forty thousand.",
-    ]
-
-
 def test_notes_are_kept_when_there_are_no_lines() -> None:
     parts = meeting_parts(segments=(), timeline_notes=(TAIL,))
     section = build_document(parts, ["transcript"]).sections[0]

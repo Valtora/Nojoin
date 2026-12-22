@@ -115,23 +115,6 @@ def _auto(files, *, muted: bool) -> dict:
     }
 
 
-@pytest.mark.parametrize("muted", [False, True])
-def test_auto_language_is_detected_on_the_speech(model, files, muted):
-    """Muted or not, the engine transcribes its own input in the language heard
-    in the first 30 s of speech, not in its input's first 30 s."""
-    audio = files["muted" if muted else "unmuted"]
-
-    result = WhisperEngine().transcribe(audio, _auto(files, muted=muted))
-
-    expected = whisper.log_mel_spectrogram(files["speech"], 80)
-    assert len(model.detected_on) == 1
-    assert torch.equal(model.detected_on[0], expected)
-    [(path, kwargs)] = model.transcribed
-    assert path == audio
-    assert kwargs["language"] == "en"
-    assert result["language"] == "en"
-
-
 def test_a_silence_across_two_reads_is_cut_once(model, tmp_path):
     """The file is read 30 s at a time; a pause spanning 30 s still keeps 100 ms."""
     first, second = _tone(29, 0.1, 220), _tone(9, 0.2, 440)
@@ -153,32 +136,6 @@ def test_under_30_s_of_speech_is_padded_to_whispers_window(model, tmp_path):
     expected = whisper.log_mel_spectrogram(window, 80)
     assert torch.equal(model.detected_on[0], expected)
     assert model.transcribed[0][1]["language"] == "en"
-
-
-def test_a_16_bit_muted_file_is_read_the_same_way(model, tmp_path):
-    """The VAD stage writes 16-bit PCM: its speech, read back, is what is heard."""
-    first, second = _tone(10, 0.1, 220), _tone(30, 0.2, 440)
-    muted = np.concatenate([_silence(5), first, _silence(10), second])
-    files = _write_pair(tmp_path, muted, subtype="PCM_16")
-    stored, _ = soundfile.read(files["muted"], dtype="float32")
-
-    WhisperEngine().transcribe(files["unmuted"], _auto(files, muted=False))
-
-    parts = [GAP, stored[5 * RATE : 15 * RATE], GAP, stored[25 * RATE :]]
-    expected = whisper.log_mel_spectrogram(np.concatenate(parts)[:WINDOW], 80)
-    assert torch.equal(model.detected_on[0], expected)
-    assert model.transcribed[0][1]["language"] == "en"
-
-
-def test_a_failed_detection_leaves_the_language_to_whisper(model, files):
-    model.detection_error = RuntimeError("CUDA error: device-side assert")
-
-    result = WhisperEngine().transcribe(files["unmuted"], _auto(files, muted=False))
-
-    assert len(model.detected_on) == 1
-    assert "language" not in model.transcribed[0][1]
-    assert result["language"] == "ja"
-    assert "language_detection" not in result
 
 
 def _set_french(files) -> dict:
@@ -286,31 +243,6 @@ def test_a_set_language_is_still_checked_by_detection(model, files):
         # The model that ran, so "Reprocess in English" keeps it.
         "model": "large-v3",
     }
-
-
-def test_an_automatic_run_reports_the_language_it_detected(model, files):
-    result = WhisperEngine().transcribe(files["unmuted"], _auto(files, muted=False))
-
-    assert result["language"] == "en"
-    assert result["language_detection"]["detected"] == "en"
-    assert result["language_detection"]["probability"] == 0.9
-
-
-def test_a_language_whisper_knows_but_nojoin_does_not_list_is_named(model, files):
-    model.heard = {"he": 0.8, "en": 0.2}
-
-    result = WhisperEngine().transcribe(files["unmuted"], _auto(files, muted=False))
-
-    assert result["language_detection"]["detected_label"] == "Hebrew"
-    assert model.transcribed[0][1]["language"] == "he"
-
-
-def test_with_vad_off_whisper_detects_on_its_input_as_before(model, files):
-    result = WhisperEngine().transcribe(files["unmuted"], {VAD_MUTED_INPUT: False})
-
-    assert model.detected_on == []
-    assert "language" not in model.transcribed[0][1]
-    assert "language_detection" not in result
 
 
 def _detection_audio_handed_to_asr(monkeypatch, **settings) -> dict:

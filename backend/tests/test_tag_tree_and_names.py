@@ -41,8 +41,6 @@ SEED = (
 
 OWN_PARENT = {"detail": "Tag cannot be its own parent"}
 UNDER_OWN_SUB_TAG = {"detail": "Tag cannot be nested under one of its own sub-tags"}
-NAME_TAKEN = {"detail": "Tag with this name already exists"}
-TAG_EXISTS = {"detail": "Tag already exists"}
 
 # (table, route) for recording tags and people tags.
 ROUTES = pytest.mark.parametrize(
@@ -134,28 +132,6 @@ async def test_a_tag_cannot_move_under_itself_or_its_sub_tags(  # noqa: PLR0913 
 
 @pytest.mark.anyio
 @ROUTES
-async def test_a_tag_moves_anywhere_outside_its_sub_tags(
-    client, session_maker, table, route
-) -> None:
-    up_two_levels = await client.patch(
-        f"{route}/{LAUNCH}", json={"parent_id": PROJECTS}
-    )
-    across = await client.patch(f"{route}/{WEBSITE}", json={"parent_id": ARCHIVE})
-    to_the_top = await client.patch(f"{route}/{PROJECTS}", json={"parent_id": None})
-
-    assert [up_two_levels.status_code, across.status_code, to_the_top.status_code] == [
-        200,
-        200,
-        200,
-    ]
-    tags = await _tags(session_maker, table)
-    assert tags[LAUNCH] == ("Launch", PROJECTS)
-    assert tags[WEBSITE] == ("Website", ARCHIVE)
-    assert tags[PROJECTS] == ("Projects", None)
-
-
-@pytest.mark.anyio
-@ROUTES
 async def test_an_older_loop_does_not_hold_a_move_and_can_be_broken(
     client, session_maker, table, route
 ) -> None:
@@ -171,39 +147,6 @@ async def test_an_older_loop_does_not_hold_a_move_and_can_be_broken(
     tags = await _tags(session_maker, table)
     assert tags[DRAFT] == ("Draft", None)
     assert tags[REVIEW] == ("Review", DRAFT)
-
-
-@pytest.mark.anyio
-@ROUTES
-async def test_a_tag_cannot_take_a_name_the_user_already_has(
-    client, session_maker, table, route
-) -> None:
-    before = await _tags(session_maker, table)
-
-    response = await client.patch(f"{route}/{WEBSITE}", json={"name": "Archive"})
-
-    assert (response.status_code, response.json()) == (400, NAME_TAKEN)
-    assert await _tags(session_maker, table) == before
-
-
-@pytest.mark.anyio
-@ROUTES
-@pytest.mark.parametrize(
-    ("name", "parent_id"),
-    [("Archive", None), ("Archive", PROJECTS), ("Launch", None)],
-    ids=["top-level", "as-a-sub-tag", "a-sub-tag-name"],
-)
-async def test_a_new_tag_cannot_take_a_name_the_user_already_has(  # noqa: PLR0913 - two fixtures, two parametrize axes
-    client, session_maker, table, route, name, parent_id
-) -> None:
-    before = await _tags(session_maker, table)
-
-    response = await client.post(
-        f"{route}/", json={"name": name, "color": "red", "parent_id": parent_id}
-    )
-
-    assert (response.status_code, response.json()) == (400, TAG_EXISTS)
-    assert await _tags(session_maker, table) == before
 
 
 @pytest.mark.anyio

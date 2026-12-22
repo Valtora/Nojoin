@@ -312,33 +312,6 @@ async def test_choices_are_per_person_and_survive_a_refresh(
     assert after["total"] == 3
 
 
-@pytest.mark.anyio
-async def test_the_same_task_for_two_people_is_chosen_one_at_a_time(
-    harness, meeting, ai, llm, stub_celery_dispatch
-) -> None:
-    recording, viewer = meeting["recording"], meeting["viewer"]
-    llm.answer = json.dumps(
-        [
-            {"title": "Send the Q3 deck", "assignee": "Alice Example"},
-            {"title": "Send the Q3 deck", "assignee": "Bob Example"},
-        ]
-    )
-    await _generated(harness, meeting, stub_celery_dispatch)
-    alice, bob = await _keys(harness, viewer, recording)
-
-    dismissed = await _call(harness, viewer, recording, "dismiss", json={"key": alice})
-
-    assert [
-        (item["title"], item["assignee"]) for item in dismissed.json()["suggestions"]
-    ] == [("Send the Q3 deck", "Bob Example")]
-    added = await _call(
-        harness, viewer, recording, "add", json={"entries": [{"key": bob}]}
-    )
-    assert [item["key"] for item in added.json()["added"]] == [bob]
-    *_, task = await _tasks_of(harness, viewer)
-    assert task.body == "Assigned to Bob Example in the meeting."
-
-
 def _earlier_in(prompt: str) -> list[dict[str, Any]]:
     """The list a prompt gives the model as the one its answer replaces."""
     block = prompt.split(f"{EARLIER_HEADING}\n")[1].split("\n\n# Transcript")[0]

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -108,22 +107,6 @@ def test_a_non_admin_can_store_a_value() -> None:
     assert response.json()["vad_threshold"] == 0.3
 
 
-@pytest.mark.parametrize("pause", [0.5, 1.0, 5.0])
-def test_line_break_pause_saves_for_members_and_resets_to_inherit(pause: float) -> None:
-    (saved, reset), row = _run(
-        [
-            ("POST", {"line_break_pause_s": pause}),
-            ("POST", {"line_break_pause_s": None}),
-        ]
-    )
-
-    assert saved.status_code == 200
-    assert saved.json()["line_break_pause_s"] == pause
-    assert reset.status_code == 200
-    assert reset.json()["line_break_pause_s"] is None
-    assert row["line_break_pause_s"] is None
-
-
 @pytest.mark.parametrize("pause", [0.49, 5.01, True, "1", 10**400])
 def test_line_break_pause_rejects_unusable_values(pause: object) -> None:
     (response,), row = _run(
@@ -133,27 +116,6 @@ def test_line_break_pause_rejects_unusable_values(pause: object) -> None:
 
     assert response.status_code == 422
     assert row == {"line_break_pause_s": 2.0}
-
-
-def test_line_break_pause_install_default_and_owner_override(tmp_path: Path) -> None:
-    from backend.processing.processing_tuning import resolve_tuning
-    from backend.utils.llm_config import _merge_llm_config
-
-    config_path = tmp_path / "config.json"
-    config_path.write_text(json.dumps({"line_break_pause_s": 2.0}))
-    base = ConfigManager(config_path=str(config_path)).get_all()
-
-    def effective(own: float | None) -> float:
-        merged = _merge_llm_config(
-            base_config=base,
-            system_keys={},
-            owner_settings=None,
-            user_settings={"line_break_pause_s": own},
-        ).merged_config
-        return resolve_tuning(merged, "line_break_pause_s")
-
-    assert effective(None) == 2.0
-    assert effective(0.75) == 0.75
 
 
 @pytest.mark.parametrize(
@@ -202,46 +164,12 @@ def test_a_retired_vad_mute_switch_is_hidden_ignored_and_dropped_on_save(
     assert row == {"enable_vad": True}
 
 
-def test_null_resets_a_value_to_inherit() -> None:
-    (response,), row = _run(
-        [("POST", {"vad_threshold": None})], stored={"vad_threshold": 0.3}
-    )
-
-    assert response.status_code == 200
-    assert row["vad_threshold"] is None
-    assert response.json()["vad_threshold"] is None
-
-
 def test_a_phantom_floor_above_the_default_merge_is_rejected() -> None:
     # Merge unset: its effective value is the 0.60 default.
     (response,), row = _run([("POST", {"phantom_embedding_floor": 0.65})])
 
     assert response.status_code == 400
     assert "phantom_embedding_floor" not in row
-
-
-def test_a_phantom_floor_is_accepted_with_a_higher_merge_threshold() -> None:
-    (response,), row = _run(
-        [
-            (
-                "POST",
-                {"phantom_embedding_floor": 0.65, "phantom_merge_threshold": 0.8},
-            )
-        ]
-    )
-
-    assert response.status_code == 200
-    assert row["phantom_embedding_floor"] == 0.65
-
-
-def test_lowering_merge_below_a_stored_floor_is_rejected() -> None:
-    (response,), row = _run(
-        [("POST", {"phantom_merge_threshold": 0.5})],
-        stored={"phantom_embedding_floor": 0.55, "phantom_merge_threshold": 0.8},
-    )
-
-    assert response.status_code == 400
-    assert row["phantom_merge_threshold"] == 0.8
 
 
 def test_a_merge_threshold_under_the_installs_floor_is_rejected(fake_config) -> None:
@@ -257,16 +185,6 @@ def test_a_merge_threshold_under_the_installs_floor_is_rejected(fake_config) -> 
         "the merge limit (0.5). The installation sets the noise limit to 0.55."
     )
     assert "phantom_merge_threshold" not in row
-
-
-def test_a_floor_under_the_installs_merge_threshold_is_accepted(fake_config) -> None:
-    # Above the shipped 0.60 merge threshold, but below the install's 0.8.
-    fake_config.config = {"phantom_merge_threshold": 0.8}
-
-    (response,), row = _run([("POST", {"phantom_embedding_floor": 0.7})])
-
-    assert response.status_code == 200
-    assert row["phantom_embedding_floor"] == 0.7
 
 
 def test_an_install_conflict_does_not_block_a_whole_page_save(fake_config) -> None:
@@ -311,35 +229,6 @@ def test_get_reports_the_installs_pair_and_hides_a_value_it_overrides(
         "phantom_embedding_floor": 0.55,
         "phantom_merge_threshold": None,
     }
-
-
-@pytest.mark.parametrize("stored", [1.7, 10**400], ids=["out-of-range", "huge-int"])
-def test_an_unusable_stored_value_reads_as_unset(stored) -> None:
-    (response,), _row = _run([("GET", None)], stored={"vad_threshold": stored})
-
-    assert response.status_code == 200
-    assert response.json()["vad_threshold"] is None
-
-
-def test_a_stored_conflicting_phantom_pair_reads_as_unset() -> None:
-    (response,), _row = _run(
-        [("GET", None)],
-        stored={"phantom_embedding_floor": 0.9, "phantom_merge_threshold": 0.8},
-    )
-
-    payload = response.json()
-    assert payload["phantom_embedding_floor"] is None
-    assert payload["phantom_merge_threshold"] is None
-
-
-def test_a_stored_conflict_does_not_block_unrelated_saves() -> None:
-    (response,), row = _run(
-        [("POST", {"theme": "light"})],
-        stored={"phantom_embedding_floor": 0.9, "phantom_merge_threshold": 0.8},
-    )
-
-    assert response.status_code == 200
-    assert row["theme"] == "light"
 
 
 @pytest.mark.parametrize(

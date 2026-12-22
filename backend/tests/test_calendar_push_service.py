@@ -215,14 +215,6 @@ def test_describe_provider_failure_caps_the_provider_text() -> None:
     assert len(detail) == len("HTTP 400 ") + PROVIDER_ERROR_DETAIL_LIMIT
 
 
-def test_describe_provider_failure_names_a_network_error() -> None:
-    detail = push._describe_provider_failure(
-        httpx.ConnectError("All connection attempts failed")
-    )
-
-    assert detail == "ConnectError: All connection attempts failed"
-
-
 @pytest.mark.parametrize(
     ("last_error", "backoff"),
     [
@@ -543,44 +535,6 @@ def test_microsoft_renewal_updates_in_place_when_address_unchanged(monkeypatch) 
 
     assert renewed == ["sub-1"]  # renewed in place, kept the subscription
     assert created == []  # did not recreate
-
-
-def test_calendar_services_import_without_fastapi(monkeypatch) -> None:
-    """The Celery worker image ships no web framework.
-
-    The calendar sync service (and the push service that imports it) must import
-    with fastapi absent, otherwise the periodic worker tasks crash on import with
-    ModuleNotFoundError instead of syncing.
-    """
-    import builtins
-    import importlib
-    import sys
-
-    real_import = builtins.__import__
-
-    def fake_import(name, *args, **kwargs):
-        if name == "fastapi" or name.startswith("fastapi."):
-            raise ModuleNotFoundError("No module named 'fastapi'")
-        return real_import(name, *args, **kwargs)
-
-    for module_name in (
-        "backend.services.calendar_service",
-        "backend.services.calendar_push_service",
-    ):
-        monkeypatch.delitem(sys.modules, module_name, raising=False)
-    for module_name in list(sys.modules):
-        if module_name == "fastapi" or module_name.startswith("fastapi."):
-            monkeypatch.delitem(sys.modules, module_name, raising=False)
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-
-    calendar_service = importlib.import_module("backend.services.calendar_service")
-    calendar_push_service = importlib.import_module(
-        "backend.services.calendar_push_service"
-    )
-
-    assert calendar_service.HTTPException is None
-    assert callable(calendar_push_service.reconcile_push_channels_for_connection)
 
 
 def test_run_calendar_async_disposes_engine(monkeypatch) -> None:

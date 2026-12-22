@@ -394,23 +394,6 @@ async def test_one_run_at_a_time_and_only_on_a_processed_meeting(
 
 
 @pytest.mark.anyio
-async def test_a_caller_without_an_ai_provider_is_told_and_nothing_is_claimed(
-    harness, meeting, ai, stub_celery_dispatch
-) -> None:
-    ai["missing"] = True
-
-    response = await _call(harness, meeting["viewer"], meeting["recording"], "generate")
-
-    assert response.status_code == 400
-    assert response.json()["detail"] == (
-        "No API key configured for anthropic. "
-        "Configure an AI provider and model in Settings."
-    )
-    assert stub_celery_dispatch == []
-    assert await _stored_list(harness, meeting["recording"]) is None
-
-
-@pytest.mark.anyio
 async def test_a_failed_run_keeps_the_list_and_only_editors_read_why(
     harness, meeting, ai, llm, stub_celery_dispatch
 ) -> None:

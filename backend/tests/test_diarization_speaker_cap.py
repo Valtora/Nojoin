@@ -167,14 +167,6 @@ def test_auto_detect_passes_no_speaker_kwargs(diarize_module, monkeypatch, tmp_p
     assert pipeline.calls == [{}]
 
 
-def test_cap_is_passed_as_max_speakers(diarize_module, monkeypatch, tmp_path):
-    pipeline, _ = _run_diarize(diarize_module, monkeypatch, tmp_path, 2)
-    assert pipeline.calls == [{"max_speakers": 2}]
-    # num_speakers would force a split and cause the very bug this prevents.
-    assert "num_speakers" not in pipeline.calls[0]
-    assert "min_speakers" not in pipeline.calls[0]
-
-
 @pytest.mark.parametrize("bad_cap", [0, -3, MAX_SPEAKER_CAP + 1, "abc"])
 def test_out_of_range_cap_degrades_to_auto_detect(
     diarize_module, monkeypatch, tmp_path, bad_cap

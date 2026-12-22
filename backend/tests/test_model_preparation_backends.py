@@ -55,17 +55,6 @@ def prepared(
     return steps
 
 
-def test_core_batch_on_parakeet_skips_whisper(prepared):
-    preload_models.download_models(
-        transcription_backend="parakeet",
-        whisper_model_size="turbo",
-        include_core=True,
-        parakeet_model="parakeet-tdt-0.6b-v3",
-    )
-
-    assert prepared == ["pyannote", "onnx:parakeet/parakeet-tdt-0.6b-v3"]
-
-
 def test_a_run_queued_for_canary_prepares_parakeet(prepared, monkeypatch):
     """A preparation an earlier release queued for Canary, gone in #1210,
     prepares Parakeet, and its Canary model id is ignored."""

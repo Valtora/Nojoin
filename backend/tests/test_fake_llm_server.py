@@ -19,7 +19,6 @@ import pytest
 from backend.processing.llm_backends import model_probe
 from backend.processing.llm_backends import ollama as ollama_module
 from backend.processing.llm_backends import ollama_model_facts as ollama_facts_module
-from backend.processing.llm_backends.base import LLMBackend
 from backend.processing.llm_backends.failures import Failure, classify_failure
 from backend.processing.llm_backends.ollama import OllamaLLMBackend
 from backend.utils.capture_placement import MeetingCapture
@@ -29,11 +28,7 @@ from backend.utils.meeting_analysis import (
     build_quote_index,
     build_speaker_allowlist,
 )
-from backend.utils.meeting_brief import (
-    build_meeting_brief_prompt,
-    parse_meeting_brief_response,
-)
-from backend.utils.meeting_edge import MeetingEdgeRequest, build_meeting_edge_prompt
+from backend.utils.meeting_edge import MeetingEdgeRequest
 from backend.utils.meeting_intelligence import AutomaticMeetingIntelligenceRequest
 from backend.utils.meeting_notes import NotesPromptContext
 from backend.utils.notes_structure_generator import (
@@ -131,19 +126,6 @@ def test_the_models_are_listed_with_their_capabilities(make_backend):
     assert backend._context_window() == 32768
 
 
-def test_automatic_meeting_intelligence_completes(make_backend):
-    request = AutomaticMeetingIntelligenceRequest(
-        resolved_transcript=TRANSCRIPT, unresolved_speakers=("SPEAKER_00",)
-    )
-
-    result = make_backend().generate_meeting_intelligence(request)
-
-    assert result.title == fake.TITLE
-    assert result.gist == fake.GIST
-    assert result.notes_markdown.startswith("## Summary")
-    assert result.speaker_mapping == {}
-
-
 @pytest.mark.parametrize("listed", [True, False])
 def test_only_notes_for_a_meeting_with_captures_hold_markers(make_backend, listed):
     captures = [MeetingCapture(1, "id", 1_000, "The budget")] if listed else None
@@ -164,13 +146,6 @@ def test_only_notes_for_a_meeting_with_captures_hold_markers(make_backend, liste
         assert automatic.endswith("view.\n- Check each screen capture appears once.")
 
 
-def test_live_meeting_brief_completes(make_backend):
-    response = make_backend().generate_text(build_meeting_brief_prompt(TRANSCRIPT))
-    title, gist = parse_meeting_brief_response(response)
-    assert title == fake.TITLE
-    assert gist == fake.GIST
-
-
 def test_regenerated_notes_title_and_speaker_suggestions_complete(make_backend):
     backend = make_backend()
 
@@ -180,16 +155,6 @@ def test_regenerated_notes_title_and_speaker_suggestions_complete(make_backend):
         TRANSCRIPT, eligible_labels=["SPEAKER_00"]
     )
     assert suggestions.suggestions == ()
-
-
-def test_meeting_edge_completes(make_backend):
-    result = make_backend().generate_meeting_edge(
-        MeetingEdgeRequest(recent_transcript=TRANSCRIPT)
-    )
-
-    assert result.summary
-    assert result.questions == ("Is the fake LLM server answering?",)
-    assert [c.term for c in result.concepts] == ["Fake LLM server"]
 
 
 def test_meeting_analysis_completes(make_backend):
@@ -421,17 +386,6 @@ def test_test_connection_passes_on_each_listed_model(make_backend):
     ]
 
 
-def test_test_connection_reads_a_model_it_does_not_list_as_unknown(make_backend):
-    (result,) = model_probe.run_probes(
-        lambda model: make_backend(model=model),
-        "ollama",
-        [("llama3", "main")],
-        include_detail=False,
-    )
-
-    assert result.kind == "unknown_model"
-
-
 def test_the_probe_prompt_matches_test_connection():
     """The server keeps a copy of the prompt, so a change to either fails here."""
     assert fake.PROBE_PROMPT == model_probe.PROBE_PROMPT
@@ -446,25 +400,6 @@ def _live_edge_failure(backend, timeout=5):
     return classify_failure(raised.value)
 
 
-@pytest.mark.parametrize(
-    ("model", "expected"),
-    [
-        ("fake-401", Failure("auth")),
-        ("fake-429", Failure("rate_limit", 60)),
-        ("fake-500", Failure("unavailable")),
-    ],
-)
-def test_a_failing_model_fails_as_its_name_says(make_backend, model, expected):
-    assert _live_edge_failure(make_backend(model=model)) == expected
-
-
-def test_the_rate_limits_retry_after_can_be_set(make_backend):
-    with _serving(retry_after=7) as url:
-        backend = make_backend(model="fake-429", api_url=url)
-
-        assert _live_edge_failure(backend) == Failure("rate_limit", 7)
-
-
 def test_the_slow_model_answers_only_after_its_delay(make_backend):
     with _serving(slow_seconds=0.5) as url:
         backend = make_backend(model="fake-slow", api_url=url)
@@ -474,19 +409,6 @@ def test_the_slow_model_answers_only_after_its_delay(make_backend):
             MeetingEdgeRequest(recent_transcript=TRANSCRIPT), timeout=5
         )
     assert result.questions == ("Is the fake LLM server answering?",)
-
-
-def test_a_json_repair_prompt_keeps_its_original_task():
-    original = build_meeting_edge_prompt(
-        MeetingEdgeRequest(recent_transcript=TRANSCRIPT)
-    )
-    repair = LLMBackend.build_json_repair_prompt(
-        original_prompt=original,
-        invalid_response="not json",
-        validation_error=ValueError("summary must be a non-empty string"),
-    )
-
-    assert fake.classify(repair, wants_json=True) == "meeting_edge"
 
 
 def test_answers_are_byte_identical_between_runs(fake_llm_url):

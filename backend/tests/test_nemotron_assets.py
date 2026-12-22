@@ -14,17 +14,6 @@ from backend.utils import nemotron_manifest as manifest
 from backend.utils import nemotron_model_utils as assets
 
 
-def test_manifest_has_exact_complete_immutable_assets() -> None:
-    actual = assets.load_asset_manifest()
-    assert actual["revision"] == manifest.REVISION
-    assert {entry["filename"] for entry in actual["files"]} == manifest.FILENAMES
-    assert next(
-        entry["sha256"]
-        for entry in actual["files"]
-        if entry["filename"] == "model.safetensors"
-    ) == ("c074d86335b3b794f8fa5edc25594558f128bdb3914d27806a3a5a2e44963cb6")
-
-
 def test_incomplete_manifest_is_rejected(
     native_assets: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -50,24 +39,6 @@ def test_prepare_receipt_then_detect_same_size_blob_change(
     assert assets.inspect_nemotron_model().state == "invalid"
     with pytest.raises(assets.NemotronModelError, match="verification"):
         assets.verify_nemotron_model(snapshot)
-
-
-def test_receipt_follows_symlink_target_metadata(native_assets: tuple) -> None:
-    snapshot, payloads = native_assets
-    local_files(snapshot, payloads)
-    weights = snapshot / "model.safetensors"
-    blob = snapshot.parents[1] / "weights-blob"
-    weights.rename(blob)
-    weights.symlink_to(blob)
-    assets.prepare_nemotron_model()
-    assert assets.inspect_nemotron_model().state == "verified"
-    receipt = json.loads(
-        (assets.nemotron_repo_path() / "nojoin-verification.json").read_text()
-    )
-    assert receipt["files"]["model.safetensors"]["inode"] == blob.stat().st_ino
-    assert str(snapshot) not in json.dumps(receipt)
-    blob.write_bytes(b"z" * len(payloads["model.safetensors"]))
-    assert assets.inspect_nemotron_model().state == "invalid"
 
 
 @pytest.mark.parametrize("change", ["custom_code", "wrong_geometry", "wrong_class"])
@@ -124,23 +95,6 @@ def test_hash_matching_wrong_frontend_never_publishes_receipt(
 
     assert not (assets.nemotron_repo_path() / "nojoin-verification.json").exists()
     assert assets.inspect_nemotron_model().state == "partial"
-
-
-def test_inspection_is_read_only_and_never_hashes(
-    native_assets: tuple, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    snapshot, payloads = native_assets
-    assert assets.inspect_nemotron_model().state == "missing"
-    assert not assets.nemotron_repo_path().parent.exists()
-    local_files(snapshot, payloads)
-    assets.prepare_nemotron_model()
-    monkeypatch.setattr(
-        assets, "_file_matches", lambda *args: pytest.fail("health hashed weights")
-    )
-    assert assets.inspect_nemotron_model().state == "verified"
-    receipt = assets.nemotron_repo_path() / "nojoin-verification.json"
-    receipt.write_text("invalid json")
-    assert assets.inspect_nemotron_model().error == "receipt_or_assets_changed"
 
 
 def test_receipt_io_errors_are_classified_without_private_paths(

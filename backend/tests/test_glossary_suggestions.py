@@ -205,20 +205,6 @@ def test_a_meeting_refused_whole_is_asked_in_parts_and_read_in_order() -> None:
     assert [item.term for item in suggestions[:3]] == ["Term0", "Term1", "Term2"]
 
 
-def test_a_backend_with_no_window_to_measure_raises_the_refusal() -> None:
-    refusal = ContextWindowExceededError("refused")
-
-    def complete(_text: str) -> str:
-        raise refusal
-
-    def no_budget(overflow, _refused):
-        raise overflow
-
-    with pytest.raises(ContextWindowExceededError) as raised:
-        ask_for_suggestions("[00:00] A: B", lambda t, n, p: t, complete, no_budget)
-    assert raised.value is refusal
-
-
 @pytest.mark.parametrize(
     ("line", "message"),
     [

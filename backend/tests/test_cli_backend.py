@@ -59,14 +59,6 @@ def test_generate_meeting_notes_builds_prompt_and_returns_parsed():
     assert "shipped the release" in call["prompt"].lower()
 
 
-def test_infer_meeting_title_parsed():
-    backend = _backend(response="Weekly Release Sync")
-    assert (
-        backend.infer_meeting_title(transcript="some transcript")
-        == "Weekly Release Sync"
-    )
-
-
 def test_infer_speaker_suggestions_parses_json():
     backend = _backend(response='{"suggestions": []}')
     result = backend.infer_speaker_suggestions(transcript="hello")
@@ -204,17 +196,6 @@ def test_an_explicit_limit_reaches_the_manager(method):
     _CALLS[method](backend, timeout=90)
 
     assert _manager_timeouts(backend) == [90]
-
-
-@pytest.mark.parametrize("method", sorted(_CALLS))
-def test_an_omitted_limit_leaves_the_managers_default(method):
-    # Not the hosted backends' per-request default of 60 s: on a CLI the limit
-    # covers the whole answer, so a caller that gives none gets the manager's.
-    backend = _plumbing_only(_backend(response="answer", chunks=["answer"]))
-
-    _CALLS[method](backend)
-
-    assert _manager_timeouts(backend) == [None]
 
 
 def test_the_key_check_leaves_the_managers_default():

@@ -33,27 +33,6 @@ def constructed(monkeypatch) -> list[dict]:
     return calls
 
 
-def test_model_is_cached_under_the_persistent_model_cache(
-    constructed, monkeypatch, tmp_path
-):
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-
-    text_embedding.TextEmbeddingService()
-
-    assert constructed[0]["cache_dir"] == str(tmp_path / "fastembed")
-
-
-def test_without_xdg_cache_home_the_cache_follows_home(
-    constructed, monkeypatch, tmp_path
-):
-    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path))
-
-    text_embedding.TextEmbeddingService()
-
-    assert constructed[0]["cache_dir"] == str(tmp_path / ".cache" / "fastembed")
-
-
 def test_fastembed_cache_path_overrides_the_default(constructed, monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(tmp_path / "explicit"))

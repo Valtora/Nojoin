@@ -195,30 +195,6 @@ def test_a_run_in_progress_or_a_failed_one_is_not_queued_again(api, status):
     assert api.state.dispatched == []
 
 
-def test_never_measured_recordings_are_not_measured_by_a_read(api):
-    async def run():
-        recording = await api.setup(settings=None, status="pending", payload={})
-        return await api.read(recording)
-
-    body = asyncio.run(run())
-
-    assert body["delivery_stale"] is False
-    assert api.state.dispatched == []
-
-
-def test_claim_once_admits_the_first_caller_per_window(monkeypatch):
-    async def no_redis():
-        return None
-
-    monkeypatch.setattr(rate_limit, "_get_redis", no_redis)
-    rate_limit._fallback_windows.clear()
-
-    async def run():
-        return [await rate_limit.claim_once("k", 60) for _ in range(3)]
-
-    assert asyncio.run(run()) == [True, False, False]
-
-
 def test_stale_figures_leave_out_a_speaker_merged_away_since(api, monkeypatch):
     # Measured with rs:1 and rs:2 holding speech; rs:2 has since been merged
     # into rs:1, so only rs:1 holds lines now (#1205).

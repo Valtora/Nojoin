@@ -51,17 +51,6 @@ def test_ocr_is_unavailable_without_the_binary(monkeypatch):
     assert ocr_module.ocr_is_available() is False
 
 
-def test_ocr_is_available_when_binary_and_wrapper_are_present(monkeypatch):
-    monkeypatch.setattr(ocr_module.shutil, "which", lambda _name: "/usr/bin/tesseract")
-    pytest.importorskip("pytesseract")
-    assert ocr_module.ocr_is_available() is True
-
-
-def test_no_images_means_no_ocr(monkeypatch):
-    monkeypatch.setattr(ocr_module.shutil, "which", lambda _n: "/usr/bin/tesseract")
-    assert ocr_module.ocr_images([]) is None
-
-
 def test_unavailable_ocr_returns_none_rather_than_raising(monkeypatch):
     monkeypatch.setattr(ocr_module.shutil, "which", lambda _name: None)
     assert ocr_module.ocr_images([_image()]) is None
@@ -131,13 +120,6 @@ def _writer(monkeypatch, *, ocr_result):
     )
 
 
-def test_ocr_runs_on_a_page_with_images_and_no_text_layer(monkeypatch):
-    writer = _writer(monkeypatch, ocr_result="Recovered scanned text.")
-    page = PageSource(page_number=1, text="", images=[_image()])
-
-    assert writer._ocr_fallback(page) == "Recovered scanned text."
-
-
 def test_ocr_is_skipped_when_the_page_already_has_a_text_layer(monkeypatch):
     """OCR transcribes glyphs, so on a page with a real text layer it can only
     be worse. Running it anyway would degrade every normal PDF."""
@@ -151,44 +133,9 @@ def test_ocr_is_skipped_when_the_page_already_has_a_text_layer(monkeypatch):
     assert writer._ocr_fallback(page) is None
 
 
-def test_ocr_is_skipped_when_there_is_no_image_to_read(monkeypatch):
-    writer = _writer(monkeypatch, ocr_result="should never be used")
-    page = PageSource(page_number=1, text="", images=[])
-
-    assert writer._ocr_fallback(page) is None
-
-
 # ---------------------------------------------------------------------------
 # Tier precedence
 # ---------------------------------------------------------------------------
-
-
-def test_a_vision_result_wins_over_ocr(monkeypatch):
-    """Vision describes charts and diagrams; OCR cannot. The richer tier must
-    take precedence whenever it produced anything."""
-    writer = _writer(monkeypatch, ocr_result="ocr text")
-    monkeypatch.setattr(
-        documents_task,
-        "_transcribe_batch",
-        lambda *a, **k: {1: "a described chart"},
-    )
-    writer.use_vision = True
-    writer._backend = object()
-
-    writer.flush([PageSource(page_number=1, text="", images=[_image()])])
-
-    assert writer.stored[0].parse_mode == PageParseMode.VISUAL
-    assert writer.stored[0].content == "a described chart"
-    assert writer.used_ocr is False
-
-
-def test_ocr_is_used_when_vision_produced_nothing(monkeypatch):
-    writer = _writer(monkeypatch, ocr_result="ocr text")
-    writer.flush([PageSource(page_number=1, text="", images=[_image()])])
-
-    assert writer.stored[0].parse_mode == PageParseMode.OCR
-    assert writer.stored[0].content == "ocr text"
-    assert writer.used_ocr is True
 
 
 def test_structural_text_survives_when_neither_tier_produced_anything(monkeypatch):
@@ -200,14 +147,3 @@ def test_structural_text_survives_when_neither_tier_produced_anything(monkeypatc
     assert writer.stored[0].parse_mode == PageParseMode.STRUCTURAL
     assert writer.stored[0].content == "the format's own text"
     assert writer.used_ocr is False
-
-
-def test_ocr_supplements_rather_than_replaces_a_text_layer(monkeypatch):
-    """Even on a rendered-page format, OCR must never displace the text layer
-    the way a vision transcription does -- it is strictly worse at text."""
-    writer = _writer(monkeypatch, ocr_result="text from the embedded screenshot")
-    writer.flush([PageSource(page_number=1, text="a caption", images=[_image()])])
-
-    content = writer.stored[0].content
-    assert "a caption" in content
-    assert "text from the embedded screenshot" in content

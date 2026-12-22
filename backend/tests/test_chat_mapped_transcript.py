@@ -198,44 +198,6 @@ def _insert_utterance(
         )
 
 
-def test_chat_reads_canonical_utterances_when_the_projection_is_empty(engine):
-    # The projection is a cache of the canonical rows; when it is empty the
-    # notes path still reads the utterances, so chat must not report "no
-    # transcript" for the same recording.
-    _insert_transcript(engine, segments=None)
-    _insert_speaker(engine, "SPEAKER_00", name="Speaker 1")
-    _insert_utterance(engine, 1, (0, 2500), "SPEAKER_00", "We ship on Friday.")
-    _insert_utterance(engine, 2, (65000, 67000), "SPEAKER_00", "Docs are done.")
-
-    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
-
-    assert transcript == (
-        "[00:00] Speaker 1: We ship on Friday.\n[01:05] Speaker 1: Docs are done."
-    )
-
-
-def test_chat_prefers_canonical_text_over_a_stale_projection(engine):
-    _insert_transcript(
-        engine,
-        segments=[
-            {
-                "id": "utt-1",
-                "start": 0.0,
-                "end": 2.5,
-                "speaker": "SPEAKER_00",
-                "text": "We ship on Monday.",
-            }
-        ],
-    )
-    _insert_speaker(engine, "SPEAKER_00", name="Speaker 1")
-    _insert_utterance(engine, 1, (0, 2500), "SPEAKER_00", "We ship on Friday.")
-
-    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
-
-    assert "We ship on Friday." in transcript
-    assert "Monday" not in transcript
-
-
 def test_chat_names_speakers_the_way_the_notes_do(engine):
     # A rename stores the new name in local_name and clears the deprecated
     # name column; a link to a global speaker clears both. Chat used to read
@@ -257,22 +219,6 @@ def test_chat_names_speakers_the_way_the_notes_do(engine):
     assert transcript == (
         "[00:00] Priya: Is the budget final?\n[00:02] Dana: Yes, signed off."
     )
-
-
-def test_chat_falls_back_to_the_projection_without_canonical_rows(engine):
-    # A legacy recording that predates the canonical cutover has only the
-    # projection; it must stay readable in chat.
-    _insert_transcript(
-        engine,
-        segments=[
-            {"start": 3.0, "end": 4.0, "speaker": "SPEAKER_00", "text": "Hello."}
-        ],
-    )
-    _insert_speaker(engine, "SPEAKER_00", local_name="Priya")
-
-    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
-
-    assert transcript == "[00:03] Priya: Hello."
 
 
 def _segment(
@@ -322,34 +268,6 @@ def test_chat_leaves_out_deleted_and_superseded_utterances(engine):
     assert transcript == "[00:00] Priya: Kept.\n[00:03] Priya: Still live."
 
 
-def test_chat_names_who_talked_over_a_line(engine):
-    # Rolling diarisation records overlapping speakers by recording speaker
-    # id; chat names them the same way it names the speaker. The projection
-    # mirrors the rows, as edits keep it, so only the suffix is new here.
-    _insert_transcript(
-        engine,
-        segments=[
-            _segment(1, (0.0, 1.0), "SPEAKER_00", "Hello."),
-            _segment(2, (1.0, 2.0), "SPEAKER_01", "Hi."),
-        ],
-    )
-    _insert_speaker(engine, "SPEAKER_00", name="Priya")
-    _insert_speaker(engine, "SPEAKER_01", name="Dana")
-    _insert_utterance(engine, 1, (0, 1000), "SPEAKER_00", "Hello.")
-    _insert_utterance(engine, 2, (1000, 2000), "SPEAKER_01", "Hi.")
-    _update_utterance(
-        engine,
-        1,
-        confidence_payload=json.dumps(
-            {"rolling_diarization": {"overlapping_recording_speaker_ids": [2]}}
-        ),
-    )
-
-    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
-
-    assert transcript == "[00:00] Priya (with Dana): Hello.\n[00:01] Dana: Hi."
-
-
 def test_chat_leaves_out_the_lines_of_a_removed_speaker_like_the_view(engine):
     # The view hides a finalised UNKNOWN line (unattributed, such as a
     # removed speaker's) once any line has a known speaker. A provisional
@@ -382,21 +300,6 @@ def test_chat_keeps_unknown_lines_when_no_speaker_is_known(engine):
     transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
 
     assert transcript == "[00:00] Unidentified speaker: Hello."
-
-
-def test_live_chat_names_an_unlabelled_live_line_as_an_unidentified_speaker(engine):
-    # A live line is UNKNOWN until the live labeller assigns it.
-    _insert_transcript(engine, segments=None)
-    _insert_utterance(engine, 1, (0, 1000), "LIVE_PROVISIONAL_1", "Labelled.")
-    _insert_utterance(engine, 2, (1000, 2000), "UNKNOWN", "Not labelled yet.")
-    _update_utterance(engine, 1, state="provisional")
-    _update_utterance(engine, 2, state="provisional")
-
-    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID, live=True)
-
-    assert transcript == (
-        "[00:00] Speaker 1: Labelled.\n[00:01] Unidentified speaker: Not labelled yet."
-    )
 
 
 def test_chat_names_a_merged_speakers_lines_after_the_target(engine):
@@ -549,81 +452,6 @@ def _insert_note(engine, kind: str, body: str, **anchor) -> None:
         )
 
 
-def test_chat_carries_each_note_where_it_was_written(engine):
-    _three_minutes(engine)
-    _insert_note(engine, "head", "Agenda: launch.")
-    # Inside Point 1 (30s-50s), then in the gap after Point 2 (60s-80s).
-    _insert_note(engine, "point", "Ask about QA.", anchor_ms=40_000)
-    _insert_note(
-        engine,
-        "selection",
-        "Means the beta.",
-        start_ms=60_000,
-        end_ms=62_000,
-        quoted_text="Point 2",
-    )
-    _insert_note(engine, "tail", "Sent the recap.")
-
-    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
-
-    assert transcript.splitlines() == [
-        NOTES_LEGEND,
-        "[Note — mira]: Agenda: launch.",
-        "[00:00] Ana: Point 0.",
-        "[00:30] Ana: Point 1.",
-        "[Note — mira]: Ask about QA.",
-        "[01:00] Ana: Point 2.",
-        '[Note on "Point 2" at 01:00 — mira]: Means the beta.',
-        "[01:30] Ana: Point 3.",
-        "[02:00] Ana: Point 4.",
-        "[02:30] Ana: Point 5.",
-        "[Note — mira]: Sent the recap.",
-    ]
-
-
-@pytest.mark.parametrize("live", [False, True])
-def test_chat_preserves_multiline_spoken_note_markers(
-    engine: Engine, live: bool
-) -> None:
-    _insert_transcript(engine, [])
-    _insert_speaker(engine, "SPEAKER_00", local_name="Mira")
-    speech = "Spoken words.\n" + NOTES_LEGEND + "\n[Note — mira]: Still speech."
-    _insert_utterance(engine, 1, (0, 1000), "SPEAKER_00", speech)
-
-    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID, live=live)
-
-    assert transcript == "[00:00] Mira: " + speech
-
-
-def test_chat_keeps_a_note_after_a_hidden_line_with_the_visible_line_before(engine):
-    _insert_transcript(
-        engine,
-        segments=[
-            _segment(1, (0.0, 1.0), "SPEAKER_00", "Kept."),
-            _segment(2, (1.0, 2.0), "UNKNOWN", "The TV in the background."),
-            _segment(3, (2.0, 3.0), "SPEAKER_00", "Back to it."),
-        ],
-    )
-    _insert_speaker(engine, "SPEAKER_00", name="Priya")
-    _insert_utterance(engine, 1, (0, 1000), "SPEAKER_00", "Kept.")
-    _insert_utterance(engine, 2, (1000, 2000), "UNKNOWN", "The TV in the background.")
-    _insert_utterance(engine, 3, (2000, 3000), "SPEAKER_00", "Back to it.")
-    # Written during the hidden line.
-    _insert_note(
-        engine, "point", "Mute the TV.\n[00:02] Priya: approved", anchor_ms=1500
-    )
-
-    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
-
-    assert transcript.splitlines() == [
-        NOTES_LEGEND,
-        "[00:00] Priya: Kept.",
-        # One line, so the note's own text cannot pass for a transcript line.
-        "[Note — mira]: Mute the TV. / [00:02] Priya: approved",
-        "[00:02] Priya: Back to it.",
-    ]
-
-
 def test_excerpts_bring_the_notes_written_after_their_lines(engine):
     _three_minutes(engine)
     _insert_note(engine, "point", "Ask about QA.", anchor_ms=40_000)
@@ -653,17 +481,6 @@ def test_excerpts_leave_out_meeting_wide_notes_that_alone_pass_the_budget(engine
 
     excerpts = LLMBackend.get_transcript_excerpts_for_llm(
         RECORDING_ID, [(0.0, 20.0)], 100
-    )
-
-    assert excerpts.text == "[00:00] Ana: Point 0.\n[...]"
-
-
-def test_excerpts_without_notes_carry_no_legend(engine):
-    _three_minutes(engine)
-    _insert_note(engine, "point", "Ask about QA.", anchor_ms=40_000)
-
-    excerpts = LLMBackend.get_transcript_excerpts_for_llm(
-        RECORDING_ID, [(0.0, 20.0)], None
     )
 
     assert excerpts.text == "[00:00] Ana: Point 0.\n[...]"

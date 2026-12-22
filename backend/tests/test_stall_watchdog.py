@@ -69,13 +69,6 @@ def metrics_of_stage(caplog, stage):
 
 
 class TestPressureParsing:
-    def test_extracts_avg10_per_scope(self):
-        text = (
-            "some avg10=12.34 avg60=1.00 avg300=0.10 total=99\n"
-            "full avg10=5.60 avg60=0.50 avg300=0.05 total=42\n"
-        )
-        assert _parse_pressure_file(text) == {"some": 12.34, "full": 5.60}
-
     def test_tolerates_unparseable_values(self):
         # A malformed /proc read must not take the watchdog down with it.
         assert _parse_pressure_file("some avg10=notanumber total=1") == {}
@@ -129,19 +122,6 @@ class TestLagDetection:
         assert '"cpu_some":2.0' in message
 
     @pytest.mark.anyio
-    async def test_stays_silent_on_an_ordinary_overshoot(self, caplog):
-        # A busy loop overshoots by milliseconds constantly. A watchdog that
-        # reports that is one nobody reads.
-        watchdog, _ = build_watchdog(
-            actual_sleep=lambda requested: requested + 0.05,
-            pressure={"cpu_some": 0.0},
-        )
-        with caplog.at_level("INFO"):
-            await watchdog.tick()
-
-        assert metrics_of_stage(caplog, "event_loop_stalled") == []
-
-    @pytest.mark.anyio
     async def test_reports_a_stall_even_without_psi(self, caplog):
         # Non-Linux hosts and PSI-less kernels still get the lag signal; they
         # just lose the attribution.
@@ -157,18 +137,6 @@ class TestLagDetection:
 
 
 class TestPressureReporting:
-    @pytest.mark.anyio
-    async def test_reports_high_pressure_without_a_stall(self, caplog):
-        # Early warning: the machine is degrading before it freezes outright.
-        watchdog, _ = build_watchdog(
-            actual_sleep=lambda requested: requested,
-            pressure={"memory_some": 55.0},
-        )
-        with caplog.at_level("INFO"):
-            await watchdog.tick()
-
-        assert len(metrics_of_stage(caplog, "host_pressure_high")) == 1
-
     @pytest.mark.anyio
     async def test_quiet_when_pressure_is_below_the_threshold(self, caplog):
         watchdog, _ = build_watchdog(

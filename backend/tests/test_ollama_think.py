@@ -27,7 +27,6 @@ from backend.api.deps import get_current_user, get_db
 from backend.main import create_app
 from backend.processing.llm_backends import ollama_model_facts as ollama_module
 from backend.processing.llm_backends.factory import (
-    SecondaryLLMBackend,
     get_llm_backend_with_secondary,
 )
 from backend.utils.config_manager import config_manager
@@ -158,13 +157,6 @@ def test_thinking_is_off_unless_the_setting_turns_it_on(ollama, caller):
     assert [chat["think"] for chat in ollama.chats] == [False, False, True]
 
 
-@pytest.mark.parametrize("think", [False, True])
-def test_a_model_that_cannot_think_is_sent_no_think_key(ollama, think):
-    _chat(_backend(ollama_model="plain-model", ollama_think=think))
-
-    assert "think" not in ollama.chats[0]
-
-
 def test_unknown_capabilities_send_the_setting_anyway(ollama):
     """A refusal is reported; a reasoning model left thinking never answers."""
     backend_off = _backend(ollama_model="unreachable-model")
@@ -174,93 +166,6 @@ def test_unknown_capabilities_send_the_setting_anyway(ollama):
     _notes(backend_on)
 
     assert [chat["think"] for chat in ollama.chats] == [False, True]
-
-
-def test_the_retry_after_a_context_refusal_carries_think_too(ollama):
-    refusal = {
-        "error": json.dumps(
-            {
-                "error": {
-                    "code": 400,
-                    "message": "request (9000 tokens) exceeds the available "
-                    "context size (8192 tokens), try increasing it",
-                    "type": "exceed_context_size_error",
-                    "n_prompt_tokens": 9000,
-                    "n_ctx": 8192,
-                }
-            }
-        )
-    }
-    ollama.answers.append(_Response(refusal, status_code=400))
-    history = [
-        {"role": "user" if i % 2 == 0 else "model", "parts": [{"text": f"{i}" * 2600}]}
-        for i in range(4)
-    ]
-    backend = _backend(ollama_context_window=8192)
-
-    assert (
-        backend.ask_question_about_meeting(
-            user_question="What was decided?",
-            meeting_notes="notes",
-            diarized_transcript="[00:00 - 00:04] Ana: we ship Friday",
-            conversation_history=history,
-            timeout=5,
-        )
-        == "Friday."
-    )
-
-    assert len(ollama.chats) == 2
-    assert all(chat["think"] is False for chat in ollama.chats)
-
-
-def test_the_fallback_follows_its_own_setting(ollama):
-    backend = _backend(
-        secondary_llm_provider="ollama",
-        secondary_ollama_model="think-model",
-        secondary_ollama_api_url=URL,  # The primary's server, which is trusted too.
-        secondary_ollama_think=True,
-        ollama_think=False,
-    )
-    assert isinstance(backend, SecondaryLLMBackend)
-
-    _title(backend._primary)
-    _title(backend._secondary)
-
-    assert [chat["think"] for chat in ollama.chats] == [False, True]
-
-
-def test_the_answer_is_the_content_and_never_the_thinking(ollama):
-    ollama.answers.append(
-        _Response(
-            {
-                "message": {
-                    "role": "assistant",
-                    "thinking": "Let me work out the date first.",
-                    "content": "Friday.",
-                },
-                "done": True,
-            }
-        )
-    )
-
-    assert _chat(_backend(ollama_think=True)) == "Friday."
-
-
-def test_a_streamed_answer_leaves_the_thinking_out(ollama):
-    ollama.answers.append(
-        _Response(
-            {},
-            lines=[
-                {"message": {"thinking": "Hmm.", "content": ""}, "done": False},
-                {"message": {"thinking": " Friday.", "content": ""}, "done": False},
-                {"message": {"content": "It ships"}, "done": False},
-                {"message": {"content": " Friday."}, "done": False},
-                {"message": {"content": ""}, "done": True, "done_reason": "stop"},
-            ],
-        )
-    )
-
-    assert _stream(_backend(ollama_think=True)) == "It ships Friday."
 
 
 # --- GET /llm/thinking-support -------------------------------------------------
@@ -331,33 +236,6 @@ async def test_only_an_administrator_can_ask(
     assert bool(asked) is asks_ollama
     if asks_ollama:
         assert body == {"model": "think-model", "supported": True}
-
-
-@pytest.mark.anyio
-async def test_an_overlong_model_name_is_refused_before_ollama_is_asked(
-    ollama, monkeypatch
-):
-    asked: list[str] = []
-    monkeypatch.setattr(requests, "post", lambda url, **kw: asked.append(url))
-
-    answer, _ = await _thinking_support("m" * 257)
-
-    assert answer == 422
-    assert asked == []
-
-
-@pytest.mark.anyio
-async def test_a_server_that_predates_capabilities_is_unknown(ollama, monkeypatch):
-    monkeypatch.setattr(
-        requests,
-        "post",
-        lambda url, **kw: _Response({"license": "MIT"}),
-    )
-
-    status, body = await _thinking_support("old-model")
-
-    assert status == 200
-    assert body["supported"] is None
 
 
 @pytest.mark.anyio

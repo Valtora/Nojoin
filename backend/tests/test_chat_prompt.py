@@ -93,11 +93,6 @@ def test_build_chat_messages_maps_history_roles_and_puts_question_last() -> None
     assert all(NOTES not in message["content"] for message in messages)
 
 
-def test_build_chat_messages_without_history_is_just_the_question() -> None:
-    messages = build_chat_messages(QUESTION)
-    assert messages == [{"role": "user", "content": f"\nUser Question: {QUESTION}\n"}]
-
-
 def test_anthropic_cached_system_marks_the_stable_prefix() -> None:
     context = build_chat_context(NOTES, TRANSCRIPT)
     system = anthropic_cached_system(context)

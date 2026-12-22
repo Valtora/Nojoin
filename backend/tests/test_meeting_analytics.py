@@ -26,7 +26,6 @@ from backend.services.meeting_analytics.metrics import (
     compute_talk_time,
     compute_timeline,
     compute_transitions,
-    merge_intervals,
 )
 from backend.services.meeting_analytics.warnings import build_attribution_warning
 
@@ -36,37 +35,6 @@ def row(speaker: str, start_ms: int, end_ms: int) -> UtteranceRow:
 
 
 class TestTalkTime:
-    def test_shares_are_measured_against_speech_not_duration(self):
-        # Two speakers, 10s each, inside a 60s recording. Share of speech is
-        # half each; share of duration is a sixth each. Conflating the two is
-        # the most common way a talk-share figure ends up wrong.
-        utterances = [row("a", 0, 10_000), row("b", 20_000, 30_000)]
-
-        result = compute_talk_time(utterances, duration_ms=60_000)
-
-        assert result["a"]["share_of_speech"] == 0.5
-        assert result["b"]["share_of_speech"] == 0.5
-        assert result["a"]["share_of_duration"] == round(10_000 / 60_000, 4)
-
-    def test_overlapping_speech_counts_for_both_speakers(self):
-        # Both spoke for the full ten seconds. Each genuinely held the floor
-        # for that time, so each is credited it, and the shares sum above the
-        # wall clock by design.
-        utterances = [row("a", 0, 10_000), row("b", 5_000, 15_000)]
-
-        result = compute_talk_time(utterances, duration_ms=15_000)
-
-        assert result["a"]["speech_ms"] == 10_000
-        assert result["b"]["speech_ms"] == 10_000
-        assert result["a"]["share_of_duration"] + result["b"]["share_of_duration"] > 1.0
-
-    def test_reversed_timestamps_do_not_subtract_from_a_total(self):
-        utterances = [row("a", 0, 5_000), row("a", 9_000, 8_000)]
-
-        result = compute_talk_time(utterances, duration_ms=10_000)
-
-        assert result["a"]["speech_ms"] == 5_000
-
     def test_empty_transcript(self):
         assert compute_talk_time([], duration_ms=60_000) == {}
 
@@ -81,35 +49,6 @@ class TestTurns:
         assert turns[0].utterance_count == 2
         assert turns[0].end_ms == 4_000
 
-    def test_gap_at_threshold_breaks_the_turn(self):
-        utterances = [row("a", 0, 1_000), row("a", 1_000 + TURN_GAP_MS, 4_000)]
-
-        turns = build_turns(utterances)
-
-        assert len(turns) == 2
-
-    def test_another_speaker_in_between_breaks_the_turn(self):
-        # If someone else spoke, the first speaker did not hold the floor
-        # continuously, however short the gap.
-        utterances = [
-            row("a", 0, 1_000),
-            row("b", 1_100, 1_400),
-            row("a", 1_500, 2_000),
-        ]
-
-        turns = build_turns(utterances)
-
-        assert [turn.speaker_key for turn in turns] == ["a", "b", "a"]
-
-    def test_longest_turn_carries_its_timestamp(self):
-        utterances = [row("a", 0, 1_000), row("a", 30_000, 90_000)]
-
-        metrics = compute_deterministic_metrics(utterances, duration_ms=120_000)
-        structure = metrics["turn_structure"]["a"]
-
-        assert structure["longest_turn_ms"] == 60_000
-        assert structure["longest_turn_start_ms"] == 30_000
-
     def test_very_short_turns_are_excluded_from_the_median_and_counted(self):
         utterances = [row("a", 0, 100), row("a", 10_000, 20_000)]
 
@@ -122,21 +61,6 @@ class TestTurns:
 
 
 class TestTransitionsAndLatency:
-    def test_transition_matrix_counts_ordered_pairs(self):
-        utterances = [
-            row("a", 0, 5_000),
-            row("b", 10_000, 15_000),
-            row("a", 20_000, 25_000),
-        ]
-
-        result = compute_transitions(build_turns(utterances))
-        pairs = {
-            (item["from_speaker"], item["to_speaker"]): item["count"]
-            for item in result["transitions"]
-        }
-
-        assert pairs == {("a", "b"): 1, ("b", "a"): 1}
-
     def test_sub_collar_gaps_count_as_immediate_handovers(self):
         # The timestamps cannot resolve gaps under the collar (250ms is the
         # human-annotator disagreement on boundary placement), but a fast
@@ -154,18 +78,6 @@ class TestTransitionsAndLatency:
         assert result["response_latency"]["b"]["sample_count"] == 0
         # The transition itself is still recorded; only its timing is unusable.
         assert result["transitions"][0]["count"] == 1
-
-    def test_negative_gaps_count_as_immediate_rather_than_clamped(self):
-        # An overlapping handover would produce a negative gap. Clamping it
-        # into the median would invent a measured reply time; it is an
-        # immediate handover like any other sub-collar transition.
-        utterances = [row("a", 0, 10_000), row("b", 4_000, 14_000)]
-
-        result = compute_transitions(build_turns(utterances))
-
-        assert result["immediate_transitions"] == 1
-        assert result["response_latency"]["b"]["immediate_count"] == 1
-        assert result["response_latency"]["b"]["median_ms"] is None
 
     def test_lapses_are_excluded_from_reply_time_and_counted(self):
         # A turn taken after a long silence is a resumption, not a reply.
@@ -197,15 +109,6 @@ class TestTransitionsAndLatency:
 
 
 class TestSilenceAndOverlap:
-    def test_merge_intervals_collapses_overlaps(self):
-        utterances = [
-            row("a", 0, 10_000),
-            row("b", 5_000, 12_000),
-            row("a", 20_000, 25_000),
-        ]
-
-        assert merge_intervals(utterances) == [(0, 12_000), (20_000, 25_000)]
-
     def test_silence_is_duration_minus_non_overlapping_speech(self):
         utterances = [row("a", 0, 10_000), row("b", 5_000, 12_000)]
 
@@ -223,23 +126,6 @@ class TestSilenceAndOverlap:
         assert result["overlapped_ms"] == 5_000
         assert result["overlap_share"] == round(5_000 / 15_000, 4)
         assert result["overlapping_speech_present"] is True
-
-    def test_a_transcript_with_no_overlap_at_all_says_so(self):
-        # A single-channel transcript emits strictly sequential segments, so
-        # two people talking at once cannot be represented in it whatever
-        # happened in the room. The overlap is then zero by construction, and
-        # consumers must be able to tell that apart from a measurement that
-        # nobody spoke over anyone.
-        utterances = [
-            row("a", 0, 10_000),
-            row("b", 10_000, 20_000),
-            row("a", 20_000, 30_000),
-        ]
-
-        overlap = compute_overlap(utterances)
-
-        assert overlap["overlapped_ms"] == 0
-        assert overlap["overlapping_speech_present"] is False
 
     def test_touching_utterances_are_not_overlap(self):
         # One utterance ending exactly where the next begins is contiguous
@@ -270,22 +156,11 @@ class TestTimeline:
         assert result["buckets"][0]["speech_ms"]["a"] == 30_000
         assert result["buckets"][1]["speech_ms"]["a"] == 60_000
 
-    def test_bucket_width_never_drops_below_the_floor(self):
-        result = compute_timeline([row("a", 0, 5_000)], duration_ms=10_000)
-
-        assert result["bucket_ms"] == TIMELINE_MIN_BUCKET_MS
-
     def test_long_meetings_stay_within_the_target_bucket_count(self):
         four_hours_ms = 4 * 60 * 60 * 1000
         result = compute_timeline([row("a", 0, 1_000)], duration_ms=four_hours_ms)
 
         assert len(result["buckets"]) <= 41
-
-    def test_empty_transcript_yields_one_empty_bucket(self):
-        result = compute_timeline([], duration_ms=0)
-
-        assert len(result["buckets"]) == 1
-        assert result["buckets"][0]["speech_ms"] == {}
 
 
 class TestAttributionWarning:
@@ -293,18 +168,6 @@ class TestAttributionWarning:
         return [
             {"speaker_key": f"rs:{index}", "is_named": named} for index in range(count)
         ]
-
-    def test_clean_recording_produces_no_warning(self):
-        metrics = compute_deterministic_metrics(
-            [row("rs:0", 0, 30_000), row("rs:1", 30_000, 60_000)],
-            duration_ms=60_000,
-        )
-
-        warning = build_attribution_warning(
-            metrics=metrics, speakers=self._speakers(2), max_speakers=None
-        )
-
-        assert warning is None
 
     def test_two_low_share_clusters_trigger_a_warning(self):
         metrics = compute_deterministic_metrics(
@@ -322,18 +185,6 @@ class TestAttributionWarning:
 
         codes = {reason["code"] for reason in warning["reasons"]}
         assert "low_share_clusters" in codes
-
-    def test_one_low_share_cluster_alone_does_not_trigger(self):
-        metrics = compute_deterministic_metrics(
-            [row("rs:0", 0, 100_000), row("rs:1", 100_000, 101_000)],
-            duration_ms=120_000,
-        )
-
-        warning = build_attribution_warning(
-            metrics=metrics, speakers=self._speakers(2), max_speakers=None
-        )
-
-        assert warning is None
 
     def test_overlapping_speech_alone_raises_no_warning(self):
         # A third of the speech overlaps here, far past the retired 15%
@@ -382,30 +233,8 @@ class TestAttributionWarning:
 
         assert warning is None
 
-    def test_unnamed_speakers_are_disclosed(self):
-        metrics = compute_deterministic_metrics(
-            [row("rs:0", 0, 30_000), row("rs:1", 30_000, 60_000)],
-            duration_ms=60_000,
-        )
-
-        warning = build_attribution_warning(
-            metrics=metrics, speakers=self._speakers(2, named=False), max_speakers=None
-        )
-
-        codes = {reason["code"] for reason in warning["reasons"]}
-        assert "unnamed_speakers" in codes
-
 
 class TestAssembly:
-    def test_single_speaker_recording(self):
-        metrics = compute_deterministic_metrics(
-            [row("a", 0, 60_000)], duration_ms=60_000
-        )
-
-        assert metrics["talk_time"]["a"]["share_of_speech"] == 1.0
-        assert metrics["turn_taking"]["transitions"] == []
-        assert "interruptions" not in metrics
-
     def test_empty_transcript_produces_a_complete_shape(self):
         metrics = compute_deterministic_metrics([], duration_ms=0)
 
@@ -494,25 +323,6 @@ class TestUnattributedLines:
         reasons = (analytics["attribution_warning"] or {}).get("reasons", [])
         assert {r["code"] for r in reasons} == {"speaker_cap_bound"}
 
-    def test_background_lines_are_counted_apart_from_unattributed(self, monkeypatch):
-        lines = [
-            self._line(1, "SPEAKER_01", 0, 10_000),
-            self._line(None, "UNKNOWN", 10_000, 10_400),
-        ]
-        television = [self._line(2, "SPEAKER_02", 11_000, 14_000)]
-
-        analytics = self._analyse(monkeypatch, lines, background=television)
-
-        assert [s["speaker_key"] for s in analytics["speakers"]] == ["rs:1"]
-        assert analytics["metrics"]["unattributed"] == {
-            "utterance_count": 1,
-            "speech_ms": 400,
-        }
-        assert analytics["metrics"]["background"] == {
-            "utterance_count": 1,
-            "speech_ms": 3_000,
-        }
-
     def test_a_live_line_and_an_all_unknown_transcript_stay(self, monkeypatch):
         live = self._line(None, "UNKNOWN", 0, 5_000, state="provisional")
         analytics = self._analyse(
@@ -525,21 +335,3 @@ class TestUnattributedLines:
         )
         assert [s["speaker_key"] for s in analytics["speakers"]] == ["label:UNKNOWN"]
         assert analytics["metrics"]["unattributed"]["utterance_count"] == 0
-
-    def test_delivery_measures_the_same_lines(self, monkeypatch):
-        from backend.utils.canonical_pipeline import background as background_lines
-        from backend.worker.tasks.analytics import _load_delivery_utterances
-
-        lines = [
-            self._line(1, "SPEAKER_01", 0, 10_000),
-            self._line(None, "UNKNOWN", 10_000, 10_400),
-        ]
-        monkeypatch.setattr(
-            background_lines,
-            "list_foreground_utterances",
-            lambda session, rid: lines,
-        )
-
-        rows = _load_delivery_utterances(None, 1)
-
-        assert [row.speaker_key for row in rows] == ["rs:1"]

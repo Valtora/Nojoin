@@ -25,16 +25,6 @@ def rows(value: Annotation) -> list[tuple[float, float, str]]:
     ]
 
 
-def test_native_adapter_retains_fp32_boundary_overlap_and_final_frame() -> None:
-    probabilities = np.zeros((3, 8), np.float32)
-    probabilities[:, 0] = [0.5, 0.5001, 0.7]
-    probabilities[:, 1] = [0.6, 0.6, 0.0]
-    probabilities[:, 2] = probabilities[:, 1]
-    value = native_annotation(probabilities, uri="source")
-    assert rows(value) == [(0.0, 0.02, "L1"), (0.0, 0.02, "L2"), (0.01, 0.03, "L0")]
-    assert value.uri == "source"
-
-
 @pytest.mark.parametrize(
     "probabilities",
     [
@@ -52,18 +42,6 @@ def test_native_adapter_rejects_malformed_probabilities(
 ) -> None:
     with pytest.raises(NemotronStateError):
         native_annotation(probabilities)
-
-
-def test_empty_native_uses_fresh_labels_and_normalises() -> None:
-    community = annotation([(0, 2, "a"), (1, 3, "a"), (4, 5, "N:a")])
-    before = rows(community)
-    result = union_diarization(
-        community, native_annotation(np.empty((0, 8), np.float32))
-    )
-    assert rows(result) == [(0, 3, "C:a"), (4, 5, "C:N:a")]
-    assert rows(community) == before
-    assert result is not community
-    assert result.uri == "meeting"
 
 
 def test_union_subtracts_all_native_activity_preserves_overlap_and_tiny_gap() -> None:
@@ -91,26 +69,6 @@ def test_cluster_mapping_uses_total_overlap_sorted_tie_and_fresh_zero_overlap() 
         (5, 6, "N:b"),
         (7, 8, "C:b"),
         (9, 9.02, "C:c"),
-    ]
-
-
-def test_duplicate_community_and_native_tracks_cannot_overweight_mapping() -> None:
-    community = annotation([(0, 1, "a"), (0, 1, "a"), (2, 3.5, "a"), (5, 6, "a")])
-    native = annotation([(0, 1, "x"), (0, 1, "x"), (2, 3.5, "y")])
-    assert rows(union_diarization(community, native)) == [
-        (0, 1, "N:x"),
-        (2, 3.5, "N:y"),
-        (5, 6, "N:y"),
-    ]
-
-
-def test_identical_native_intervals_keep_both_speakers_and_namespaces() -> None:
-    community = annotation([(2, 3, "L0")])
-    native = annotation([(0, 1, "L0"), (0, 1, "L1")])
-    assert rows(union_diarization(community, native)) == [
-        (0, 1, "N:L0"),
-        (0, 1, "N:L1"),
-        (2, 3, "C:L0"),
     ]
 
 

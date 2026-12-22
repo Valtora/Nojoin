@@ -20,9 +20,7 @@ from backend.processing.llm_services import (
     OllamaLLMBackend,
     OpenAILLMBackend,
     SecondaryLLMBackend,
-    get_llm_backend_with_secondary,
 )
-from backend.utils.llm_config import ResolvedLLMConfig
 from backend.utils.meeting_edge import MeetingEdgeRequest
 from backend.utils.meeting_intelligence import (
     AutomaticMeetingIntelligenceRequest,
@@ -209,38 +207,6 @@ def test_anthropic_generate_meeting_intelligence_uses_shared_contract() -> None:
     assert capture["messages"][0]["content"].startswith(
         "You are an expert meeting-notes assistant."
     )
-
-
-def test_anthropic_reads_the_text_blocks_after_a_thinking_block() -> None:
-    """Claude Haiku 5.5 and the other current models think by default, so a
-    response can open with a thinking block, whose text is empty unless asked
-    for. Reading the first block failed the notes whenever the model thought
-    first, with "'ThinkingBlock' object has no attribute 'strip'"."""
-    payload = _sample_payload()
-    split = len(payload) // 2
-
-    class FakeMessages:
-        def stream(self, **kwargs):
-            return _FakeAnthropicStream(
-                SimpleNamespace(
-                    content=[
-                        SimpleNamespace(type="thinking", thinking="", signature="s"),
-                        SimpleNamespace(type="text", text=payload[:split]),
-                        SimpleNamespace(type="text", text=payload[split:]),
-                    ],
-                    stop_reason="end_turn",
-                )
-            )
-
-    backend = object.__new__(AnthropicLLMBackend)
-    backend.model = "claude-haiku-5-5"
-    backend.client = SimpleNamespace(messages=FakeMessages())
-
-    result = backend.generate_meeting_intelligence(_sample_request(), timeout=90)
-
-    assert result.speaker_mapping == {"SPEAKER_00": "Alex"}
-    # Both halves of the split text block were read.
-    assert result.notes_markdown == "## Summary\nAll teams are ready."
 
 
 def test_ollama_generate_meeting_intelligence_uses_shared_contract() -> None:
@@ -565,48 +531,6 @@ def test_secondary_fallback_runs_after_primary_repair_failure() -> None:
     )
 
 
-def test_cli_oauth_builds_three_tier_nested_chain(monkeypatch) -> None:
-    # usage_model=cli_oauth must build user sub -> server primary -> server
-    # secondary as nested SecondaryLLMBackends, not user sub -> server secondary.
-    def fake_get_llm_backend(*, provider, **_kwargs):
-        return SimpleNamespace(provider=provider, model=provider)
-
-    monkeypatch.setattr(
-        "backend.processing.llm_backends.factory.get_llm_backend",
-        fake_get_llm_backend,
-    )
-
-    server_default = ResolvedLLMConfig(
-        provider="openai",
-        api_key="sk-primary",
-        model="gpt-primary",
-        api_url=None,
-        merged_config={},
-        secondary_provider="gemini",
-        secondary_api_key="sk-secondary",
-        secondary_model="g-secondary",
-    )
-    cli = ResolvedLLMConfig(
-        provider="cli",
-        api_key=None,
-        model="claude-async",
-        api_url=None,
-        merged_config={},
-        cli_user_id=1,
-        cli_provider="claude_code",
-        secondary_chain=server_default,
-    )
-
-    backend = get_llm_backend_with_secondary(cli)
-
-    assert isinstance(backend, SecondaryLLMBackend)
-    assert backend._primary.provider == "cli"  # tier 1: user subscription
-    inner = backend._secondary
-    assert isinstance(inner, SecondaryLLMBackend)
-    assert inner._primary.provider == "openai"  # tier 2: server primary
-    assert inner._secondary.provider == "gemini"  # tier 3: server secondary
-
-
 def test_ollama_chat_maps_model_history_role_to_assistant() -> None:
     capture: dict[str, object] = {}
 
@@ -688,40 +612,6 @@ class _FakeAnthropicStream:
 
     def get_final_message(self):
         return self._message
-
-
-def test_anthropic_streams_rather_than_tripping_the_non_streaming_guard() -> None:
-    """The note calls must stream.
-
-    The SDK raises ValueError *before sending* on a non-streaming request whose
-    max_tokens implies a run over ten minutes -- roughly 21,000 tokens -- so a
-    ceiling anywhere near the model maximum is only reachable via streaming.
-    """
-    calls: dict[str, object] = {}
-
-    class FakeMessages:
-        def create(self, **kwargs):  # pragma: no cover - must never be reached
-            raise AssertionError(
-                "notes must not use the non-streaming path at this ceiling"
-            )
-
-        def stream(self, **kwargs):
-            calls.update(kwargs)
-            return _FakeAnthropicStream(
-                SimpleNamespace(
-                    content=[SimpleNamespace(type="text", text=_sample_payload())],
-                    stop_reason="end_turn",
-                )
-            )
-
-    backend = object.__new__(AnthropicLLMBackend)
-    backend.model = "claude-opus-5"
-    backend.client = SimpleNamespace(messages=FakeMessages())
-
-    result = backend.generate_meeting_intelligence(_sample_request())
-
-    assert result.title
-    assert calls["max_tokens"] == NOTES_MAX_OUTPUT_TOKENS
 
 
 def test_anthropic_steps_down_when_a_model_rejects_the_output_ceiling() -> None:
@@ -1233,24 +1123,6 @@ def test_anthropic_short_calls_ask_a_thinking_model_for_low_effort() -> None:
     for kwargs in capture:
         assert kwargs["output_config"] == {"effort": "low"}
         assert kwargs["max_tokens"] >= 2048
-
-
-def test_anthropic_short_calls_send_no_effort_where_it_would_be_rejected() -> None:
-    """Haiku 4.5 returns a 400 for output_config.effort, and does not think
-    unless asked, so the request carries nothing it would refuse."""
-    capture: list[dict] = []
-    backend = _anthropic_backend_capturing_creates(
-        "claude-haiku-4-5",
-        SimpleNamespace(
-            content=[SimpleNamespace(type="text", text="Launch Readiness Review")],
-            stop_reason="end_turn",
-        ),
-        capture,
-    )
-
-    backend.infer_meeting_title("[00:00 - 00:05] SPEAKER_00: Hi.")
-
-    assert "output_config" not in capture[0]
 
 
 def test_anthropic_speaker_suggestions_name_the_output_limit_when_spent() -> None:

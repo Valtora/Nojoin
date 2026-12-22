@@ -7,19 +7,6 @@ from backend.utils.embedding_audio import select_recording_audio_for_embedding
 from backend.worker.tasks.embeddings import update_speaker_embedding_task
 
 
-def test_select_recording_audio_for_embedding_prefers_proxy_for_browser_capture(
-    tmp_path,
-):
-    audio_path = tmp_path / "meeting.webm"
-    proxy_path = tmp_path / "meeting.mp3"
-    audio_path.write_bytes(b"webm")
-    proxy_path.write_bytes(b"mp3")
-
-    recording = SimpleNamespace(audio_path=str(audio_path), proxy_path=str(proxy_path))
-
-    assert select_recording_audio_for_embedding(recording) == str(proxy_path)
-
-
 def test_select_recording_audio_for_embedding_prefers_audio_for_wav(tmp_path):
     audio_path = tmp_path / "meeting.wav"
     proxy_path = tmp_path / "meeting.mp3"

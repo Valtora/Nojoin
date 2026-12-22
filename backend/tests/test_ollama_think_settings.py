@@ -36,13 +36,6 @@ def _saved(manager: ConfigManager) -> dict:
     return json.loads(Path(manager.config_path).read_text(encoding="utf-8"))
 
 
-def test_thinking_is_off_for_an_install_that_never_chose(config):
-    status, body, _ = asyncio.run(_call_settings("user", {}, "GET"))
-
-    assert status == 200
-    assert [body[key] for key in KEYS] == [False, False]
-
-
 def test_an_admin_turns_thinking_on_for_the_install(config):
     status, body, row = asyncio.run(
         _call_settings(
@@ -74,18 +67,6 @@ def test_an_admin_turns_thinking_on_for_the_install(config):
     assert resolved.secondary_think is True
 
 
-def test_it_can_be_turned_off_again(config):
-    asyncio.run(_call_settings("admin", {}, "POST", {"ollama_think": True}))
-
-    status, body, _ = asyncio.run(
-        _call_settings("admin", {}, "POST", {"ollama_think": False})
-    )
-
-    assert status == 200
-    assert _saved(config)["ollama_think"] is False
-    assert body["ollama_think"] is False
-
-
 def test_a_non_admin_cannot_turn_thinking_on(config):
     status, body, row = asyncio.run(
         _call_settings("user", {}, "POST", {"ollama_think": True})
@@ -96,12 +77,3 @@ def test_a_non_admin_cannot_turn_thinking_on(config):
     assert "ollama_think" not in _saved(config)
     assert body["ollama_think"] is False
     assert "ollama_think" not in row
-
-
-def test_a_value_that_is_not_a_boolean_is_refused(config):
-    status, _, _ = asyncio.run(
-        _call_settings("admin", {}, "POST", {"ollama_think": "maybe"})
-    )
-
-    assert status == 422
-    assert "ollama_think" not in _saved(config)

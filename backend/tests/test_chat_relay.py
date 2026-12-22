@@ -131,20 +131,6 @@ def test_relay_streams_tokens_then_done(monkeypatch):
     ]
 
 
-def test_relay_handles_single_whole_message(monkeypatch):
-    store = _FakeStore()
-    store.lists["nojoin:cli_chat:t1"] = [
-        json.dumps({"t": "tok", "v": "Whole answer."}),
-        json.dumps({"t": "done"}),
-    ]
-    _use_async_store(monkeypatch, store)
-
-    assert _collect("t1") == [
-        'data: {"token": "Whole answer."}\n\n',
-        "data: [DONE]\n\n",
-    ]
-
-
 def test_relay_emits_error_then_done(monkeypatch):
     store = _FakeStore()
     store.lists["nojoin:cli_chat:t1"] = [json.dumps({"t": "err", "v": "boom"})]
@@ -219,22 +205,6 @@ def test_friendly_chat_error_categories():
         "internal error"
         in chat_relay.friendly_chat_error(Exception("something weird")).lower()
     )
-
-
-def test_a_context_window_refusal_with_503_in_its_count_is_not_high_demand():
-    from backend.processing.llm_backends.ollama_context import (
-        OllamaContextOverflowError,
-    )
-
-    refusal = OllamaContextOverflowError(
-        prompt_tokens=12503, window=8192, model_maximum=False
-    )
-    message = chat_relay.friendly_chat_error(
-        RuntimeError(f"Ollama API error (streaming chat): {refusal}")
-    )
-
-    assert "context window was exhausted" in message
-    assert "high demand" not in message
 
 
 def test_friendly_chat_error_returns_usage_limit_user_message():

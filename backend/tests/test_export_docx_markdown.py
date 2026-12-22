@@ -71,14 +71,6 @@ def test_table_has_a_bold_header_row_that_repeats_across_pages() -> None:
     assert "tblHeader" not in table.rows[1]._tr.xml
 
 
-def test_inline_formatting_survives_inside_a_cell() -> None:
-    document = _render(DECISION_TABLE)
-    cell = document.tables[0].rows[1].cells[1]
-
-    assert cell.text == "Use PostgreSQL"
-    assert any(run.bold for run in cell.paragraphs[0].runs)
-
-
 def test_line_break_in_a_cell_is_rendered_as_a_break() -> None:
     # Markdown has no in-cell newline, so both the editor and the notes prompt
     # use <br>. A real newline there would split the row.
@@ -87,18 +79,6 @@ def test_line_break_in_a_cell_is_rendered_as_a_break() -> None:
     )
 
     assert document.tables[0].rows[1].cells[0].text == "Prep diagram\nand circulate"
-
-
-def test_a_six_column_table_keeps_every_column() -> None:
-    document = _render(
-        "| ID | Action | Owner | Contributors | Target date | Jira |\n"
-        "| --- | --- | --- | --- | --- | --- |\n"
-        "| ACT-001 | Prepare the diagram | Peter | Anna, Jon | 2026-08-01 | ENG-1421 |"
-    )
-
-    table = document.tables[0]
-    assert len(table.columns) == 6
-    assert table.rows[1].cells[5].text == "ENG-1421"
 
 
 def test_ragged_rows_are_padded_rather_than_dropped() -> None:

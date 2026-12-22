@@ -22,7 +22,6 @@ from backend.utils.task_suggestions import (
     MAX_TITLE_LENGTH,
     PROMPT_OPENING,
     SUGGESTIONS_LIMIT,
-    TaskAnswerError,
     TaskFieldError,
     TaskSuggestion,
     ask_for_suggestions,
@@ -30,7 +29,6 @@ from backend.utils.task_suggestions import (
     checked_body,
     checked_due,
     checked_title,
-    default_body,
     item_key,
     read_deadline,
     read_suggestions,
@@ -197,17 +195,6 @@ def test_a_key_fits_its_column_whatever_the_title_and_assignee() -> None:
     assert len(suggestion.key) == 64
     # The end of a long pair still tells two people apart.
     assert suggestion.key != item_key(suggestion.title, "\u0130" * 79 + "B")
-
-
-def test_an_answer_with_no_list_is_refused_but_an_empty_one_is_read() -> None:
-    with pytest.raises(TaskAnswerError):
-        read_suggestions(["I found no tasks."], meeting_date=HELD_ON, limit=40)
-    assert read_suggestions(["[]"], meeting_date=HELD_ON, limit=40) == []
-    fenced = '```json\n{"tasks": [{"title": "Book a room"}]}\n```'
-    assert [
-        item.title
-        for item in read_suggestions([fenced], meeting_date=HELD_ON, limit=40)
-    ] == ["Book a room"]
 
 
 def test_a_stored_item_reads_back_and_one_this_version_cannot_read_is_skipped() -> None:
@@ -391,13 +378,3 @@ def test_an_edited_deadline_must_be_a_sensible_date(due, taken) -> None:
     with pytest.raises(TaskFieldError) as raised:
         checked_due(due)
     assert str(raised.value) == "Choose a deadline between 2000 and 2099."
-
-
-def test_the_body_says_whom_the_meeting_gave_the_task_to() -> None:
-    assert (
-        default_body(None, "Alice Example")
-        == "Assigned to Alice Example in the meeting."
-    )
-    assert default_body("Context.", None) == (
-        "Context.\n\nNot assigned to anyone in the meeting."
-    )

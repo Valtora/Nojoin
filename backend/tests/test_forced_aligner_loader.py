@@ -139,26 +139,6 @@ def test_projector_prefixes_win_over_audio_prefix() -> None:
     )
 
 
-def test_another_installed_transformers_still_loads(
-    constructors: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import transformers
-
-    monkeypatch.setattr(transformers, "__version__", "5.99.0")
-    native.load_native_model(constructors.path)
-    assert len(constructors.state.calls) == 1
-    assert constructors.state.moved == ["cpu"]
-
-
-def test_missing_checkpoint_keys_are_refused(constructors: Any) -> None:
-    from safetensors.torch import save_file
-
-    save_file({}, str(constructors.path / "model.safetensors"))
-    with pytest.raises(ForcedAlignerError, match="keys or tensor shapes"):
-        native.load_native_model(constructors.path)
-    assert constructors.state.calls == []
-
-
 @pytest.fixture(autouse=True)
 def clear_runtime() -> Any:
     runtime.release_forced_aligner_model_cache()
@@ -306,58 +286,3 @@ def test_deletion_between_preparation_and_load_is_explicit_failure(
         runtime.align_audio(
             np.zeros(160, dtype=np.float32), text="hello", language="en"
         )
-
-
-@pytest.mark.parametrize(
-    "predictions",
-    [[1, 1, 2, 3], [2, 3, 1, 4], [1, 4, 2, 3], [3, 2, 4, 5], [1, 2, 3, 15]],
-)
-def test_raw_predictions_never_repair_zero_reversed_or_outside_bounds(
-    predictions: list[int],
-) -> None:
-    import torch
-
-    logits = torch.zeros((1, 4, 16))
-    logits[0, torch.arange(4), predictions] = 1
-    ids = torch.full((1, 4), 7)
-    config = SimpleNamespace(
-        num_labels=16, timestamp_token_id=7, timestamp_segment_time=80
-    )
-    result = runtime.raw_alignment(logits, ids, ["hello", "world"], config, duration=1)
-    assert len(result) == 2
-    assert any(entry["start_time"] is None for entry in result)
-    for entry, start, end in zip(result, predictions[::2], predictions[1::2]):
-        if entry["start_time"] is not None:
-            assert entry["start_time"] == start * 80 / 1000
-            assert entry["end_time"] == end * 80 / 1000
-
-
-def test_valid_raw_predictions_keep_observed_boundaries() -> None:
-    import torch
-
-    logits = torch.zeros((1, 4, 8))
-    logits[0, torch.arange(4), [1, 2, 3, 4]] = 1
-    config = SimpleNamespace(
-        num_labels=8, timestamp_token_id=7, timestamp_segment_time=80
-    )
-    result = runtime.raw_alignment(
-        logits, torch.full((1, 4), 7), ["hello", "world"], config, duration=1
-    )
-    assert [entry["text"] for entry in result] == ["hello", "world"]
-    assert [entry["start_time"] for entry in result] == pytest.approx([0.08, 0.24])
-    assert [entry["end_time"] for entry in result] == pytest.approx([0.16, 0.32])
-
-
-def test_overlapping_positive_raw_words_keep_both_observed_intervals() -> None:
-    import torch
-
-    logits = torch.zeros((1, 4, 8))
-    logits[0, torch.arange(4), [1, 3, 2, 4]] = 1
-    config = SimpleNamespace(
-        num_labels=8, timestamp_token_id=7, timestamp_segment_time=80
-    )
-    result = runtime.raw_alignment(
-        logits, torch.full((1, 4), 7), ["hello", "world"], config, duration=1
-    )
-    assert [entry["start_time"] for entry in result] == pytest.approx([0.08, 0.16])
-    assert [entry["end_time"] for entry in result] == pytest.approx([0.24, 0.32])

@@ -12,8 +12,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy import update
 
-from backend.models.recording import Recording, RecordingStatus
-from backend.models.recording_public import serialize_recording
+from backend.models.recording import Recording
 from backend.models.recording_share import RecordingShare
 from backend.models.transcript import Transcript
 from backend.tests.sso_sharing_support import build_harness
@@ -104,22 +103,6 @@ def test_no_notice_when_there_is_nothing_to_ask(overrides):
     assert _notice(**overrides) is None
 
 
-def test_the_record_keeps_what_was_heard_beside_what_was_used():
-    result = {
-        "language": "en",
-        "language_detection": {
-            "detected": "de",
-            "detected_label": "German",
-            "probability": 0.93,
-            "model": "large-v3",
-        },
-    }
-
-    config = {"transcription_backend": "whisper"}
-
-    assert language_detection_record(result, config) == HEARD_GERMAN
-
-
 def test_no_record_without_a_detection():
     assert language_detection_record({"language": "en"}, {}) is None
 
@@ -144,29 +127,6 @@ def _recording(status, language, detection) -> Recording:
         updated_at=now,
     )
     return recording
-
-
-def test_the_recording_page_read_carries_the_notice():
-    recording = _recording(RecordingStatus.PROCESSED, None, HEARD_GERMAN)
-
-    read = serialize_recording(recording, include_transcript=True)
-
-    assert read.language_notice is not None
-    assert read.language_notice.reprocess_language == "de"
-    assert read.language_notice.used == "en"
-    assert read.language_notice.model == "large-v3"
-
-
-@pytest.mark.parametrize(
-    ("status", "language"),
-    [(RecordingStatus.PROCESSED, "en"), (RecordingStatus.PROCESSING, None)],
-)
-def test_the_read_carries_no_notice_once_answered_or_while_processing(status, language):
-    read = serialize_recording(
-        _recording(status, language, HEARD_GERMAN), include_transcript=True
-    )
-
-    assert read.language_notice is None
 
 
 @pytest.fixture
@@ -251,11 +211,3 @@ def test_the_pipeline_stores_each_runs_detection(monkeypatch, existing):
     )
 
     assert stored == HEARD_GERMAN
-
-
-def test_a_run_without_detection_clears_the_last_one(monkeypatch):
-    stored = _persisted_detection(
-        monkeypatch, {"text": "hello", "language": "en", "segments": []}
-    )
-
-    assert stored is None

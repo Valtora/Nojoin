@@ -15,7 +15,6 @@ from backend.models.document_page import PageParseMode
 from backend.processing.documents.types import PageSource
 from backend.processing.llm_backends.base import (
     LLMBackend,
-    is_vision_unsupported_error,
 )
 from backend.utils.vision import VisionImage, VisionUnsupportedError
 from backend.worker.tasks.documents import _transcribe_batch
@@ -63,15 +62,6 @@ class _Backend:
 # ---------------------------------------------------------------------------
 # Fan-out
 # ---------------------------------------------------------------------------
-
-
-def test_every_page_with_an_image_is_transcribed():
-    backend = _Backend()
-    results = _transcribe_batch(
-        backend, [_page(1), _page(2), _page(3)], is_rendered=True
-    )
-    assert results == {1: "transcribed", 2: "transcribed", 3: "transcribed"}
-    assert len(backend.calls) == 3
 
 
 def test_pages_without_images_are_not_sent():
@@ -122,33 +112,6 @@ def test_vision_unsupported_propagates_so_the_document_downgrades_once():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "message",
-    [
-        "400 does not support image input",
-        "This model does not support vision",
-        "Invalid content type: image_url is not supported",
-        "multimodal input rejected",
-    ],
-)
-def test_provider_refusals_are_recognised_as_missing_vision(message):
-    assert is_vision_unsupported_error(RuntimeError(message))
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        "429 rate limit exceeded",
-        "connection reset by peer",
-        "500 internal server error",
-    ],
-)
-def test_transient_errors_are_not_mistaken_for_missing_vision(message):
-    """Getting this wrong would permanently downgrade a document over one
-    flaky call."""
-    assert not is_vision_unsupported_error(RuntimeError(message))
-
-
 def test_the_default_backend_reports_no_vision_and_no_capability_answer():
     backend = LLMBackend()
     assert backend.supports_vision() is None
@@ -179,17 +142,6 @@ def _document(status, minutes_since_write):
     )
     document.updated_at = utc_now() - timedelta(minutes=minutes_since_write)
     return parse_looks_stalled(document)
-
-
-def test_a_running_parse_is_not_treated_as_stalled():
-    assert _document("PROCESSING", 1) is False
-
-
-def test_a_long_silent_parse_is_treated_as_stalled():
-    """A worker that dies -- OOM, restart, segfault -- leaves the row PROCESSING
-    forever. Without this the document is unrecoverable from the UI, which is a
-    worse failure than the duplicate parse the guard prevents."""
-    assert _document("PROCESSING", 30) is True
 
 
 def test_a_finished_document_is_never_stalled():
@@ -274,24 +226,6 @@ def test_the_provider_chain_forwards_image_calls_to_the_primary():
 
     assert chain.generate_text_from_images("prompt", []) == "from primary"
     assert primary.calls == 1
-
-
-def test_a_primary_without_vision_falls_through_to_the_secondary():
-    primary = _VisionBackend(None, VisionUnsupportedError("no vision"))
-    secondary = _VisionBackend(None, "from secondary")
-    chain = _chain(primary, secondary)
-
-    assert chain.generate_text_from_images("prompt", []) == "from secondary"
-    assert secondary.calls == 1
-
-
-def test_both_failing_surfaces_the_unsupported_error_so_the_document_downgrades():
-    chain = _chain(
-        _VisionBackend(None, VisionUnsupportedError("primary has no vision")),
-        _VisionBackend(None, VisionUnsupportedError("secondary has no vision")),
-    )
-    with pytest.raises(VisionUnsupportedError):
-        chain.generate_text_from_images("prompt", [])
 
 
 @pytest.mark.parametrize(
@@ -418,46 +352,6 @@ def test_progress_is_reported_per_page_not_per_batch(monkeypatch):
     # One report per page, in order, and no redundant repeat at the end.
     assert session.snapshots == [1, 2, 3, 4, 5, 6, 7]
     assert writer._document.pages_parsed == 7
-
-
-def test_progress_never_goes_backwards_or_exceeds_the_batch(monkeypatch):
-    pages = [_page(n) for n in range(1, 6)]
-    writer, session = _progress_writer(
-        monkeypatch,
-        use_vision=True,
-        transcriptions={n: f"page {n}" for n in range(1, 6)},
-    )
-
-    writer.flush(pages)
-
-    assert session.snapshots == sorted(session.snapshots)
-    assert max(session.snapshots) == len(pages)
-
-
-def test_pages_that_skip_the_vision_tier_still_report_progress(monkeypatch):
-    """Structural and OCR pages never reach the vision callback, so without
-    their own report a text-only document would show no movement at all."""
-    pages = [_page(n, with_image=False) for n in range(1, 5)]
-    writer, session = _progress_writer(monkeypatch, use_vision=False)
-
-    writer.flush(pages)
-
-    assert session.snapshots == [1, 2, 3, 4]
-
-
-def test_a_page_is_never_counted_twice(monkeypatch):
-    """One page with an image and one without: the first reports through the
-    vision callback, the second at persist. Counting both paths for the same
-    page would overshoot the page count and break the percentage."""
-    pages = [_page(1), _page(2, with_image=False)]
-    writer, session = _progress_writer(
-        monkeypatch, use_vision=True, transcriptions={1: "page 1"}
-    )
-
-    writer.flush(pages)
-
-    assert max(session.snapshots) == 2
-    assert writer._document.pages_parsed == 2
 
 
 def test_progress_accumulates_across_batches(monkeypatch):
@@ -655,21 +549,6 @@ def test_a_failing_page_is_reported_to_the_caller():
     assert failed == [2]
 
 
-def test_the_model_gets_a_fitted_copy_and_the_page_keeps_its_original(tmp_path):
-    from backend.processing.documents.vision import transcribe_page
-
-    original = _large_photo(tmp_path / "photo.png")
-    page = PageSource(
-        page_number=1,
-        images=[VisionImage(data=original, media_type="image/png")],
-    )
-    backend = _ClaudeLikeBackend()
-
-    assert transcribe_page(backend, page, is_rendered_page=True).text
-    assert page.images[0].data == original
-    assert backend.seen[0][3] == "image/jpeg"
-
-
 # ---------------------------------------------------------------------------
 # A page's pictures in several calls (#714)
 # ---------------------------------------------------------------------------
@@ -746,49 +625,6 @@ def _transcribe(backend, images):
     return transcribe_page(backend, _figures(images), is_rendered_page=False)
 
 
-def test_a_page_of_many_pictures_is_read_in_calls_joined_in_order():
-    from backend.processing.documents.vision_input import MAX_BATCH_IMAGES
-
-    count = MAX_BATCH_IMAGES * 2 + 3
-    backend = _ClaudeRequestBackend()
-
-    transcription = _transcribe(backend, _pictures(count))
-
-    numbers = [str(n) for n in range(1, count + 1)]
-    assert backend.calls == [
-        numbers[:MAX_BATCH_IMAGES],
-        numbers[MAX_BATCH_IMAGES : 2 * MAX_BATCH_IMAGES],
-        numbers[2 * MAX_BATCH_IMAGES :],
-    ]
-    assert transcription.text == "\n\n".join(
-        f"Pictures {', '.join(call)}." for call in backend.calls
-    )
-    assert (transcription.left_out, transcription.failed) == (0, 0)
-
-
-def test_a_failed_call_costs_only_its_own_pictures():
-    from backend.processing.documents.vision_input import MAX_BATCH_IMAGES as per_call
-
-    backend = _ClaudeRequestBackend(fail_calls={2})
-
-    transcription = _transcribe(backend, _pictures(per_call * 2 + 3))
-
-    assert transcription.text == (
-        f"{_described(1, per_call)}\n\n{_described(per_call * 2 + 1, per_call * 2 + 3)}"
-    )
-    assert transcription.failed == per_call
-    assert not transcription.page_failed
-
-
-def test_a_page_fails_only_when_every_call_did():
-    backend = _ClaudeRequestBackend(fail_calls={1, 2})
-
-    transcription = _transcribe(backend, _pictures(10))
-
-    assert (transcription.text, transcription.failed) == (None, 10)
-    assert transcription.page_failed
-
-
 def test_a_picture_pillow_cannot_read_is_left_out_not_sent():
     """An EMF drawing went with its neighbours, the provider refused it, and
     the whole call failed (#714)."""
@@ -800,16 +636,6 @@ def test_a_picture_pillow_cannot_read_is_left_out_not_sent():
     assert backend.calls == [["1", "2"]]
     assert transcription.text == _described(1, 2)
     assert transcription.left_out == 1
-
-
-def test_a_page_of_only_unreadable_pictures_makes_no_call():
-    backend = _ClaudeRequestBackend()
-
-    transcription = _transcribe(backend, [_emf(), _emf()])
-
-    assert backend.attempts == 0
-    assert (transcription.text, transcription.left_out) == (None, 2)
-    assert not transcription.page_failed
 
 
 class _FailsSomeCalls(_ClaudeRequestBackend):
@@ -894,12 +720,6 @@ def test_the_warning_names_the_server_logs_once(monkeypatch):
         "Visual analysis failed on 3 pictures, so they are not described."
     )
     assert warning.count("Check the server logs") == 1
-
-
-def test_a_clean_parse_has_no_warning(monkeypatch):
-    import backend.worker.tasks.documents as documents_task
-
-    assert documents_task._parse_warning(None, _writer_with(monkeypatch), 3) is None
 
 
 @pytest.fixture

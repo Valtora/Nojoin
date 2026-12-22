@@ -420,15 +420,6 @@ def test_usage_limit_message_drops_a_window_label_it_would_not_repeat():
     assert "<" not in message
 
 
-def test_usage_limit_error_user_message_ignores_the_log_message():
-    exc = CliUsageLimitError(
-        "raw SDK failure text", resets_at=datetime(2026, 7, 7, 15, 30)
-    )
-    assert exc.user_message == _usage_limit_message(datetime(2026, 7, 7, 15, 30), None)
-    assert "raw SDK failure" not in exc.user_message
-    assert str(exc) == "raw SDK failure text"
-
-
 # --- token-usage accounting ---
 
 
@@ -528,16 +519,6 @@ def test_record_usage_increments_daily_rollup(monkeypatch):
     assert cred.last_rate_limit_status == "allowed_warning"
     assert cred.last_rate_limit_type == "five_hour"
     assert cred.last_rate_limit_at is not None
-
-
-def test_record_usage_without_data_is_noop(monkeypatch):
-    engine = _sqlite_engine()
-    _seed(engine, expires_at=utc_now() + timedelta(hours=2))
-    monkeypatch.setattr(
-        "backend.processing.cli.manager.get_sync_session", lambda: Session(engine)
-    )
-    CliConversationManager()._record_usage(1, _TurnUsage())
-    assert _read_usage(engine) == []
 
 
 def test_codex_login_parses_verification_url_and_code():

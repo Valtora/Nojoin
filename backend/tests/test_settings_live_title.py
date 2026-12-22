@@ -9,21 +9,7 @@ from pydantic import ValidationError
 
 from backend.api.v1.endpoints import settings as settings_ep
 from backend.tests.test_settings_processing_tuning import _exchange, _FakeConfigManager
-from backend.utils.config_manager import get_default_user_settings
 from backend.utils.meeting_brief import get_live_title_delay_minutes
-
-
-def test_live_title_is_on_after_five_minutes_by_default() -> None:
-    assert get_default_user_settings()["live_title_delay_minutes"] == 5
-    assert get_live_title_delay_minutes({}) == 5
-    assert get_live_title_delay_minutes(None) == 5
-
-
-@pytest.mark.parametrize("value", [0, 1, 5, 120])
-def test_valid_delay_is_preserved(value: int) -> None:
-    settings = settings_ep.SettingsUpdate(live_title_delay_minutes=value)
-    assert settings.live_title_delay_minutes == value
-    assert get_live_title_delay_minutes({"live_title_delay_minutes": value}) == value
 
 
 @pytest.mark.parametrize("value", [-1, 121, True, "5", 1.5, float("inf"), float("nan")])

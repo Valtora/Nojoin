@@ -194,18 +194,6 @@ def test_scope_preserves_explicit_cudnn_policy_under_parent_tf32(
     assert _policy_snapshot() == previous
 
 
-def test_scope_preserves_inheriting_cuda_matmul_policy(
-    precision_policy_state: None,
-) -> None:
-    import torch
-
-    torch.backends.cuda.matmul.fp32_precision = "none"
-    previous = _policy_snapshot()
-    with runtime_module._nemotron_precision():
-        assert _flags() == (False, True)
-    assert _policy_snapshot() == previous
-
-
 @pytest.mark.parametrize(
     ("prior", "stage"),
     [

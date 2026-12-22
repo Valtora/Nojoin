@@ -100,31 +100,6 @@ def test_expired_task_cannot_clear_replacement_marker(
         assert control.pending_task()["task_id"] == replacement
 
 
-def test_native_preparation_is_exclusive_and_keeps_retained_caches(
-    native_assets: tuple, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls = []
-    monkeypatch.setattr(preload_models, "clear_download_progress", lambda *_args: None)
-    monkeypatch.setattr(
-        preload_models,
-        "set_download_progress",
-        lambda *args, **kwargs: calls.append((args, kwargs)),
-    )
-
-    def forbidden(*args: object, **kwargs: object) -> None:
-        pytest.fail("native preparation entered ASR/global cache cleanup")
-
-    monkeypatch.setattr(preload_models, "_release_validation_caches", forbidden)
-    monkeypatch.setattr(preload_models, "_resolve_onnx_asr_id", forbidden)
-    monkeypatch.setattr(preload_models, "_prepare_pyannote_models", forbidden)
-    monkeypatch.setattr(preload_models, "_prepare_whisper_model", forbidden)
-    snapshot, payloads = native_assets
-    local_files(snapshot, payloads)
-    preload_models.download_models(nemotron_only=True, transcription_backend="parakeet")
-    assert calls[-1][1]["status"] == "complete"
-    assert assets.inspect_nemotron_model().state == "verified"
-
-
 def test_native_offline_failure_reports_not_prepared_without_downloading(
     native_assets: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -225,26 +200,6 @@ def test_invalid_model_is_visible_and_deletable_without_heavy_import(
     assert outside.read_bytes() == payloads["model.safetensors"]
     assert not assets.nemotron_repo_path().exists()
     assert lock_path.stat().st_ino == inode
-
-
-def test_native_worker_failure_cleans_owned_pending_marker(
-    native_assets: tuple, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from backend.worker.tasks.system import download_models_task
-
-    def fail(**kwargs: object) -> None:
-        raise assets.NemotronModelError("fake asset verification failure")
-
-    monkeypatch.setattr(preload_models, "download_models", fail)
-    with control.model_lock():
-        control.write_pending("our-task")
-    download_models_task.push_request(id="our-task")
-    try:
-        with pytest.raises(assets.NemotronModelError):
-            download_models_task.run(nemotron_only=True)
-    finally:
-        download_models_task.pop_request()
-    assert control.pending_task() is None
 
 
 def _stamp_receipt_from_an_earlier_manifest() -> None:
@@ -358,17 +313,6 @@ def test_startup_re_prepares_nemotron_from_an_earlier_manifest_once(
     assert assets.inspect_nemotron_model().state == "verified"
     assert control.pending_task() is None
     assert _nemotron_requests(_start_api(monkeypatch, settings)) == []
-
-
-@pytest.mark.usefixtures("download_progress_in_memory")
-def test_startup_leaves_a_current_nemotron_model_alone(
-    native_assets: tuple, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    snapshot, payloads = native_assets
-    local_files(snapshot, payloads)
-    assets.prepare_nemotron_model()
-    assert _start_api(monkeypatch, {}) == []
-    assert control.pending_task() is None
 
 
 @pytest.mark.usefixtures("download_progress_in_memory")

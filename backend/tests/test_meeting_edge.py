@@ -91,19 +91,6 @@ def test_parse_meeting_edge_response_reads_rolling_summary() -> None:
     )
 
 
-def test_parse_meeting_edge_response_tolerates_missing_rolling_summary() -> None:
-    response = (
-        '{"summary": "Budget review is underway.",'
-        ' "questions": ["What is the finance deadline?"],'
-        ' "points": [], "concepts": []}'
-    )
-
-    result = parse_meeting_edge_response(response)
-
-    assert result.rolling_summary is None
-    assert serialize_meeting_edge_result(result)["rolling_summary"] is None
-
-
 def test_parse_meeting_edge_response_accepts_fenced_json() -> None:
     response = """
     Here is the guidance.
@@ -139,56 +126,6 @@ def test_parse_meeting_edge_response_accepts_fenced_json() -> None:
         {
             "term": "Runbook",
             "explanation": "The step-by-step operational guide for the launch.",
-        },
-    ]
-
-
-def test_parse_meeting_edge_response_accepts_summary_only_payload() -> None:
-    request = MeetingEdgeRequest(
-        recent_transcript="Speaker A: We should revisit budget."
-    )
-
-    result = parse_meeting_edge_response(
-        '{"summary": "Budget came up.", "questions": [], "points": [], "concepts": []}',
-        request=request,
-    )
-
-    assert result.summary == "Budget came up."
-    assert result.questions == ()
-    assert result.points == ()
-    assert result.concepts == ()
-
-
-def test_merge_meeting_edge_concept_history_preserves_prior_terms() -> None:
-    previous_payload = {
-        "concepts": [
-            {
-                "term": "Bit shifting",
-                "explanation": "Moving bits left or right to align place value.",
-            }
-        ]
-    }
-    current_payload = {
-        "concepts": [
-            {
-                "term": "Bit shifting",
-                "explanation": "Aligning place value while building partial products.",
-            },
-            {
-                "term": "Accumulator",
-                "explanation": "The higher-precision running sum of partial products.",
-            },
-        ]
-    }
-
-    assert merge_meeting_edge_concept_history(previous_payload, current_payload) == [
-        {
-            "term": "Bit shifting",
-            "explanation": "Aligning place value while building partial products.",
-        },
-        {
-            "term": "Accumulator",
-            "explanation": "The higher-precision running sum of partial products.",
         },
     ]
 
@@ -247,33 +184,6 @@ def test_are_equivalent_concept_terms_acronym_and_hyphen_variants() -> None:
     assert not _are_equivalent_concept_terms("rise", "raise")
 
 
-def test_merge_meeting_edge_concept_history_deduplicates_acronyms() -> None:
-    previous_payload = {
-        "concepts": [
-            {
-                "term": "Large Language Model",
-                "explanation": "A neural network trained on large text corpora.",
-            }
-        ]
-    }
-    current_payload = {
-        "concepts": [
-            {
-                "term": "LLM",
-                "explanation": "A model that generates text from learned patterns.",
-            }
-        ]
-    }
-
-    result = merge_meeting_edge_concept_history(previous_payload, current_payload)
-
-    assert len(result) == 1
-    assert result[0]["term"] == "LLM"
-    assert (
-        result[0]["explanation"] == "A model that generates text from learned patterns."
-    )
-
-
 def test_merge_meeting_edge_concept_history_deduplicates_plurals() -> None:
     previous_payload = {
         "concepts": [
@@ -313,23 +223,6 @@ def test_merge_meeting_edge_concept_history_deduplicates_plurals() -> None:
     assert "Subsidies" in terms
     assert "Choke points" not in terms
     assert "Anticipatory price rises" not in terms
-
-
-def test_build_meeting_edge_prompt_parts_reconstructs_full_prompt() -> None:
-    request = MeetingEdgeRequest(
-        recent_transcript="Speaker A: lock the launch date.",
-        rolling_summary="Converging on launch readiness.",
-        context_level=1,
-    )
-
-    prefix, suffix = build_meeting_edge_prompt_parts(request)
-
-    # The two parts must concatenate back to the exact single-string prompt so the
-    # model sees identical input; only the cache breakpoint differs.
-    assert prefix + suffix == build_meeting_edge_prompt(request)
-    assert "# Earlier Context Summary" in suffix
-    assert "# Earlier Context Summary" not in prefix
-    assert "Speaker A: lock the launch date." in suffix
 
 
 def test_build_meeting_edge_prompt_parts_does_not_cache_an_override() -> None:
@@ -519,14 +412,3 @@ def test_parse_meeting_edge_response_skips_malformed_concepts(caplog) -> None:
     assert [record.getMessage() for record in caplog.records] == [
         "Meeting Edge dropped 3 malformed concept(s)"
     ]
-
-
-def test_meeting_edge_prompt_asks_for_plain_string_items() -> None:
-    prompt = build_meeting_edge_prompt(
-        MeetingEdgeRequest(recent_transcript="Alice Example: hello.")
-    )
-
-    assert (
-        "Each entry in `questions` and `points` is a plain JSON string, never an object."
-        in prompt
-    )

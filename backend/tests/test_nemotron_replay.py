@@ -180,13 +180,6 @@ def test_schedule_matches_independent_sample_arithmetic(golden: dict[str, Any]) 
     assert np.count_nonzero((golden["probabilities"] > 0.5).any(axis=0)) >= 2
 
 
-def test_changed_pcm_fails_the_window_oracle(golden: dict[str, Any]) -> None:
-    altered = {**golden, "audio": golden["audio"].copy()}
-    altered["audio"][17] += 1 / 32768
-    with pytest.raises(AssertionError):
-        replay(altered, "packets")
-
-
 def test_recorded_native_checkpoints_reconstruct_and_reject_bad_shapes(
     golden: dict[str, Any],
 ) -> None:

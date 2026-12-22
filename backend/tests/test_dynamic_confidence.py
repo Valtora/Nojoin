@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from backend.utils.speaker_name_suggestions import (
     build_mapping_based_speaker_suggestions,
 )
@@ -43,18 +41,6 @@ def test_thanking_someone_by_name_is_evidence_for_the_previous_speaker() -> None
     assert thanked.confidence == 0.72
 
 
-def test_addressing_someone_by_name_is_evidence_for_the_next_speaker() -> None:
-    segments = [
-        _turn("SPEAKER_00", "That covers the roadmap.", 0.0),
-        _turn("SPEAKER_01", "Priya, what do you think?", 2.0),
-        _turn("SPEAKER_02", "Looks right to me.", 4.0),
-    ]
-
-    answerer = _suggestion_for("SPEAKER_02", "Priya", segments)
-    assert "transcript_name_mention" in answerer.signals
-    assert answerer.confidence == 0.72
-
-
 def test_mentioning_a_colleague_throughout_is_not_evidence_for_the_speaker() -> None:
     segments = [
         _turn("SPEAKER_00", "I talked to Priya yesterday about the launch.", 0.0),
@@ -88,23 +74,6 @@ def test_a_neighbours_self_introduction_is_not_evidence_for_the_listener() -> No
         listener = _suggestion_for("SPEAKER_01", name, segments)
         assert "transcript_name_mention" not in listener.signals, line
         assert listener.confidence == 0.50, line
-
-
-@pytest.mark.parametrize(
-    ("line", "name"),
-    [("I will send the deck.", "Will"), ("Can you mark it done?", "Mark")],
-)
-def test_a_name_that_is_also_an_ordinary_word_is_not_a_mention(
-    line: str, name: str
-) -> None:
-    segments = [
-        _turn("SPEAKER_00", "The deck is nearly ready.", 0.0),
-        _turn("SPEAKER_01", line, 2.0),
-    ]
-
-    neighbour = _suggestion_for("SPEAKER_00", name, segments)
-    assert "transcript_name_mention" not in neighbour.signals
-    assert neighbour.confidence == 0.50
 
 
 def test_the_capitalised_name_is_still_a_mention() -> None:

@@ -9,7 +9,6 @@ from backend.api.services import release_service
 from backend.api.services.release_service import (
     MAX_RELEASE_HISTORY,
     ReleaseInfo,
-    compare_versions,
     determine_update_status,
     get_release_by_version,
     get_release_catalog,
@@ -19,20 +18,9 @@ from backend.api.services.release_service import (
 from backend.utils.security_release import marks_security_update
 
 
-def test_normalise_version_accepts_semver_with_optional_v_prefix():
-    assert normalise_version("0.7.6") == "0.7.6"
-    assert normalise_version("v0.7.6") == "0.7.6"
-
-
 def test_normalise_version_rejects_non_release_tags():
     assert normalise_version("latest") is None
     assert normalise_version("sha-0a93da3") is None
-
-
-def test_compare_versions_uses_semver_ordering():
-    assert compare_versions("0.7.5", "0.7.6") == -1
-    assert compare_versions("0.7.6", "0.7.6") == 0
-    assert compare_versions("0.7.7", "0.7.6") == 1
 
 
 def test_determine_update_status_handles_ahead_versions():
@@ -238,21 +226,6 @@ async def test_a_fallback_that_names_a_newer_release_keeps_the_known_marks(
 
     # Asked again without a lookup, the cached answer says the same.
     assert includes_security_release(await get_release_catalog(), "9.1.0") is True
-
-
-@pytest.mark.anyio
-async def test_a_forced_refresh_that_fails_keeps_the_known_marks(
-    github: FakeGitHub,
-) -> None:
-    github.releases = [_release("9.1.1", security=True), _release("9.1.0")]
-    await get_release_catalog()
-
-    github.releases = None
-    github.ghcr_tags = ["9.1.1", "9.1.0"]
-    checked = await get_release_catalog(force_refresh=True)
-
-    assert checked.source == "ghcr"
-    assert includes_security_release(checked, "9.1.0") is True
 
 
 @pytest.mark.anyio

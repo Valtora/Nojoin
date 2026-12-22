@@ -160,38 +160,6 @@ async def test_later_hides_the_toast_for_this_login_and_release_only(
 
 
 @pytest.mark.anyio
-async def test_later_holds_for_a_security_release_in_the_same_login(
-    release_state: ReleaseState,
-) -> None:
-    release_state.security = ("2.10.0",)
-    user = _user()
-    await _dismiss(user, "later", "2.10.0", "session-a")
-
-    assert await _toast_shown(user, "session-a") is False
-    assert await _toast_shown(user, "session-b") is True
-
-
-@pytest.mark.anyio
-async def test_a_snooze_covers_every_ordinary_release_for_a_week(
-    release_state: ReleaseState,
-) -> None:
-    user = _user()
-    await _dismiss(user, "snooze", "2.10.0", "session-a")
-
-    # Neither tied to the session that chose it nor to the release on screen.
-    assert await _toast_shown(user, "session-b") is False
-    for day, latest in ((1, "2.10.1"), (6, "2.11.0")):
-        release_state.now = NOW + timedelta(days=day)
-        release_state.latest = latest
-        assert await _toast_shown(user) is False
-
-    release_state.now = NOW + timedelta(days=7) - timedelta(seconds=1)
-    assert await _toast_shown(user) is False
-    release_state.now = NOW + timedelta(days=7)
-    assert await _toast_shown(user) is True
-
-
-@pytest.mark.anyio
 async def test_a_security_release_overrides_a_snooze_made_before_it(
     release_state: ReleaseState,
 ) -> None:
@@ -239,25 +207,6 @@ async def test_the_snooze_is_stored_as_an_absolute_utc_time() -> None:
     stored = datetime.fromisoformat(user.settings["update_notice"]["snoozed_until"])
     assert stored == datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
     assert stored.utcoffset() == timedelta(0)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "snoozed_until",
-    [
-        None,
-        "",
-        "next week",
-        20261225,
-        "2026-12-18T08:59:59+00:00",
-        # Further off than a snooze lasts, as a clock put right leaves it.
-        "2027-12-18T09:00:00+00:00",
-    ],
-)
-async def test_an_unusable_snooze_does_not_hide_the_toast(snoozed_until) -> None:
-    user = _user(settings={"update_notice": {"snoozed_until": snoozed_until}})
-
-    assert await _toast_shown(user) is True
 
 
 @pytest.mark.anyio

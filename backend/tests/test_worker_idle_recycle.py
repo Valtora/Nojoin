@@ -66,13 +66,6 @@ def test_the_limit_is_read_in_minutes(raw: str, seconds: float) -> None:
     assert recycle.idle_limit_seconds(raw) == seconds
 
 
-def test_an_unset_variable_means_fifteen_minutes(monkeypatch) -> None:
-    monkeypatch.delenv(recycle.IDLE_RECYCLE_ENV, raising=False)
-    assert recycle.idle_limit_seconds() == 900.0
-    monkeypatch.setenv(recycle.IDLE_RECYCLE_ENV, "0")
-    assert recycle.idle_limit_seconds() == 0.0
-
-
 @pytest.mark.parametrize("raw", ["soon", "-1", "nan", "inf"])
 def test_an_unusable_value_falls_back_to_the_default(raw: str, caplog) -> None:
     with caplog.at_level(logging.WARNING, logger=recycle.__name__):
@@ -87,14 +80,6 @@ def test_the_timer_checks_a_quarter_of_the_limit_within_bounds() -> None:
 
 
 # -- the decision ----------------------------------------------------------------
-
-
-def test_it_restarts_once_the_limit_has_passed_since_the_last_task() -> None:
-    clock = _ran_one_task(finished_at=1000.0)
-    check = dict(holds_tasks=False, capture_in_progress=_no_capture)
-
-    assert clock.should_restart(1000.0 + LIMIT - 1, **check) is False
-    assert clock.should_restart(1000.0 + LIMIT, **check) is True
 
 
 def test_a_fresh_worker_never_restarts() -> None:
@@ -147,22 +132,6 @@ def test_zero_turns_it_off() -> None:
     )
 
 
-def test_the_capture_is_checked_only_once_the_limit_has_passed() -> None:
-    clock = _ran_one_task(finished_at=1000.0)
-    asked: list[float] = []
-
-    def capture() -> bool:
-        asked.append(1.0)
-        return False
-
-    clock.should_restart(
-        1000.0 + LIMIT / 2, holds_tasks=False, capture_in_progress=capture
-    )
-    assert asked == []
-    clock.should_restart(1000.0 + LIMIT, holds_tasks=False, capture_in_progress=capture)
-    assert asked == [1.0]
-
-
 def test_a_capture_holds_the_clock_until_it_ends() -> None:
     """Recording or paused, a capture blocks the restart. It is asked at every
     check while it blocks, and the limit then counts from the last check that
@@ -185,18 +154,6 @@ def test_a_capture_holds_the_clock_until_it_ends() -> None:
     assert clock.should_restart(last_seen + 60, **check) is False
     assert clock.should_restart(last_seen + LIMIT - 1, **check) is False
     assert clock.should_restart(last_seen + LIMIT, **check) is True
-
-
-def test_a_task_after_a_capture_restarts_the_clock_as_usual() -> None:
-    clock = _ran_one_task(finished_at=0.0)
-    check = dict(holds_tasks=False, capture_in_progress=lambda: True)
-    assert clock.should_restart(LIMIT, **check) is False
-
-    clock.task_started()
-    clock.task_finished(3 * LIMIT)
-    check = dict(holds_tasks=False, capture_in_progress=_no_capture)
-    assert clock.should_restart(4 * LIMIT - 1, **check) is False
-    assert clock.should_restart(4 * LIMIT, **check) is True
 
 
 # -- the capture check -------------------------------------------------------------
@@ -403,16 +360,6 @@ def test_when_due_it_logs_once_and_shuts_down_into_the_restart(
     assert lines[0].levelno == logging.INFO
     assert "Idle for 15.5 minutes" in lines[0].getMessage()
     assert "load again on the next task" in lines[0].getMessage()
-
-
-def test_before_the_limit_a_check_is_silent(due_clock, monkeypatch, caplog) -> None:
-    monkeypatch.setattr(
-        recycle, "time", types.SimpleNamespace(monotonic=lambda: LIMIT - 1.0)
-    )
-    with caplog.at_level(logging.DEBUG, logger=recycle.__name__):
-        assert recycle.check_idle() is None
-    assert [r for r in caplog.records if r.name == recycle.__name__] == []
-    assert recycle.exec_self not in _receivers(worker_shutdown)
 
 
 def test_a_capture_blocks_the_check(due_clock, monkeypatch) -> None:

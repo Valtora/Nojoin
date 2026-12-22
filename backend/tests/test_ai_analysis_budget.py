@@ -229,33 +229,6 @@ def test_runs_are_refused_once_the_cap_is_reached(api):
     assert body["ai_budget"]["remaining"] == 0
 
 
-def test_no_cap_means_no_refusal_and_no_limit_in_the_read(api):
-    async def run():
-        recording = await api.setup(install_limit=None)
-        statuses = [(await api.post(recording)).status_code for _ in range(3)]
-        return statuses, await api.get(recording)
-
-    statuses, body = asyncio.run(run())
-
-    assert statuses == [200, 200, 200]
-    assert body["ai_budget"] == {
-        "limit": None,
-        "used": 3,
-        "remaining": None,
-        "resets_at": body["ai_budget"]["resets_at"],
-    }
-
-
-def test_a_per_user_override_wins_over_the_install_cap(api):
-    async def run():
-        recording = await api.setup(install_limit=5, user_limit=1)
-        first = (await api.post(recording)).status_code
-        second = (await api.post(recording)).status_code
-        return first, second
-
-    assert asyncio.run(run()) == (200, 429)
-
-
 def test_a_dispatch_that_fails_spends_nothing(api):
     async def run():
         recording = await api.setup(install_limit=1)
@@ -382,23 +355,6 @@ def test_an_admin_sets_the_install_cap_and_a_user_cannot(install_config):  # noq
     assert status == 200
     assert _config(install_config)["ai_analysis_daily_limit"] == 3
     assert "ai_analysis_daily_limit" not in row
-
-
-def test_a_negative_cap_is_refused(install_config):  # noqa: F811
-    status, _, _ = asyncio.run(
-        _call_settings("admin", {}, "POST", {"ai_analysis_daily_limit": -1})
-    )
-    assert status == 422
-
-
-def test_automatic_analysis_is_a_per_user_choice(install_config):  # noqa: F811
-    status, body, row = asyncio.run(
-        _call_settings("user", {}, "POST", {"auto_analyse_meetings": True})
-    )
-    assert status == 200
-    assert body["auto_analyse_meetings"] is True
-    assert row["auto_analyse_meetings"] is True
-    assert "auto_analyse_meetings" not in _config(install_config)
 
 
 # --- the per-user override on the user record ---

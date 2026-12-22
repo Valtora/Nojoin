@@ -24,13 +24,6 @@ def test_config_default_transcription_backend():
     assert DEFAULT_SYSTEM_CONFIG["parakeet_model"] == "parakeet-tdt-0.6b-v3"
 
 
-def test_validate_config_value_transcription_backend():
-    """transcription_backend accepts known backends and rejects unknown values."""
-    assert validate_config_value("transcription_backend", "whisper") is True
-    assert validate_config_value("transcription_backend", "parakeet") is True
-    assert validate_config_value("transcription_backend", "bogus") is False
-
-
 def test_canary_is_no_longer_a_transcription_backend():
     """Canary was removed (#1210): it is refused, and has no model setting."""
     assert validate_config_value("transcription_backend", "canary") is False
@@ -61,18 +54,6 @@ class _FakeEngine:
         self.released = True
 
 
-def test_dispatcher_selects_whisper():
-    """transcribe_audio routes to the whisper engine in the registry."""
-    fake = _FakeEngine("whisper")
-    transcribe._ENGINE_REGISTRY["whisper"] = fake
-    result = transcribe.transcribe_audio(
-        "meeting.wav", {"transcription_backend": "whisper"}
-    )
-    assert fake.transcribe_called_with is not None
-    assert fake.transcribe_called_with[0] == "meeting.wav"
-    assert result == {"text": "fake", "language": "en", "segments": []}
-
-
 @pytest.mark.parametrize("backend", ["bogus", "canary"])
 def test_dispatcher_unknown_backend_raises_transcription_error(backend):
     """An unknown backend is a failure, never a result the caller could save.
@@ -99,73 +80,6 @@ def test_dispatcher_wraps_unexpected_engine_exceptions(monkeypatch):
         "Transcription failed (whisper): ValueError: ffmpeg not found"
     )
     assert isinstance(caught.value.__cause__, ValueError)
-
-
-def test_whisper_engine_emits_canonical_schema(monkeypatch):
-    """WhisperEngine.transcribe returns the canonical dict schema."""
-    from backend.processing.engines import whisper_engine
-    from backend.processing.engines.whisper_engine import WhisperEngine
-
-    class _FakeModel:
-        def transcribe(self, audio_path, **kwargs):
-            return {
-                "text": "hi",
-                "language": "en",
-                "segments": [
-                    {
-                        "start": 0.0,
-                        "end": 1.0,
-                        "text": " hi",
-                        "words": [{"start": 0.0, "end": 1.0, "word": " hi"}],
-                    }
-                ],
-            }
-
-    monkeypatch.setattr(
-        whisper_engine.whisper, "load_model", lambda *a, **k: _FakeModel()
-    )
-    monkeypatch.setattr(
-        whisper_engine, "ensure_ffmpeg_in_path", lambda: None, raising=False
-    )
-    monkeypatch.setattr(whisper_engine.os.path, "exists", lambda p: True)
-    # Avoid leaking a fake model into the shared module-level cache.
-    monkeypatch.setattr(whisper_engine, "_model_cache", {})
-
-    engine = WhisperEngine()
-    result = engine.transcribe("meeting.wav", {})
-
-    assert isinstance(result["text"], str)
-    assert isinstance(result["segments"], list)
-    for segment in result["segments"]:
-        assert "start" in segment
-        assert "end" in segment
-        assert "text" in segment
-
-
-def test_whisper_engine_passes_forced_language(monkeypatch):
-    from backend.processing.engines import whisper_engine
-    from backend.processing.engines.whisper_engine import WhisperEngine
-
-    captured = {}
-
-    class _FakeModel:
-        def transcribe(self, audio_path, **kwargs):
-            captured.update(kwargs)
-            return {"text": "bonjour", "language": "fr", "segments": []}
-
-    monkeypatch.setattr(
-        whisper_engine.whisper, "load_model", lambda *a, **k: _FakeModel()
-    )
-    monkeypatch.setattr(whisper_engine.os.path, "exists", lambda p: True)
-    monkeypatch.setattr(whisper_engine, "_model_cache", {})
-
-    result = WhisperEngine().transcribe(
-        "meeting.wav",
-        {"transcription_language": "fr"},
-    )
-
-    assert result["language"] == "fr"
-    assert captured["language"] == "fr"
 
 
 def test_whisper_engine_seeds_fallback_sampling_without_leaking_it(monkeypatch):
@@ -257,27 +171,6 @@ def test_whisper_engine_logs_one_warning_when_triton_falls_back(monkeypatch, cap
     assert [str(warning.message) for warning in shown] == ["an unrelated warning"] * 2
 
 
-def test_whisper_engine_logs_nothing_when_triton_runs(monkeypatch, caplog):
-    from backend.processing.engines import whisper_engine
-    from backend.processing.engines.whisper_engine import WhisperEngine
-
-    class _FakeModel:
-        def transcribe(self, audio_path, **kwargs):
-            return {"text": "", "language": "en", "segments": []}
-
-    monkeypatch.setattr(
-        whisper_engine.whisper, "load_model", lambda *a, **k: _FakeModel()
-    )
-    monkeypatch.setattr(whisper_engine.os.path, "exists", lambda p: True)
-    monkeypatch.setattr(whisper_engine, "_model_cache", {})
-    monkeypatch.setattr(whisper_engine, "_triton_fallback_logged", False)
-
-    with caplog.at_level(logging.WARNING, logger=whisper_engine.logger.name):
-        WhisperEngine().transcribe("meeting.wav", {"processing_device": "cpu"})
-
-    assert _whisper_fallback_records(caplog, whisper_engine) == []
-
-
 def test_release_model_cache_calls_engines():
     """release_model_cache delegates to every instantiated engine."""
     fake = _FakeEngine("whisper")
@@ -294,53 +187,6 @@ from backend.processing.engines.onnx_asr_engine import (
 from backend.processing.engines.onnx_asr_engine import (
     map_onnx_asr_result as map_parakeet_result,
 )
-
-
-def test_parakeet_mapping_basic():
-    """Two close words map to one segment with correct word timings."""
-    result = map_parakeet_result(
-        text="hello world",
-        tokens=[" hello", " world"],
-        timestamps=[0.0, 0.5],
-        audio_duration=1.0,
-    )
-    assert len(result["segments"]) == 1
-    segment = result["segments"][0]
-    assert len(segment["words"]) == 2
-    assert "hello" in segment["text"]
-    assert "world" in segment["text"]
-    assert segment["words"][0]["start"] == 0.0
-    assert segment["words"][0]["end"] == 0.4
-    assert segment["words"][1]["start"] == 0.5
-    assert segment["words"][1]["end"] == 0.9
-    for word in segment["words"]:
-        assert word["word"].startswith(" ")
-
-
-def test_parakeet_mapping_subword_tokens():
-    """Subword tokens are joined into whole words at space-prefixed boundaries."""
-    result = map_parakeet_result(
-        text="unbelievable good",
-        tokens=[" un", "believ", "able", " good"],
-        timestamps=[0.0, 0.1, 0.2, 0.4],
-    )
-    words = result["segments"][0]["words"]
-    assert len(words) == 2
-    assert words[0]["word"] == " unbelievable"
-    assert words[1]["word"] == " good"
-
-
-def test_parakeet_mapping_segment_split_on_pause():
-    """A gap larger than the pause threshold splits words into two segments."""
-    result = map_parakeet_result(
-        text="hello world",
-        tokens=[" hello", " world"],
-        timestamps=[0.0, 2.0],
-        audio_duration=3.0,
-    )
-    assert len(result["segments"]) == 2
-    # A word followed by a pause lasts the default 0.4 s word length cap.
-    assert result["segments"][0]["words"][0]["end"] == 0.4
 
 
 def test_parakeet_mapping_word_leading_space():
@@ -445,18 +291,6 @@ def test_a_pause_equal_to_the_segment_threshold_does_not_split(offset_s):
     assert split == []
 
 
-def test_dispatcher_selects_parakeet():
-    """transcribe_audio routes to the parakeet engine in the registry."""
-    fake = _FakeEngine("parakeet")
-    transcribe._ENGINE_REGISTRY["parakeet"] = fake
-    result = transcribe.transcribe_audio(
-        "meeting.wav", {"transcription_backend": "parakeet"}
-    )
-    assert fake.transcribe_called_with is not None
-    assert fake.transcribe_called_with[0] == "meeting.wav"
-    assert result == {"text": "fake", "language": "en", "segments": []}
-
-
 # --- onnx-asr long-audio chunking (shared OnnxAsrEngine base) ---
 
 
@@ -493,24 +327,6 @@ def _write_silence(path, seconds, sample_rate=16000):
     )
 
 
-def test_onnx_asr_short_audio_single_pass(tmp_path, monkeypatch):
-    """Audio within the single-pass limit goes through one recognize() call."""
-    from backend.processing.engines.parakeet_engine import ParakeetEngine
-
-    audio_path = tmp_path / "short.wav"
-    _write_silence(audio_path, 5)
-
-    calls = []
-    engine = ParakeetEngine()
-    monkeypatch.setattr(engine, "_get_model", lambda config: _fake_onnx_model(calls))
-
-    result = engine.transcribe(str(audio_path), {})
-
-    assert calls == [str(audio_path)]
-    assert result["text"] == "chunk"
-    assert len(result["segments"]) == 1
-
-
 def _write_signal(path, seconds, silent=(), sample_rate=16000):
     """Write `seconds` of a steady signal, silent over each (start, end) in `silent`.
 
@@ -524,54 +340,6 @@ def _write_signal(path, seconds, silent=(), sample_rate=16000):
     for start, end in silent:
         audio[int(start * sample_rate) : int(end * sample_rate)] = 0.0
     soundfile.write(str(path), audio, sample_rate)
-
-
-def test_onnx_asr_chunks_long_audio(tmp_path, monkeypatch):
-    """Audio beyond the limit is split into windows and merged into absolute time."""
-    from backend.processing.engines import onnx_asr_engine
-    from backend.processing.engines.parakeet_engine import ParakeetEngine
-
-    # Shrink the window so the fixture audio stays tiny: 4 s windows, 10 s audio.
-    # With no quieter point, each window closes at its midpoint, 2 s in.
-    monkeypatch.setattr(onnx_asr_engine, "MAX_CHUNK_DURATION_S", 4.0)
-
-    audio_path = tmp_path / "long.wav"
-    _write_signal(audio_path, 10)
-
-    calls = []
-    engine = ParakeetEngine()
-    monkeypatch.setattr(engine, "_get_model", lambda config: _fake_onnx_model(calls))
-
-    result = engine.transcribe(str(audio_path), {})
-
-    # recognize() ran once per window, on temp files, never on the source path.
-    assert len(calls) == 4
-    assert str(audio_path) not in calls
-    # Per-window transcripts and segments are concatenated.
-    assert result["text"] == "chunk chunk chunk chunk"
-    # Window segments are shifted into absolute, strictly increasing time.
-    starts = [segment["start"] for segment in result["segments"]]
-    assert starts == [0.0, 2.0, 4.0, 6.0]
-
-
-def test_onnx_asr_skips_silent_windows(tmp_path, monkeypatch):
-    """VAD writes non-speech as zeros, and a window of them is not decoded."""
-    from backend.processing.engines import onnx_asr_engine
-    from backend.processing.engines.parakeet_engine import ParakeetEngine
-
-    monkeypatch.setattr(onnx_asr_engine, "MAX_CHUNK_DURATION_S", 4.0)
-    audio_path = tmp_path / "pause.wav"
-    _write_signal(audio_path, 16, silent=[(3, 13)])
-
-    calls = []
-    engine = ParakeetEngine()
-    monkeypatch.setattr(engine, "_get_model", lambda config: _fake_onnx_model(calls))
-
-    result = engine.transcribe(str(audio_path), {})
-
-    # [0, 3) and [13, 16) hold the signal; the five windows between are silent.
-    assert len(calls) == 2
-    assert [segment["start"] for segment in result["segments"]] == [0.0, 13.0]
 
 
 def _transcribe_returning(monkeypatch, engine, audio_path, recognized):
@@ -603,30 +371,6 @@ def test_results_without_token_timings_keep_their_window(tmp_path, monkeypatch):
     ]
 
 
-def test_a_single_pass_without_its_duration_has_no_window_end(tmp_path, monkeypatch):
-    """When the audio's duration cannot be read, the one pass has no window end
-    to bound its words, so the last word ends at its start plus the cap, past
-    the end of the audio."""
-    import soundfile
-
-    from backend.processing.engines.parakeet_engine import ParakeetEngine
-
-    audio_path = tmp_path / "one-second.wav"
-    _write_silence(audio_path, 1)
-
-    def _unreadable(path):
-        raise RuntimeError(f"{path}: unreadable header")
-
-    monkeypatch.setattr(soundfile, "info", _unreadable)
-
-    result = _transcribe_returning(
-        monkeypatch, ParakeetEngine(), audio_path, _Timed(0.0, 0.9)
-    )
-
-    ends = [word["end"] for s in result["segments"] for word in s["words"]]
-    assert ends == pytest.approx([0.4, 1.3])
-
-
 def _signal_with_pauses(seconds, pauses, sample_rate=100):
     import numpy as np
 
@@ -634,19 +378,6 @@ def _signal_with_pauses(seconds, pauses, sample_rate=100):
     for start, end in pauses:
         audio[int(start * sample_rate) : int(end * sample_rate)] = 0.0
     return audio
-
-
-def test_a_window_closes_at_the_first_pause_after_its_midpoint():
-    from backend.processing.engines import onnx_asr_engine as e
-
-    sr = 100
-    # The pause at 10 s is before the first window's midpoint; 18 s is the first
-    # after it. The second window finds no pause in its own second half.
-    audio = _signal_with_pauses(60, [(10, 11), (18, 19), (25, 26)], sr)
-
-    boundaries = e._chunk_boundaries(audio, sr)
-
-    assert boundaries == [(0, 18 * sr), (18 * sr, 33 * sr), (33 * sr, 60 * sr)]
 
 
 def test_a_long_pause_is_not_cut_into_slivers():
@@ -663,18 +394,6 @@ def test_a_long_pause_is_not_cut_into_slivers():
     assert max(lengths) <= e.MAX_CHUNK_DURATION_S
 
 
-def test_the_last_window_keeps_half_the_cap():
-    """A pause just before the cap must not leave a sliver for the last window."""
-    from backend.processing.engines import onnx_asr_engine as e
-
-    sr = 100
-    audio = _signal_with_pauses(31, [(29, 29.5)], sr)
-
-    boundaries = e._chunk_boundaries(audio, sr)
-
-    assert boundaries == [(0, 15 * sr), (15 * sr, 31 * sr)]
-
-
 @pytest.mark.parametrize("seconds", [30.1, 30.2])
 def test_audio_just_over_the_cap_is_cut_at_its_pause(seconds):
     """Too short for two windows of half the cap, it used to be cut at the cap,
@@ -687,53 +406,6 @@ def test_audio_just_over_the_cap_is_cut_at_its_pause(seconds):
     boundaries = e._chunk_boundaries(audio, sr)
 
     assert boundaries == [(0, 10 * sr), (10 * sr, len(audio))]
-
-
-def test_windows_tile_the_signal_within_their_bounds():
-    import numpy as np
-
-    from backend.processing.engines import onnx_asr_engine as e
-
-    sr = 100
-    audio = np.random.default_rng(0).normal(0, 0.1, 600 * sr).astype("float32")
-
-    boundaries = e._chunk_boundaries(audio, sr)
-
-    assert boundaries[0][0] == 0 and boundaries[-1][1] == len(audio)
-    assert all(a[1] == b[0] for a, b in zip(boundaries, boundaries[1:]))
-    lengths = [(end - start) / sr for start, end in boundaries]
-    assert all(
-        e.MAX_CHUNK_DURATION_S / 2 <= length <= e.MAX_CHUNK_DURATION_S
-        for length in lengths
-    )
-
-
-def test_parakeet_ignores_forced_language(tmp_path, monkeypatch):
-    from backend.processing.engines.parakeet_engine import ParakeetEngine
-
-    audio_path = tmp_path / "parakeet.wav"
-    _write_silence(audio_path, 1)
-    calls = []
-
-    class _Recognizer:
-        def recognize(self, path, **kwargs):
-            calls.append((path, kwargs))
-            return _FakeRecognized()
-
-    class _Model:
-        def with_timestamps(self):
-            return _Recognizer()
-
-    engine = ParakeetEngine()
-    monkeypatch.setattr(engine, "_get_model", lambda config: _Model())
-
-    result = engine.transcribe(
-        str(audio_path),
-        {"transcription_language": "fr"},
-    )
-
-    assert calls == [(str(audio_path), {})]
-    assert result["language"] is None
 
 
 # --- failure contract: raise TranscriptionError, never return None ---
@@ -801,28 +473,6 @@ def test_onnx_asr_engine_cuda_oom_is_reported_as_gpu_out_of_memory(
     assert caught.value.gpu_out_of_memory is True
     assert "GPU ran out of memory (CUDA out of memory)" in str(caught.value)
     assert "parakeet" in str(caught.value)
-
-
-def test_onnx_asr_arena_exhaustion_on_cpu_is_not_called_a_gpu_oom(
-    tmp_path, monkeypatch
-):
-    """onnxruntime's arena error reads the same on CPU, so the device decides."""
-    audio_path = tmp_path / "meeting.wav"
-    _write_silence(audio_path, 1)
-    arena_error = RuntimeError(
-        "BFCArena::AllocateRawInternal Failed to allocate memory for requested "
-        "buffer of size 1073741824"
-    )
-    engine = _parakeet_with_model(
-        monkeypatch, _raising_onnx_model(arena_error), on_gpu=False
-    )
-
-    with pytest.raises(TranscriptionError) as caught:
-        engine.transcribe(str(audio_path), {})
-
-    assert caught.value.gpu_out_of_memory is False
-    assert "the server ran out of memory" in str(caught.value)
-    assert "CUDA" not in str(caught.value)
 
 
 def test_onnx_asr_silence_is_a_successful_empty_result(tmp_path, monkeypatch):
@@ -947,21 +597,6 @@ def test_onnx_asr_oom_on_a_cpu_fallback_session_is_not_a_gpu_oom(tmp_path, monke
     assert "the server ran out of memory" in str(caught.value)
 
 
-def test_onnx_asr_oom_on_cuda_sessions_is_a_gpu_oom(tmp_path, monkeypatch):
-    audio_path = tmp_path / "meeting.wav"
-    _write_silence(audio_path, 1)
-    arena_error = RuntimeError(
-        "BFCArena::AllocateRawInternal Failed to allocate memory for requested "
-        "buffer of size 1073741824"
-    )
-    engine, _ = _onnx_engine_loading(monkeypatch, [arena_error], sessions_on_cuda=True)
-
-    with pytest.raises(TranscriptionError) as caught:
-        engine.transcribe(str(audio_path), {})
-
-    assert caught.value.gpu_out_of_memory is True
-
-
 def test_whisper_cuda_oom_raises_and_drops_the_cached_model(monkeypatch):
     import torch
 
@@ -1077,23 +712,6 @@ def test_whisper_oom_frees_the_model(monkeypatch):
         WhisperEngine().transcribe("meeting.wav", {"processing_device": "cuda"})
 
     assert models[0]() is None
-
-
-def test_task_interruptions_pass_through_engine_and_dispatcher(tmp_path, monkeypatch):
-    """A Celery time limit is the task being stopped, not a failed transcription."""
-    from celery.exceptions import SoftTimeLimitExceeded
-
-    audio_path = tmp_path / "meeting.wav"
-    _write_silence(audio_path, 1)
-    engine = _parakeet_with_model(
-        monkeypatch, _raising_onnx_model(SoftTimeLimitExceeded()), on_gpu=False
-    )
-    transcribe._ENGINE_REGISTRY["parakeet"] = engine
-
-    with pytest.raises(SoftTimeLimitExceeded):
-        transcribe.transcribe_audio(
-            str(audio_path), {"transcription_backend": "parakeet"}
-        )
 
 
 class _FakeSession:

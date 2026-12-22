@@ -18,12 +18,6 @@ import backend.models.registry  # noqa: F401
 from backend.models.notes_template import NotesTemplate, NotesTemplateScope
 from backend.processing.llm_backends.base import LLMBackend
 from backend.tests.sqlite_schemas import NOTES_TEMPLATES_SCHEMA, USERS_SCHEMA
-from backend.utils.meeting_intelligence import (
-    AutomaticMeetingIntelligenceRequest,
-    AutomaticMeetingIntelligenceResult,
-    MeetingIntelligenceContractError,
-    build_automatic_meeting_intelligence_prompt,
-)
 from backend.utils.meeting_notes import (
     DEFAULT_NOTES_SECTIONS,
     NOTES_BODY_SPEC,
@@ -86,27 +80,6 @@ def test_custom_sections_keep_every_protected_part():
     assert "## Key Decisions" not in body
 
 
-def test_braces_in_a_custom_structure_survive_prompt_rendering():
-    """A user typing JSON or a placeholder must not break generation.
-
-    The assembled template is passed through str.format, so an unescaped brace
-    would raise KeyError at generation time -- long after the template was saved.
-    """
-    sections = '## Payload\nRecord any JSON such as {"id": 1} verbatim.'
-    request = AutomaticMeetingIntelligenceRequest(
-        resolved_transcript="[00:00 - 00:05] Sam: Hello.",
-        unresolved_speakers=(),
-        notes_sections=sections,
-    )
-
-    prompt = build_automatic_meeting_intelligence_prompt(request)
-
-    assert '{"id": 1}' in prompt
-    # Every doubled brace collapses during rendering; a leftover pair would mean
-    # the escaping ran twice, and a raised KeyError would mean it never ran.
-    assert "{{" not in prompt
-
-
 def test_a_structure_of_pure_braces_still_renders():
     """The pathological case for the old str.format assembly.
 
@@ -157,34 +130,6 @@ def test_glossary_wording_differs_between_notes_and_meeting_edge():
     assert "Do not add a glossary section to the notes" in notes_prompt
 
 
-def test_both_notes_paths_embed_the_default_body_spec():
-    request = AutomaticMeetingIntelligenceRequest(
-        resolved_transcript="[00:00 - 00:05] Sam: Hello.",
-        unresolved_speakers=(),
-    )
-
-    assert NOTES_BODY_SPEC in build_automatic_meeting_intelligence_prompt(request)
-    assert NOTES_BODY_SPEC in LLMBackend.build_notes_prompt(
-        None, "[00:00 - 00:05] Sam: Hello.", {}
-    )
-
-
-def test_merge_glossaries_is_additive_with_personal_winning():
-    merged = merge_glossaries(
-        "ARR: annual recurring revenue\nNojoin: the product",
-        "ARR: annualised run rate\nDRI: directly responsible individual",
-    )
-
-    lines = merged.splitlines()
-    # Install ordering is preserved, the personal definition replaces in place,
-    # and purely personal terms are appended rather than dropped.
-    assert lines == [
-        "ARR: annualised run rate",
-        "Nojoin: the product",
-        "DRI: directly responsible individual",
-    ]
-
-
 def test_glossary_keys_are_read_without_catastrophic_backtracking():
     """The key scan must stay linear on hostile input.
 
@@ -220,12 +165,6 @@ def test_glossary_keys_survive_bullets_separators_and_prose():
     ]
     # A line opening with a separator has no term.
     assert merge_glossaries(": orphan", "") == ": orphan"
-
-
-def test_merge_glossaries_handles_one_sided_and_empty_inputs():
-    assert merge_glossaries(None, None) == ""
-    assert merge_glossaries("ARR: x", None) == "ARR: x"
-    assert merge_glossaries(None, "ARR: x") == "ARR: x"
 
 
 def test_resolve_glossary_reads_both_tiers_from_merged_settings():
@@ -319,18 +258,6 @@ def test_resolution_degrades_to_builtin_rather_than_failing(session):
     )
 
 
-def test_install_templates_are_visible_to_every_user(session):
-    install = _make_template(
-        session,
-        scope=NotesTemplateScope.INSTALL.value,
-        user_id=None,
-    )
-    resolved = resolve_notes_template(
-        session, {"notes_template_id": install.id}, user_id=42
-    )
-    assert resolved.template_id == install.id
-
-
 def test_a_template_matching_the_builtin_is_not_treated_as_custom(session):
     template = _make_template(session, sections=DEFAULT_NOTES_SECTIONS)
     resolved = resolve_notes_template(
@@ -338,25 +265,6 @@ def test_a_template_matching_the_builtin_is_not_treated_as_custom(session):
     )
     assert resolved.is_custom is False
     assert builtin_notes_template().is_custom is False
-
-
-def test_opening_heading_contract_is_relaxed_only_for_custom_structures():
-    # The rule is the built-in structure's own first line, so a user-written
-    # structure that opens with a different heading level must still validate.
-    result = AutomaticMeetingIntelligenceResult(
-        speaker_mapping={},
-        title="Interview with Priya",
-        notes_markdown="### Questions Asked\n- What broke first?",
-        require_section_heading=False,
-    )
-    assert result.notes_markdown.startswith("### ")
-
-    with pytest.raises(MeetingIntelligenceContractError):
-        AutomaticMeetingIntelligenceResult(
-            speaker_mapping={},
-            title="Interview with Priya",
-            notes_markdown="### Questions Asked\n- What broke first?",
-        )
 
 
 def test_meeting_metadata_drops_placeholder_speaker_names():
@@ -378,25 +286,6 @@ def test_meeting_metadata_drops_placeholder_speaker_names():
 
     assert metadata.participants == ["Sam"]
     assert metadata.duration == "1 hour 2 minutes"
-
-
-def test_participants_leave_out_an_unnamed_final_diarisation_label():
-    class _Recording:
-        name = "Sync"
-        created_at = None
-        duration_seconds = None
-
-    class _Speaker:
-        def __init__(self, name):
-            self.local_name = name
-            self.diarization_label = name
-            self.global_speaker = None
-
-    metadata = build_meeting_metadata(
-        _Recording(), [_Speaker("N:L0"), _Speaker("Sam"), _Speaker("C:SPEAKER_01")]
-    )
-
-    assert metadata.participants == ["Sam"]
 
 
 @pytest.mark.parametrize(

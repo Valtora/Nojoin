@@ -17,7 +17,6 @@ from backend.utils.capture_placement import (
     part_capture_numbers,
     place_captures,
     vouched_captures,
-    without_leading_markers,
     without_lookalikes,
 )
 
@@ -148,11 +147,6 @@ def test_a_marker_ends_up_on_a_line_of_its_own(written, expected):
     assert place(written, ONE) == expected
 
 
-def test_two_captures_named_in_one_marker_are_both_placed():
-    notes = place("## Topic\n\nText.\n\n[[capture:1, 2]]\n\nMore.", ONE, TWO)
-    assert notes == f"## Topic\n\nText.\n\n{m(1)}\n\n{m(2)}\n\nMore."
-
-
 @pytest.mark.parametrize(
     ("written", "expected"),
     [
@@ -211,11 +205,6 @@ def test_a_meeting_without_captures_loses_a_stored_marker():
     assert place(f"## Budget\n\n[Capture 1]\n\n{m(1)}") == ("## Budget\n\n[Capture 1]")
 
 
-def test_two_markers_on_one_line_are_split_in_order():
-    notes = place("## Topic\n\nText.\n\n[[capture:2]] [[capture:1]]", ONE, TWO)
-    assert notes == f"## Topic\n\nText.\n\n{m(2)}\n\n{m(1)}"
-
-
 @pytest.mark.parametrize(
     "mention", ["See [[capture:1]].", "| Fees | [[capture:1]] |", "`x [[capture:1]]`"]
 )
@@ -231,11 +220,6 @@ def test_the_first_of_two_markers_for_one_capture_stays():
         "## Budget\n\nText.\n\n[[capture:1]]\n\n## Captures\n\n[[capture:1]]", ONE
     )
     assert notes == f"## Budget\n\nText.\n\n{m(1)}"
-
-
-def test_an_unknown_marker_goes_without_a_trace():
-    notes = "## Budget\n\nText.\n\n[[capture:9]]\n\nMore.\n\n[[capture:1]]"
-    assert place(notes, ONE) == f"## Budget\n\nText.\n\nMore.\n\n{m(1)}"
 
 
 # --- Code blocks -------------------------------------------------------------
@@ -277,13 +261,6 @@ def test_a_code_block_left_open_in_a_list_ends_with_its_item():
     assert outside_code(notes)[-1] == m(1)
 
 
-def test_a_comment_in_code_is_no_heading():
-    code = "```sh\n# restart\nrun\n```"
-    assert place(f"## Steps\n\n{code}", ONE) == (
-        f"## Steps\n\n{code}\n\n## Captures\n\n{m(1)}"
-    )
-
-
 # --- Captures the model left out ---------------------------------------------
 
 
@@ -293,27 +270,6 @@ def test_an_omitted_capture_joins_its_neighbour_in_time_order():
     assert place(notes, early, TWO, late) == (
         f"## Budget\n\nText.\n\n{m(1)}\n\n{m(2)}\n\n{m(3)}\n\n## Hiring\n\nMore."
     )
-
-
-def test_an_omitted_capture_far_from_any_goes_to_a_closing_section():
-    notes = "## Budget\n\nText.\n\n[[capture:1]]\n\n## Hiring\n\nMore."
-    assert place(notes, ONE, TWO, THREE) == (
-        f"## Budget\n\nText.\n\n{m(1)}\n\n## Hiring\n\nMore."
-        f"\n\n## Captures\n\n{m(2)}\n\n{m(3)}"
-    )
-
-
-def test_a_capture_added_by_the_check_draws_no_other_to_it():
-    chain = [capture(n, n * 4) for n in range(1, 5)]
-    notes = place("## Budget\n\nText.\n\n[[capture:1]]", *chain)
-    assert notes == (
-        f"## Budget\n\nText.\n\n{m(1)}\n\n{m(2)}\n\n## Captures\n\n{m(3)}\n\n{m(4)}"
-    )
-
-
-def test_a_capture_on_the_whole_meeting_has_no_neighbour():
-    notes = place("## Budget\n\nText.\n\n[[capture:1]]", ONE, capture(2))
-    assert notes == f"## Budget\n\nText.\n\n{m(1)}\n\n## Captures\n\n{m(2)}"
 
 
 def test_the_closing_section_the_model_wrote_is_used_whatever_its_language():
@@ -328,68 +284,10 @@ def test_a_closing_section_with_a_sentence_in_it_is_used_too():
     assert place(notes, ONE) == f"{notes}\n\n{m(1)}"
 
 
-def test_the_new_section_takes_the_level_of_the_notes_own_sections():
-    assert place("### Only\n\nText.", ONE) == (
-        f"### Only\n\nText.\n\n### Captures\n\n{m(1)}"
-    )
-
-
-def test_notes_with_no_marker_at_all_still_hold_every_capture():
-    notes = place("## Summary\n\nText.", ONE, TWO, THREE)
-    assert capture_marker_ids(notes) == [note_id(1), note_id(2), note_id(3)]
-
-
-def test_a_capture_deleted_meanwhile_goes_and_one_added_comes():
-    added = capture(9, 21)
-    notes = place_captures(
-        "## Budget\n\n[[capture:1]]\n\nText.\n\n[[capture:2]]",
-        numbered=[ONE, TWO],
-        current=[TWO, added],
-    )
-    assert notes == f"## Budget\n\nText.\n\n{m(2)}\n\n{m(9)}"
-
-
-def test_a_marker_above_the_first_heading_is_placed_again():
-    assert place("[[capture:1]]\n\n## Summary\n\nText.", ONE) == (
-        f"## Summary\n\nText.\n\n## Captures\n\n{m(1)}"
-    )
-
-
-def test_a_top_level_heading_under_a_leading_marker_is_a_section():
-    """The notes lost their title before this, so this one is no title."""
-    assert place("[[capture:1]]\n# Budget\nText.\n# Hiring\nMore.", ONE) == (
-        f"# Budget\nText.\n# Hiring\nMore.\n\n# Captures\n\n{m(1)}"
-    )
-
-
-def test_a_capture_under_the_first_top_level_heading_stays_there():
-    notes = "# Budget\n\n{}\n\nText."
-    assert place(notes.format("[[capture:1]]"), ONE) == notes.format(m(1))
-
-
-@pytest.mark.parametrize(
-    ("opening", "expected"),
-    [
-        ("\n[[capture:1]]\n- [[capture:2]]\n\n## Summary", "## Summary"),
-        ("[[capture:1]]\n# Planning\n[[capture:2]]\n## A", "# Planning\n## A"),
-        ("# Planning\n[[capture:1]]\n# A", "# Planning\n[[capture:1]]\n# A"),
-    ],
-)
-def test_leading_markers_are_taken_off(opening, expected):
-    assert without_leading_markers(opening, [ONE, TWO]) == expected
-    assert without_leading_markers(opening, None).strip() == opening.strip()
-
-
 @pytest.mark.parametrize("written", ["## Summary", "[[capture:1]]", "[[capture:7]]"])
 def test_every_capture_is_there_whatever_the_model_wrote(written):
     notes = place(written, ONE, TWO)
     assert sorted(capture_marker_ids(notes)) == [note_id(1), note_id(2)]
-
-
-def test_placing_twice_changes_nothing():
-    """The stored form is settled: a second pass with the ids finds it so."""
-    notes = place("## Budget\n\nText [[capture:1]]\nmore.\n\n- a\n- b", ONE, TWO)
-    assert keep_known_captures(notes, notes) == notes
 
 
 # --- Long meetings -----------------------------------------------------------

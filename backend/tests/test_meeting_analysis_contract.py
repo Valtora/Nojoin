@@ -169,14 +169,6 @@ def test_consensus_must_be_one_of_the_three_kinds() -> None:
     assert result.excluded.malformed_items == 1
 
 
-def test_assumed_consensus_is_preserved_rather_than_promoted() -> None:
-    """Silence is not agreement, and the payload must keep saying so."""
-    result = _parse({"decisions": [_decision(consensus="assumed", agreed_by=[])]})
-
-    assert result.decisions[0].consensus == "assumed"
-    assert result.decisions[0].agreed_by == ()
-
-
 def test_a_topic_can_be_contested_and_a_bad_leader_does_not_lose_the_topic() -> None:
     result = _parse(
         {

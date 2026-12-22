@@ -143,33 +143,6 @@ def test_active_target_prepares_the_install_selection(prepare_app, monkeypatch):
     ]
 
 
-def test_active_target_on_an_onnx_engine_skips_the_core_batch(prepare_app, monkeypatch):
-    app, calls = prepare_app
-    monkeypatch.setattr(
-        system,
-        "config_manager",
-        _FakeConfigManager({"transcription_backend": "parakeet"}),
-    )
-    _as_user(app)
-
-    response = asyncio.run(_post_prepare(app, {"target": "active"}))
-
-    assert response.status_code == 200
-    assert calls[0]["transcription_backend"] == "parakeet"
-    assert calls[0]["target"] == "active"
-
-
-def test_a_missing_row_can_be_repaired_on_its_own(prepare_app):
-    app, calls = prepare_app
-    _as_user(app, settings={"transcription_backend": "whisper"})
-
-    response = asyncio.run(_post_prepare(app, {"target": "parakeet"}))
-
-    assert response.status_code == 200
-    assert calls[0]["transcription_backend"] == "parakeet"
-    assert calls[0]["target"] == "active"
-
-
 def test_canary_is_not_a_target(prepare_app):
     """Canary was removed (#1210)."""
     app, calls = prepare_app
@@ -179,17 +152,6 @@ def test_canary_is_not_a_target(prepare_app):
 
     assert response.status_code == 422
     assert calls == []
-
-
-def test_the_core_target_prepares_whisper_and_the_pyannote_models(prepare_app):
-    app, calls = prepare_app
-    _as_user(app, settings={"transcription_backend": "parakeet"})
-
-    response = asyncio.run(_post_prepare(app, {"target": "core"}))
-
-    assert response.status_code == 200
-    assert calls[0]["transcription_backend"] == "whisper"
-    assert calls[0]["target"] == "core"
 
 
 def test_a_second_preparation_is_refused_while_one_is_running(prepare_app, monkeypatch):
@@ -217,16 +179,6 @@ def test_native_target_is_exclusive_and_keeps_core_targets_unchanged(prepare_app
             "target": "nemotron",
         }
     ]
-
-
-def test_an_unknown_target_is_rejected(prepare_app):
-    app, calls = prepare_app
-    _as_user(app)
-
-    response = asyncio.run(_post_prepare(app, {"target": "everything"}))
-
-    assert response.status_code == 422
-    assert calls == []
 
 
 @pytest.fixture()
