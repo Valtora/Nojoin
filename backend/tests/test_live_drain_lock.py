@@ -19,6 +19,7 @@ from backend.processing import live_transcribe, vad
 from backend.processing.live_drain_lock import recording_live_drain_lock
 from backend.processing.live_persistence import LivePublicationResult
 from backend.processing.live_settling import SettlingStepResult
+from backend.tests.live_drain_lock_probe import probe_lock
 from backend.tests.test_live_resume_lane import (
     ResumeLane,
     _read_audio,
@@ -110,15 +111,10 @@ def _hold_boundary(
     monkeypatch.setattr(live_transcribe, name, hold)
 
 
-def _probe_child_lock(recording_dir: str, result: Any) -> None:
-    with recording_live_drain_lock(Path(recording_dir)) as acquired:
-        result.put(acquired)
-
-
 def _child_lock_acquired(recording_dir: Path) -> bool:
     context = get_context("spawn")
     result = context.Queue()
-    child = context.Process(target=_probe_child_lock, args=(str(recording_dir), result))
+    child = context.Process(target=probe_lock, args=(str(recording_dir), result))
     child.start()
     try:
         acquired = result.get(timeout=15)
