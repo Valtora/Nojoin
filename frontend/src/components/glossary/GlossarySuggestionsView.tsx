@@ -19,7 +19,7 @@ import SuggestionRow, {
   SuggestionMeta,
   type SuggestionRowBusy,
 } from "@/components/suggestions/SuggestionRow";
-import { useSuggestionDrafts } from "@/components/suggestions/useSuggestionDrafts";
+import { changedFields, type SuggestionDrafts } from "@/components/suggestions/useSuggestionDrafts";
 import {
   plural,
   useRowFocus,
@@ -98,14 +98,19 @@ export function readGlossaryLine(
   return { term, meaning: meaning || null };
 }
 
+/** The field **Edit** opens. */
+export interface GlossaryDraft {
+  line: string;
+}
+
+const keyOf = ({ term }: GlossarySuggestion) => term;
+
 interface GlossarySuggestionsViewProps {
   recordingId: RecordingId;
   /** Suggestions are asked for only once the meeting has finished processing. */
   processed: boolean;
-}
-
-interface Draft {
-  line: string;
+  /** The caller's edits, held by the tab's section so they outlive the tab being closed. */
+  drafts: SuggestionDrafts<GlossaryDraft>;
 }
 
 /**
@@ -117,18 +122,17 @@ interface Draft {
 export default function GlossarySuggestionsView({
   recordingId,
   processed,
+  drafts,
 }: GlossarySuggestionsViewProps) {
   const list = useSuggestionList<GlossarySuggestion, GlossarySuggestions>({
     recordingId,
     processed,
     read: getGlossarySuggestions,
     request: generateGlossarySuggestions,
+    keyOf,
     messages: MESSAGES,
   });
-  const { state, setState, setNotice, setAnnouncement } = list;
-  const lineOf = (term: string) =>
-    state?.suggestions.find((suggestion) => suggestion.term === term)?.line;
-  const drafts = useSuggestionDrafts<Draft>((term, draft) => draft.line === lineOf(term));
+  const { state, settle, reloadIfChanged, setNotice, setAnnouncement } = list;
   const [addingAll, setAddingAll] = useState(false);
   const [busy, setBusy] = useState<Record<string, SuggestionRowBusy>>({});
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
@@ -139,26 +143,28 @@ export default function GlossarySuggestionsView({
     setRowErrors((current) => without(current, term));
   };
 
-  const lineToAdd = (suggestion: GlossarySuggestion) =>
-    drafts.current(suggestion.term)?.line ?? suggestion.line;
+  const lineToAdd = ({ term, line }: GlossarySuggestion) =>
+    drafts.changes(term, { line }).line ?? line;
 
   const add = async (suggestion: GlossarySuggestion, index: number) => {
     const { term } = suggestion;
     setBusy((current) => ({ ...current, [term]: "add" }));
     setRowErrors((current) => without(current, term));
+    setNotice(null);
     try {
       const result = await addGlossarySuggestions(recordingId, [
         { line: lineToAdd(suggestion), term },
       ]);
       forget(term);
       focusRow(index);
-      setState(result.state);
+      settle(result.state, [term]);
       setAnnouncement(
         result.added.length
           ? `Added ${term} to your glossary.`
           : `${term} is already in your glossary, so it was left as you wrote it.`,
       );
     } catch (error) {
+      if (await reloadIfChanged(error, () => focusRow(index))) return;
       setRowErrors((current) => ({
         ...current,
         [term]: getErrorMessage(error, `${term} could not be added.`),
@@ -171,13 +177,15 @@ export default function GlossarySuggestionsView({
   const dismiss = async (term: string, index: number) => {
     setBusy((current) => ({ ...current, [term]: "dismiss" }));
     setRowErrors((current) => without(current, term));
+    setNotice(null);
     try {
       const next = await dismissGlossarySuggestion(recordingId, term);
       forget(term);
       focusRow(index);
-      setState(next);
+      settle(next, [term]);
       setAnnouncement(`Dismissed ${term}.`);
     } catch (error) {
+      if (await reloadIfChanged(error, () => focusRow(index))) return;
       setRowErrors((current) => ({
         ...current,
         [term]: getErrorMessage(error, `${term} could not be dismissed.`),
@@ -198,7 +206,7 @@ export default function GlossarySuggestionsView({
       drafts.clear();
       setRowErrors({});
       focusRow(0);
-      setState(result.state);
+      settle(result.state, suggestions.map(keyOf));
       setAnnouncement(
         [
           `Added ${plural(result.added.length, "term", "terms")} to your glossary.`,
@@ -210,6 +218,11 @@ export default function GlossarySuggestionsView({
           .join(" "),
       );
     } catch (error) {
+      // Focus stays on Add all, which goes with the last row.
+      const placeFocus = (next: GlossarySuggestions) => {
+        if (!next.suggestions.length) focusRow(0);
+      };
+      if (await reloadIfChanged(error, placeFocus)) return;
       setNotice(getErrorMessage(error, "The suggestions could not be added."));
     } finally {
       setAddingAll(false);
@@ -221,8 +234,8 @@ export default function GlossarySuggestionsView({
       {suggestions.map((suggestion, index) => {
         const { term, kind, line, heard_as: heardAs } = suggestion;
         const editing = drafts.editing[term];
-        const saved = drafts.saved[term];
-        const shown = readGlossaryLine(saved?.line ?? line, saved ? null : heardAs);
+        const saved = changedFields({ line }, drafts.saved[term] ?? {}).line;
+        const shown = readGlossaryLine(saved ?? line, saved === undefined ? heardAs : null);
         return (
           <SuggestionRow
             key={term}
@@ -238,17 +251,16 @@ export default function GlossarySuggestionsView({
               cancel: `Cancel the edit of ${term}`,
             }}
             onAdd={() => void add(suggestion, index)}
-            onEdit={() => drafts.start(term, { line })}
+            onEdit={() => drafts.start(term)}
             onDismiss={() => void dismiss(term, index)}
-            onSave={() => drafts.save(term)}
+            onSave={() => drafts.save(term, { line })}
             onCancel={() => drafts.cancel(term)}
             editor={
               <Input
                 fieldSize="sm"
                 label={`Glossary entry for ${term}`}
                 hint="The line Add writes to your glossary, as Term: meaning."
-                value={editing?.line ?? ""}
-                autoFocus
+                value={editing?.line ?? line}
                 spellCheck={false}
                 maxLength={MAX_LINE_LENGTH}
                 onChange={(event) => drafts.change(term, { line: event.target.value })}
@@ -260,8 +272,8 @@ export default function GlossarySuggestionsView({
               <SuggestionMeta
                 items={[
                   KIND_LABELS[kind] ?? kind,
-                  !saved && heardAs && <>Heard as &ldquo;{heardAs}&rdquo;</>,
-                  saved && "Edited",
+                  saved === undefined && heardAs && <>Heard as &ldquo;{heardAs}&rdquo;</>,
+                  saved !== undefined && "Edited",
                 ]}
               />
             </p>

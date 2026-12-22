@@ -39,7 +39,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### People, tasks and calendar
 
 - A meeting's tasks now have a **Tasks** tab of their own after **Glossary**, on desktop as on a phone, on every meeting. It lists your tasks linked to the meeting, as the side column's **Tasks** panel did, which is gone (#1336).
-- On a processed meeting, **Suggest tasks** in the **Tasks** tab lists every action item the meeting agreed, with who it is for and any deadline it gave. **Add**, **Edit** and **Add all** make them your own tasks, linked to the meeting, and **Dismiss** hides one from you for good. It runs only when asked, on the AI provider Meeting Chat uses for you, and everyone the meeting is shared with can use it, viewers included (#1336).
+- On a processed meeting, **Suggest tasks** in the **Tasks** tab lists every action item the meeting agreed, with who it is for and any deadline it gave. **Add**, **Edit** and **Add all** make them your own tasks, linked to the meeting, and **Dismiss** hides one from you. It runs only when asked, on the AI provider Meeting Chat uses for you, and everyone the meeting is shared with can use it, viewers included (#1336).
 - **Review** on the notification about a calendar send now asks first when the page has a note that is not saved yet. Before, it left without asking (#1333).
 
 ### Settings and administration

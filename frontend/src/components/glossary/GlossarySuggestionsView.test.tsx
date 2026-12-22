@@ -21,7 +21,12 @@ vi.mock("@/lib/api", () => ({
   addGlossarySuggestions: (...args: unknown[]) => addGlossarySuggestions(...args),
 }));
 
-import GlossarySuggestionsView, { readGlossaryLine } from "./GlossarySuggestionsView";
+import { useSuggestionDrafts } from "@/components/suggestions/useSuggestionDrafts";
+import { LIST_CHANGED } from "@/components/suggestions/useSuggestionList";
+import GlossarySuggestionsView, {
+  readGlossaryLine,
+  type GlossaryDraft,
+} from "./GlossarySuggestionsView";
 
 const ARR: GlossarySuggestion = {
   term: "ARR",
@@ -50,8 +55,11 @@ const state = (overrides: Partial<GlossarySuggestions> = {}): GlossarySuggestion
 const refusal = (status: number, detail: string) =>
   Object.assign(new Error(detail), { response: { status, data: { detail } } });
 
-const render = (processed = true) =>
-  renderWithProviders(<GlossarySuggestionsView recordingId="rec-1" processed={processed} />);
+function Tab({ processed }: { processed: boolean }) {
+  const drafts = useSuggestionDrafts<GlossaryDraft>();
+  return <GlossarySuggestionsView recordingId="rec-1" processed={processed} drafts={drafts} />;
+}
+const render = (processed = true) => renderWithProviders(<Tab processed={processed} />);
 
 describe("GlossarySuggestionsView", () => {
   beforeEach(() => {
@@ -218,6 +226,37 @@ describe("GlossarySuggestionsView", () => {
     await waitFor(() => expect(screen.queryByText("Kubernetes")).toBeNull());
     expect(dismissGlossarySuggestion).toHaveBeenCalledWith("rec-1", "Kubernetes");
     expect(screen.getByText("Dismissed Kubernetes.")).toBeInTheDocument();
+  });
+
+  it("shows the current list when another person's Refresh dropped the term, keeping an edit still listed", async () => {
+    const SLO: GlossarySuggestion = {
+      term: "SLO",
+      kind: "acronym",
+      line: "SLO: service level objective",
+      heard_as: null,
+    };
+    getGlossarySuggestions
+      .mockResolvedValueOnce(state())
+      .mockResolvedValue(state({ suggestions: [ARR, SLO] }));
+    dismissGlossarySuggestion.mockRejectedValue(
+      refusal(409, "That term is not among this meeting's suggestions."),
+    );
+    render();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit ARR before adding it" }));
+    fireEvent.change(screen.getByLabelText("Glossary entry for ARR"), {
+      target: { value: "ARR: our revenue" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save the edit of ARR" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss Kubernetes" }));
+
+    expect(await screen.findByText("service level objective")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(LIST_CHANGED);
+    expect(screen.queryByText("Kubernetes")).toBeNull();
+    expect(screen.getByText("our revenue")).toBeInTheDocument();
+    expect(screen.getByText("Edited")).toBeInTheDocument();
+    // The row that took its place.
+    expect(screen.getByRole("button", { name: "Add SLO to your glossary" })).toHaveFocus();
   });
 
   it("adds every remaining suggestion at once, edits included", async () => {

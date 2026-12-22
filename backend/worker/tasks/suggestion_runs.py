@@ -294,7 +294,13 @@ def run_suggestions(  # noqa: PLR0913 - the run, how it reads, and what it repor
             )
             return {"status": "error", "recording_id": recording_id}
 
-        finish(session, model, recording_id, run_id, suggestions=suggestions)
+        if not finish(session, model, recording_id, run_id, suggestions=suggestions):
+            logger.info(
+                "Discarded %s for recording %s: the run no longer owns the list",
+                what,
+                recording_id,
+            )
+            return {"status": "skipped", "reason": "claim_not_owned"}
         logger.info(
             "Stored %s %s for recording %s", len(suggestions), what, recording_id
         )

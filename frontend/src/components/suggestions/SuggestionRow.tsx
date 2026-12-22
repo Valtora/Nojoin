@@ -42,11 +42,13 @@ const ICON_ACTION = cn("h-8 w-8", TOUCH_TARGET_SQUARE);
  * and **Edit** and **Dismiss** as icons with tooltips. A narrow column wraps
  * the actions under the text rather than squeezing it.
  *
- * **Edit** opens the fields in place, with **Save** and **Cancel**; Enter in a
- * one-line field saves and Escape cancels. Saving keeps the change for
- * **Add** and **Add all**, and focus returns to the row's **Add**; cancelling
- * returns it to **Edit**. After an Add or a Dismiss the list moves focus to
- * the next row (`useRowFocus`), whose first button is its **Add**.
+ * **Edit** opens the fields in place and focuses the first, with **Save** and
+ * **Cancel**; Enter in a one-line field saves and Escape cancels. Saving keeps
+ * the change for **Add** and **Add all**, and focus returns to the row's
+ * **Add**; cancelling returns it to **Edit**. A row that shows with its edit
+ * already open, as when its tab is opened again, takes no focus. After an Add
+ * or a Dismiss the list moves focus to the next row (`useRowFocus`), whose
+ * first button is its **Add**.
  */
 export default function SuggestionRow({
   children,
@@ -64,20 +66,30 @@ export default function SuggestionRow({
 }: SuggestionRowProps) {
   const addRef = useRef<HTMLButtonElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
-  const endedBy = useRef<"save" | "cancel" | null>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+  // Where focus goes once the press just made opens or closes the fields.
+  const focusNext = useRef<"fields" | "add" | "edit" | null>(null);
 
   useLayoutEffect(() => {
-    if (editing || endedBy.current === null) return;
-    (endedBy.current === "save" ? addRef : editRef).current?.focus();
-    endedBy.current = null;
+    const target = focusNext.current;
+    focusNext.current = null;
+    if (target === "fields") {
+      editorRef.current?.querySelector<HTMLElement>("input, textarea")?.focus();
+    } else if (target) {
+      (target === "add" ? addRef : editRef).current?.focus();
+    }
   }, [editing]);
 
+  const edit = () => {
+    focusNext.current = "fields";
+    onEdit();
+  };
   const save = () => {
-    endedBy.current = "save";
+    focusNext.current = "add";
     onSave();
   };
   const cancel = () => {
-    endedBy.current = "cancel";
+    focusNext.current = "edit";
     onCancel();
   };
 
@@ -109,7 +121,11 @@ export default function SuggestionRow({
     >
       {editing ? (
         <>
-          <div className="min-w-[min(100%,14rem)] flex-1 space-y-2" onKeyDown={onEditorKeyDown}>
+          <div
+            ref={editorRef}
+            className="min-w-[min(100%,14rem)] flex-1 space-y-2"
+            onKeyDown={onEditorKeyDown}
+          >
             {editor}
             {message}
           </div>
@@ -158,7 +174,7 @@ export default function SuggestionRow({
                 icon={<Pencil aria-hidden="true" />}
                 aria-label={labels.edit}
                 disabled={blocked || Boolean(busy)}
-                onClick={onEdit}
+                onClick={edit}
                 className={ICON_ACTION}
               />
             </Tooltip>

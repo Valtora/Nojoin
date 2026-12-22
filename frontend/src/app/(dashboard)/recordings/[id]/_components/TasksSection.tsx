@@ -2,7 +2,13 @@
 
 import { ListTodo } from "lucide-react";
 
-import TaskSuggestionsView from "@/components/taskSuggestions/TaskSuggestionsView";
+import {
+  useSuggestionDrafts,
+  type SuggestionDrafts,
+} from "@/components/suggestions/useSuggestionDrafts";
+import TaskSuggestionsView, {
+  type TaskDraft,
+} from "@/components/taskSuggestions/TaskSuggestionsView";
 import { RecordingStatus, type Recording } from "@/types";
 
 import { useRecordingTasks } from "../_hooks/useRecordingTasks";
@@ -17,10 +23,17 @@ interface TasksSectionProps {
  * The Tasks tab: the caller's own tasks linked to this meeting, then the
  * tasks the AI suggests from it. It shows on every meeting, in every state,
  * with or without linked tasks, and is the one place on the page for them.
- * Mounted only while the tab is open, so it reads nothing and polls nothing
- * in the background.
+ * Its lists are mounted only while the tab is open, so it reads nothing and
+ * polls nothing in the background. Edits of suggestions not added yet are held
+ * here, so they survive a look at another tab, and another meeting starts with
+ * none.
  */
-export default function TasksSection({ active, recording }: TasksSectionProps) {
+export default function TasksSection(props: TasksSectionProps) {
+  return <TasksPanel key={props.recording.id} {...props} />;
+}
+
+function TasksPanel({ active, recording }: TasksSectionProps) {
+  const drafts = useSuggestionDrafts<TaskDraft>();
   return (
     <div
       role="tabpanel"
@@ -28,12 +41,16 @@ export default function TasksSection({ active, recording }: TasksSectionProps) {
       aria-labelledby="tab-tasks"
       className={`absolute inset-0 flex flex-col ${active ? "z-10 visible" : "z-0 invisible"}`}
     >
-      {active && <TasksTab key={recording.id} recording={recording} />}
+      {active && <TasksTab recording={recording} drafts={drafts} />}
     </div>
   );
 }
 
-function TasksTab({ recording }: Pick<TasksSectionProps, "recording">) {
+interface TasksTabProps extends Pick<TasksSectionProps, "recording"> {
+  drafts: SuggestionDrafts<TaskDraft>;
+}
+
+function TasksTab({ recording, drafts }: TasksTabProps) {
   const { tasks, loading, failed, retrying, retry, reload, busyTaskId, toggleTask } =
     useRecordingTasks(recording.id);
 
@@ -71,6 +88,7 @@ function TasksTab({ recording }: Pick<TasksSectionProps, "recording">) {
         <TaskSuggestionsView
           recordingId={recording.id}
           processed={recording.status === RecordingStatus.PROCESSED}
+          drafts={drafts}
           onAdded={reload}
         />
       </div>

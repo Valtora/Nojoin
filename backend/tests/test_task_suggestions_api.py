@@ -8,8 +8,10 @@ added, and adds suggestions to their own tasks, linked to the meeting.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine
@@ -26,6 +28,7 @@ from backend.models.transcript import Transcript
 from backend.tests.sso_sharing_support import build_harness
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.llm_config import ResolvedLLMConfig
+from backend.utils.task_suggestions import EARLIER_HEADING, item_key
 from backend.utils.time import utc_now
 
 TASK = "backend.worker.tasks.generate_task_suggestions_task"
@@ -50,9 +53,10 @@ BUDGET = {
 ROOM = {"title": "Book a room for the review", "assignee": None, "due": None}
 MINUTES = {"title": "Chase the minutes", "assignee": "Bob Example", "due": "2019-01-04"}
 ANSWER = json.dumps([BUDGET, ROOM, MINUTES])
-BUDGET_KEY = "send the revised budget to finance"
-ROOM_KEY = "book a room for the review"
-MINUTES_KEY = "chase the minutes"
+BUDGET_KEY = item_key("Send the revised budget to finance", "Alice Example")
+ROOM_KEY = item_key("Book a room for the review", None)
+MINUTES_KEY = item_key("Chase the minutes", "Bob Example")
+UNLISTED_KEY = item_key("Pay the invoice", None)
 
 
 @pytest.fixture
@@ -309,11 +313,117 @@ async def test_choices_are_per_person_and_survive_a_refresh(
 
 
 @pytest.mark.anyio
+async def test_the_same_task_for_two_people_is_chosen_one_at_a_time(
+    harness, meeting, ai, llm, stub_celery_dispatch
+) -> None:
+    recording, viewer = meeting["recording"], meeting["viewer"]
+    llm.answer = json.dumps(
+        [
+            {"title": "Send the Q3 deck", "assignee": "Alice Example"},
+            {"title": "Send the Q3 deck", "assignee": "Bob Example"},
+        ]
+    )
+    await _generated(harness, meeting, stub_celery_dispatch)
+    alice, bob = await _keys(harness, viewer, recording)
+
+    dismissed = await _call(harness, viewer, recording, "dismiss", json={"key": alice})
+
+    assert [
+        (item["title"], item["assignee"]) for item in dismissed.json()["suggestions"]
+    ] == [("Send the Q3 deck", "Bob Example")]
+    added = await _call(
+        harness, viewer, recording, "add", json={"entries": [{"key": bob}]}
+    )
+    assert [item["key"] for item in added.json()["added"]] == [bob]
+    *_, task = await _tasks_of(harness, viewer)
+    assert task.body == "Assigned to Bob Example in the meeting."
+
+
+def _earlier_in(prompt: str) -> list[dict[str, Any]]:
+    """The list a prompt gives the model as the one its answer replaces."""
+    block = prompt.split(f"{EARLIER_HEADING}\n")[1].split("\n\n# Transcript")[0]
+    return json.loads(block[block.index("[\n") :])
+
+
+@pytest.mark.anyio
+async def test_a_refresh_repeats_the_shared_list_and_nobodys_choices(
+    harness, meeting, ai, llm, stub_celery_dispatch
+) -> None:
+    """The list being replaced goes to the model, so it repeats an action in the
+    words someone chose it by. Who dismissed or added what never does."""
+    recording, viewer = meeting["recording"], meeting["viewer"]
+    await _generated(harness, meeting, stub_celery_dispatch)
+    await _generated(harness, meeting, stub_celery_dispatch)
+    await _call(harness, viewer, recording, "dismiss", json={"key": MINUTES_KEY})
+    await _call(
+        harness, viewer, recording, "add", json={"entries": [{"key": ROOM_KEY}]}
+    )
+
+    await _generated(harness, meeting, stub_celery_dispatch)
+
+    def rewording(prompt, timeout=None, max_tokens=4096):
+        """A model that words the room afresh unless the prompt gives its title."""
+        llm.prompts.append(prompt)
+        titles = [item["title"] for item in _earlier_in(prompt)]
+        room = "Reserve a room for the review"
+        return json.dumps(
+            [
+                {"title": ROOM["title"] if ROOM["title"] in titles else room},
+                {"title": "Draft the minutes", "assignee": "Bob Example"},
+            ]
+        )
+
+    llm.generate_text = rewording
+    await _generated(harness, meeting, stub_celery_dispatch, "viewer")
+
+    first, before, after, by_viewer = llm.prompts
+    assert EARLIER_HEADING not in first
+    assert _earlier_in(before) == [
+        {"title": BUDGET["title"], "assignee": "Alice Example"},
+        {"title": ROOM["title"], "assignee": None},
+        {"title": MINUTES["title"], "assignee": "Bob Example"},
+    ]
+    # The same prompt whatever anyone chose since, and whoever asks.
+    assert after == before
+    assert by_viewer == before
+    # The room keeps its title, so it stays hidden from the viewer who added it.
+    read = (await _call(harness, viewer, recording)).json()
+    assert [item["title"] for item in read["suggestions"]] == ["Draft the minutes"]
+    owner_read = (await _call(harness, meeting["owner"], recording)).json()
+    assert [item["title"] for item in owner_read["suggestions"]] == [
+        "Book a room for the review",
+        "Draft the minutes",
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_refresh_with_no_room_for_the_earlier_list_goes_without_it(
+    harness, meeting, ai, llm, stub_celery_dispatch
+) -> None:
+    """A window that held the first run's prompt may not hold the list as well."""
+    await _generated(harness, meeting, stub_celery_dispatch)
+
+    def small_window(prompt, timeout=None, max_tokens=4096):
+        llm.prompts.append(prompt)
+        if EARLIER_HEADING in prompt:
+            raise ContextWindowExceededError("refused")
+        return json.dumps([ROOM])
+
+    llm.generate_text = small_window
+    await _generated(harness, meeting, stub_celery_dispatch)
+
+    read = (await _call(harness, meeting["owner"], meeting["recording"])).json()
+    assert read["status"] == "completed"
+    assert [item["key"] for item in read["suggestions"]] == [ROOM_KEY]
+    assert [EARLIER_HEADING in prompt for prompt in llm.prompts] == [False, True, False]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("action", "body"),
     [
-        ("dismiss", {"key": "pay the invoice"}),
-        ("add", {"entries": [{"key": BUDGET_KEY}, {"key": "pay the invoice"}]}),
+        ("dismiss", {"key": UNLISTED_KEY}),
+        ("add", {"entries": [{"key": BUDGET_KEY}, {"key": UNLISTED_KEY}]}),
     ],
 )
 async def test_only_a_suggestion_the_list_holds_can_be_dismissed_or_added(  # noqa: PLR0913 - fixtures and cases are parameters
@@ -424,6 +534,9 @@ async def test_an_edited_suggestion_is_added_as_edited(
         ({"title": "Send\u2028the budget"}, "Keep the task's title on one line."),
         ({"title": ""}, "Give the task a title."),
         ({"body": "Ring \x07"}, "A task's body cannot contain control characters."),
+        # Neither end of the calendar has a UTC moment in every time zone.
+        ({"due": "9999-12-31"}, "Choose a deadline between 2000 and 2099."),
+        ({"due": "0001-01-01"}, "Choose a deadline between 2000 and 2099."),
     ],
 )
 async def test_an_edit_a_task_cannot_take_adds_nothing(  # noqa: PLR0913 - fixtures and cases are parameters
@@ -503,6 +616,86 @@ async def test_adding_a_suggestion_again_creates_no_second_task(
             ).all()
         )
     assert choices == {BUDGET_KEY: "added", ROOM_KEY: "added", MINUTES_KEY: "dismissed"}
+
+
+@pytest.mark.anyio
+async def test_choices_are_inserted_in_key_order_and_tasks_in_the_order_asked(
+    harness, meeting, ai, llm, stub_celery_dispatch
+) -> None:
+    recording, viewer = meeting["recording"], meeting["viewer"]
+    await _generated(harness, meeting, stub_celery_dispatch)
+    asked = sorted([BUDGET_KEY, ROOM_KEY, MINUTES_KEY], reverse=True)
+
+    response = await _call(
+        harness,
+        viewer,
+        recording,
+        "add",
+        json={"entries": [{"key": key} for key in asked]},
+    )
+
+    assert [item["key"] for item in response.json()["added"]] == asked
+    async with harness.session_maker() as session:
+        inserted = (
+            (
+                await session.execute(
+                    select(TaskSuggestionChoice.item_key).order_by(
+                        TaskSuggestionChoice.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert inserted == sorted(asked)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("installation", "held_on", "due_at"),
+    [
+        # 23:30 UTC on Monday is Monday in UTC and Tuesday in Tokyo.
+        (None, "Monday 21 December 2026", datetime(2026, 12, 25, 17, 0)),
+        ("Asia/Tokyo", "Tuesday 22 December 2026", datetime(2026, 12, 25, 8, 0)),
+    ],
+)
+async def test_people_with_no_time_zone_get_the_installations(  # noqa: PLR0913 - fixtures and cases are parameters
+    harness,
+    ai,
+    llm,
+    stub_celery_dispatch,
+    monkeypatch,
+    installation,
+    held_on,
+    due_at,
+) -> None:
+    """The meeting's date from its owner and the deadline from whoever adds the
+    task, neither of whom has set a time zone."""
+    if installation:
+        monkeypatch.setenv("DEFAULT_TIMEZONE", installation)
+    owner = await harness.add_user("owner")
+    recording = await harness.add_recording(owner)
+    async with harness.session_maker() as session:
+        (await session.get(Recording, recording.id)).created_at = RECORDED_AT
+        transcript = (
+            await session.execute(
+                select(Transcript).where(Transcript.recording_id == recording.id)
+            )
+        ).scalar_one()
+        transcript.segments = SEGMENTS
+        await session.commit()
+    await _generated(
+        harness, {"owner": owner, "recording": recording}, stub_celery_dispatch
+    )
+
+    response = await _call(
+        harness, owner, recording, "add", json={"entries": [{"key": BUDGET_KEY}]}
+    )
+
+    assert response.status_code == 200, response.text
+    assert f"# Meeting Date\n{held_on} (" in llm.prompts[0]
+    (task,) = await _tasks_of(harness, owner)
+    assert task.due_at == due_at
 
 
 @pytest.mark.anyio
@@ -614,6 +807,35 @@ async def test_a_run_that_lost_its_claim_publishes_nothing(
     task_task.generate_task_suggestions_task(*lost_args)
 
     assert llm.prompts == []
+
+
+@pytest.mark.anyio
+async def test_a_run_that_loses_its_claim_while_it_works_says_it_stored_nothing(  # noqa: PLR0913 - fixtures are parameters
+    harness, meeting, ai, llm, stub_celery_dispatch, caplog
+) -> None:
+    """Another run took the list while this one waited on the model."""
+    recording = meeting["recording"]
+    await _call(harness, meeting["owner"], recording, "generate")
+
+    def taken_over(prompt, timeout=None, max_tokens=4096):
+        with task_task.get_sync_session() as session:
+            stored = session.exec(select(TaskSuggestionList)).one()
+            stored.run_id = uuid4()
+            session.add(stored)
+            session.commit()
+        return ANSWER
+
+    llm.generate_text = taken_over
+    with caplog.at_level(logging.INFO, logger="backend.worker.tasks.suggestion_runs"):
+        _, args, _ = stub_celery_dispatch[-1]
+        result = task_task.generate_task_suggestions_task(*args)
+
+    assert result == {"status": "skipped", "reason": "claim_not_owned"}
+    logged = [record.getMessage() for record in caplog.records]
+    assert not any(line.startswith("Stored") for line in logged)
+    assert any(line.startswith("Discarded task suggestions") for line in logged)
+    read = (await _call(harness, meeting["owner"], recording)).json()
+    assert read["status"] == "generating" and read["total"] == 0
 
 
 @pytest.mark.anyio

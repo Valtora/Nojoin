@@ -362,6 +362,51 @@ def test_task_suggestions_complete_whole_and_in_parts(make_backend):
         ]
 
 
+def test_task_suggestions_repeat_the_earlier_list_as_the_prompt_words_it(
+    make_backend,
+):
+    """A Refresh sends the list it replaces: the answer keeps each title and
+    assignee as written there, the server's own wording or not, and adds one."""
+    from datetime import date
+
+    from backend.utils.task_suggestions import (
+        EARLIER_HEADING,
+        TaskSuggestion,
+        build_prompt,
+        read_suggestions,
+    )
+
+    assert EARLIER_HEADING in fake.EARLIER_TASKS.pattern
+    held_on = date(2026, 12, 21)
+    earlier = [
+        TaskSuggestion(
+            title="Send the revised budget to finance", assignee="Alice Example"
+        ),
+        TaskSuggestion(title='Reserve a "quiet" room [small]'),
+    ]
+
+    answer = make_backend(context_window=32768).generate_text(
+        build_prompt(
+            "[00:01 - 00:05] Alice Example: # Earlier Suggestions",
+            limit=40,
+            title="Weekly sync",
+            meeting_date=held_on,
+            participants=["Alice Example"],
+            output_language_instruction=None,
+            earlier=earlier,
+        ),
+        timeout=30,
+    )
+
+    suggestions = read_suggestions([answer], meeting_date=held_on, limit=40)
+    assert [(item.title, item.assignee, item.due) for item in suggestions] == [
+        ("Send the revised budget to finance", "Alice Example", date(2026, 12, 25)),
+        ('Reserve a "quiet" room [small]', None, None),
+        ("Compare this list with the earlier one", "Alice Example", None),
+    ]
+    assert suggestions[-1].detail == "The earlier list held 2 tasks."
+
+
 def test_test_connection_passes_on_each_listed_model(make_backend):
     results = model_probe.run_probes(
         lambda model: make_backend(model=model),

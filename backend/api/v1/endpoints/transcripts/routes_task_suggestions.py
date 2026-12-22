@@ -10,9 +10,9 @@ choices never hide a suggestion from anyone else.
 An added suggestion becomes a task of the caller's own (``user_tasks``),
 linked to the meeting, with no tags. A task may link any meeting its user can
 open (``backend/api/v1/endpoints/tasks.py``), so a viewer's task links a
-meeting shared with them as an owner's links their own. The choice is recorded first, under the
-choices' unique key, so a second Add of the same suggestion, a double click or
-an Add all racing an Add, finds it taken and creates nothing.
+meeting shared with them as an owner's links their own. The choice is recorded
+first, under the choices' unique key, so a second Add of the same suggestion, a
+double click or an Add all racing an Add, finds it taken and creates nothing.
 
 Generation is a Celery task on the IO lane
 (``backend/worker/tasks/task_suggestions.py``); the claim on the list is taken
@@ -23,6 +23,7 @@ meeting has one run at a time.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import date, datetime, time
 from typing import Optional
 
@@ -56,7 +57,9 @@ from backend.utils.task_suggestions import (
     TaskFieldError,
     TaskSuggestion,
     checked_body,
+    checked_due,
     checked_title,
+    stored_suggestions,
 )
 from backend.utils.timezones import (
     convert_datetime_to_utc_naive,
@@ -82,7 +85,7 @@ FAILED_LINE = "Task suggestions could not be generated."
 # A deadline that has no time of its own falls due at 17:00 in the caller's time
 # zone, the time the Tasks page's deadline picker suggests.
 DEADLINE_TIME = time(17, 0)
-MAX_KEY_LENGTH = 255
+MAX_KEY_LENGTH = 64
 RUN_WORDS = suggestion_lists.RunWords(
     task_name="backend.worker.tasks.generate_task_suggestions_task",
     what="task suggestions",
@@ -134,8 +137,8 @@ class TaskAddEntry(BaseModel):
     """
 
     key: str = Field(min_length=1, max_length=MAX_KEY_LENGTH)
-    # Bounded here only as a request; checked_title and checked_body hold the
-    # task's own limits, with a sentence to show.
+    # Bounded here only as a request; checked_title, checked_body and
+    # checked_due hold the task's own limits, with a sentence to show.
     title: Optional[str] = Field(default=None, max_length=MAX_TITLE_LENGTH * 4)
     body: Optional[str] = Field(default=None, max_length=MAX_BODY_LENGTH * 2)
     due: Optional[date] = None
@@ -165,12 +168,7 @@ async def _load_list(
 
 
 def _items(stored: Optional[TaskSuggestionList]) -> list[TaskSuggestion]:
-    return [
-        suggestion
-        for item in (stored.suggestions if stored else None) or []
-        if isinstance(item, dict)
-        and (suggestion := TaskSuggestion.from_stored(item)) is not None
-    ]
+    return stored_suggestions(stored.suggestions if stored else None)
 
 
 async def _chosen_keys(db: AsyncSession, recording_id: int, user_id: int) -> set:
@@ -224,36 +222,37 @@ async def _state(
 
 
 async def _choose(
-    db: AsyncSession, recording_id: int, user_id: int, key: str, choice: str
-) -> bool:
-    """Record the caller's choice of one suggestion; False when one was made already.
+    db: AsyncSession,
+    recording_id: int,
+    user_id: int,
+    keys: Iterable[str],
+    choice: str,
+) -> set[str]:
+    """Record the caller's choice of these suggestions; the keys it recorded.
 
-    The unique key on (person, meeting, suggestion) decides a race: of two
-    requests choosing the same suggestion at once, one inserts and the other's
-    insert fails inside its savepoint.
+    One already dismissed or added keeps the choice it has. The unique key on
+    (person, meeting, suggestion) decides a race: of two requests choosing the
+    same suggestion at once, one inserts, and the other waits for it to commit
+    and fails inside its savepoint. Both insert in key order, so two requests
+    choosing the same suggestions never each hold one the other waits for.
     """
-    existing = await db.execute(
-        select(TaskSuggestionChoice.id).where(
-            TaskSuggestionChoice.recording_id == recording_id,
-            TaskSuggestionChoice.user_id == user_id,
-            TaskSuggestionChoice.item_key == key,
-        )
-    )
-    if existing.first() is not None:
-        return False
-    try:
-        async with db.begin_nested():
-            db.add(
-                TaskSuggestionChoice(
-                    recording_id=recording_id,
-                    user_id=user_id,
-                    item_key=key,
-                    choice=choice,
+    recorded: set[str] = set()
+    chosen = await _chosen_keys(db, recording_id, user_id)
+    for key in sorted(set(keys) - chosen):
+        try:
+            async with db.begin_nested():
+                db.add(
+                    TaskSuggestionChoice(
+                        recording_id=recording_id,
+                        user_id=user_id,
+                        item_key=key,
+                        choice=choice,
+                    )
                 )
-            )
-    except IntegrityError:
-        return False
-    return True
+        except IntegrityError:
+            continue
+        recorded.add(key)
+    return recorded
 
 
 def _due_at(due: Optional[date], user: User) -> Optional[datetime]:
@@ -339,7 +338,7 @@ async def dismiss_task_suggestion(
     listed = {item.key for item in _items(await _load_list(db, grant.recording.id))}
     if payload.key not in listed:
         raise HTTPException(status_code=409, detail=NOT_SUGGESTED_DETAIL)
-    await _choose(db, grant.recording.id, current_user.id, payload.key, DISMISSED)
+    await _choose(db, grant.recording.id, current_user.id, [payload.key], DISMISSED)
     await db.commit()
     return await _state(db, grant.recording, current_user)
 
@@ -355,7 +354,7 @@ async def add_task_suggestions(
     """Add suggestions to the caller's own tasks, each linked to this meeting.
 
     Every key must be one the meeting's list holds (409 otherwise), and every
-    edited title and body must be one a task can take (422 otherwise); either
+    title, body and deadline must be one a task can take (422 otherwise); either
     refusal adds nothing. A suggestion the caller already added or dismissed
     creates nothing and is reported in ``already``. The task takes the
     suggestion's title, its body (what the meeting said of it and whom it gave
@@ -380,15 +379,18 @@ async def add_task_suggestions(
                 (entry.title or "") if "title" in fields else suggestion.title
             )
             body = checked_body(entry.body if "body" in fields else suggestion.body)
-            due = entry.due if "due" in fields else suggestion.due
+            due = checked_due(entry.due if "due" in fields else suggestion.due)
             planned.append((entry.key, title, body, due))
     except TaskFieldError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    chosen = await _choose(
+        db, recording.id, current_user.id, [entry.key for entry in entries], ADDED
+    )
     added: list[tuple[str, UserTask]] = []
     already: list[str] = []
     for key, title, body, due in planned:
-        if not await _choose(db, recording.id, current_user.id, key, ADDED):
+        if key not in chosen:
             already.append(key)
             continue
         task = UserTask(

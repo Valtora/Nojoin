@@ -22,7 +22,12 @@ vi.mock("@/lib/api", () => ({
   addTaskSuggestions: (...args: unknown[]) => addTaskSuggestions(...args),
 }));
 
-import TaskSuggestionsView, { formatDeadline } from "./TaskSuggestionsView";
+import { useSuggestionDrafts } from "@/components/suggestions/useSuggestionDrafts";
+import {
+  LIST_CHANGED,
+  LIST_CHANGED_NOT_LOADED,
+} from "@/components/suggestions/useSuggestionList";
+import TaskSuggestionsView, { formatDeadline, type TaskDraft } from "./TaskSuggestionsView";
 
 const BUDGET: TaskSuggestion = {
   key: "send the revised budget",
@@ -58,10 +63,18 @@ const refusal = (status: number, detail: string) =>
   Object.assign(new Error(detail), { response: { status, data: { detail } } });
 
 const onAdded = vi.fn();
-const render = (processed = true) =>
-  renderWithProviders(
-    <TaskSuggestionsView recordingId="rec-1" processed={processed} onAdded={onAdded} />,
+function Tab({ processed }: { processed: boolean }) {
+  const drafts = useSuggestionDrafts<TaskDraft>();
+  return (
+    <TaskSuggestionsView
+      recordingId="rec-1"
+      processed={processed}
+      drafts={drafts}
+      onAdded={onAdded}
+    />
   );
+}
+const render = (processed = true) => renderWithProviders(<Tab processed={processed} />);
 const row = (title: string) => screen.getByText(title).closest("li")!;
 
 describe("TaskSuggestionsView", () => {
@@ -224,10 +237,199 @@ describe("TaskSuggestionsView", () => {
     ).toBeInTheDocument();
     expect(addTaskSuggestions).toHaveBeenCalledWith("rec-1", [
       { key: BUDGET.key },
-      { key: ROOM.key, title: "Book a room", body: ROOM.body, due: "2027-01-08" },
+      // Only the field the edit changed.
+      { key: ROOM.key, due: "2027-01-08" },
     ]);
     expect(onAdded).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Added 1 task to your tasks. 1 was already handled.")).toBeInTheDocument();
+  });
+
+  it("names whom a task is for in its controls when another has its title", async () => {
+    const shared = { ...BUDGET, key: "for-bob", assignee: "Bob Example" };
+    getTaskSuggestions.mockResolvedValue(state({ suggestions: [BUDGET, shared, ROOM], total: 3 }));
+    dismissTaskSuggestion.mockResolvedValue(state({ suggestions: [shared, ROOM], total: 3 }));
+    render();
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Dismiss Send the revised budget for Alice Example",
+      }),
+    );
+
+    expect(
+      await screen.findByText("Dismissed Send the revised budget for Alice Example."),
+    ).toBeInTheDocument();
+    expect(dismissTaskSuggestion).toHaveBeenCalledWith("rec-1", BUDGET.key);
+    // The one left needs no telling apart.
+    expect(
+      screen.getByRole("button", { name: "Dismiss Send the revised budget" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("For Bob Example")).toBeInTheDocument();
+  });
+
+  it("keeps an edit to its own field, so a Refresh still corrects the others", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    getTaskSuggestions.mockResolvedValueOnce(state());
+    generateTaskSuggestions.mockResolvedValue(state({ status: "generating" }));
+    getTaskSuggestions.mockResolvedValue(
+      state({
+        suggestions: [
+          { ...BUDGET, due: "2027-01-04", due_text: "on Monday week", body: "Corrected." },
+          { ...ROOM, title: "Book a room." },
+        ],
+      }),
+    );
+    addTaskSuggestions.mockResolvedValue({
+      added: [],
+      already: [BUDGET.key],
+      state: state({ suggestions: [ROOM] }),
+    });
+    render();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Edit Send the revised budget before adding it" }),
+    );
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Send the budget" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save the edit of Send the revised budget" }));
+    // One left open keeps to what was typed too.
+    fireEvent.click(screen.getByRole("button", { name: "Edit Book a room before adding it" }));
+    fireEvent.change(screen.getByLabelText("Details"), { target: { value: "For ten people." } });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByText(/A long meeting on a local model/);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+
+    const budget = row("Send the budget");
+    expect(
+      within(budget).getByText(`Due ${formatDeadline("2027-01-04")} (on Monday week)`),
+    ).toBeInTheDocument();
+    expect(budget).toHaveTextContent("Edited");
+    expect(screen.getByLabelText("Title")).toHaveValue("Book a room.");
+    expect(screen.getByLabelText("Details")).toHaveValue("For ten people.");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add Send the revised budget to your tasks" }),
+    );
+    await waitFor(() =>
+      expect(addTaskSuggestions).toHaveBeenCalledWith("rec-1", [
+        { key: BUDGET.key, title: "Send the budget" },
+      ]),
+    );
+  });
+
+  it("drops an edit a Refresh has made the suggestion's own", async () => {
+    getTaskSuggestions.mockResolvedValue(state());
+    render();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Book a room before adding it" }));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Book a big room" } });
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Book a room" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save the edit of Book a room" }));
+
+    expect(row("Book a room")).not.toHaveTextContent("Edited");
+  });
+
+  describe("when another person's Refresh replaced the list", () => {
+    const LATER: TaskSuggestion = { ...ROOM, key: "chase-minutes", title: "Chase the minutes" };
+    const stale = refusal(409, "That task is not among this meeting's suggestions.");
+    const add = "Add Send the revised budget to your tasks";
+
+    beforeEach(() => {
+      getTaskSuggestions
+        .mockReset()
+        .mockResolvedValueOnce(state())
+        .mockResolvedValue(state({ suggestions: [ROOM, LATER] }));
+      addTaskSuggestions.mockReset().mockRejectedValue(stale);
+      dismissTaskSuggestion.mockReset().mockRejectedValue(stale);
+    });
+
+    it.each([
+      ["Add", add],
+      ["Dismiss", "Dismiss Send the revised budget"],
+      ["Add all", "Add all"],
+    ])("shows the current list and says so after %s, keeping an edit still listed", async (_, name) => {
+      render();
+      fireEvent.click(await screen.findByRole("button", { name: "Edit Book a room before adding it" }));
+      fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Book a big room" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save the edit of Book a room" }));
+
+      const button = screen.getByRole("button", { name });
+      button.focus();
+      fireEvent.click(button);
+
+      expect(await screen.findByText("Chase the minutes")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent(LIST_CHANGED);
+      expect(screen.queryByText("Send the revised budget")).toBeNull();
+      expect(row("Book a big room")).toHaveTextContent("Edited");
+      expect(onAdded).not.toHaveBeenCalled();
+      // The row took its place, or the button is still there.
+      expect(document.activeElement).toBe(
+        name === "Add all"
+          ? button
+          : screen.getByRole("button", { name: "Add Book a room to your tasks" }),
+      );
+
+      // The next try goes from the current list.
+      addTaskSuggestions.mockResolvedValue({
+        added: [{ key: ROOM.key, task_id: 11, title: "Book a big room" }],
+        already: [],
+        state: state({ suggestions: [LATER] }),
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Add Book a room to your tasks" }));
+      await waitFor(() => expect(screen.queryByText("Book a big room")).toBeNull());
+      expect(addTaskSuggestions).toHaveBeenLastCalledWith("rec-1", [
+        { key: ROOM.key, title: "Book a big room" },
+      ]);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("says when the current list could not be read either, and leaves the old one", async () => {
+      getTaskSuggestions
+        .mockReset()
+        .mockResolvedValueOnce(state())
+        .mockRejectedValue(new Error("Network Error"));
+      render();
+
+      fireEvent.click(await screen.findByRole("button", { name: add }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(LIST_CHANGED_NOT_LOADED);
+      expect(screen.getByText("Send the revised budget")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: add })).toBeEnabled();
+    });
+  });
+
+  it("keeps an added row gone when a poll that started before the Add answers after it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answerPoll!: (value: TaskSuggestions) => void;
+    getTaskSuggestions
+      .mockResolvedValueOnce(state({ status: "generating" }))
+      .mockReturnValueOnce(
+        new Promise<TaskSuggestions>((resolve) => {
+          answerPoll = resolve;
+        }),
+      )
+      .mockReturnValue(new Promise(() => {}));
+    addTaskSuggestions.mockResolvedValue({
+      added: [{ key: BUDGET.key, task_id: 9, title: BUDGET.title }],
+      already: [],
+      state: state({ status: "generating", suggestions: [ROOM] }),
+    });
+    render();
+    const add = await screen.findByRole("button", {
+      name: "Add Send the revised budget to your tasks",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(getTaskSuggestions).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(add);
+    await waitFor(() => expect(screen.queryByText("Send the revised budget")).toBeNull());
+    await act(async () => answerPoll(state({ status: "generating" })));
+
+    expect(screen.queryByText("Send the revised budget")).toBeNull();
+    expect(screen.getByText("Book a room")).toBeInTheDocument();
   });
 
   it("holds Add all while a row is adding, so nothing is added twice", async () => {

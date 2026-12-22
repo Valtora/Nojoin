@@ -4,11 +4,12 @@ Answers the Ollama API calls Nojoin makes (``GET /api/tags``, ``POST
 /api/show`` and ``POST /api/chat``, streamed or not, with images or without),
 so an end-to-end stack can run notes, Meeting Chat, Meeting Edge, AI analytics,
 glossary and task suggestions, document image parsing and Test connection's
-model probe with no model and no outside network. Standard library only. Run it on the stack's internal network and point the stack at it
-with ``OLLAMA_API_URL``; docs/DEVELOPMENT.md has the commands.
+model probe with no model and no outside network. Standard library only. Run it
+on the stack's internal network and point the stack at it with
+``OLLAMA_API_URL``; docs/DEVELOPMENT.md has the commands.
 
-Each request is classified by the instruction its prompt opens with, and gets
-the same answer every time. ``fake-llm:latest`` accepts images and
+Each request is classified by the instruction its prompt opens with, and the
+same prompt gets the same answer every time. ``fake-llm:latest`` accepts images and
 ``fake-text:latest`` does not, so the downgrade a text-only model causes can be
 exercised too. Four more fail on purpose, for the live calls' backoff:
 ``fake-401`` refuses the credential, ``fake-429`` rate limits with a
@@ -126,6 +127,9 @@ TASK_PROMPT_OPENING = "List the action items agreed in the meeting transcript be
 # The meeting's date as that prompt gives it: "# Meeting Date", then the day
 # with the ISO date in brackets.
 MEETING_DATE = re.compile(r"# Meeting Date\n[^\n]*\((\d{4}-\d{2}-\d{2})\)")
+# The list the prompt's answer replaces, from its "# Earlier Suggestions": JSON
+# between two lines of their own, before the transcript.
+EARLIER_TASKS = re.compile(r"# Earlier Suggestions\n.*?(\[\n.*?\n\])", re.DOTALL)
 # Four tasks the tasks tab can add, edit and dismiss: one for a named person
 # with a deadline "by Friday", worked out from the prompt's meeting date as a
 # model would; one nobody was named for; one for a named person with no
@@ -151,7 +155,7 @@ TASK_SUGGESTIONS = [
         "assignee": "Bob Example",
         "due": None,
         "due_text": None,
-        "detail": "This server answers every task prompt with the same four tasks.",
+        "detail": "This server answers a first task prompt with the same four tasks.",
     },
     {
         "title": "Archive the old meeting notes",
@@ -161,6 +165,14 @@ TASK_SUGGESTIONS = [
         "detail": None,
     },
 ]
+# What an answer to a prompt with an earlier list adds to it, so a test can tell
+# from the answer alone that the list reached the prompt, and how long it was.
+TASK_AFTER_EARLIER = {
+    "title": "Compare this list with the earlier one",
+    "assignee": "Alice Example",
+    "due": None,
+    "due_text": None,
+}
 # Test connection's probe, PROBE_PROMPT in
 # backend/processing/llm_backends/model_probe.py. A copy, since this server
 # imports nothing from the backend; test_fake_llm_server.py fails when the two
@@ -287,13 +299,29 @@ def classify(prompt: str, wants_json: bool) -> str:
 
 
 def task_suggestions(prompt: str) -> str:
-    """The four tasks, the first due the Friday after the prompt's meeting date."""
+    """The four tasks, the first due the Friday after the prompt's meeting date.
+
+    A prompt that holds an earlier list gets that list back, each title and
+    assignee as the prompt words it, and one new task that counts it.
+    """
     found = MEETING_DATE.search(prompt)
-    tasks = [dict(task) for task in TASK_SUGGESTIONS]
+    tasks: list[dict[str, Any]] = [dict(task) for task in TASK_SUGGESTIONS]
     if found:
         held_on = date.fromisoformat(found.group(1))
         friday = held_on + timedelta(days=(4 - held_on.weekday()) % 7 or 7)
         tasks[0]["due"] = friday.isoformat()
+    earlier = EARLIER_TASKS.search(prompt)
+    if earlier:
+        items = json.loads(earlier.group(1))
+        canned = {(task["title"], task["assignee"]): task for task in tasks}
+        after = (TASK_AFTER_EARLIER["title"], TASK_AFTER_EARLIER["assignee"])
+        tasks = [
+            canned.get(pair, {"title": pair[0], "assignee": pair[1]})
+            for item in items
+            if (pair := (item["title"], item["assignee"])) != after
+        ]
+        detail = f"The earlier list held {len(items)} tasks."
+        tasks.append({**TASK_AFTER_EARLIER, "detail": detail})
     return json.dumps(tasks)
 
 

@@ -2209,7 +2209,7 @@ export type TaskSuggestionsStatus = GlossarySuggestionsStatus;
 
 /** One action item the AI found in a meeting, as the caller reads it. */
 export interface TaskSuggestion {
-  /** Names the suggestion across refreshes: its title with case and spacing ignored. */
+  /** Names the suggestion across refreshes: a digest of its title and assignee. */
   key: string;
   title: string;
   /** Context the meeting gave for the task. */

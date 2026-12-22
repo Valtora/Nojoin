@@ -7,9 +7,11 @@ whoever asked, as Meeting Chat does for anyone the meeting is shared with, and
 their notes language for the titles. The list is everyone's, so it reads only
 what everyone who can open the meeting reads: the speaker-attributed
 transcript without background lines, the title, the names the meeting gives
-its people, and its date in its owner's time zone, against which the model
-resolves a deadline such as "by Friday". Never the notes, documents or
-captures, and nothing of the asker's own tasks.
+its people, its date in its owner's time zone, against which the model resolves
+a deadline such as "by Friday", and the list the run replaces, so an action
+already on it keeps the wording that hides it from whoever added or dismissed
+it. Never the notes, documents or captures, and nothing of the asker's own tasks
+or of anyone's choices.
 
 The claim, the heartbeat and the publish are the ones glossary suggestions use
 (``suggestion_runs.py``): the list changes only while the run still owns its
@@ -21,7 +23,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Optional
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from backend.celery_app import celery_app
 from backend.core.db import get_sync_session
@@ -35,9 +37,11 @@ from backend.utils.task_suggestions import (
     SUGGESTIONS_LIMIT,
     SUGGESTIONS_TIMEOUT_SECONDS,
     TaskAnswerError,
+    TaskSuggestion,
     ask_for_suggestions,
     build_prompt,
     read_suggestions,
+    stored_suggestions,
 )
 from backend.utils.time import utc_now
 from backend.utils.timezones import get_user_timezone_name, utc_naive_to_timezone
@@ -79,6 +83,16 @@ def _meeting_date(session: Session, recording: Recording) -> date:
     return recorded.date() if recorded else utc_now().date()
 
 
+def _listed(session: Session, recording_id: int) -> list[TaskSuggestion]:
+    """The list this run replaces, as everyone who can open the meeting reads it."""
+    stored = session.exec(
+        select(TaskSuggestionList.suggestions).where(
+            TaskSuggestionList.recording_id == recording_id
+        )
+    ).first()
+    return stored_suggestions(stored)
+
+
 def _suggest(
     session: Session, recording_id: int, user_id: int, run_id: str
 ) -> list[dict[str, Any]]:
@@ -93,36 +107,49 @@ def _suggest(
     held_on = _meeting_date(session, meeting.recording)
     participants = participant_names(meeting.names)
     title = meeting.recording.name
+    listed = _listed(session, recording_id)
     llm = _backend(meeting.llm_config)
     # Reads only so far: end the transaction rather than hold it open for the
     # model, under the renewals written meanwhile.
     session.commit()
-
-    def prompt(text: str, limit: int, part: Optional[str]) -> str:
-        return build_prompt(
-            text,
-            limit=limit,
-            title=title,
-            meeting_date=held_on,
-            participants=participants,
-            output_language_instruction=meeting.language,
-            part=part,
-        )
 
     def complete(text: str) -> str:
         return llm.generate_text(
             text, timeout=SUGGESTIONS_TIMEOUT_SECONDS, max_tokens=ANSWER_MAX_TOKENS
         )
 
+    def ask(earlier: list[TaskSuggestion]) -> list[str]:
+        def prompt(text: str, limit: int, part: Optional[str]) -> str:
+            return build_prompt(
+                text,
+                limit=limit,
+                title=title,
+                meeting_date=held_on,
+                participants=participants,
+                output_language_instruction=meeting.language,
+                earlier=earlier,
+                part=part,
+            )
+
+        return ask_for_suggestions(
+            meeting.transcript,
+            prompt,
+            complete,
+            llm.parts_budget,
+            limit=SUGGESTIONS_LIMIT,
+        )
+
     try:
         with heartbeat(_open_session, TaskSuggestionList, recording_id, run_id):
-            answers = ask_for_suggestions(
-                meeting.transcript,
-                prompt,
-                complete,
-                llm.parts_budget,
-                limit=SUGGESTIONS_LIMIT,
-            )
+            try:
+                answers = ask(listed)
+            except ContextWindowExceededError:
+                if not listed:
+                    raise
+                # The earlier list takes room a small window may not have. The
+                # run then goes without it, as the first one did, and an action
+                # may come back in other words.
+                answers = ask([])
         suggestions = read_suggestions(
             answers, meeting_date=held_on, limit=SUGGESTIONS_LIMIT
         )

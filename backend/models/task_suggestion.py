@@ -98,6 +98,7 @@ class TaskSuggestionChoice(BaseDBModel, table=True):
             nullable=False,
         )
     )
-    item_key: str = Field(max_length=255)
+    # A SHA-256 digest in hexadecimal (item_key in backend/utils/task_suggestions.py).
+    item_key: str = Field(max_length=64)
     # dismissed, or added.
     choice: str = Field(max_length=16)

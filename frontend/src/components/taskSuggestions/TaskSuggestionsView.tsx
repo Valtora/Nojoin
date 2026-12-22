@@ -20,7 +20,7 @@ import SuggestionRow, {
   SuggestionMeta,
   type SuggestionRowBusy,
 } from "@/components/suggestions/SuggestionRow";
-import { useSuggestionDrafts } from "@/components/suggestions/useSuggestionDrafts";
+import { changedFields, type SuggestionDrafts } from "@/components/suggestions/useSuggestionDrafts";
 import {
   plural,
   useRowFocus,
@@ -37,6 +37,9 @@ import type {
 // The limits the server holds an added task's title and body to.
 const MAX_TITLE_LENGTH = 200;
 const MAX_BODY_LENGTH = 2000;
+// And the deadlines it takes.
+const EARLIEST_DUE = "2000-01-01";
+const LATEST_DUE = "2099-12-31";
 
 const MESSAGES = {
   loadFailed: "Task suggestions could not be loaded.",
@@ -76,19 +79,34 @@ export function formatDeadline(due: string): string {
   });
 }
 
-interface Draft {
+/** The fields **Edit** opens. */
+export interface TaskDraft {
   title: string;
   body: string;
   /** An ISO date, or empty for no deadline. */
   due: string;
 }
 
-const draftOf = ({ title, body, due }: TaskSuggestion): Draft => ({ title, body, due: due ?? "" });
+const draftOf = ({ title, body, due }: TaskSuggestion): TaskDraft => ({
+  title,
+  body,
+  due: due ?? "",
+});
+
+const keyOf = ({ key }: TaskSuggestion) => key;
+
+/** A suggestion's name in its controls: with whom it is for, when another has its title. */
+const nameIn = (suggestions: TaskSuggestion[], { key, title, assignee }: TaskSuggestion) =>
+  assignee && suggestions.some((other) => other.key !== key && other.title === title)
+    ? `${title} for ${assignee}`
+    : title;
 
 interface TaskSuggestionsViewProps {
   recordingId: RecordingId;
   /** Suggestions are asked for only once the meeting has finished processing. */
   processed: boolean;
+  /** The caller's edits, held by the tab's section so they outlive the tab being closed. */
+  drafts: SuggestionDrafts<TaskDraft>;
   /** After Add made tasks, so the linked tasks above can show them. */
   onAdded?: () => void;
 }
@@ -104,6 +122,7 @@ interface TaskSuggestionsViewProps {
 export default function TaskSuggestionsView({
   recordingId,
   processed,
+  drafts,
   onAdded,
 }: TaskSuggestionsViewProps) {
   const list = useSuggestionList<TaskSuggestion, TaskSuggestions>({
@@ -111,17 +130,10 @@ export default function TaskSuggestionsView({
     processed,
     read: getTaskSuggestions,
     request: generateTaskSuggestions,
+    keyOf,
     messages: MESSAGES,
   });
-  const { state, setState, setNotice, setAnnouncement } = list;
-  const original = (key: string) =>
-    state?.suggestions.find((suggestion) => suggestion.key === key);
-  const drafts = useSuggestionDrafts<Draft>((key, draft) => {
-    const suggestion = original(key);
-    if (!suggestion) return false;
-    const own = draftOf(suggestion);
-    return draft.title === own.title && draft.body === own.body && draft.due === own.due;
-  });
+  const { state, settle, reloadIfChanged, setNotice, setAnnouncement } = list;
   const [addingAll, setAddingAll] = useState(false);
   const [busy, setBusy] = useState<Record<string, SuggestionRowBusy>>({});
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
@@ -133,22 +145,21 @@ export default function TaskSuggestionsView({
     setRowErrors((current) => without(current, key));
   };
 
-  const entryFor = (key: string): TaskSuggestionAddEntry => {
-    const draft = drafts.current(key);
-    return draft
-      ? { key, title: draft.title, body: draft.body, due: draft.due || null }
-      : { key };
+  const entryFor = (suggestion: TaskSuggestion): TaskSuggestionAddEntry => {
+    const { due, ...text } = drafts.changes(suggestion.key, draftOf(suggestion));
+    return { key: suggestion.key, ...text, ...(due !== undefined && { due: due || null }) };
   };
 
   const add = async (suggestion: TaskSuggestion, index: number) => {
     const { key, title } = suggestion;
     setBusy((current) => ({ ...current, [key]: "add" }));
     setRowErrors((current) => without(current, key));
+    setNotice(null);
     try {
-      const result = await addTaskSuggestions(recordingId, [entryFor(key)]);
+      const result = await addTaskSuggestions(recordingId, [entryFor(suggestion)]);
       forget(key);
       focusRow(index);
-      setState(result.state);
+      settle(result.state, [key]);
       setAnnouncement(
         result.added.length
           ? `Added ${result.added[0].title} to your tasks.`
@@ -156,6 +167,7 @@ export default function TaskSuggestionsView({
       );
       if (result.added.length) onAdded?.();
     } catch (error) {
+      if (await reloadIfChanged(error, () => focusRow(index))) return;
       setRowErrors((current) => ({
         ...current,
         [key]: getErrorMessage(error, `${title} could not be added.`),
@@ -165,20 +177,21 @@ export default function TaskSuggestionsView({
     }
   };
 
-  const dismiss = async (suggestion: TaskSuggestion, index: number) => {
-    const { key, title } = suggestion;
+  const dismiss = async ({ key }: TaskSuggestion, name: string, index: number) => {
     setBusy((current) => ({ ...current, [key]: "dismiss" }));
     setRowErrors((current) => without(current, key));
+    setNotice(null);
     try {
       const next = await dismissTaskSuggestion(recordingId, key);
       forget(key);
       focusRow(index);
-      setState(next);
-      setAnnouncement(`Dismissed ${title}.`);
+      settle(next, [key]);
+      setAnnouncement(`Dismissed ${name}.`);
     } catch (error) {
+      if (await reloadIfChanged(error, () => focusRow(index))) return;
       setRowErrors((current) => ({
         ...current,
-        [key]: getErrorMessage(error, `${title} could not be dismissed.`),
+        [key]: getErrorMessage(error, `${name} could not be dismissed.`),
       }));
     } finally {
       setBusy((current) => without(current, key));
@@ -189,14 +202,11 @@ export default function TaskSuggestionsView({
     setAddingAll(true);
     setNotice(null);
     try {
-      const result = await addTaskSuggestions(
-        recordingId,
-        suggestions.map(({ key }) => entryFor(key)),
-      );
+      const result = await addTaskSuggestions(recordingId, suggestions.map(entryFor));
       drafts.clear();
       setRowErrors({});
       focusRow(0);
-      setState(result.state);
+      settle(result.state, suggestions.map(keyOf));
       setAnnouncement(
         [
           `Added ${plural(result.added.length, "task", "tasks")} to your tasks.`,
@@ -209,6 +219,11 @@ export default function TaskSuggestionsView({
       );
       if (result.added.length) onAdded?.();
     } catch (error) {
+      // Focus stays on Add all, which goes with the last row.
+      const placeFocus = (next: TaskSuggestions) => {
+        if (!next.suggestions.length) focusRow(0);
+      };
+      if (await reloadIfChanged(error, placeFocus)) return;
       setNotice(getErrorMessage(error, "The suggestions could not be added."));
     } finally {
       setAddingAll(false);
@@ -219,13 +234,19 @@ export default function TaskSuggestionsView({
     <ul ref={listRef} className="space-y-1.5" aria-label="Suggested tasks">
       {suggestions.map((suggestion, index) => {
         const { key, title, detail, assignee, due, due_text: dueText } = suggestion;
+        const name = nameIn(suggestions, suggestion);
+        const own = draftOf(suggestion);
         const editing = drafts.editing[key];
-        const saved = drafts.saved[key];
-        const shownTitle = saved?.title ?? title;
-        const shownDue = saved ? saved.due || null : due;
-        const shownDetail = saved
-          ? saved.body.split("\n").find((line) => line.trim()) ?? null
-          : detail;
+        const fields = { ...own, ...editing };
+        // Only what an edit changed; the rest is the suggestion's own, which a
+        // Refresh may have corrected since.
+        const saved = changedFields(own, drafts.saved[key] ?? {});
+        const shownDue = saved.due === undefined ? due : saved.due || null;
+        const meetingsWords = saved.due === undefined ? dueText : null;
+        const shownDetail =
+          saved.body === undefined
+            ? detail
+            : (saved.body.split("\n").find((line) => line.trim()) ?? null);
         const fieldId = `${idPrefix}-${index}`;
         return (
           <SuggestionRow
@@ -235,16 +256,16 @@ export default function TaskSuggestionsView({
             busy={busy[key]}
             blocked={addingAll}
             labels={{
-              add: `Add ${title} to your tasks`,
-              edit: `Edit ${title} before adding it`,
-              dismiss: `Dismiss ${title}`,
-              save: `Save the edit of ${title}`,
-              cancel: `Cancel the edit of ${title}`,
+              add: `Add ${name} to your tasks`,
+              edit: `Edit ${name} before adding it`,
+              dismiss: `Dismiss ${name}`,
+              save: `Save the edit of ${name}`,
+              cancel: `Cancel the edit of ${name}`,
             }}
             onAdd={() => void add(suggestion, index)}
-            onEdit={() => drafts.start(key, draftOf(suggestion))}
-            onDismiss={() => void dismiss(suggestion, index)}
-            onSave={() => drafts.save(key)}
+            onEdit={() => drafts.start(key)}
+            onDismiss={() => void dismiss(suggestion, name, index)}
+            onSave={() => drafts.save(key, own)}
             onCancel={() => drafts.cancel(key)}
             editor={
               editing && (
@@ -252,8 +273,7 @@ export default function TaskSuggestionsView({
                   <Input
                     fieldSize="sm"
                     label="Title"
-                    value={editing.title}
-                    autoFocus
+                    value={fields.title}
                     maxLength={MAX_TITLE_LENGTH}
                     onChange={(event) => drafts.change(key, { title: event.target.value })}
                   />
@@ -266,7 +286,7 @@ export default function TaskSuggestionsView({
                     </label>
                     <TextareaBase
                       id={`${fieldId}-body`}
-                      value={editing.body}
+                      value={fields.body}
                       rows={3}
                       maxLength={MAX_BODY_LENGTH}
                       onChange={(event) => drafts.change(key, { body: event.target.value })}
@@ -279,7 +299,9 @@ export default function TaskSuggestionsView({
                       type="date"
                       label="Deadline"
                       hint="Empty for none. Due at 5 PM in your time zone."
-                      value={editing.due}
+                      min={EARLIEST_DUE}
+                      max={LATEST_DUE}
+                      value={fields.due}
                       onChange={(event) => drafts.change(key, { due: event.target.value })}
                     />
                   </div>
@@ -288,16 +310,16 @@ export default function TaskSuggestionsView({
             }
           >
             <p className="text-sm">
-              <span className="font-semibold text-foreground">{shownTitle}</span>
+              <span className="font-semibold text-foreground">{saved.title ?? title}</span>
             </p>
             <p>
               <SuggestionMeta
                 items={[
                   assignee ? `For ${assignee}` : "Unassigned",
                   shownDue &&
-                    `Due ${formatDeadline(shownDue)}${!saved && dueText ? ` (${dueText})` : ""}`,
-                  !shownDue && !saved && dueText && `The meeting said \u201c${dueText}\u201d`,
-                  saved && "Edited",
+                    `Due ${formatDeadline(shownDue)}${meetingsWords ? ` (${meetingsWords})` : ""}`,
+                  !shownDue && meetingsWords && `The meeting said \u201c${meetingsWords}\u201d`,
+                  Object.keys(saved).length > 0 && "Edited",
                 ]}
               />
             </p>

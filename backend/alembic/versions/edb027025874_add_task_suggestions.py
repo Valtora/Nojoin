@@ -59,7 +59,7 @@ def upgrade() -> None:
         sa.Column("id", sa.BigInteger(), nullable=False),
         sa.Column("recording_id", sa.BigInteger(), nullable=False),
         sa.Column("user_id", sa.BigInteger(), nullable=False),
-        sa.Column("item_key", sa.String(length=255), nullable=False),
+        sa.Column("item_key", sa.String(length=64), nullable=False),
         sa.Column("choice", sa.String(length=16), nullable=False),
         sa.ForeignKeyConstraint(
             ["recording_id"], ["recordings.id"], ondelete="CASCADE"
