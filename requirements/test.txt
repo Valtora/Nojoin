@@ -10,4 +10,4 @@ regex==2026.12.10
 # torchaudio is not part of that lockstep; worker.txt pins it, since the worker
 # image installs it from there. See "Held Pins and Unfixable Advisories" in
 # docs/DEVELOPMENT.md.
-torch==2.15.0
+torch==2.16.0

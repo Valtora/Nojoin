@@ -8,7 +8,7 @@ pyannote.audio==4.2.0
 # one anyway). torchvision builds against torch's stable ABI from 0.29.2 and
 # declares torch>=2.14, so it moves only with a release of its own. torchaudio
 # is pinned in worker.txt.
-torch==2.15.0
+torch==2.16.0
 torchvision==0.29.2
 
 # pytest is pinned here too (mirrors test.txt) so the documented GPU host setup
