@@ -50,6 +50,10 @@ from backend.models.speaker import (  # noqa: F401
 from backend.models.speaker_name_event import SpeakerNameEvent  # noqa: F401
 from backend.models.tag import RecordingTag, Tag  # noqa: F401
 from backend.models.task import UserTask, UserTaskRecording, UserTaskTag  # noqa: F401
+from backend.models.task_suggestion import (  # noqa: F401
+    TaskSuggestionChoice,
+    TaskSuggestionList,
+)
 from backend.models.timeline_note import TimelineNote, TimelineNoteTombstone
 from backend.models.transcript import Transcript  # noqa: F401
 from backend.models.user import User  # noqa: F401
@@ -96,6 +100,8 @@ MODELS: List[Tuple[str, Type[SQLModel]]] = [
     # travel with their meeting.
     ("glossary_suggestion_lists", GlossarySuggestionList),
     ("glossary_suggestion_dismissals", GlossarySuggestionDismissal),
+    ("task_suggestion_lists", TaskSuggestionList),
+    ("task_suggestion_choices", TaskSuggestionChoice),
     ("documents", Document),
     # Archived rather than rebuilt, unlike context_chunks. Re-embedding a page
     # is free local inference, but re-parsing one can mean a paid vision call

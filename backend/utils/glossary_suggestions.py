@@ -22,7 +22,6 @@ kinds asked for, and never when its term is the name of anyone in the meeting.
 from __future__ import annotations
 
 import json
-import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -36,10 +35,20 @@ from backend.utils.notes_templates import (
     _glossary_entry_key,
     validate_glossary,
 )
-from backend.utils.nul_chars import json_loads_without_nul
 from backend.utils.prompt_blocks import render_prompt_blocks
 from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
-from backend.utils.transcript_parts import split_transcript
+from backend.utils.suggestion_answers import (
+    CONTROL as _CONTROL,
+)
+from backend.utils.suggestion_answers import (
+    LINE_BREAK as _LINE_BREAK,
+)
+from backend.utils.suggestion_answers import (
+    answer_items,
+    ask_whole_or_in_parts,
+    clean_line,
+    cut_at_word,
+)
 
 if TYPE_CHECKING:
     from backend.utils.long_meeting_notes import PartsBudget
@@ -81,11 +90,6 @@ ANSWER_MAX_TOKENS = 2048
 
 PROMPT_OPENING = "Suggest glossary entries from the meeting transcript below."
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-# Every character str.splitlines breaks a line at, which a glossary read line by
-# line would split an entry at: the C0 and C1 ones _CONTROL also refuses, and
-# the Unicode line and paragraph separators.
-_LINE_BREAK = re.compile(r"[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 _BULLETS = ("-", "*", "+", "#")
 _LEGACY_CORRECTION = ", heard as "
 
@@ -282,44 +286,18 @@ def build_prompt(  # noqa: PLR0913 - one argument per prompt section
 
 def _answer_items(answer: str) -> list[Any]:
     """The array in an answer, even inside a code fence or prose."""
-    text = answer.strip()
-    candidates = [text]
-    start, end = text.find("["), text.rfind("]")
-    if 0 <= start < end:
-        candidates.append(text[start : end + 1])
-    for candidate in candidates:
-        try:
-            data = json_loads_without_nul(candidate)
-        except ValueError:
-            continue
-        if isinstance(data, list):
-            return data
-        if isinstance(data, dict):
-            lists = [value for value in data.values() if isinstance(value, list)]
-            if len(lists) == 1:
-                return lists[0]
-    raise GlossaryAnswerError("The AI did not answer with a list of terms.")
+    items = answer_items(answer)
+    if items is None:
+        raise GlossaryAnswerError("The AI did not answer with a list of terms.")
+    return items
 
 
-def _clean(value: Any, limit: int) -> Optional[str]:
-    """A single-line, bounded string, or None for one with a line break in it."""
-    if not isinstance(value, str) or _LINE_BREAK.search(value):
-        return None
-    cleaned = " ".join(value.split())
-    if not cleaned or len(cleaned) > limit or _CONTROL.search(cleaned):
-        return None
-    return cleaned
+_clean = clean_line
 
 
 def _meaning(value: Any) -> Optional[str]:
     """A meaning, cut at a word to the length a line allows."""
-    if not isinstance(value, str) or _LINE_BREAK.search(value):
-        return None
-    cleaned = " ".join(value.split())
-    if len(cleaned) > MAX_MEANING_LENGTH:
-        cut = cleaned[:MAX_MEANING_LENGTH]
-        cleaned = (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(",;:")
-    return _clean(cleaned, MAX_MEANING_LENGTH)
+    return cut_at_word(value, MAX_MEANING_LENGTH)
 
 
 def _kind(value: Any, *, default: str) -> Optional[str]:
@@ -414,55 +392,23 @@ def ask_for_suggestions(
     ``prompt(text, limit, part)`` builds a call's prompt, ``complete`` sends it,
     and ``parts_budget`` measures the window from a refusal, raising it again
     for a backend that has no window to measure. A meeting the model refuses
-    whole is asked in parts, as long-meeting notes are
-    (``backend/utils/long_meeting_notes.py``): split between utterances into
-    the fewest parts that fit, and a part refused again halved. The parts'
-    answers are combined in meeting order by ``read_suggestions``, with no
-    combining call.
+    whole is asked in parts (``ask_whole_or_in_parts`` in
+    ``backend/utils/suggestion_answers.py``), and the parts' answers are
+    combined in meeting order by ``read_suggestions``, with no combining call.
     """
-    whole = prompt(transcript, limit, None)
-    try:
-        return [complete(whole)]
-    except ContextWindowExceededError as overflow:
-        budget = parts_budget(overflow, whole)
-    return _ask_in_parts(transcript, prompt, complete, budget, limit=limit)
-
-
-def _ask_in_parts(
-    transcript: str,
-    prompt: Callable[[str, int, Optional[str]], str],
-    complete: Callable[[str], str],
-    budget: "PartsBudget",
-    *,
-    limit: int,
-) -> list[str]:
-    from backend.utils.long_meeting_notes import MIN_PART_BYTES
-
-    answer_tokens = min(budget.window // 4, ANSWER_MAX_TOKENS)
-    room = budget.window - answer_tokens - budget.tokens(prompt("", limit, "part"))
-    if room < budget.window // 4:
-        raise ContextWindowExceededError(
+    return ask_whole_or_in_parts(
+        transcript,
+        prompt,
+        complete,
+        parts_budget,
+        limit=limit,
+        min_per_part=MIN_SUGGESTIONS_PER_PART,
+        answer_max_tokens=ANSWER_MAX_TOKENS,
+        room_message=(
             "The glossary and the instructions leave too little of the AI model's "
-            "context window for the transcript.",
-            window=budget.window,
-        )
-    parts = split_transcript(transcript, budget.bytes_for(room))
-    per_part = max(MIN_SUGGESTIONS_PER_PART, math.ceil(limit / max(len(parts), 1)))
-
-    def ask(text: str, label: str) -> list[str]:
-        try:
-            return [complete(prompt(text, per_part, label))]
-        except ContextWindowExceededError:
-            size = len(text.encode("utf-8"))
-            if size <= MIN_PART_BYTES:
-                raise
-            halves = split_transcript(text, size // 2 + 1)
-            return [answer for half in halves for answer in ask(half.text, label)]
-
-    answers: list[str] = []
-    for index, part in enumerate(parts, start=1):
-        answers.extend(ask(part.text, f"part {index} of {len(parts)}"))
-    return answers
+            "context window for the transcript."
+        ),
+    )
 
 
 # --- Adding lines to a glossary ----------------------------------------------

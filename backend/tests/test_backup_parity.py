@@ -46,6 +46,8 @@ from backend.tests.backup_harness import (
     TestRecordingSpeaker,
     TestSpeakerNameEvent,
     TestTag,
+    TestTaskSuggestionChoice,
+    TestTaskSuggestionList,
     TestTranscript,
     TestTranscriptUtterance,
     TestUser,
@@ -63,6 +65,14 @@ GLOSSARY_SUGGESTION = {
     "kind": "project",
     "line": "Larkspur: the reporting project",
     "heard_as": None,
+}
+TASK_SUGGESTION = {
+    "key": "send the revised budget",
+    "title": "Send the revised budget",
+    "detail": None,
+    "assignee": "Alice Example",
+    "due": "2026-12-24",
+    "due_text": "by Thursday",
 }
 MEETING_UID = "meeting-uid-weekly-sync"
 SETTLING = {"eligible": True, "policy": {"enabled": True}}
@@ -205,6 +215,21 @@ def _seed_library(context: TestContext) -> None:
             ),
             TestGlossarySuggestionDismissal(
                 id=96, recording_id=40, user_id=1, term_key="arr"
+            ),
+            TestTaskSuggestionList(
+                id=97,
+                recording_id=40,
+                status="generating",
+                run_id=uuid4(),
+                suggestions=[TASK_SUGGESTION],
+                requested_by_user_id=1,
+            ),
+            TestTaskSuggestionChoice(
+                id=98,
+                recording_id=40,
+                user_id=1,
+                item_key="book a room",
+                choice="dismissed",
             ),
         )
         session.commit()
@@ -1059,3 +1084,28 @@ def test_glossary_suggestions_and_dismissals_travel_with_their_meeting(
     assert restored.suggestions == [GLOSSARY_SUGGESTION]
     assert (restored.status, restored.run_id) == ("completed", None)
     assert (dismissal.recording_id, dismissal.term_key) == (recording.id, "arr")
+
+
+def test_task_suggestions_and_choices_travel_with_their_meeting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run under way when the archive was read restores as the list before it."""
+    _seed_library(_install(tmp_path, monkeypatch, "source"))
+    zip_path = _back_up()
+    target = _install(tmp_path, monkeypatch, "target")
+
+    result = _restore(zip_path)
+
+    assert result["status"] == "completed", result
+    with Session(target.sync_engine) as session:
+        (restored,) = session.exec(select(TestTaskSuggestionList)).all()
+        (choice,) = session.exec(select(TestTaskSuggestionChoice)).all()
+        recording = session.exec(select(TestRecording)).one()
+    assert restored.recording_id == recording.id
+    assert restored.suggestions == [TASK_SUGGESTION]
+    assert (restored.status, restored.run_id) == ("completed", None)
+    assert (choice.recording_id, choice.item_key, choice.choice) == (
+        recording.id,
+        "book a room",
+        "dismissed",
+    )

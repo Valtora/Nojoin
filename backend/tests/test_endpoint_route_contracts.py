@@ -131,6 +131,30 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
         "set_recording_speakers_background",
         "TranscriptPublicRead",
     ),
+    (
+        "/{recording_id}/task-suggestions",
+        ("GET",),
+        "get_task_suggestions",
+        "TaskSuggestionsRead",
+    ),
+    (
+        "/{recording_id}/task-suggestions/add",
+        ("POST",),
+        "add_task_suggestions",
+        "TaskAddResponse",
+    ),
+    (
+        "/{recording_id}/task-suggestions/dismiss",
+        ("POST",),
+        "dismiss_task_suggestion",
+        "TaskSuggestionsRead",
+    ),
+    (
+        "/{recording_id}/task-suggestions/generate",
+        ("POST",),
+        "generate_task_suggestions",
+        "TaskSuggestionsRead",
+    ),
     ("/{recording_id}/timeline-notes", ("GET",), "list_timeline_notes", "list"),
     (
         "/{recording_id}/timeline-notes",
