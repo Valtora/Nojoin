@@ -15,6 +15,7 @@ from backend.processing.engines.errors import is_task_interruption
 from backend.processing.final_run_record import note_final_turns
 from backend.processing.nemotron_types import NemotronStateError, validate_probabilities
 from backend.processing.overlap_words import NativeVotes
+from backend.processing.second_listen import FirstListen
 from backend.processing.speaker_cap import normalize_speaker_cap
 from backend.utils.config_manager import config_manager
 
@@ -229,6 +230,11 @@ def diarize_final_audio(  # noqa: PLR0913 - keyword-only stage outputs
     out-of-range cap is no cap, as ``diarize_audio`` treats it. ``native``, when
     given, receives ``votes`` (``NativeVotes``) on a route that keeps the union,
     whole or merged down to the cap, and nothing on any other route.
+
+    A full Nemotron leaves community-1 alone with the gaps the union would have
+    covered, so there community-1 listens again to them (``second_listen``). The
+    other routes without a union (CPU, classic, no assets, a failed native pass)
+    are ordinary meetings and keep the first listen, as a capped recording does.
     """
     from backend.processing.diarize import diarize_audio
 
@@ -237,7 +243,10 @@ def diarize_final_audio(  # noqa: PLR0913 - keyword-only stage outputs
     if cap is not None:
         return _diarize_capped(audio_path, config, cap, outcome, recording_id, native)
     outcome.update(route="ineligible", reason="community_empty")
-    community = diarize_audio(audio_path, config=config, max_speakers=max_speakers)
+    first = FirstListen()
+    community = diarize_audio(
+        audio_path, config=config, max_speakers=max_speakers, first_listen=first
+    )
     note_final_turns("community", community)
     if community is None or not community:
         return community
@@ -249,11 +258,18 @@ def diarize_final_audio(  # noqa: PLR0913 - keyword-only stage outputs
         outcome["reason"] = "cpu"
         return community
     try:
-        return _native_pass(
+        speakers = _native_pass(
             audio_path, community, device, outcome, recording_id, native
         )
     finally:
         release_final_native()
+    if outcome["route"] != "community_channel_7":
+        return speakers
+    from backend.processing.diarize import diarize_again
+
+    again, outcome["second_listen"] = diarize_again(audio_path, config, first)
+    _release_community()
+    return community if again is None else again
 
 
 def _diarize_capped(  # noqa: PLR0913 - the pass's inputs, its status and its votes
