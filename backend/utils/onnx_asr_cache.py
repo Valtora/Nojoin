@@ -23,11 +23,11 @@ class OnnxAsrModel:
     """One onnx-asr model as the engine loads it.
 
     ``model_files`` are the glob patterns onnx-asr resolves inside the snapshot
-    (its ``_get_model_files``), with ``{q}`` standing for the quantization
+    (its ``ModelSpec.file_patterns``), with ``{q}`` standing for the quantization
     suffix: empty for fp32, ``?int8`` for int8.
 
     ``fp32_external_data`` are the files the fp32 graphs keep their weights in
-    (ONNX external data, ``<graph>.onnx.data``). ``_get_model_files`` does not
+    (ONNX external data, ``<graph>.onnx.data``). ``file_patterns`` does not
     list them, but onnx-asr's download fetches them (it adds
     ``<graph>.onnx?data`` to its allow patterns) and onnxruntime cannot load a
     graph without its external data. The int8 graphs embed their weights.
@@ -61,8 +61,8 @@ class OnnxAsrModel:
         return self.files_for(quantization) + external_data
 
 
-# Keyed by the model status key. The repo ids are onnx-asr 0.12.0's
-# resolver.model_repos entries for the ids the engine loads. Only the fp32
+# Keyed by the model status key. The repo ids are onnx-asr 0.13.0's
+# model_specs entries for the ids the engine loads. Only the fp32
 # encoder has external data, and it is most of the download:
 # encoder-model.onnx.data is 2.4 GB for Parakeet. Parakeet loads fp32 on CPU
 # too: its int8 encoder blanks out whole stretches of clear speech, and where
