@@ -49,6 +49,13 @@ class TestTurns:
         assert turns[0].utterance_count == 2
         assert turns[0].end_ms == 4_000
 
+    def test_gap_at_threshold_breaks_the_turn(self):
+        utterances = [row("a", 0, 1_000), row("a", 1_000 + TURN_GAP_MS, 4_000)]
+
+        turns = build_turns(utterances)
+
+        assert len(turns) == 2
+
     def test_very_short_turns_are_excluded_from_the_median_and_counted(self):
         utterances = [row("a", 0, 100), row("a", 10_000, 20_000)]
 

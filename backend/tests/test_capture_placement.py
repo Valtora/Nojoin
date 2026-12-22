@@ -17,6 +17,7 @@ from backend.utils.capture_placement import (
     part_capture_numbers,
     place_captures,
     vouched_captures,
+    without_leading_markers,
     without_lookalikes,
 )
 
@@ -205,6 +206,11 @@ def test_a_meeting_without_captures_loses_a_stored_marker():
     assert place(f"## Budget\n\n[Capture 1]\n\n{m(1)}") == ("## Budget\n\n[Capture 1]")
 
 
+def test_two_markers_on_one_line_are_split_in_order():
+    notes = place("## Topic\n\nText.\n\n[[capture:2]] [[capture:1]]", ONE, TWO)
+    assert notes == f"## Topic\n\nText.\n\n{m(2)}\n\n{m(1)}"
+
+
 @pytest.mark.parametrize(
     "mention", ["See [[capture:1]].", "| Fees | [[capture:1]] |", "`x [[capture:1]]`"]
 )
@@ -282,6 +288,29 @@ def test_the_closing_section_the_model_wrote_is_used_whatever_its_language():
 def test_a_closing_section_with_a_sentence_in_it_is_used_too():
     notes = "## Summary\n\nText.\n\n## Captures\n\nThese fit no topic."
     assert place(notes, ONE) == f"{notes}\n\n{m(1)}"
+
+
+def test_a_capture_deleted_meanwhile_goes_and_one_added_comes():
+    added = capture(9, 21)
+    notes = place_captures(
+        "## Budget\n\n[[capture:1]]\n\nText.\n\n[[capture:2]]",
+        numbered=[ONE, TWO],
+        current=[TWO, added],
+    )
+    assert notes == f"## Budget\n\nText.\n\n{m(2)}\n\n{m(9)}"
+
+
+@pytest.mark.parametrize(
+    ("opening", "expected"),
+    [
+        ("\n[[capture:1]]\n- [[capture:2]]\n\n## Summary", "## Summary"),
+        ("[[capture:1]]\n# Planning\n[[capture:2]]\n## A", "# Planning\n## A"),
+        ("# Planning\n[[capture:1]]\n# A", "# Planning\n[[capture:1]]\n# A"),
+    ],
+)
+def test_leading_markers_are_taken_off(opening, expected):
+    assert without_leading_markers(opening, [ONE, TWO]) == expected
+    assert without_leading_markers(opening, None).strip() == opening.strip()
 
 
 @pytest.mark.parametrize("written", ["## Summary", "[[capture:1]]", "[[capture:7]]"])

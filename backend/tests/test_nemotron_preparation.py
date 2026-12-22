@@ -100,6 +100,31 @@ def test_expired_task_cannot_clear_replacement_marker(
         assert control.pending_task()["task_id"] == replacement
 
 
+def test_native_preparation_is_exclusive_and_keeps_retained_caches(
+    native_assets: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+    monkeypatch.setattr(preload_models, "clear_download_progress", lambda *_args: None)
+    monkeypatch.setattr(
+        preload_models,
+        "set_download_progress",
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        pytest.fail("native preparation entered ASR/global cache cleanup")
+
+    monkeypatch.setattr(preload_models, "_release_validation_caches", forbidden)
+    monkeypatch.setattr(preload_models, "_resolve_onnx_asr_id", forbidden)
+    monkeypatch.setattr(preload_models, "_prepare_pyannote_models", forbidden)
+    monkeypatch.setattr(preload_models, "_prepare_whisper_model", forbidden)
+    snapshot, payloads = native_assets
+    local_files(snapshot, payloads)
+    preload_models.download_models(nemotron_only=True, transcription_backend="parakeet")
+    assert calls[-1][1]["status"] == "complete"
+    assert assets.inspect_nemotron_model().state == "verified"
+
+
 def test_native_offline_failure_reports_not_prepared_without_downloading(
     native_assets: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:

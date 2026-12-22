@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -64,7 +65,7 @@ from backend.tests.test_recording_pause_resume import (
     TRANSCRIPTS_SCHEMA,
 )
 from backend.utils.context_window import ContextWindowExceededError
-from backend.utils.generation_claim import NOTES_RUN
+from backend.utils.generation_claim import GENERATION_CLAIM_EXPIRY, NOTES_RUN
 from backend.utils.generation_run import acquire_run
 from backend.utils.llm_config import ResolvedLLMConfig
 from backend.utils.long_meeting_notes import (
@@ -544,3 +545,29 @@ async def _seed(session_maker: sessionmaker, *, notes_status: str, claimed) -> N
             )
         )
         await session.commit()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("notes_status", "lost", "shown"),
+    [
+        ("generating", False, "Drafting notes, part 2 of 5"),
+        ("generating", True, None),
+        ("completed", False, None),
+    ],
+    ids=["running", "lost-with-its-worker", "finished"],
+)
+async def test_the_page_reads_the_step_only_while_the_notes_generate(
+    client: AsyncClient,
+    session_maker: sessionmaker,
+    notes_status: str,
+    lost: bool,
+    shown: str | None,
+) -> None:
+    claimed = utc_now() - (GENERATION_CLAIM_EXPIRY * 2 if lost else timedelta(0))
+    await _seed(session_maker, notes_status=notes_status, claimed=claimed)
+
+    read = await client.get("/api/v1/recordings/rec-1")
+
+    assert read.status_code == 200, read.text
+    assert read.json()["transcript"]["notes_progress"] == shown

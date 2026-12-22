@@ -18,6 +18,10 @@ import backend.models.registry  # noqa: F401
 from backend.models.notes_template import NotesTemplate, NotesTemplateScope
 from backend.processing.llm_backends.base import LLMBackend
 from backend.tests.sqlite_schemas import NOTES_TEMPLATES_SCHEMA, USERS_SCHEMA
+from backend.utils.meeting_intelligence import (
+    AutomaticMeetingIntelligenceResult,
+    MeetingIntelligenceContractError,
+)
 from backend.utils.meeting_notes import (
     DEFAULT_NOTES_SECTIONS,
     NOTES_BODY_SPEC,
@@ -167,6 +171,12 @@ def test_glossary_keys_survive_bullets_separators_and_prose():
     assert merge_glossaries(": orphan", "") == ": orphan"
 
 
+def test_merge_glossaries_handles_one_sided_and_empty_inputs():
+    assert merge_glossaries(None, None) == ""
+    assert merge_glossaries("ARR: x", None) == "ARR: x"
+    assert merge_glossaries(None, "ARR: x") == "ARR: x"
+
+
 def test_resolve_glossary_reads_both_tiers_from_merged_settings():
     resolved = resolve_glossary(
         {
@@ -265,6 +275,25 @@ def test_a_template_matching_the_builtin_is_not_treated_as_custom(session):
     )
     assert resolved.is_custom is False
     assert builtin_notes_template().is_custom is False
+
+
+def test_opening_heading_contract_is_relaxed_only_for_custom_structures():
+    # The rule is the built-in structure's own first line, so a user-written
+    # structure that opens with a different heading level must still validate.
+    result = AutomaticMeetingIntelligenceResult(
+        speaker_mapping={},
+        title="Interview with Priya",
+        notes_markdown="### Questions Asked\n- What broke first?",
+        require_section_heading=False,
+    )
+    assert result.notes_markdown.startswith("### ")
+
+    with pytest.raises(MeetingIntelligenceContractError):
+        AutomaticMeetingIntelligenceResult(
+            speaker_mapping={},
+            title="Interview with Priya",
+            notes_markdown="### Questions Asked\n- What broke first?",
+        )
 
 
 def test_meeting_metadata_drops_placeholder_speaker_names():

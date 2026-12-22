@@ -50,3 +50,27 @@ async def test_whole_speaker_identity_links_existing_person_without_changing_oth
         assert (
             await session.execute(text("SELECT count(*) FROM global_speakers"))
         ).scalar_one() == 1
+
+
+@pytest.mark.anyio
+async def test_visible_promotion_still_rejects_placeholder_until_renamed(
+    client: AsyncClient,
+    session_maker: Any,
+) -> None:
+    await _seed(session_maker, speakers=[{"label": "SPEAKER_00"}])
+    route = f"/api/v1/speakers/recordings/{REC}/speakers/SPEAKER_00/promote"
+    refused = await client.post(route)
+    assert refused.status_code == 400
+    assert "placeholder" in refused.json()["detail"]
+    renamed = await client.put(
+        f"/api/v1/speakers/recordings/{REC}",
+        json={"diarization_label": "SPEAKER_00", "global_speaker_name": "Robin"},
+    )
+    assert renamed.status_code == 200
+    async with session_maker() as session:
+        assert (
+            await session.execute(text("SELECT count(*) FROM global_speakers"))
+        ).scalar_one() == 0
+    promoted = await client.post(route)
+    assert promoted.status_code == 200
+    assert promoted.json()["global_speaker_id"] is not None

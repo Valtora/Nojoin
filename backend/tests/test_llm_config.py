@@ -17,6 +17,24 @@ def _merged_with(user_settings, purpose=LLM_PURPOSE_DEFAULT, base_config=None):
     )
 
 
+def test_merge_llm_config_uses_main_model_by_default() -> None:
+    resolved = _merge_llm_config(
+        base_config={
+            "llm_provider": "gemini",
+            "gemini_model": "gemini-2.5-pro",
+            "gemini_live_model": "gemini-2.5-flash-lite",
+        },
+        system_keys={"gemini_api_key": "sk-system"},
+        owner_settings=None,
+        user_settings=None,
+        purpose=LLM_PURPOSE_DEFAULT,
+    )
+
+    assert resolved.provider == "gemini"
+    assert resolved.api_key == "sk-system"
+    assert resolved.model == "gemini-2.5-pro"
+
+
 def test_merge_llm_config_uses_meeting_edge_model_when_present() -> None:
     resolved = _merge_llm_config(
         base_config={

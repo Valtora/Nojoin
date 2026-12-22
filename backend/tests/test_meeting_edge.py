@@ -91,6 +91,19 @@ def test_parse_meeting_edge_response_reads_rolling_summary() -> None:
     )
 
 
+def test_parse_meeting_edge_response_tolerates_missing_rolling_summary() -> None:
+    response = (
+        '{"summary": "Budget review is underway.",'
+        ' "questions": ["What is the finance deadline?"],'
+        ' "points": [], "concepts": []}'
+    )
+
+    result = parse_meeting_edge_response(response)
+
+    assert result.rolling_summary is None
+    assert serialize_meeting_edge_result(result)["rolling_summary"] is None
+
+
 def test_parse_meeting_edge_response_accepts_fenced_json() -> None:
     response = """
     Here is the guidance.

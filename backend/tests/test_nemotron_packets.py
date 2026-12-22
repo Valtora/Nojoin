@@ -104,6 +104,24 @@ def test_invalid_callback_result_poisoning_prevents_reusing_mutated_cache(
     assert stream.next_frame == 0
 
 
+def test_callback_exception_after_native_mutation_cannot_be_retried() -> None:
+    runtime = ObservedRuntime()
+    stream = NemotronStream(runtime)
+    stream.feed(_audio(32000), 0)
+
+    def fail(audio: np.ndarray, **kwargs: Any) -> NativeWindowResult:
+        kwargs["speaker_cache"].embeds[0, 0, 0] = 99
+        raise RuntimeError("failed after cache mutation")
+
+    stream._infer = fail
+    with pytest.raises(NemotronStateError, match="cannot resume"):
+        stream.feed(_audio(32000), 32000)
+    assert stream.speaker_cache.embeds[0, 0, 0] == 99
+    with pytest.raises(NemotronStateError, match="failed"):
+        stream.feed(_audio(32000), 32000)
+    assert stream.next_frame == 144
+
+
 def test_meetings_do_not_share_cache_and_buffers_are_owned() -> None:
     runtime = ObservedRuntime()
     stream = NemotronStream(runtime)

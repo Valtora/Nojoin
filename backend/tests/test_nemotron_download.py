@@ -74,6 +74,25 @@ def hub_transport(
     return transport
 
 
+def test_hub_preparation_pins_manifest_files_and_managed_cache(
+    native_assets: tuple[Path, dict[str, bytes]], hub_transport: HubTransport
+) -> None:
+    snapshot, payloads = native_assets
+    assert assets.prepare_nemotron_model() == snapshot
+    assert {call["filename"] for call in hub_transport.calls} == manifest.FILENAMES
+    assert len(hub_transport.calls) == 3
+    for call in hub_transport.calls:
+        assert call["repo_id"] == manifest.REPOSITORY
+        assert call["revision"] == manifest.REVISION
+        assert Path(call["cache_dir"]) == snapshot.parents[2]
+        assert "local_dir" not in call
+    assert {path.name for path in snapshot.iterdir()} == manifest.FILENAMES
+    for filename, payload in payloads.items():
+        assert (snapshot / filename).is_symlink()
+        assert (snapshot / filename).read_bytes() == payload
+    assert assets.inspect_nemotron_model().state == "verified"
+
+
 @pytest.mark.parametrize("failure", ["short", "oversize", "hash"])
 def test_downloaded_size_or_hash_mismatch_never_publishes_receipt(
     native_assets: tuple[Path, dict[str, bytes]],

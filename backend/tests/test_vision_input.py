@@ -83,6 +83,16 @@ def test_a_photo_past_the_byte_limit_shrinks_until_it_fits():
     assert max(_opened(fitted).size) < 1200
 
 
+@pytest.mark.parametrize(
+    "image_format,media_type", [("PNG", "image/png"), ("JPEG", "image/jpeg")]
+)
+def test_a_small_png_or_jpeg_is_sent_unchanged(image_format, media_type):
+    data = _encode(Image.new("RGB", (800, 600), (40, 120, 200)), image_format)
+    image = VisionImage(data=data, media_type=media_type, path="/data/shot")
+
+    assert fit_image_for_vision(image) is image
+
+
 def test_exif_rotation_is_applied():
     """A phone photo stored on its side reaches the model upright."""
     exif = Image.Exif()

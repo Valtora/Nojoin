@@ -220,6 +220,39 @@ def test_no_feature_eof_returns_no_cache_without_forward(
     assert runtime.model.calls == []
 
 
+def test_first_later_and_eof_windows_use_independent_processors(
+    native_processor: Any,
+) -> None:
+    runtime = _cpu_runtime(native_processor)
+    first = runtime.infer_window(
+        np.ones(16680, np.float32), is_first=True, is_last=False, speaker_cache=None
+    )
+    later = runtime.infer_window(
+        np.ones(17040, np.float32),
+        is_first=False,
+        is_last=False,
+        speaker_cache=first.speaker_cache,
+    )
+    last = runtime.infer_window(
+        np.ones(5920, np.float32),
+        is_first=False,
+        is_last=True,
+        speaker_cache=later.speaker_cache,
+    )
+    assert [
+        len(first.probabilities),
+        len(later.probabilities),
+        len(last.probabilities),
+    ] == [72, 72, 35]
+    assert [c.get("num_lookahead_frames") for c in runtime.model.calls] == [4, 4, None]
+    assert runtime.streaming_processor is not runtime.offline_processor
+    assert (
+        runtime.offline_processor.feature_extractor
+        is not runtime.cpu_streaming_processor.feature_extractor
+    )
+    assert not isinstance(runtime.offline_processor.feature_extractor, CudaFrontend)
+
+
 @pytest.mark.parametrize("samples", [800, 64001])
 def test_serving_never_calls_cpu_reference_processor(
     native_processor: Any, samples: int

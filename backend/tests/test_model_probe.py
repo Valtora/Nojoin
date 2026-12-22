@@ -677,6 +677,28 @@ async def test_without_models_only_the_key_is_checked(
 
 
 @pytest.mark.anyio
+async def test_ollama_without_models_lists_them_and_asks_for_one(monkeypatch) -> None:
+    monkeypatch.setattr(
+        setup.config_manager,
+        "get",
+        lambda key, default=None: None if key == "ollama_api_url" else default,
+    )
+    calls: dict = {}
+    app = _route_app(monkeypatch, public=True, calls=calls)
+
+    response = await _post(app, {"provider": "ollama"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "valid": True,
+        "message": "Ollama is reachable. Choose a model to test it.",
+        "models": ["good", "missing"],
+        "results": [],
+    }
+    assert calls == {}
+
+
+@pytest.mark.anyio
 async def test_the_secondary_is_tested_with_its_own_key(monkeypatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "primary-key")
     monkeypatch.setenv("SECONDARY_OPENAI_API_KEY", "secondary-key")
@@ -840,3 +862,22 @@ async def test_a_hosted_fallback_without_its_own_key_is_refused(monkeypatch) -> 
             "detail": "No fallback key is configured. Set SECONDARY_OPENAI_API_KEY in .env."
         }
     assert seen == [] and calls == {}
+
+
+@pytest.mark.anyio
+async def test_the_model_list_reads_the_fallbacks_key(monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "primary-key")
+    monkeypatch.setenv("SECONDARY_OPENAI_API_KEY", "secondary-key")
+    seen: list = []
+    app = _route_app(monkeypatch, public=False, calls={}, seen=seen)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="https://test"
+    ) as client:
+        response = await client.post(
+            "/api/v1/setup/list-models",
+            json={"provider": "openai", "provider_role": "secondary"},
+        )
+
+    assert response.status_code == 200
+    assert [api_key for _, api_key, _ in seen] == ["secondary-key"]

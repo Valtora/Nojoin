@@ -189,6 +189,19 @@ def test_each_provider_reads_its_own_address_model_and_key(monkeypatch):
     assert "key-of" not in repr(cloudflare)
 
 
+def test_the_settings_need_an_address_and_a_model(monkeypatch):
+    monkeypatch.delenv(endpoint.API_KEY_ENV, raising=False)
+    with pytest.raises(endpoint.EndpointConfigError, match="no address or no model"):
+        endpoint.endpoint_settings({endpoint.URL_KEY: LAN, endpoint.MODEL_KEY: ""})
+
+    settings = endpoint.endpoint_settings(
+        {endpoint.URL_KEY: LAN + "/", endpoint.MODEL_KEY: "whisper-1"}
+    )
+
+    assert settings.transcriptions_url == f"{LAN}/audio/transcriptions"
+    assert settings.api_key is None
+
+
 def test_the_key_comes_from_the_environment_and_stays_out_of_repr(monkeypatch):
     monkeypatch.setenv(endpoint.API_KEY_ENV, f"  {KEY} ")
 

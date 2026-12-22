@@ -207,6 +207,24 @@ def test_onnx_engine_reads_the_cap_from_its_config(
     assert result["segments"][0]["words"][0]["end"] == expected_end
 
 
+def test_onnx_engine_passes_the_cap_to_every_window(tmp_path, monkeypatch):
+    from backend.processing.engines import onnx_asr_engine
+
+    # 4 s windows over 10 s of a steady signal: cuts at 2, 4 and 6 s.
+    monkeypatch.setattr(onnx_asr_engine, "MAX_CHUNK_DURATION_S", 4.0)
+    engine, audio_path = _onnx_engine_over(tmp_path, monkeypatch, 10.0)
+
+    result = engine.transcribe(audio_path, {"asr_word_length_cap_s": 0.3})
+
+    first_words = [
+        segment["words"][0]
+        for segment in result["segments"]
+        if segment["words"][0]["word"] == " hello"
+    ]
+    assert len(first_words) == 4
+    assert all(round(word["end"] - word["start"], 6) == 0.3 for word in first_words)
+
+
 # --- phantom speaker filter ----------------------------------------------------
 
 
@@ -316,6 +334,24 @@ def test_an_unusable_off_switch_is_logged_and_the_filter_runs(monkeypatch, caplo
     assert loads == ["cpu"]
     assert _labels(result) == {"SPEAKER_00"}
     assert "Ignoring invalid phantom_filter_off='true'" in caplog.text
+
+
+def test_pipeline_keeps_the_diarisation_with_the_filter_off(
+    monkeypatch,
+):
+    """Through the pipeline's own call: a cluster the filter would treat as
+    noise keeps its label."""
+    from backend.worker.tasks.vad_stage import run_phantom_filter
+
+    _install_phantom_model(monkeypatch, _PhantomModel(cosine=0.2))
+    ctx = types.SimpleNamespace(
+        merged_config={"processing_device": "cpu", "phantom_filter_off": True},
+    )
+    diarization = _phantom_diarization()
+
+    result = run_phantom_filter(ctx, diarization, "audio.wav")
+
+    assert _labels(result) == {"SPEAKER_00", "SPEAKER_01"}
 
 
 @pytest.mark.parametrize(

@@ -172,6 +172,16 @@ def test_a_phantom_floor_above_the_default_merge_is_rejected() -> None:
     assert "phantom_embedding_floor" not in row
 
 
+def test_lowering_merge_below_a_stored_floor_is_rejected() -> None:
+    (response,), row = _run(
+        [("POST", {"phantom_merge_threshold": 0.5})],
+        stored={"phantom_embedding_floor": 0.55, "phantom_merge_threshold": 0.8},
+    )
+
+    assert response.status_code == 400
+    assert row["phantom_merge_threshold"] == 0.8
+
+
 def test_a_merge_threshold_under_the_installs_floor_is_rejected(fake_config) -> None:
     """Processing reads the install's floor for a user who has not set one, so
     the save is checked against it, and the message says where it comes from."""
@@ -229,6 +239,16 @@ def test_get_reports_the_installs_pair_and_hides_a_value_it_overrides(
         "phantom_embedding_floor": 0.55,
         "phantom_merge_threshold": None,
     }
+
+
+def test_a_stored_conflict_does_not_block_unrelated_saves() -> None:
+    (response,), row = _run(
+        [("POST", {"theme": "light"})],
+        stored={"phantom_embedding_floor": 0.9, "phantom_merge_threshold": 0.8},
+    )
+
+    assert response.status_code == 200
+    assert row["theme"] == "light"
 
 
 @pytest.mark.parametrize(

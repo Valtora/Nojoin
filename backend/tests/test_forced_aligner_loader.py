@@ -286,3 +286,27 @@ def test_deletion_between_preparation_and_load_is_explicit_failure(
         runtime.align_audio(
             np.zeros(160, dtype=np.float32), text="hello", language="en"
         )
+
+
+@pytest.mark.parametrize(
+    "predictions",
+    [[1, 1, 2, 3], [2, 3, 1, 4], [1, 4, 2, 3], [3, 2, 4, 5], [1, 2, 3, 15]],
+)
+def test_raw_predictions_never_repair_zero_reversed_or_outside_bounds(
+    predictions: list[int],
+) -> None:
+    import torch
+
+    logits = torch.zeros((1, 4, 16))
+    logits[0, torch.arange(4), predictions] = 1
+    ids = torch.full((1, 4), 7)
+    config = SimpleNamespace(
+        num_labels=16, timestamp_token_id=7, timestamp_segment_time=80
+    )
+    result = runtime.raw_alignment(logits, ids, ["hello", "world"], config, duration=1)
+    assert len(result) == 2
+    assert any(entry["start_time"] is None for entry in result)
+    for entry, start, end in zip(result, predictions[::2], predictions[1::2]):
+        if entry["start_time"] is not None:
+            assert entry["start_time"] == start * 80 / 1000
+            assert entry["end_time"] == end * 80 / 1000

@@ -189,6 +189,16 @@ def test_a_copied_example_and_a_role_inside_a_name_are_read_sensibly():
 # --- Notes in parts --------------------------------------------------------
 
 
+def test_attached_documents_go_to_the_drafts_and_not_to_the_combining_call():
+    model = _Model()
+    generate_notes_in_parts(
+        _transcript(60), _context(documents="QUARTERLY-DECK-TEXT"), model, _budget()
+    )
+
+    assert all("QUARTERLY-DECK-TEXT" in p for p in model.drafts())
+    assert not any("QUARTERLY-DECK-TEXT" in p for p in model.merges())
+
+
 def test_a_part_whose_draft_is_refused_is_drafted_as_two():
     model = _Model(refuse=[True])
     generate_notes_in_parts(_transcript(60), _context(), model, _budget())

@@ -171,6 +171,27 @@ def test_whisper_engine_logs_one_warning_when_triton_falls_back(monkeypatch, cap
     assert [str(warning.message) for warning in shown] == ["an unrelated warning"] * 2
 
 
+def test_whisper_engine_logs_nothing_when_triton_runs(monkeypatch, caplog):
+    from backend.processing.engines import whisper_engine
+    from backend.processing.engines.whisper_engine import WhisperEngine
+
+    class _FakeModel:
+        def transcribe(self, audio_path, **kwargs):
+            return {"text": "", "language": "en", "segments": []}
+
+    monkeypatch.setattr(
+        whisper_engine.whisper, "load_model", lambda *a, **k: _FakeModel()
+    )
+    monkeypatch.setattr(whisper_engine.os.path, "exists", lambda p: True)
+    monkeypatch.setattr(whisper_engine, "_model_cache", {})
+    monkeypatch.setattr(whisper_engine, "_triton_fallback_logged", False)
+
+    with caplog.at_level(logging.WARNING, logger=whisper_engine.logger.name):
+        WhisperEngine().transcribe("meeting.wav", {"processing_device": "cpu"})
+
+    assert _whisper_fallback_records(caplog, whisper_engine) == []
+
+
 def test_release_model_cache_calls_engines():
     """release_model_cache delegates to every instantiated engine."""
     fake = _FakeEngine("whisper")
@@ -187,6 +208,19 @@ from backend.processing.engines.onnx_asr_engine import (
 from backend.processing.engines.onnx_asr_engine import (
     map_onnx_asr_result as map_parakeet_result,
 )
+
+
+def test_parakeet_mapping_segment_split_on_pause():
+    """A gap larger than the pause threshold splits words into two segments."""
+    result = map_parakeet_result(
+        text="hello world",
+        tokens=[" hello", " world"],
+        timestamps=[0.0, 2.0],
+        audio_duration=3.0,
+    )
+    assert len(result["segments"]) == 2
+    # A word followed by a pause lasts the default 0.4 s word length cap.
+    assert result["segments"][0]["words"][0]["end"] == 0.4
 
 
 def test_parakeet_mapping_word_leading_space():
@@ -340,6 +374,34 @@ def _write_signal(path, seconds, silent=(), sample_rate=16000):
     for start, end in silent:
         audio[int(start * sample_rate) : int(end * sample_rate)] = 0.0
     soundfile.write(str(path), audio, sample_rate)
+
+
+def test_onnx_asr_chunks_long_audio(tmp_path, monkeypatch):
+    """Audio beyond the limit is split into windows and merged into absolute time."""
+    from backend.processing.engines import onnx_asr_engine
+    from backend.processing.engines.parakeet_engine import ParakeetEngine
+
+    # Shrink the window so the fixture audio stays tiny: 4 s windows, 10 s audio.
+    # With no quieter point, each window closes at its midpoint, 2 s in.
+    monkeypatch.setattr(onnx_asr_engine, "MAX_CHUNK_DURATION_S", 4.0)
+
+    audio_path = tmp_path / "long.wav"
+    _write_signal(audio_path, 10)
+
+    calls = []
+    engine = ParakeetEngine()
+    monkeypatch.setattr(engine, "_get_model", lambda config: _fake_onnx_model(calls))
+
+    result = engine.transcribe(str(audio_path), {})
+
+    # recognize() ran once per window, on temp files, never on the source path.
+    assert len(calls) == 4
+    assert str(audio_path) not in calls
+    # Per-window transcripts and segments are concatenated.
+    assert result["text"] == "chunk chunk chunk chunk"
+    # Window segments are shifted into absolute, strictly increasing time.
+    starts = [segment["start"] for segment in result["segments"]]
+    assert starts == [0.0, 2.0, 4.0, 6.0]
 
 
 def _transcribe_returning(monkeypatch, engine, audio_path, recognized):

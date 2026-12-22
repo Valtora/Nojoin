@@ -29,6 +29,16 @@ def _payload(**overrides: object) -> str:
     )
 
 
+@pytest.mark.parametrize("gist", [None, "", " \n ", [], 42, True])
+def test_unified_response_without_a_usable_gist_still_gives_title_and_notes(
+    gist: object,
+) -> None:
+    result = parse_automatic_meeting_intelligence_response(_payload(gist=gist))
+    assert result.gist is None
+    assert result.title == "Launch review"
+    assert result.notes_markdown.startswith("## Summary")
+
+
 def test_unified_response_without_a_gist_key_still_gives_title_and_notes() -> None:
     payload = json.loads(_payload())
     del payload["gist"]

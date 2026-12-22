@@ -15,6 +15,7 @@ import backend.worker.tasks as tasks_module
 from backend.models.pipeline import ProcessingRunKind
 from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
+from backend.services.timeline_note_service import RecordingTimelineNotes
 from backend.tests.storage_hygiene_harness import add_recording, postgres_engine
 from backend.tests.test_infer_speakers_task import (
     _create_infer_speakers_task_database,
@@ -34,6 +35,17 @@ SEGMENTS = [
     {"speaker": "SPEAKER_01", "start": 2.0, "end": 4.0, "text": "A reply."},
 ]
 SPEAKER_MAP = {"SPEAKER_00": "Dana", "SPEAKER_01": "Priya"}
+
+
+def test_automatic_summary_preserves_inference_keys_but_names_unknown() -> None:
+    rendered = tasks_module._build_automatic_meeting_intelligence_transcript(
+        SEGMENTS, SPEAKER_MAP, ("SPEAKER_01", "UNKNOWN"), RecordingTimelineNotes()
+    )
+    assert (
+        "Unidentified speaker (with Unidentified speaker, Dana, Speaker 3):" in rendered
+    )
+    assert "SPEAKER_01: A reply." in rendered
+    assert "UNKNOWN is the stored label." in rendered
 
 
 def test_independent_inference_names_unknown_without_changing_label_keys(

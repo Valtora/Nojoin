@@ -268,6 +268,34 @@ def test_chat_leaves_out_deleted_and_superseded_utterances(engine):
     assert transcript == "[00:00] Priya: Kept.\n[00:03] Priya: Still live."
 
 
+def test_chat_names_who_talked_over_a_line(engine):
+    # Rolling diarisation records overlapping speakers by recording speaker
+    # id; chat names them the same way it names the speaker. The projection
+    # mirrors the rows, as edits keep it, so only the suffix is new here.
+    _insert_transcript(
+        engine,
+        segments=[
+            _segment(1, (0.0, 1.0), "SPEAKER_00", "Hello."),
+            _segment(2, (1.0, 2.0), "SPEAKER_01", "Hi."),
+        ],
+    )
+    _insert_speaker(engine, "SPEAKER_00", name="Priya")
+    _insert_speaker(engine, "SPEAKER_01", name="Dana")
+    _insert_utterance(engine, 1, (0, 1000), "SPEAKER_00", "Hello.")
+    _insert_utterance(engine, 2, (1000, 2000), "SPEAKER_01", "Hi.")
+    _update_utterance(
+        engine,
+        1,
+        confidence_payload=json.dumps(
+            {"rolling_diarization": {"overlapping_recording_speaker_ids": [2]}}
+        ),
+    )
+
+    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
+
+    assert transcript == "[00:00] Priya (with Dana): Hello.\n[00:01] Dana: Hi."
+
+
 def test_chat_leaves_out_the_lines_of_a_removed_speaker_like_the_view(engine):
     # The view hides a finalised UNKNOWN line (unattributed, such as a
     # removed speaker's) once any line has a known speaker. A provisional

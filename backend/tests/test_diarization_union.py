@@ -25,6 +25,16 @@ def rows(value: Annotation) -> list[tuple[float, float, str]]:
     ]
 
 
+def test_native_adapter_retains_fp32_boundary_overlap_and_final_frame() -> None:
+    probabilities = np.zeros((3, 8), np.float32)
+    probabilities[:, 0] = [0.5, 0.5001, 0.7]
+    probabilities[:, 1] = [0.6, 0.6, 0.0]
+    probabilities[:, 2] = probabilities[:, 1]
+    value = native_annotation(probabilities, uri="source")
+    assert rows(value) == [(0.0, 0.02, "L1"), (0.0, 0.02, "L2"), (0.01, 0.03, "L0")]
+    assert value.uri == "source"
+
+
 @pytest.mark.parametrize(
     "probabilities",
     [

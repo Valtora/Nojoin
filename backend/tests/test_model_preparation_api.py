@@ -143,6 +143,22 @@ def test_active_target_prepares_the_install_selection(prepare_app, monkeypatch):
     ]
 
 
+def test_active_target_on_an_onnx_engine_skips_the_core_batch(prepare_app, monkeypatch):
+    app, calls = prepare_app
+    monkeypatch.setattr(
+        system,
+        "config_manager",
+        _FakeConfigManager({"transcription_backend": "parakeet"}),
+    )
+    _as_user(app)
+
+    response = asyncio.run(_post_prepare(app, {"target": "active"}))
+
+    assert response.status_code == 200
+    assert calls[0]["transcription_backend"] == "parakeet"
+    assert calls[0]["target"] == "active"
+
+
 def test_canary_is_not_a_target(prepare_app):
     """Canary was removed (#1210)."""
     app, calls = prepare_app

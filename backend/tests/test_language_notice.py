@@ -12,7 +12,8 @@ from datetime import datetime
 import pytest
 from sqlalchemy import update
 
-from backend.models.recording import Recording
+from backend.models.recording import Recording, RecordingStatus
+from backend.models.recording_public import serialize_recording
 from backend.models.recording_share import RecordingShare
 from backend.models.transcript import Transcript
 from backend.tests.sso_sharing_support import build_harness
@@ -127,6 +128,17 @@ def _recording(status, language, detection) -> Recording:
         updated_at=now,
     )
     return recording
+
+
+def test_the_recording_page_read_carries_the_notice():
+    recording = _recording(RecordingStatus.PROCESSED, None, HEARD_GERMAN)
+
+    read = serialize_recording(recording, include_transcript=True)
+
+    assert read.language_notice is not None
+    assert read.language_notice.reprocess_language == "de"
+    assert read.language_notice.used == "en"
+    assert read.language_notice.model == "large-v3"
 
 
 @pytest.fixture

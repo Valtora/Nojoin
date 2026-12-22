@@ -14,6 +14,7 @@ from backend.utils.config_manager import (
     get_meeting_edge_context_level,
     is_meeting_edge_enabled,
 )
+from backend.utils.llm_config import _merge_llm_config
 
 
 class _FakeScalarResult:
@@ -86,6 +87,29 @@ def test_build_settings_update_data_drops_install_wide_ollama_url_for_non_admin(
     update_data = _build_settings_update_data(settings, is_admin=False)
 
     assert update_data == {"prefer_short_titles": False}
+
+
+def test_merge_llm_config_strips_legacy_automatic_ai_keys() -> None:
+    resolved = _merge_llm_config(
+        base_config={
+            "llm_provider": "openai",
+            "openai_model": "gpt-test",
+            "prefer_short_titles": True,
+        },
+        system_keys={},
+        owner_settings=None,
+        user_settings={
+            "openai_api_key": "sk-test",
+            "prefer_short_titles": False,
+            "auto_generate_notes": False,
+        },
+    )
+
+    assert resolved.provider == "openai"
+    assert resolved.api_key == "sk-test"
+    assert resolved.model == "gpt-test"
+    assert resolved.merged_config["prefer_short_titles"] is False
+    assert "auto_generate_notes" not in resolved.merged_config
 
 
 def test_persist_install_wide_ai_settings_only_writes_install_wide_fields(

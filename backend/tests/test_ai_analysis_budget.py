@@ -229,6 +229,16 @@ def test_runs_are_refused_once_the_cap_is_reached(api):
     assert body["ai_budget"]["remaining"] == 0
 
 
+def test_a_per_user_override_wins_over_the_install_cap(api):
+    async def run():
+        recording = await api.setup(install_limit=5, user_limit=1)
+        first = (await api.post(recording)).status_code
+        second = (await api.post(recording)).status_code
+        return first, second
+
+    assert asyncio.run(run()) == (200, 429)
+
+
 def test_a_dispatch_that_fails_spends_nothing(api):
     async def run():
         recording = await api.setup(install_limit=1)

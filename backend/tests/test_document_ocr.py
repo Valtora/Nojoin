@@ -133,6 +133,13 @@ def test_ocr_is_skipped_when_the_page_already_has_a_text_layer(monkeypatch):
     assert writer._ocr_fallback(page) is None
 
 
+def test_ocr_is_skipped_when_there_is_no_image_to_read(monkeypatch):
+    writer = _writer(monkeypatch, ocr_result="should never be used")
+    page = PageSource(page_number=1, text="", images=[])
+
+    assert writer._ocr_fallback(page) is None
+
+
 # ---------------------------------------------------------------------------
 # Tier precedence
 # ---------------------------------------------------------------------------
@@ -147,3 +154,14 @@ def test_structural_text_survives_when_neither_tier_produced_anything(monkeypatc
     assert writer.stored[0].parse_mode == PageParseMode.STRUCTURAL
     assert writer.stored[0].content == "the format's own text"
     assert writer.used_ocr is False
+
+
+def test_ocr_supplements_rather_than_replaces_a_text_layer(monkeypatch):
+    """Even on a rendered-page format, OCR must never displace the text layer
+    the way a vision transcription does -- it is strictly worse at text."""
+    writer = _writer(monkeypatch, ocr_result="text from the embedded screenshot")
+    writer.flush([PageSource(page_number=1, text="a caption", images=[_image()])])
+
+    content = writer.stored[0].content
+    assert "a caption" in content
+    assert "text from the embedded screenshot" in content

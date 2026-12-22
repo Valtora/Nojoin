@@ -171,6 +171,47 @@ def override_current_user(api_app: FastAPI):
 
 
 @pytest.mark.anyio
+async def test_calendar_buckets_recordings_per_local_day(
+    client: AsyncClient,
+    override_current_user,
+    test_session_maker: sessionmaker,
+) -> None:
+    await seed_recording(
+        test_session_maker,
+        recording_id=1,
+        user_id=1,
+        created_at=datetime(2026, 4, 10, 9, 0, 0),
+    )
+    await seed_recording(
+        test_session_maker,
+        recording_id=2,
+        user_id=1,
+        created_at=datetime(2026, 4, 10, 15, 0, 0),
+    )
+    await seed_recording(
+        test_session_maker,
+        recording_id=3,
+        user_id=1,
+        created_at=datetime(2026, 4, 18, 11, 0, 0),
+    )
+    override_current_user(1)
+
+    response = await client.get(
+        "/api/v1/recordings/calendar",
+        params={"month": "2026-04", "timezone": "UTC"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["month"] == "2026-04"
+    assert payload["timezone"] == "UTC"
+    assert payload["day_counts"] == [
+        {"date": "2026-04-10", "count": 2},
+        {"date": "2026-04-18", "count": 1},
+    ]
+
+
+@pytest.mark.anyio
 async def test_calendar_excludes_other_users_recordings(
     client: AsyncClient,
     override_current_user,

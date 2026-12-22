@@ -27,6 +27,7 @@ from backend.api.deps import get_current_user, get_db
 from backend.main import create_app
 from backend.processing.llm_backends import ollama_model_facts as ollama_module
 from backend.processing.llm_backends.factory import (
+    SecondaryLLMBackend,
     get_llm_backend_with_secondary,
 )
 from backend.utils.config_manager import config_manager
@@ -157,6 +158,13 @@ def test_thinking_is_off_unless_the_setting_turns_it_on(ollama, caller):
     assert [chat["think"] for chat in ollama.chats] == [False, False, True]
 
 
+@pytest.mark.parametrize("think", [False, True])
+def test_a_model_that_cannot_think_is_sent_no_think_key(ollama, think):
+    _chat(_backend(ollama_model="plain-model", ollama_think=think))
+
+    assert "think" not in ollama.chats[0]
+
+
 def test_unknown_capabilities_send_the_setting_anyway(ollama):
     """A refusal is reported; a reasoning model left thinking never answers."""
     backend_off = _backend(ollama_model="unreachable-model")
@@ -164,6 +172,22 @@ def test_unknown_capabilities_send_the_setting_anyway(ollama):
 
     _notes(backend_off)
     _notes(backend_on)
+
+    assert [chat["think"] for chat in ollama.chats] == [False, True]
+
+
+def test_the_fallback_follows_its_own_setting(ollama):
+    backend = _backend(
+        secondary_llm_provider="ollama",
+        secondary_ollama_model="think-model",
+        secondary_ollama_api_url=URL,  # The primary's server, which is trusted too.
+        secondary_ollama_think=True,
+        ollama_think=False,
+    )
+    assert isinstance(backend, SecondaryLLMBackend)
+
+    _title(backend._primary)
+    _title(backend._secondary)
 
     assert [chat["think"] for chat in ollama.chats] == [False, True]
 

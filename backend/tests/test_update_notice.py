@@ -160,6 +160,26 @@ async def test_later_hides_the_toast_for_this_login_and_release_only(
 
 
 @pytest.mark.anyio
+async def test_a_snooze_covers_every_ordinary_release_for_a_week(
+    release_state: ReleaseState,
+) -> None:
+    user = _user()
+    await _dismiss(user, "snooze", "2.10.0", "session-a")
+
+    # Neither tied to the session that chose it nor to the release on screen.
+    assert await _toast_shown(user, "session-b") is False
+    for day, latest in ((1, "2.10.1"), (6, "2.11.0")):
+        release_state.now = NOW + timedelta(days=day)
+        release_state.latest = latest
+        assert await _toast_shown(user) is False
+
+    release_state.now = NOW + timedelta(days=7) - timedelta(seconds=1)
+    assert await _toast_shown(user) is False
+    release_state.now = NOW + timedelta(days=7)
+    assert await _toast_shown(user) is True
+
+
+@pytest.mark.anyio
 async def test_a_security_release_overrides_a_snooze_made_before_it(
     release_state: ReleaseState,
 ) -> None:

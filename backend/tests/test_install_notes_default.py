@@ -29,6 +29,7 @@ from backend.utils.config_manager import ConfigManager
 
 SECTIONS = "## Summary\nWhat happened."
 INSTALL_TEMPLATE_ID = 1
+PERSONAL_TEMPLATE_ID = 2
 
 
 class _FakeConfigManager(ConfigManager):
@@ -149,6 +150,13 @@ def test_a_failed_config_write_is_reported_rather_than_swallowed(monkeypatch):
 
     assert response.status_code == 500
     assert "could not be written" in response.json()["detail"]
+
+
+def test_a_personal_structure_cannot_become_the_install_default(fake_config):
+    response = asyncio.run(_post_install_default(PERSONAL_TEMPLATE_ID))
+
+    assert response.status_code == 400
+    assert "install_notes_template_id" not in fake_config.config
 
 
 def test_an_unknown_structure_cannot_become_the_install_default(fake_config):

@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 import soundfile
 
+from backend.processing.engines import openai_compatible_engine as engine_module
 from backend.processing.engines.endpoint_engine import MAX_ATTEMPTS, probe_endpoint
 from backend.processing.engines.errors import TranscriptionError
 from backend.processing.engines.openai_compatible_engine import (
@@ -134,6 +135,33 @@ def _answer(language: str = "english", words: bool = True) -> dict:
 # --- windows -------------------------------------------------------------------
 
 
+def test_long_audio_goes_in_windows_cut_at_pauses_with_their_offsets(tmp_path):
+    path = _wav(
+        tmp_path,
+        [
+            (0, 250, True),
+            (250, 251, False),
+            (251, 480, True),
+            (480, 481, False),
+            (481, 700, True),
+        ],
+    )
+    endpoint = _Endpoint(_answer())
+
+    result = _engine(endpoint).transcribe(path, CONFIG)
+
+    assert len(endpoint.requests) == 3
+    assert all(r["duration"] <= engine_module.WINDOW_S for r in endpoint.requests)
+    # Each window opens half a second before its first sound: 0, 250.5, 480.5.
+    starts = [segment["start"] for segment in result["segments"]]
+    assert starts == pytest.approx([1.0, 251.5, 481.5])
+    words = [segment["words"] for segment in result["segments"]]
+    assert [w["start"] for w in words[2]] == pytest.approx([481.5, 482.0])
+    # The words carry the text's punctuation, which OpenAI's word list drops.
+    assert [w["word"] for w in words[0]] == [" Hello", " there."]
+    assert result["text"] == "Hello there. Hello there. Hello there."
+
+
 def test_a_silent_window_is_not_sent(tmp_path):
     path = _wav(tmp_path, [(0, 100, True), (100, 350, False)])
     endpoint = _Endpoint(_answer())
@@ -188,6 +216,23 @@ def test_the_first_language_heard_is_kept_for_the_other_windows(tmp_path):
     assert "language" not in endpoint.requests[0]["fields"]
     assert endpoint.requests[1]["fields"]["language"] == ["fr"]
     assert result["language"] == "fr"
+
+
+def test_an_endpoint_that_refuses_the_granularities_is_asked_once_without(
+    tmp_path,
+):
+    path = _wav(tmp_path, [(0, 250, True), (250, 251, False), (251, 400, True)])
+    refused = httpx.Response(
+        400, json={"error": {"message": "Unrecognized request argument"}}
+    )
+    endpoint = _Endpoint(refused, _answer(words=False))
+
+    result = _engine(endpoint).transcribe(path, CONFIG)
+
+    sent = [r["fields"].get("timestamp_granularities[]") for r in endpoint.requests]
+    assert sent == [["segment", "word"], None, None]
+    # No words came back, so the dispatcher's forced aligner times them.
+    assert all("words" not in segment for segment in result["segments"])
 
 
 # --- retries and failures -------------------------------------------------------------

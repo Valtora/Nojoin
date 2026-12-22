@@ -320,6 +320,37 @@ class _FakeTask:
         self.calls.append({"state": state, "meta": meta})
 
 
+def test_build_automatic_meeting_intelligence_transcript_puts_notes_where_written() -> (
+    None
+):
+    notes = RecordingTimelineNotes(
+        notes=[
+            _note("head", "Agenda: rollout."),
+            _note("point", "Ask Dana for the date.", anchor_ms=5_000),
+        ],
+        author_names={1: "mira"},
+    )
+
+    transcript = tasks_module._build_automatic_meeting_intelligence_transcript(
+        [
+            {"start": 0.0, "end": 4.0, "speaker": "SPEAKER_00", "text": "Opening."},
+            {"start": 4.0, "end": 8.0, "speaker": "SPEAKER_01", "text": "Rollout."},
+            {"start": 8.0, "end": 9.0, "speaker": "SPEAKER_00", "text": "Thanks."},
+        ],
+        {"SPEAKER_01": "Dana"},
+        ("SPEAKER_00",),
+        notes,
+    )
+
+    # The head note is in the prompt's notes section, not the transcript.
+    assert transcript.splitlines() == [
+        "[00:00:00 - 00:00:04] SPEAKER_00: Opening.",
+        "[00:00:04 - 00:00:08] Dana: Rollout.",
+        "[Note — mira]: Ask Dana for the date.",
+        "[00:00:08 - 00:00:09] SPEAKER_00: Thanks.",
+    ]
+
+
 def test_a_quoted_note_in_the_unified_prompt_tells_time_like_its_lines() -> None:
     notes = RecordingTimelineNotes(
         notes=[

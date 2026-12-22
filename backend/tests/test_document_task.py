@@ -15,6 +15,7 @@ from backend.models.document_page import PageParseMode
 from backend.processing.documents.types import PageSource
 from backend.processing.llm_backends.base import (
     LLMBackend,
+    is_vision_unsupported_error,
 )
 from backend.utils.vision import VisionImage, VisionUnsupportedError
 from backend.worker.tasks.documents import _transcribe_batch
@@ -110,6 +111,19 @@ def test_vision_unsupported_propagates_so_the_document_downgrades_once():
 # ---------------------------------------------------------------------------
 # Capability detection
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "400 does not support image input",
+        "This model does not support vision",
+        "Invalid content type: image_url is not supported",
+        "multimodal input rejected",
+    ],
+)
+def test_provider_refusals_are_recognised_as_missing_vision(message):
+    assert is_vision_unsupported_error(RuntimeError(message))
 
 
 def test_the_default_backend_reports_no_vision_and_no_capability_answer():

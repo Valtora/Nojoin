@@ -86,6 +86,17 @@ def test_endpoint_maps_asset_verification_states(
     assert "size_bytes" not in data["embedding"]
 
 
+@pytest.mark.parametrize("progress_status", ["downloading", "error"])
+def test_unrelated_asr_progress_does_not_change_native_status(
+    native_assets: tuple[Path, dict[str, bytes]],
+    status_app: tuple[FastAPI, dict[str, Any]],
+    progress_status: str,
+) -> None:
+    app, progress = status_app
+    progress.update(stage="whisper", status=progress_status, updated_at=time.time())
+    assert _response(app).json()["nemotron"]["state"] == "absent"
+
+
 def test_stale_progress_without_a_pending_task_is_not_reported_as_active(
     native_assets: tuple[Path, dict[str, bytes]],
     status_app: tuple[FastAPI, dict[str, Any]],
