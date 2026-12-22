@@ -144,6 +144,18 @@ describe("AnalyticsView", () => {
     getRecordingAnalytics.mockResolvedValue(analytics());
   });
 
+  it("shows floor-taking as instant handovers, never as interruption counts", async () => {
+    // Per-speaker interruption counts are indefensible from a single audio
+    // channel, so the surface reports how often each speaker took the floor
+    // the instant it opened, which the timestamps do support.
+    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
+
+    await waitFor(() => expect(screen.getByText("Dana")).toBeInTheDocument());
+    expect(screen.getByText("Instant handovers")).toBeInTheDocument();
+    expect(screen.queryByText("Interrupted")).not.toBeInTheDocument();
+    expect(screen.queryByText("Was interrupted")).not.toBeInTheDocument();
+  });
+
   it("discloses unreliable attribution when the backend flags it", async () => {
     getRecordingAnalytics.mockResolvedValue(
       analytics({
@@ -430,6 +442,60 @@ describe("AnalyticsView", () => {
     expect(screen.queryByText(/interruption count/i)).not.toBeInTheDocument();
   });
 
+  it("keeps every disclosure attached to the figure it qualifies", async () => {
+    // The explanatory notes are collapsed, not deleted. Each one is what stops
+    // the figure above it claiming more than it measures, so this pins both
+    // halves: the disclosure is reachable from its own section, and the claim
+    // is still there to read.
+    getRecordingAnalytics.mockResolvedValue(
+      analytics({
+        audio_overlap_status: "completed",
+        audio_overlap: {
+          method_version: 1,
+          total_overlap_ms: 84_000,
+          overlap_share_of_audio: 0.042,
+          region_count: 37,
+          regions: [[10_000, 14_000]],
+          regions_truncated: false,
+          duration_ms: 2_000_000,
+        },
+      }),
+    );
+
+    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
+
+    await waitFor(() => expect(screen.getByText("Dana")).toBeInTheDocument());
+
+    for (const label of [
+      "How turns and reply times are measured",
+      "What this figure does and does not say",
+    ]) {
+      const summary = screen.getByText(label);
+      expect(summary.tagName).toBe("SUMMARY");
+      expect(summary.closest("details")).not.toHaveAttribute("open");
+    }
+
+    expect(
+      screen.getByText(/a reply prepared while the other person was still/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/does not guess who did it to whom/),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the delivery figures' own disclaimer in plain sight", async () => {
+    // This one does not collapse. It is the line that separates measured
+    // delivery from an emotion reading, and it qualifies the whole section
+    // rather than any single figure in it.
+    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
+
+    await waitFor(() => expect(screen.getByText("Dana")).toBeInTheDocument());
+    const disclaimer = screen.getByText(
+      /describes how someone spoke, not how they felt/,
+    );
+    expect(disclaimer.closest("details")).toBeNull();
+  });
+
   it("paints a speaker in the colour the rest of the meeting gives them", async () => {
     // Colour identifies a person here, and the transcript and speaker panel
     // have already assigned them one. Keying off a position in this tab's own
@@ -701,6 +767,20 @@ describe("AnalyticsView AI tier", () => {
     screen.getByTitle("Play from 0:12").click();
 
     expect(onPlaySegment).toHaveBeenCalledWith(12_000);
+  });
+
+  it("keeps sentiment and measured delivery visibly separate", async () => {
+    getRecordingAnalytics.mockResolvedValue(
+      analytics({ ai_status: "completed", ai: aiPayload() }),
+    );
+
+    renderWithProviders(<AnalyticsView recordingId="rec-1" />);
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/not combined with the measured delivery figures/),
+      ).toBeInTheDocument(),
+    );
   });
 
   it("reports a stale analysis rather than quietly serving an old one", async () => {

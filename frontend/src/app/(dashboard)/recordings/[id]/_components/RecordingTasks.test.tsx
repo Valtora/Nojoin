@@ -73,6 +73,23 @@ describe("recording linked tasks", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
   });
 
+  it("keeps a failed toggle unchecked, reports it, and allows retry", async () => {
+    api.updateUserTask.mockRejectedValueOnce({ response: { data: { detail: "Could not save task" } } })
+      .mockResolvedValueOnce(task({ completed_at: "2026-10-22T09:00:00Z" }));
+    render(<LinkedTasks recordingId="rec-planning" />);
+    const checkbox = await screen.findByRole("checkbox", { name: "Mark Send the agenda complete" });
+    fireEvent.click(checkbox);
+
+    await waitFor(() => expect(errorMessages()).toEqual(["Could not save task"]));
+    expect(checkbox).not.toBeChecked();
+    expect(checkbox).toBeEnabled();
+    fireEvent.click(checkbox);
+
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Mark Send the agenda incomplete" }))
+      .toBeChecked());
+    expect(api.updateUserTask).toHaveBeenCalledTimes(2);
+  });
+
   it("holds the other checkboxes while a save is pending and keeps focus on the one being saved", async () => {
     const save = deferred<UserTask>();
     api.getUserTasks.mockResolvedValue([task(), task({ id: 8, title: "Book a room" })]);

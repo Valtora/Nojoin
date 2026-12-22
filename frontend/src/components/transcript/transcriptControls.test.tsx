@@ -20,8 +20,10 @@ afterAll(() => {
 
 // The design system's focus ring, which the Button and IconButton primitives
 // carry (docs/DESIGN.md, "The flat canon").
+const FOCUS_RING = "focus-visible:outline-focus-ring";
 // IconButton at sm: a 2.5rem box. jsdom has no layout, so the classes stand in.
 // 44 px on a touch screen in every density: px, so a 15 px root can't shrink it.
+const TOUCH_HEIGHT = "pointer-coarse:h-[44px]";
 
 const SEGMENTS: TranscriptSegment[] = [
   { id: "u0", speaker: "SPEAKER_0", start: 0, end: 2, text: "alpha and beta" },
@@ -73,6 +75,19 @@ function openEverything() {
 }
 
 describe("transcript toolbar", () => {
+  it("rings Find Next, Replace and Replace All, with a touch target", () => {
+    renderView();
+    openEverything();
+
+    for (const name of [/Find Next/, /^Replace$/, /Replace All/]) {
+      const control = button(name);
+      expect(control.className).toContain(FOCUS_RING);
+      expect(control.className).toContain(TOUCH_HEIGHT);
+      // "All" is narrower than 44 px on a phone without it.
+      expect(control.className).toContain("pointer-coarse:min-w-[44px]");
+    }
+  });
+
   it("moves between matches with the named arrows", () => {
     renderView();
     fireEvent.click(button("Search"));

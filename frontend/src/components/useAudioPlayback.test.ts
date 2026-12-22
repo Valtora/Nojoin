@@ -157,6 +157,17 @@ describe("growing server playback", () => {
       expect(sought.play).toHaveBeenCalledOnce();
       expect(sought.result.current.isPlaying).toBe(true);
     });
+
+    it("never says so for the final file", async () => {
+      const p = player(live({ has_proxy: true, capture_playback_sequence: null, status: RecordingStatus.PROCESSED }));
+      p.metadata(10);
+      await act(async () => { await p.audio.play(); });
+      p.media.ended = true;
+      p.media.paused = true;
+      p.event("pause");
+      p.event("ended");
+      expect(p.result.current.caughtUp).toBe(false);
+    });
   });
 
   it("honours an external pause request when loading has already paused the native element", async () => {

@@ -141,4 +141,15 @@ describe("task links", () => {
     expect(screen.queryByRole("button", { name: "Clear tag filters" })).not.toBeInTheDocument();
     expect(scrollIntoView).not.toHaveBeenCalled();
   });
+
+  it("lets a long unbroken title wrap rather than overflow the card", async () => {
+    render(<TasksWorkspace />);
+
+    const title = await screen.findByRole("heading", { name: "Unrelated open task" });
+
+    expect(title).toHaveClass("min-w-0", "break-words");
+    // An implicit grid column is as wide as its longest word, so the list
+    // names its column for the cards to wrap at the page's width.
+    expect(title.closest("section")).toHaveClass("grid-cols-1");
+  });
 });

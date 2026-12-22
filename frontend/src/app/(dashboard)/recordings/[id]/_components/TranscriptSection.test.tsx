@@ -95,6 +95,15 @@ describe("TranscriptSection transcription failure", () => {
     expect(screen.queryByText(NO_SPEECH)).not.toBeInTheDocument();
   });
 
+  it("retries from the recording's own page, as a retry rather than a reprocess", async () => {
+    renderSection(failedRecording());
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry processing" }));
+
+    expect(await screen.findByRole("dialog", { name: "Retry processing" })).toBeInTheDocument();
+    expect(screen.queryByText(/replaces the current transcript/)).not.toBeInTheDocument();
+  });
+
   it("warns that a retry replaces a transcript still shown from an earlier run", async () => {
     const kept = { start: 0, end: 1, speaker: "SPEAKER_00", text: "kept" } as TranscriptSegment;
     renderSection(failedRecording(), [kept]);
@@ -113,6 +122,19 @@ describe("TranscriptSection transcription failure", () => {
     expect(await screen.findByRole("dialog", { name: "Retry processing" })).toBeInTheDocument();
     expect(screen.queryByText(/replaces the current transcript/)).not.toBeInTheDocument();
     expect(screen.getByText(/Processing runs again on this recording's audio/)).toBeInTheDocument();
+  });
+
+  it("reports a failure at a later step with the step it stopped at", () => {
+    renderSection({
+      ...recordingWith({ transcript_status: "pending" }, RecordingStatus.ERROR),
+      processing_step: "System Error: diarisation stopped",
+    } as Recording);
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Processing failed");
+    expect(alert).toHaveTextContent("System Error: diarisation stopped");
+    expect(screen.getByRole("button", { name: "Retry processing" })).toBeInTheDocument();
+    expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument();
   });
 
   it("keeps the provisional transcript visible under the failure notice", () => {

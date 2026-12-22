@@ -471,6 +471,18 @@ describe("useRecordingActions", () => {
     }
     expect(onError).toHaveBeenCalledTimes(3);
   });
+  it("sets the recording's language without reprocessing it", async () => {
+    const onSuccess = vi.fn();
+    const { result } = renderHook(() => useRecordingActions());
+
+    await act(async () => {
+      await result.current.setTranscriptionLanguage("rec-1", "en", { onSuccess });
+    });
+
+    expect(api.setRecordingTranscriptionLanguage).toHaveBeenCalledWith("rec-1", "en");
+    expect(api.reprocessRecording).not.toHaveBeenCalled();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
 
   it("reprocesses with the engine and the recording's new language", async () => {
     const onSuccess = vi.fn();

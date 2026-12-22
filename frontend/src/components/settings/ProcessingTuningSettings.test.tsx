@@ -179,6 +179,19 @@ describe("ProcessingTuningSettings", () => {
     expect(beside - reserve).toBeGreaterThanOrEqual(floor);
   });
 
+  it("ticking again shows the brief-speaker limits with their values and clears the switch", () => {
+    const state = renderWithState({ phantom_filter_off: true, phantom_max_segments: 2 });
+    const checkbox = screen.getByRole("checkbox", { name: "Check speakers heard only briefly" });
+    expect(checkbox).not.toBeChecked();
+    expect(screen.queryByRole("spinbutton", { name: "And up to (turns)" })).toBeNull();
+
+    fireEvent.click(checkbox);
+
+    expect(checkbox).toBeChecked();
+    expect(screen.getByRole("spinbutton", { name: "And up to (turns)" })).toHaveValue(2);
+    expect(state.latest().phantom_filter_off).toBeNull();
+  });
+
   it("keeps text the browser cannot parse out of the settings", () => {
     const state = renderWithState({ vad_threshold: 0.3 });
     const input = screen.getByRole("spinbutton", { name: "Speech detection threshold" });

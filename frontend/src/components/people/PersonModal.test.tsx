@@ -102,6 +102,22 @@ const answerLater = () => {
   return (value: GlobalSpeaker) => act(async () => answer(value));
 };
 
+describe("PersonModal meeting history lifecycle", () => {
+  beforeEach(() => { vi.mocked(getPersonMeetings).mockClear(); });
+
+  it("requests an existing person's history only when opened and refreshes after reopening", async () => {
+    const props = { person: dana(true, false), onClose: vi.fn(), onSave: vi.fn() };
+    const view = render(<PersonModal {...props} isOpen={false} />);
+    expect(getPersonMeetings).not.toHaveBeenCalled();
+    view.rerender(<PersonModal {...props} isOpen />);
+    await screen.findByText(/No linked meetings yet/);
+    expect(getPersonMeetings).toHaveBeenCalledExactlyOnceWith(7);
+    view.rerender(<PersonModal {...props} isOpen={false} />);
+    view.rerender(<PersonModal {...props} isOpen />);
+    await waitFor(() => expect(getPersonMeetings).toHaveBeenCalledTimes(2));
+  });
+});
+
 describe("PersonModal voiceprint lock", () => {
   beforeEach(() => {
     addNotification.mockReset();
@@ -117,6 +133,7 @@ describe("PersonModal voiceprint lock", () => {
 
   it.each([
     { locked: false, button: "Lock voiceprint", after: "Unlock voiceprint" },
+    { locked: true, button: "Unlock voiceprint", after: "Lock voiceprint" },
   ])(
     "$button saves only the lock and keeps the voiceprint",
     async ({ locked, button, after }) => {

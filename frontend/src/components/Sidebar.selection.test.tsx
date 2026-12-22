@@ -609,5 +609,24 @@ describe("recordings list selection", () => {
       expect(api.batchSoftDeleteRecordings).toHaveBeenCalledWith(["b"]);
       expect(selected()).toEqual(["Alpha review"]);
     });
+
+    it("shows on touch always, and on desktop on hover or focus in the row", async () => {
+      await showList("recordings", [ALPHA]);
+
+      const button = actionsButton("Alpha review");
+      expect(button).toHaveClass(
+        "opacity-0",
+        "group-hover:opacity-100",
+        "group-focus-within:opacity-100",
+        "pointer-coarse:opacity-100",
+        // The full touch target on a touch screen.
+        "pointer-coarse:h-[44px]",
+        "pointer-coarse:w-[44px]",
+      );
+
+      fireEvent.click(button);
+      expect(button).toHaveClass("opacity-100");
+      expect(button).not.toHaveClass("opacity-0");
+    });
   });
 });

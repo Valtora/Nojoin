@@ -1,4 +1,4 @@
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useNotificationStore } from "@/lib/notificationStore";
@@ -48,6 +48,16 @@ describe("live AI notices", () => {
       id: "live-ai-n-retry", type: "warning", message: retrying.message, persistent: false,
     });
     expect(active()[0].actions).toBeUndefined();
+  });
+
+  it("keeps a stopped notice on screen and opens the Settings page that fixes it", () => {
+    renderHook(() => useLiveAiNotices(capture([stopped])));
+
+    const [toast] = active();
+    expect(toast).toMatchObject({ type: "error", persistent: true, message: stopped.message });
+    expect(toast.actions?.map((action) => action.label)).toEqual(["Open Settings"]);
+    act(() => toast.actions?.[0].onClick());
+    expect(router.push).toHaveBeenCalledWith("/settings/ai-providers");
   });
 
   it.each(["admin", "owner"] as const)("offers no Settings page when %s must fix it", (fixableBy) => {

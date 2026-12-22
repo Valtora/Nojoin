@@ -70,4 +70,18 @@ describe("NotesTemplatePicker", () => {
     fireEvent.click(await screen.findByText("Interview notes"));
     expect(onSelect).toHaveBeenLastCalledWith(7);
   });
+
+  it("stays usable when the structures cannot be loaded", async () => {
+    listNotesTemplates.mockRejectedValue(new Error("offline"));
+    const onSelect = vi.fn();
+    render(<NotesTemplatePicker onSelect={onSelect} />);
+
+    fireEvent.click(screen.getByLabelText("Choose notes structure"));
+    await waitFor(() => expect(listNotesTemplates).toHaveBeenCalled());
+
+    // The built-in entry is rendered locally, so a failed request never blocks
+    // regenerating with the default structure.
+    fireEvent.click(screen.getByText("Nojoin default"));
+    expect(onSelect).toHaveBeenCalledWith(null);
+  });
 });

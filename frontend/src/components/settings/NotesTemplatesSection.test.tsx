@@ -119,6 +119,27 @@ describe("NotesTemplatesSection install default", () => {
     );
   });
 
+  // A rejected save must not leave the row claiming a default that the server
+  // never accepted.
+  it("keeps showing the server's answer when the save fails", async () => {
+    listNotesTemplates.mockResolvedValue(listResponse(false));
+    const onPersist = vi.fn().mockRejectedValue(new Error("read-only config"));
+
+    render(
+      <NotesTemplatesSection
+        settings={{ install_notes_template_id: null }}
+        onPersist={onPersist}
+        isAdmin
+      />,
+    );
+
+    fireEvent.click(await screen.findByText("Make the shared default"));
+
+    await waitFor(() => expect(onPersist).toHaveBeenCalled());
+    expect(screen.getByText("Make the shared default")).toBeTruthy();
+    expect(screen.queryByText("Install default")).toBeNull();
+  });
+
   it("does not offer the install default to a non-admin", async () => {
     listNotesTemplates.mockResolvedValue(listResponse(false));
 

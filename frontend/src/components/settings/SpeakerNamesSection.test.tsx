@@ -51,6 +51,17 @@ describe("SpeakerNamesSection voiceprint learning", () => {
 
     expect(onPersist).toHaveBeenCalledWith({ voiceprint_learning: "confirmed" });
   });
+
+  it("saves automatic, keeping the other settings", () => {
+    const { onPersist } = renderSection({ confirm_suggested_names: true });
+
+    fireEvent.click(screen.getByRole("switch", { name: LEARNING }));
+
+    expect(onPersist).toHaveBeenCalledWith({
+      confirm_suggested_names: true,
+      voiceprint_learning: "automatic",
+    });
+  });
 });
 
 const LIVE = "Suggest speaker names during a meeting";
