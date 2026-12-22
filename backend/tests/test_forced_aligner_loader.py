@@ -82,6 +82,7 @@ def test_native_mapping_config_and_local_strict_load(
     _path, options = constructors.state.calls[0]
     assert options["local_files_only"] and options["use_safetensors"]
     assert options["trust_remote_code"] is False
+    assert options["use_kernels"] is False
     assert options["output_loading_info"] is True
     assert options["key_mapping"] is native.KEY_MAPPING
     assert options["attn_implementation"] == "sdpa"

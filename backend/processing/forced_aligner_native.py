@@ -95,6 +95,9 @@ def load_native_model(path: Path) -> Any:
         dtype=dtype,
         output_loading_info=True,
         attn_implementation="sdpa",
+        # On by default since Transformers 5.25: it swaps layers for kernels
+        # downloaded from the Hub, which are not in the manifest.
+        use_kernels=False,
     )
     if any(diagnostics.values()) or type(model) is not Qwen3ASRForTokenClassification:
         raise ForcedAlignerError(

@@ -46,6 +46,22 @@ def tiny_assets(model_cache_env: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     return path, pinned
 
 
+def test_a_dropped_download_is_a_failed_transfer(
+    model_cache_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import huggingface_hub
+    from huggingface_hub.utils import httpx
+
+    def drop(**_kwargs: Any) -> str:
+        raise httpx.ConnectError("connection dropped")
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", drop)
+    destination = assets._assets.snapshot() / "config.json"
+    with pytest.raises(manifest.ForcedAlignerError, match="transfer failed"):
+        assets._assets.download(destination)
+
+
 def test_correct_bytes_prepare_and_inspect_as_verified(tiny_assets: Any) -> None:
     path, _pinned = tiny_assets
     assert assets.inspect_forced_aligner_model().state == "partial"
