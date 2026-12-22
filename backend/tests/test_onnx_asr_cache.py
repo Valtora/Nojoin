@@ -62,16 +62,16 @@ def test_the_repo_is_the_one_onnx_asr_downloads(status_key):
 @pytest.mark.parametrize("status_key", ONNX_ASR_MODELS)
 def test_the_files_are_the_ones_onnx_asr_opens(status_key, quantization):
     model = ONNX_ASR_MODELS[status_key]
-    model_type = create_asr_resolver(model.onnx_asr_id).model_type
+    model_spec = create_asr_resolver(model.onnx_asr_id).model_spec
 
-    expected = set(model_type._get_model_files(quantization).values())
+    expected = set(model_spec.file_patterns(quantization).values())
 
     assert set(model.files_for(quantization)) == expected
 
 
 @pytest.mark.parametrize("status_key", ONNX_ASR_MODELS)
 def test_the_fp32_weights_are_files_onnx_asr_downloads(status_key, monkeypatch):
-    """_get_model_files leaves the external data out; the download fetches it."""
+    """file_patterns leaves the external data out; the download fetches it."""
     model = ONNX_ASR_MODELS[status_key]
     requested: list[str] = []
 
