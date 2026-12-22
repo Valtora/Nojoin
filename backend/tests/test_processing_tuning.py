@@ -37,13 +37,14 @@ TODAYS_LITERALS = {
 }
 
 
-@pytest.mark.parametrize(("key", "literal"), sorted(TODAYS_LITERALS.items()))
 @pytest.mark.parametrize("config", [None, {}, {"unrelated": 1}])
-def test_unset_values_resolve_to_todays_literals(config, key, literal) -> None:
-    resolved = resolve_tuning(config, key)
+def test_unset_values_resolve_to_todays_literals(config) -> None:
+    resolved = {key: resolve_tuning(config, key) for key in TODAYS_LITERALS}
 
-    assert resolved == literal
-    assert type(resolved) is type(literal)
+    assert resolved == TODAYS_LITERALS
+    assert {key: type(value) for key, value in resolved.items()} == {
+        key: type(value) for key, value in TODAYS_LITERALS.items()
+    }
 
 
 def test_module_constants_keep_todays_literals() -> None:

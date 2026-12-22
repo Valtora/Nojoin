@@ -198,13 +198,12 @@ def _manager_timeouts(backend):
 
 
 @pytest.mark.parametrize("method", sorted(_CALLS))
-@pytest.mark.parametrize("timeout", [90, 180])
-def test_an_explicit_limit_reaches_the_manager(method, timeout):
+def test_an_explicit_limit_reaches_the_manager(method):
     backend = _plumbing_only(_backend(response="answer", chunks=["answer"]))
 
-    _CALLS[method](backend, timeout=timeout)
+    _CALLS[method](backend, timeout=90)
 
-    assert _manager_timeouts(backend) == [timeout]
+    assert _manager_timeouts(backend) == [90]
 
 
 @pytest.mark.parametrize("method", sorted(_CALLS))

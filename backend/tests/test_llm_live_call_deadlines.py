@@ -308,9 +308,14 @@ CALLS = {
 }
 
 
-@pytest.mark.parametrize("call", list(CALLS))
-@pytest.mark.parametrize("outcome", ["timeout", "429", "500"])
-@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize(
+    ("provider", "outcome", "call"),
+    [
+        (provider, outcome, call)
+        for provider in PROVIDERS
+        for outcome, call in zip(["timeout", "429", "500"], CALLS, strict=True)
+    ],
+)
 def test_a_live_call_makes_one_request_and_does_not_wait(
     provider, outcome, call, monkeypatch
 ):

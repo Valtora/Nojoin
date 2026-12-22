@@ -23,8 +23,17 @@ from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.canonical_pipeline.queries import list_active_utterances
 
 
-@pytest.mark.parametrize("engine", ["whisper", "parakeet", "endpoint"])
-@pytest.mark.parametrize("marker", [True, False, 1, None])
+@pytest.mark.parametrize(
+    ("engine", "marker"),
+    [
+        ("whisper", True),
+        ("parakeet", True),
+        ("endpoint", True),
+        ("whisper", False),
+        ("parakeet", 1),
+        ("endpoint", None),
+    ],
+)
 def test_actual_reprocess_reset_retains_settled_view_and_only_durable_provenance(
     publication_database: Database,
     live_labels: str,

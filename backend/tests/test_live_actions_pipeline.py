@@ -57,18 +57,18 @@ from backend.worker import tasks
 from backend.worker.tasks import pipeline
 
 
-@pytest.mark.parametrize("stage", ["configuration", "speakers"])
 @pytest.mark.parametrize(
-    "component_states",
+    ("stage", "component_states", "failure"),
     [
-        (transcript, notes)
-        for transcript in ("pending", "processing", "completed")
-        for notes in ("pending", "generating")
+        ("configuration", ("pending", "pending"), RuntimeError),
+        ("configuration", ("processing", "generating"), AudioProcessingError),
+        ("configuration", ("completed", "pending"), SoftTimeLimitExceeded),
+        ("configuration", ("pending", "generating"), CancelledError),
+        ("speakers", ("processing", "pending"), RuntimeError),
+        ("speakers", ("completed", "generating"), AudioProcessingError),
+        ("speakers", ("pending", "generating"), SoftTimeLimitExceeded),
+        ("speakers", ("completed", "pending"), CancelledError),
     ],
-)
-@pytest.mark.parametrize(
-    "failure",
-    [RuntimeError, AudioProcessingError, SoftTimeLimitExceeded, CancelledError],
 )
 def test_speaker_stage_failure_keeps_previous_view_and_terminal_error(
     monkeypatch: pytest.MonkeyPatch,

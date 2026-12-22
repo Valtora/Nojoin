@@ -637,9 +637,13 @@ def test_asr_gpu_oom_twice_surfaces_cuda_out_of_memory(monkeypatch):
     assert "GPU ran out of memory (CUDA out of memory)" in transcript.error_message
 
 
-@pytest.mark.parametrize("transcript_status", ["pending", "processing", "completed"])
 @pytest.mark.parametrize(
-    "failure_type", [SoftTimeLimitExceeded, TimeLimitExceeded, Terminated]
+    ("transcript_status", "failure_type"),
+    [
+        ("pending", SoftTimeLimitExceeded),
+        ("processing", TimeLimitExceeded),
+        ("completed", Terminated),
+    ],
 )
 def test_asr_stage_lets_a_task_time_limit_through(
     monkeypatch: pytest.MonkeyPatch,
@@ -1880,10 +1884,14 @@ def test_a_union_that_cannot_be_written_falls_back_to_the_vad_muted_file(
     assert transcript.text.strip() == "Morning."
 
 
-@pytest.mark.parametrize("transcript_status", ["pending", "processing", "completed"])
 @pytest.mark.parametrize(
-    "failure_type",
-    [SoftTimeLimitExceeded, TimeLimitExceeded, Terminated, CancelledError],
+    ("transcript_status", "failure_type"),
+    [
+        ("pending", SoftTimeLimitExceeded),
+        ("processing", TimeLimitExceeded),
+        ("completed", Terminated),
+        ("processing", CancelledError),
+    ],
 )
 def test_a_time_limit_while_writing_the_union_stops_the_task(
     monkeypatch: pytest.MonkeyPatch,

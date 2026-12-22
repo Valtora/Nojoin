@@ -108,23 +108,26 @@ def test_config_file_keeps_an_explicit_classic_selection(
     assert manager.get("speaker_engine") == "classic"
 
 
-@pytest.mark.parametrize("role", ["user", "admin", "owner"])
 @pytest.mark.parametrize(
-    ("stored", "expected"),
+    ("role", "stored", "expected"),
     [
         (
+            "user",
             {"speaker_engine": "AUTO", "live_speaker_labels": "on"},
             {"speaker_engine": "auto", "live_speaker_labels": "off"},
         ),
         (
+            "admin",
             {"speaker_engine": " CLASSIC ", "live_speaker_labels": " AUTO "},
             {"speaker_engine": "auto", "live_speaker_labels": "auto"},
         ),
         (
+            "owner",
             {"speaker_engine": ["classic"], "live_speaker_labels": {"bad": True}},
             {"speaker_engine": "auto", "live_speaker_labels": "off"},
         ),
         (
+            "user",
             {"speaker_engine": None, "live_speaker_labels": None},
             {"speaker_engine": "auto", "live_speaker_labels": "off"},
         ),

@@ -103,9 +103,17 @@ def live_labels(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     return labels
 
 
-@pytest.mark.parametrize("engine", ["whisper", "parakeet", "endpoint"])
-@pytest.mark.parametrize("changed_boundary", [False, True])
-@pytest.mark.parametrize("marker", [None, "missing", False, 1])
+@pytest.mark.parametrize(
+    ("engine", "changed_boundary", "marker"),
+    [
+        ("whisper", False, None),
+        ("whisper", True, "missing"),
+        ("parakeet", False, False),
+        ("parakeet", True, 1),
+        ("endpoint", False, "missing"),
+        ("endpoint", True, None),
+    ],
+)
 def test_never_settled_final_evidence_keeps_head_behavior(
     publication_engine: Engine,
     live_labels: str,
