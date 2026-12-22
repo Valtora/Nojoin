@@ -8,9 +8,9 @@ onnx-asr==0.12.0
 silero-vad==6.3
 numpy==2.4.6
 pandas==3.1.2
-openai>=3.66.0
-anthropic>=2.18.0
-google-genai>=3.8.0
+openai>=3.69.1
+anthropic>=2.21.0
+google-genai>=3.9.0
 watchdog==7.1.1
 
 # Document parsing. pypdfium2 (PDFium) reads PDF text and renders pages for the
@@ -53,7 +53,7 @@ opentelemetry-exporter-otlp==1.46.1
 # Arrives with opentelemetry-exporter-otlp. Pinned because 1.84.1 is the first
 # release whose bundled roots.pem drops the distrusted emSign ECC Root CA - G3
 # (#585), and an image built while 1.84.0 was current would otherwise keep it.
-grpcio==1.86.0
+grpcio==1.86.1
 pyannote-core==6.1.0
 pyannote-database==6.3.0
 pyannote-metrics==4.3.0
@@ -78,7 +78,7 @@ lazy-loader==0.6
 msgpack==1.2.4
 decorator==5.3.2
 pooch==1.9.0
-platformdirs==4.14.9
+platformdirs==4.15.1
 # Transformers' CLI dependency and its helpers, present in a clean
 # worker-stack resolution even though native inference uses neither CLI.
 typer==0.29.3
