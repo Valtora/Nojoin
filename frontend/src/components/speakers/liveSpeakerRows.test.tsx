@@ -39,7 +39,7 @@ describe("live speaker rows", () => {
     expect(mocks.promote).not.toHaveBeenCalled();
   });
 
-  it.each([ "read-only"])("keeps %s live labels visible with mutations unavailable", (kind) => {
+  it.each(["closed", "read-only"])("keeps %s live labels visible with mutations unavailable", (kind) => {
     const options = props();
     render(<SpeakerPanel {...options} onRenameLiveSpeaker={kind === "closed" ? undefined : mocks.rename}
       disableEditing={kind === "read-only"} />);

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { CliOAuthStatus, Settings } from "@/types";
 import {
   getSecondaryProviderGap,
+  getServerProviderGap,
   isServerProviderConfigured,
   resolveAiAvailability,
 } from "./aiAvailability";
@@ -91,6 +92,20 @@ describe("resolveAiAvailability", () => {
         resolveAiAvailability(base({ ...SERVER_READY, usage_model }), null),
       ).toEqual({ available: true });
     }
+  });
+});
+
+describe("getServerProviderGap", () => {
+  it("names the model as the gap once the credential is present", () => {
+    expect(getServerProviderGap(base(SERVER_READY))).toBeNull();
+    expect(
+      getServerProviderGap(base({ llm_provider: "gemini", gemini_api_key: "k" })),
+    ).toBe("model");
+    expect(
+      getServerProviderGap(
+        base({ llm_provider: "ollama", ollama_api_url: "http://ollama:11434" }),
+      ),
+    ).toBe("model");
   });
 });
 

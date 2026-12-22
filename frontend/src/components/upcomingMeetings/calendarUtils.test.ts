@@ -52,6 +52,19 @@ function makeRecording(
 const now = new Date("2026-06-15T10:00:00.000Z");
 
 describe("isAgendaItemPast", () => {
+  it("treats a live event as upcoming until it ends", () => {
+    const [item] = buildMonthAgendaItems(
+      [
+        makeEvent({
+          starts_at: "2026-06-15T09:30:00.000Z",
+          ends_at: "2026-06-15T10:30:00.000Z",
+        }),
+      ],
+      [],
+    );
+    expect(isAgendaItemPast(item, now)).toBe(false);
+  });
+
   it("keeps an all-day event current for its whole final day", () => {
     const [today] = buildMonthAgendaItems(
       [

@@ -54,6 +54,9 @@ describe("whenNotTyping", () => {
   const IDLE = 1000;
   let run: Mock<() => void>;
   const advance = (ms: number) => vi.advanceTimersByTime(ms);
+  const press = (target: Element, key = "a") => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  };
   const compose = (target: Element, phase: "start" | "end") => {
     target.dispatchEvent(new CompositionEvent(`composition${phase}`, { bubbles: true }));
   };
@@ -89,6 +92,37 @@ describe("whenNotTyping", () => {
     advance(DELAY);
     widget.blur();
     advance(IDLE);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("leaves no timer or listener behind once it has run or been cancelled", () => {
+    const added = vi.spyOn(document, "addEventListener");
+    const removed = vi.spyOn(document, "removeEventListener");
+    const pairs = (spy: typeof added) => spy.mock.calls.map(([type, listener]) => [type, listener]);
+    const field = add("input");
+
+    field.focus();
+    const cancelWaiting = whenNotTyping(run, DELAY, IDLE);
+    advance(DELAY);
+    field.blur();
+    cancelWaiting();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(pairs(removed)).toEqual(expect.arrayContaining(pairs(added)));
+
+    added.mockClear();
+    removed.mockClear();
+    const cancelAfterRun = whenNotTyping(run, DELAY, IDLE);
+    advance(DELAY);
+    expect(run).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(pairs(added)).toHaveLength(6);
+    expect(pairs(removed)).toEqual(expect.arrayContaining(pairs(added)));
+    cancelAfterRun();
+
+    field.focus();
+    field.blur();
+    press(document.body);
+    advance(10_000);
     expect(run).toHaveBeenCalledOnce();
   });
 });

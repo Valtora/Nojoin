@@ -55,6 +55,22 @@ describe("DashboardLayout", () => {
     navigation.pathname = "/recordings/rec-2";
   });
 
+  it("gives the recording bar a row of its own above the page, the phone header and the nav", () => {
+    renderShell();
+    const bar = screen.getByRole("region", { name: "Recording in progress" });
+    const shell = bar.parentElement as HTMLElement;
+    const topBar = screen.getByTestId("top-bar");
+    const main = screen.getByRole("main");
+    // A row of the shell's column, not an overlay inside the page.
+    expect(shell.className).toMatch(/\bflex-col\b/);
+    expect(topBar.parentElement).toBe(shell);
+    expect(main.contains(bar)).toBe(false);
+    for (const below of [topBar, screen.getByTestId("main-nav"), main]) {
+      expect(bar.compareDocumentPosition(below) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(screen.getByText("Page")).toBeInTheDocument();
+  });
+
   it("leaves no row for it on the capture's own recording", () => {
     navigation.pathname = "/recordings/rec-1";
     renderShell();

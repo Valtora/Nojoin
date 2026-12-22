@@ -32,6 +32,14 @@ describe("useRecordingSelection", () => {
     expect(stored()).toEqual({ ids: ["a"], anchor: null });
   });
 
+  it("reads only shown rows, so nothing acts on a row that has gone", () => {
+    useNavigationStore.setState({ selectedRecordingIds: ["a", "b"], selectionAnchorId: "b" });
+    const { result } = renderSelection(["a"]);
+
+    expect(result.current.selectedIds).toEqual(["a"]);
+    expect(result.current.anchorId).toBeNull();
+  });
+
   it("extends a range from the anchor in list order, or toggles with no anchor", () => {
     const { result } = renderSelection(["a", "b", "c", "d"]);
 

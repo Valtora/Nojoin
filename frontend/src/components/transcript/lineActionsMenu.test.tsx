@@ -117,6 +117,19 @@ describe("a finished line's ⋯ menu", () => {
     expect(next).toHaveFocus();
   });
 
+  it("offers no Edit text on a line still live, which the final pass replaces", () => {
+    renderView({
+      allowProvisionalEdits: true,
+      segments: [SEGMENTS[0], { ...SEGMENTS[1], provisional: true }],
+    });
+    openMenu();
+    expect(items().map((item) => item.textContent)).toEqual([
+      "Note on this line",
+      "Change speaker",
+      "Play from here",
+    ]);
+  });
+
   it("opens the line's editor, and gives focus back to the ⋯ button when it closes", () => {
     renderView();
     openMenu();

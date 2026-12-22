@@ -274,6 +274,15 @@ describe("Sidebar", () => {
     expect(screen.getByText("Date Filter")).toBeInTheDocument();
   });
 
+  it("labels an interrupted upload in the sidebar", async () => {
+    const interrupted = { ...recording, status: RecordingStatus.UPLOADING, capture_stalled: true };
+    getRecordings.mockResolvedValue([interrupted]);
+    attentionRecordings = [interrupted];
+    renderWithProviders(<Sidebar />);
+    const link = (await screen.findByRole("heading", { name: recording.name })).closest("a")!;
+    expect(within(link).getByText("Interrupted, needs attention")).toBeVisible();
+  });
+
   it("checks ordinary, active and batch-selected recording fills", async () => {
     getRecordings.mockResolvedValue([recording, { ...recording, id: "rec-2", name: "Other meeting" }]);
     const { rerender } = renderWithProviders(<Sidebar />);
@@ -298,6 +307,36 @@ describe("Sidebar", () => {
     pathname = "/recordings";
     rerender(<Sidebar />);
     check("bg-surface-card");
+  });
+
+  it("keeps the recordings list on /recordings instead of redirecting to the latest item", async () => {
+    renderWithProviders(<Sidebar />);
+
+    expect(await screen.findByRole("heading", { name: "Latest meeting" })).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(getRecordings).toHaveBeenCalled();
+    });
+
+    expect(routerReplace).not.toHaveBeenCalled();
+  });
+
+  it("exposes the recordings-view context menu action set", async () => {
+    lastMenuItems = [];
+    renderWithProviders(<Sidebar />);
+
+    const heading = await screen.findByRole("heading", { name: "Latest meeting" });
+    fireEvent.contextMenu(heading);
+
+    expect(await screen.findByTestId("sidebar-context-menu")).toBeInTheDocument();
+    expect(lastMenuItems.map((item) => item.label)).toEqual([
+      "Rename",
+      "Retry Speaker Inference",
+      "Retry Processing",
+      "Show Recording Info",
+      "Archive",
+      "Move to Bin",
+    ]);
   });
 
   const unfinished = ["Rename", "Discard Recording", "Show Recording Info", "Archive", "Move to Bin"];
@@ -386,6 +425,21 @@ describe("Sidebar", () => {
     rerender(<Sidebar />);
     expect(rail.style.width).toBe(expandedWidth);
     expect(animatesWidth(rail)).toBe(true);
+  });
+
+  it("applies a rename made elsewhere in place, without reading the list again", async () => {
+    renderWithProviders(<Sidebar />);
+
+    await screen.findByRole("heading", { name: "Latest meeting" });
+    const callsAfterMount = getRecordings.mock.calls.length;
+
+    act(() => {
+      fireEvent(window, new CustomEvent("recording-updated", { detail: { id: "rec-1", name: "Renamed on its page" } }));
+    });
+
+    expect(screen.getByRole("heading", { name: "Renamed on its page" })).toBeInTheDocument();
+    await act(async () => {});
+    expect(getRecordings).toHaveBeenCalledTimes(callsAfterMount);
   });
 
   describe("renaming from the row menu", () => {
@@ -526,6 +580,14 @@ describe("Sidebar", () => {
       expect(screen.getByRole("link", { name: /Latest meeting.*Unsent notes/ })).toBeInTheDocument();
     });
 
+    it("shows no mark when every note is saved", async () => {
+      renderWithProviders(<Sidebar />);
+
+      await screen.findByRole("heading", { name: "Latest meeting" });
+
+      expect(screen.queryByText("Unsent notes")).not.toBeInTheDocument();
+    });
+
     it("looks for notes of recordings deleted elsewhere once the list has loaded (issue #636)", async () => {
       renderWithProviders(<Sidebar />);
 
@@ -638,6 +700,27 @@ describe("Sidebar", () => {
       for (const button of importButtons()) {
         expect(button).toBeEnabled();
       }
+    });
+
+    it("says it is loading, with no empty-list button, until the first fetch lands", async () => {
+      let resolveRecordings: (value: Recording[]) => void = () => {};
+      getRecordings.mockReturnValue(
+        new Promise<Recording[]>((resolve) => {
+          resolveRecordings = resolve;
+        }),
+      );
+      renderList();
+
+      expect(screen.getByText("Loading recordings...")).toBeInTheDocument();
+      expect(screen.queryByText("No recordings found.")).not.toBeInTheDocument();
+      expect(importButtons()).toHaveLength(2);
+
+      resolveRecordings([]);
+
+      expect(
+        await within(await emptyState()).findByRole("button", { name: "Import Audio" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Loading recordings...")).not.toBeInTheDocument();
     });
 
     it("says nothing matches, with no empty-list button, when a search is what emptied the list", async () => {

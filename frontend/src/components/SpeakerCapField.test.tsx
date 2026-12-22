@@ -117,10 +117,38 @@ describe("SpeakerCapField stepper", () => {
 
 const HINT =
   "Leave empty to auto-detect. Set this only if the meeting is split into more speakers than there were people.";
+const LIVE_HINT =
+  "Applied when you stop. Live labels are a preview and can show more speakers than this.";
 
 // Both hints sit behind an "i" beside the box in every layout, so the control
 // looks the same in the live toolbar and both dialogs (#1000).
 describe("SpeakerCapField hint", () => {
+  it.each([
+    ["stacked", false, HINT],
+    ["inline", false, HINT],
+    ["stacked", true, LIVE_HINT],
+    ["inline", true, LIVE_HINT],
+  ] as const)(
+    "keeps the %s hint (live: %s) off the page and announces it with the field",
+    (layout, liveHint, hint) => {
+      render(
+        <SpeakerCapField
+          value={null}
+          onCommit={vi.fn()}
+          layout={layout}
+          liveHint={liveHint}
+        />,
+      );
+
+      // The sentence's only copy is the closed bubble: no line under the box.
+      expect(screen.getByText(hint)).not.toBeVisible();
+      expect(screen.getByLabelText(/max speakers/i)).toHaveAccessibleDescription(hint);
+      expect(
+        screen.getByRole("button", { name: "About the speaker limit" }),
+      ).toHaveAccessibleDescription(hint);
+    },
+  );
+
   // jsdom has no layout. In a 390px toolbar the icon alone wrapped onto a
   // third line, under the label (#538).
   it("wraps the info button with the stepper, not on its own", () => {

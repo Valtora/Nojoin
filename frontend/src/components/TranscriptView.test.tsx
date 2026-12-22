@@ -126,6 +126,20 @@ describe("TranscriptView", () => {
     positionMap.clear();
   });
 
+  // On a phone the meeting page floats its chat button over this region and
+  // sets --floating-action-clearance (page.test.tsx holds the page to that).
+  // The region's bottom padding is what turns that variable into room after
+  // the last line.
+  it("lets the last line scroll clear of a floating button", () => {
+    renderTranscriptView([
+      buildSegment({ id: "utt-last", text: "Last line", speaker: "SPEAKER_00" }),
+    ]);
+
+    expect(screen.getByTestId("transcript-scroll-region").className).toMatch(
+      /\bpb-clear-floating-\d/,
+    );
+  });
+
   it("highlights search matches and reports the match count", () => {
     renderTranscriptView([
       buildSegment({
@@ -177,6 +191,45 @@ describe("TranscriptView", () => {
       caseSensitive: false,
       useRegex: false,
     });
+  });
+
+  it("keeps revised overlapping lines in transcript order without speaker lanes or reserved empty space", () => {
+    const now = new Date().toISOString();
+
+    const { container } = renderTranscriptView([
+      buildSegment({
+        id: "lead-b",
+        text: "Blair opens",
+        speaker: "SPEAKER_B",
+        start: 0,
+        end: 1,
+        speaker_state: "stable",
+      }),
+      buildSegment({
+        id: "overlap-b",
+        text: "Blair overlap",
+        speaker: "SPEAKER_B",
+        start: 10,
+        end: 12,
+        overlapping_speakers: ["SPEAKER_A"],
+        updated_at: now,
+      }),
+      buildSegment({
+        id: "overlap-a",
+        text: "Alex overlap",
+        speaker: "SPEAKER_A",
+        start: 10.5,
+        end: 11.5,
+        overlapping_speakers: ["SPEAKER_B"],
+        updated_at: now,
+      }),
+    ]);
+
+    expect(Array.from(container.querySelectorAll<HTMLElement>("div[data-line-actions]"))
+      .map((element) => element.dataset.segmentId)).toEqual(["lead-b", "overlap-b", "overlap-a"]);
+    expect(container.querySelector("[data-testid^='overlap-lane-']")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Overlap" })).toHaveLength(2);
+    expect(screen.queryByRole("region", { name: "Overlapping speech" })).toBeNull();
   });
 
   it("offers no rename for a live speaker label, which names no speaker", () => {

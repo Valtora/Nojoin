@@ -90,6 +90,13 @@ describe("ChatPanel provisional context", () => {
     streamChatMessage.mockClear();
   });
 
+  it("says answers use the transcript so far only while the recording is in flight", async () => {
+    const view = render(<ChatPanel inFlight />);
+    expect(await screen.findByText(/Answers use the transcript so far/i)).toBeInTheDocument();
+    view.rerender(<ChatPanel inFlight={false} />);
+    expect(screen.queryByText(/Answers use the transcript so far/i)).not.toBeInTheDocument();
+  });
+
   it("waits for nonempty initial history before sending and preserves the typed question", async () => {
     let resolveHistory!: (messages: ChatMessage[]) => void;
     getChatHistory.mockImplementationOnce(() => new Promise((resolve) => { resolveHistory = resolve; }));
@@ -243,6 +250,14 @@ describe("ChatPanel AI availability gate", () => {
     getSettings.mockReset();
     getUserMe.mockReset();
     getCliOAuthStatus.mockReset();
+  });
+
+  it("enables chat for a connected subscription with no server API key", async () => {
+    getCliOAuthStatus.mockResolvedValue(cliStatus(true));
+    renderPanel({ usage_model: "cli_oauth" });
+
+    await waitFor(() => expect(getCliOAuthStatus).toHaveBeenCalled());
+    expect(screen.queryByText(DISABLED)).not.toBeInTheDocument();
   });
 
   it("names the subscription when neither it nor the server can answer", async () => {
@@ -428,6 +443,33 @@ describe("ChatPanel auto-scroll", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  // A pin that ran before the side column's split and the Markdown bubbles
+  // settled left the list hundreds of px short of the newest message.
+  it("lands on the newest message and re-pins while the list or its content resizes", async () => {
+    const { list, content, box, scrollTo } = await openHistory();
+    expect(box.scrollTop).toBe(600);
+
+    // The answers' Markdown renders after mount and adds height.
+    box.scrollHeight = 1400;
+    resize(content);
+    expect(box.scrollTop).toBe(1000);
+
+    // The split settles, or the reader drags it, and the list gets shorter.
+    box.clientHeight = 300;
+    resize(list);
+    expect(box.scrollTop).toBe(1100);
+
+    // Nothing has been sent, so every pin is instant and none can be cut short.
+    expect(scrollTo.mock.calls.map(([options]) => options.behavior)).toEqual([
+      "instant",
+      "instant",
+      "instant",
+    ]);
+    // scrollIntoView would also scroll every ancestor, the app shell included.
+    expect(Element.prototype.scrollTo).not.toHaveBeenCalled();
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
   });
 
   it("leaves a reader who has scrolled up where they are", async () => {

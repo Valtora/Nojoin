@@ -85,6 +85,36 @@ describe("LiveTranscriptPanel", () => {
     expect(screen.getAllByText("Microphone")).toHaveLength(1);
   });
 
+  it("shows no channel label when the source was not attributable", () => {
+    // Overlapping speech and regions with no dominant channel serialize as
+    // null. Absence reads as "not sure"; a guess would read as fact.
+    renderPanel([
+      buildLine("a", 0, "clear microphone line", "microphone"),
+      buildLine("b", 5, "people talking over each other", null),
+      buildLine("c", 10, "still ambiguous", undefined),
+    ]);
+
+    expect(screen.getAllByText("Microphone")).toHaveLength(1);
+    expect(screen.queryByText("Shared audio")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("live-transcript-line")).toHaveLength(3);
+  });
+
+  it("names the speaker on every labelled line, as the finished transcript does", () => {
+    const marked = (id: string, speaker: string, start: number) => buildSegment({
+      id, speaker, start, settling_required: true, locked: true,
+    });
+    renderPanel([
+      buildSegment({ id: "a", start: 0, text: "opening", speaker: "LIVE_PROVISIONAL_1" }),
+      buildSegment({ id: "b", start: 2, text: "still me", speaker: "LIVE_PROVISIONAL_1" }),
+      buildSegment({ id: "c", start: 4, text: "who said that", speaker: "UNKNOWN" }),
+      marked("d", "SPEAKER_0", 6),
+      marked("e", "SPEAKER_0", 9),
+    ]);
+
+    expect(screen.getAllByTestId("live-transcript-speaker").map((node) => node.textContent))
+      .toEqual(["Speaker 1", "Speaker 1", "SPEAKER_0", "SPEAKER_0"]);
+  });
+
   it("styles a provisional label apart from a locked one without relying on colour", () => {
     renderPanel([
       buildSegment({
@@ -148,6 +178,15 @@ describe("LiveTranscriptPanel", () => {
 
     expect(screen.getByText("The full transcript is being made. Your corrections are kept."))
       .toBeInTheDocument();
+  });
+
+  it("shows no speaker for lines the live lane left unlabelled", () => {
+    renderPanel([
+      buildLine("a", 0, "no label yet", "microphone"),
+      buildSegment({ id: "b", start: 2, text: "final-pass label", speaker: "SPEAKER_00" }),
+    ]);
+
+    expect(screen.queryByTestId("live-transcript-speaker")).not.toBeInTheDocument();
   });
 
   it("never presents the microphone channel as the viewer", () => {

@@ -32,6 +32,7 @@ describe("transcription endpoint provider", () => {
   };
 
   it.each([
+    ["something-new", "openai_compatible", "whisper-1"],
     ["ovh", "ovh", "whisper-large-v3-turbo"],
   ])("reads the saved provider %s as %s, running %s", (saved, provider, model) => {
     const settings = {

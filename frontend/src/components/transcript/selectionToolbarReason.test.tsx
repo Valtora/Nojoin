@@ -67,6 +67,24 @@ it("explains the disabled note visibly and accessibly while Copy keeps the selec
   }
 });
 
+it("removes the explanation and description reference when the selected words lock", () => {
+  vi.useFakeTimers();
+  const onNote = vi.fn();
+  const pending = segment();
+  const view = render(<LiveTranscriptPanel segments={[pending]} hasLoaded onNoteOnLine={onNote} />);
+  selectWord();
+  const add = screen.getByRole("button", { name: "Add note" });
+  expect(add).toHaveAccessibleDescription(REASON);
+  view.rerender(<LiveTranscriptPanel hasLoaded onNoteOnLine={onNote} segments={[{
+    ...pending, revision: 2, words: pending.words!.map((word) => ({ ...word, locked: true })),
+  }]} />);
+  expect(add).toBeEnabled();
+  expect(add).not.toHaveAttribute("aria-describedby");
+  expect(screen.queryByText(REASON)).not.toBeInTheDocument();
+  fireEvent.click(add);
+  expect(onNote).toHaveBeenCalledWith(expect.objectContaining({ quotedText: "Pending" }));
+});
+
 it("repositions above the selection when the reason changes the panel height", () => {
   const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get");
   height.mockImplementation(function (this: HTMLElement) {

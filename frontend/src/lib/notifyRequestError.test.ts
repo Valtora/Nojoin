@@ -5,6 +5,11 @@ import { httpError } from "@/test/httpErrors";
 import { useNotificationStore } from "./notificationStore";
 import { notifyRequestError } from "./notifyRequestError";
 
+const shown = () =>
+  useNotificationStore
+    .getState()
+    .activeNotifications.map(({ type, message }) => ({ type, message }));
+
 describe("notifyRequestError", () => {
   beforeEach(() => {
     useNotificationStore.setState({ activeNotifications: [], history: [] });
@@ -13,6 +18,17 @@ describe("notifyRequestError", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("shows the reason the API gave for a refusal", () => {
+    notifyRequestError(
+      httpError(400, "Tag with this name already exists"),
+      "Failed to rename tag.",
+    );
+
+    expect(shown()).toEqual([
+      { type: "error", message: "Tag with this name already exists" },
+    ]);
   });
 
   it("logs the error", () => {

@@ -178,6 +178,15 @@ describe("SpeakerPanel", () => {
     expect(panel).not.toHaveAttribute("data-reviewing");
   });
 
+  it("takes the review when it mounts for it, as a collapsed side column does", () => {
+    act(() => useNavigationStore.getState().setSpeakerReviewPending(true));
+    renderPanel();
+    const panel = screen.getByRole("complementary", { name: "Speakers" });
+    expect(panel).toHaveFocus();
+    expect(panel).toHaveAttribute("data-reviewing", "true");
+    expect(useNavigationStore.getState().speakerReviewPending).toBe(false);
+  });
+
   it("plays a snippet for the speaker when the preview button is pressed", () => {
     const { onPlaySegment } = renderPanel();
 

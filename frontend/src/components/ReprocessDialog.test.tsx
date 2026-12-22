@@ -119,6 +119,7 @@ describe("ReprocessDialog Whisper model size", () => {
   });
 
   it.each([
+    ["an unknown size", () => vi.mocked(getSettings).mockResolvedValue({ whisper_model_size: "huge" })],
     ["no settings", () => vi.mocked(getSettings).mockRejectedValue(new Error("offline"))],
   ])("falls back to Turbo for %s", async (_, arrange) => {
     arrange();
@@ -140,6 +141,19 @@ describe("ReprocessDialog for a failed recording", () => {
     vi.mocked(getLanguageOptions).mockResolvedValue(registry);
     vi.mocked(reprocessRecording).mockResolvedValue({ id: "rec-1" } as Recording);
     vi.mocked(getRecording).mockResolvedValue({ id: "rec-1", transcript: { segments: [] } } as unknown as Recording);
+  });
+
+  it("still warns when a transcript from an earlier run would be replaced", async () => {
+    renderWithProviders(<ReprocessDialog {...props} failed hasTranscript />);
+
+    expect(await screen.findByText(REPLACES)).toBeInTheDocument();
+  });
+
+  it("reads nothing when the page says no transcript is shown", async () => {
+    renderWithProviders(<ReprocessDialog {...props} failed hasTranscript={false} />);
+    await screen.findByLabelText("Language");
+
+    expect(getRecording).not.toHaveBeenCalled();
   });
 
   // A retry keeps the corrections of a recording that used word settling, as a
@@ -214,6 +228,13 @@ describe("ReprocessDialog for a failed recording", () => {
     expect(screen.getByText(/Processing runs again on this recording's audio/)).toBeInTheDocument();
   });
 
+  it("keeps the warning for a finished recording", async () => {
+    renderWithProviders(<ReprocessDialog {...props} />);
+
+    expect(await screen.findByRole("dialog", { name: "Reprocess at higher quality" })).toBeInTheDocument();
+    expect(screen.getByText(REPLACES)).toBeInTheDocument();
+  });
+
   it("sends the same request, then announces the retry for the rail and the page", async () => {
     const updated = vi.fn();
     window.addEventListener("recording-updated", updated);
@@ -229,6 +250,48 @@ describe("ReprocessDialog for a failed recording", () => {
     expect(addNotification).toHaveBeenCalledWith({ type: "success", message: "Processing started again." });
     expect((updated.mock.calls[0][0] as CustomEvent).detail).toEqual({ id: "rec-1" });
     window.removeEventListener("recording-updated", updated);
+  });
+});
+
+describe("ReprocessDialog for a finished recording", () => {
+  // As the rail opens it, whose list carries no transcript.
+  const props = {
+    recordingId: "rec-1",
+    isOpen: true,
+    onClose: vi.fn(),
+    currentMaxSpeakers: null,
+    currentTranscriptionLanguage: null,
+    failed: false,
+  };
+  const line = { start: 0, end: 1, speaker: "SPEAKER_00", text: "Hi" };
+  const GENERAL = /the corrections and speaker names you made are lost/;
+  const KEEPS = /keeps the corrections, splits and speaker names you made/;
+
+  beforeEach(() => {
+    vi.mocked(getLanguageOptions).mockResolvedValue(registry);
+  });
+
+  it("says a recording that used word settling keeps its corrections, once it knows", async () => {
+    let answer: (recording: Recording) => void = () => {};
+    vi.mocked(getRecording).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    renderWithProviders(<ReprocessDialog {...props} />);
+
+    expect(await screen.findByText(GENERAL)).toBeInTheDocument();
+    await act(async () => answer({
+      id: "rec-1",
+      transcript: { segments: [line], text: "Hi", settling_required: true },
+    } as unknown as Recording));
+
+    expect(getRecording).toHaveBeenCalledWith("rec-1");
+    const warning = screen.getByText(KEEPS);
+    expect(warning).toHaveTextContent("makes the transcript and speakers for this recording again");
+    // The notes stay until processing writes new ones, as on any recording.
+    expect(warning).toHaveTextContent(
+      "The meeting notes stay until processing writes new ones, and any edits to them are lost then.",
+    );
+    expect(warning).not.toHaveTextContent(/cleared/);
+    expect(warning).toHaveTextContent("Your own notes, tags and documents are kept.");
+    expect(screen.queryByText(GENERAL)).toBeNull();
   });
 });
 

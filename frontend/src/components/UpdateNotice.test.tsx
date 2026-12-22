@@ -96,6 +96,7 @@ describe("UpdateNotice", () => {
 
   it.each([
     ["See what's new", "later"],
+    ["Later", "later"],
     ["Dismiss notification", "later"],
   ])("saves %s as %s and keeps the navigation entry", async (name, action) => {
     await openPage();

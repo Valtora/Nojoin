@@ -42,6 +42,13 @@ describe("mergeRefresh", () => {
     expect(merged[2]).toBe(loaded[2]);
   });
 
+  it("takes a short answer as the whole list", () => {
+    const loaded = [meeting("a", 1), meeting("b", 2), meeting("c", 3)];
+
+    expect(ids(mergeRefresh(loaded, [meeting("a", 1)], 50))).toEqual(["a"]);
+    expect(mergeRefresh(loaded, [], 50)).toEqual([]);
+  });
+
   it("keeps a row that started at the same instant as the answer's last row", () => {
     const loaded = [meeting("a", 1), meeting("b", 2), meeting("twin", 2)];
 

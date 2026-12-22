@@ -116,6 +116,23 @@ describe("buildDeliveryReadings", () => {
     expect(readings["rs:2"]!.pace).toBe("brisk");
   });
 
+  it("never describes pitch height, only how much it moved", () => {
+    const readings = buildDeliveryReadings(
+      delivery({ "rs:1": speaker({ median_f0_hz: 90 }) }),
+      TEN_MINUTES,
+    );
+
+    // A descriptor for pitch height would characterise the person's voice
+    // rather than their delivery, so the reading has no field for it.
+    expect(Object.keys(readings["rs:1"]!).sort()).toEqual([
+      "baseline",
+      "pace",
+      "pauseRate",
+      "pauses",
+      "pitchMovement",
+    ]);
+  });
+
   it("compares a linked person with their own measured history", () => {
     const readings = buildDeliveryReadings(
       delivery({

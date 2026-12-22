@@ -276,6 +276,30 @@ describe("recordings list selection", () => {
     expect(selected()).toEqual([]);
   });
 
+  it("drops rows a search hides from the selection, and does not bring them back", async () => {
+    await showList("recordings", [ALPHA, BRAVO]);
+    // The server answers the search.
+    api.getRecordings.mockImplementation(async (filters?: { q?: string }) =>
+      filters?.q === "alpha" ? [ALPHA] : [ALPHA, BRAVO],
+    );
+    fireEvent.click(checkbox("Alpha review"));
+    fireEvent.click(checkbox("Bravo planning"));
+
+    fireEvent.change(screen.getByPlaceholderText("Search..."), {
+      target: { value: "alpha" },
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: "Bravo planning" })).toBeNull(),
+    );
+    expect(selected()).toEqual(["Alpha review"]);
+
+    fireEvent.change(screen.getByPlaceholderText("Search..."), {
+      target: { value: "" },
+    });
+    await screen.findByRole("heading", { name: "Bravo planning" });
+    expect(selected()).toEqual(["Alpha review"]);
+  });
+
   describe("saying when a search takes selected recordings out (#974)", () => {
     const notice = () => screen.queryByText(/no longer selected/);
     const search = (value: string) =>
@@ -475,6 +499,30 @@ describe("recordings list selection", () => {
     expect(document.activeElement).toBe(row("Bravo planning"));
   });
 
+  // jsdom has no layout, so this pins the CSS contract instead. The status
+  // line is sr-only, which is absolutely positioned. If its containing block
+  // is outside the list's scroller, it sits at its static position below the
+  // whole list, and that height becomes scrollable overflow on the app shell,
+  // which the chat's auto-scroll then scrolled.
+  it("keeps the status line's containing block inside the list's scroller", async () => {
+    await showList("recordings", [ALPHA, BRAVO]);
+
+    const nearest = (node: Element, classes: string[]) => {
+      let el = node.parentElement;
+      while (el && !classes.some((name) => el!.classList.contains(name))) {
+        el = el.parentElement;
+      }
+      return el;
+    };
+    const status = screen.getByRole("status");
+    const scroller = nearest(status, ["overflow-y-auto", "overflow-auto"]);
+    const containingBlock = nearest(status, ["relative", "absolute", "fixed", "sticky"]);
+
+    expect(scroller).not.toBeNull();
+    expect(containingBlock).not.toBeNull();
+    expect(scroller!.contains(containingBlock)).toBe(true);
+  });
+
   // A long press selects on touch, so the row menu needs a way in there too.
   describe("the row's actions button", () => {
     const actionsButton = (name: string) =>
@@ -534,6 +582,32 @@ describe("recordings list selection", () => {
       fireEvent.keyDown(actionsButton("Alpha review"), { key: "ArrowDown" });
 
       expect(screen.getByRole("menu", { name: "Actions for Alpha review" })).toBeInTheDocument();
+    });
+
+    it("never selects the row or opens the recording, and acts on its own row while selecting", async () => {
+      await showList("recordings", [ALPHA, BRAVO, CHARLIE]);
+      api.batchSoftDeleteRecordings.mockResolvedValue({
+        count: 1,
+        skipped: 0,
+        recording_ids: ["b"],
+      });
+
+      // Nothing selected: the press opens the menu and nothing else.
+      expect(fireEvent.click(actionsButton("Alpha review"))).toBe(true);
+      expect(selected()).toEqual([]);
+      fireEvent.keyDown(actionsButton("Alpha review"), { key: " " });
+      expect(selected()).toEqual([]);
+      fireEvent.click(actionsButton("Alpha review"));
+
+      // Selecting: a click on a row would toggle it, a click on its button does not.
+      fireEvent.click(checkbox("Alpha review"));
+      fireEvent.click(actionsButton("Bravo planning"));
+      expect(selected()).toEqual(["Alpha review"]);
+      expect(routerPush).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("menuitem", { name: "Move to Bin" }));
+      expect(api.batchSoftDeleteRecordings).toHaveBeenCalledWith(["b"]);
+      expect(selected()).toEqual(["Alpha review"]);
     });
   });
 });

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -17,6 +17,21 @@ const SEGMENTS: TranscriptSegment[] = [
 const ON_LINE: NoteSelection = { startMs: 12_000, endMs: 15_500, quotedText: "Forty thousand for the venue" };
 
 describe("the live view's ⋯ menu", () => {
+  it("offers only a note on the line, which hands the line's span and text over", () => {
+    const onNoteOnLine = vi.fn();
+    render(<LiveTranscriptPanel segments={SEGMENTS} hasLoaded onNoteOnLine={onNoteOnLine} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for the line at 00:12" }));
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Note on this line",
+    ]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Note on this line" }));
+
+    expect(onNoteOnLine).toHaveBeenCalledWith(ON_LINE);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
   it("puts no menu on a line with nothing to quote, nor anywhere without a note box", () => {
     const { unmount } = render(
       <LiveTranscriptPanel segments={SEGMENTS} hasLoaded onNoteOnLine={vi.fn()} />,

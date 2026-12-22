@@ -19,6 +19,16 @@ import { styleSources } from "@/test/styleRules";
  * layout -- lives in globals.css and is verified in a browser.
  */
 describe("ModernDatePicker", () => {
+  it("positions the calendar against the viewport rather than its scroll box", () => {
+    render(<ModernDatePicker selected={null} onChange={vi.fn()} placeholderText="Pick one" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pick one" }));
+
+    const popper = document.querySelector(".react-datepicker-popper");
+    expect(popper).not.toBeNull();
+    expect((popper as HTMLElement).style.position).toBe("fixed");
+  });
+
   // react-datepicker passes each day at midnight, so comparing it with a value
   // that carries a time never matched, and the selected day kept body text on
   // the action fill (3.46:1 in light, 1.60:1 in Marigold dark) (#617).

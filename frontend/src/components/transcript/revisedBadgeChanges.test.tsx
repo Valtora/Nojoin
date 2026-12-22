@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import TranscriptView from "@/components/TranscriptView";
 import type { TranscriptSegment } from "@/types";
+import { NO_LINE_CHANGES, trackLineChanges } from "./transcriptDisplay";
 import { viewProps } from "./transcriptTestFixtures";
 
 vi.mock("@/lib/notificationStore", () => ({
@@ -45,6 +46,12 @@ describe("the Revised badge", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("marks a line whose text a later write changes, and only that line", () => {
+    const view = render(<TranscriptView {...viewProps(LINES)} />);
+    view.rerender(<TranscriptView {...viewProps(withLine(LINES, "u2", { text: "Thanks, Alicia.", updated_at: stamp(0) }))} />);
+    expect(revisedLines()).toEqual(["u2"]);
+  });
+
   it("marks a line a later write gives to another speaker", () => {
     const view = render(<TranscriptView {...viewProps(LINES)} />);
     view.rerender(<TranscriptView {...viewProps(withLine(LINES, "u3", { speaker: "B", updated_at: stamp(0) }))} />);
@@ -68,3 +75,12 @@ describe("the Revised badge", () => {
   });
 });
 
+describe("trackLineChanges", () => {
+  const items = LINES.map((segment) => ({ segment, segmentId: segment.id! }));
+
+  it("keeps the same record while no line has a new stamp", () => {
+    const first = trackLineChanges(NO_LINE_CHANGES, items);
+    const polled = items.map(({ segment, segmentId }) => ({ segment: { ...segment }, segmentId }));
+    expect(trackLineChanges(first, polled)).toBe(first);
+  });
+});

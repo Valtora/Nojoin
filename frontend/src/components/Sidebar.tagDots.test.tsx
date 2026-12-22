@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCachedUserTimeZone } from "@/lib/timezone";
 import {
+  act,
   fireEvent,
   renderWithProviders,
   screen,
@@ -109,6 +110,32 @@ describe("tag dots on the meeting cards", () => {
     const untagged = await card("Daily standup");
     expect(within(untagged).queryByRole("img", { name: /^Tags?:/ })).not.toBeInTheDocument();
     expect(untagged.querySelectorAll("[data-tag-dot]")).toHaveLength(0);
+  });
+
+  it("redraws the dots when a tag changes anywhere in the app", async () => {
+    getRecordings.mockResolvedValue([meeting("board", "Board review", [CLIENTS])]);
+    renderWithProviders(<Sidebar />);
+    const row = await card("Board review");
+    expect(within(row).getByRole("img", { name: "Tag: Clients" })).toBeInTheDocument();
+    const calls = getRecordings.mock.calls.length;
+
+    // The meeting page, the tag editor, the batch bar and the tag list all
+    // announce a change this way.
+    getRecordings.mockResolvedValue([
+      meeting("board", "Board review", [CLIENTS, { ...BOARD, color: "green" }]),
+    ]);
+    act(() => {
+      window.dispatchEvent(new CustomEvent("tags-updated"));
+    });
+
+    await waitFor(() =>
+      expect(
+        within(row).getByRole("img", { name: "Tags: Clients, Board" }),
+      ).toBeInTheDocument(),
+    );
+    expect(getRecordings.mock.calls.length).toBeGreaterThan(calls);
+    const [, board] = row.querySelectorAll("[data-tag-dot]");
+    expect(board.className).toContain("bg-green-500");
   });
 
   it("searches tag names on the server and shows the dots of what it finds", async () => {

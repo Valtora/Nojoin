@@ -101,6 +101,17 @@ const finishedOrder = (golden: PlacementCase) => {
 };
 
 describe("live and finished views place notes alike", () => {
+  it.each(
+    PLACEMENT_CASES.filter((golden) => golden.segments.length > 0).map(
+      (golden) => [golden.name, golden] as const,
+    ),
+  )("%s", (_name, golden) => {
+    const expected = expectedRenderOrder(golden);
+
+    expect(liveOrder(golden)).toEqual(expected);
+    expect(finishedOrder(golden)).toEqual(expected);
+  });
+
   it("shows notes in a live view with no lines yet", () => {
     const golden = PLACEMENT_CASES.find((candidate) => candidate.segments.length === 0)!;
 
@@ -157,6 +168,21 @@ describe("live and finished views place notes alike", () => {
     cleanup();
     return order;
   };
+
+  it("shows a note after a hidden line after the visible line before it", () => {
+    const golden: PlacementCase = {
+      name: "hidden",
+      segments: [
+        { start_ms: 0, end_ms: 4000, text: "Dana opens." },
+        { start_ms: 5000, end_ms: 6000, text: "Unattributed aside." },
+        { start_ms: 9000, end_ms: 12000, text: "Dana closes." },
+      ],
+      notes: [{ id: "n1", kind: "point", anchor_ms: 5500, created_at: "2026-01-01T10:00:00Z" }],
+      expected: [],
+    };
+
+    expect(finishedOrderWithHidden(golden, 1)).toEqual(["line:0", "note:n1", "line:2"]);
+  });
 
   it("places a note on every line, so a hidden line before it does not move it", () => {
     const golden: PlacementCase = {

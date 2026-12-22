@@ -32,6 +32,26 @@ describe("notificationStore", () => {
     },
   );
 
+  it("removes a transient notification after its timeout", () => {
+    add({ type: "success", message: "Saved" });
+
+    vi.advanceTimersByTime(TRANSIENT_NOTIFICATION_MS - 1);
+    expect(active()).toHaveLength(1);
+
+    vi.advanceTimersByTime(1);
+    expect(active()).toHaveLength(0);
+  });
+
+  it("keeps a persistent notification until it is dismissed", () => {
+    const id = add({ type: "info", message: "Update available", persistent: true });
+
+    vi.advanceTimersByTime(TRANSIENT_NOTIFICATION_MS * 10);
+    expect(active()).toHaveLength(1);
+
+    useNotificationStore.getState().dismissToast(id);
+    expect(active()).toHaveLength(0);
+  });
+
   it("does not stack a notification whose id is already on screen", () => {
     const first = add({ id: "update-2.10.0", type: "info", message: "A", persistent: true });
     const second = add({ id: "update-2.10.0", type: "info", message: "A", persistent: true });

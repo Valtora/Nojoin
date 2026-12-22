@@ -58,6 +58,7 @@ beforeEach(() => {
 
 describe("task links", () => {
   it.each([
+    [7, "Completed meeting follow-up"],
     [8, "Archived meeting follow-up"],
   ])("opens task %i in its status group", async (initialTaskId, title) => {
     render(<TasksWorkspace initialTaskId={initialTaskId} />);
