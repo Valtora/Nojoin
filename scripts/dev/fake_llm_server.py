@@ -129,7 +129,7 @@ TASK_PROMPT_OPENING = "List the action items agreed in the meeting transcript be
 MEETING_DATE = re.compile(r"# Meeting Date\n[^\n]*\((\d{4}-\d{2}-\d{2})\)")
 # The list the prompt's answer replaces, from its "# Earlier Suggestions": JSON
 # between two lines of their own, before the transcript.
-EARLIER_TASKS = re.compile(r"# Earlier Suggestions\n.*?(\[\n.*?\n\])", re.DOTALL)
+EARLIER_TASKS_HEADING = "# Earlier Suggestions"
 # Four tasks the tasks tab can add, edit and dismiss: one for a named person
 # with a deadline "by Friday", worked out from the prompt's meeting date as a
 # model would; one nobody was named for; one for a named person with no
@@ -298,6 +298,13 @@ def classify(prompt: str, wants_json: bool) -> str:
     return "chat_json" if wants_json else "chat"
 
 
+def earlier_tasks(prompt: str) -> list[dict[str, Any]]:
+    """The list a refresh replaces, as its prompt words it, or none."""
+    block = prompt.partition(f"{EARLIER_TASKS_HEADING}\n")[2].partition("\n[\n")[2]
+    listed, closed, _ = block.partition("\n]")
+    return json.loads(f"[{listed}]") if closed else []
+
+
 def task_suggestions(prompt: str) -> str:
     """The four tasks, the first due the Friday after the prompt's meeting date.
 
@@ -310,17 +317,16 @@ def task_suggestions(prompt: str) -> str:
         held_on = date.fromisoformat(found.group(1))
         friday = held_on + timedelta(days=(4 - held_on.weekday()) % 7 or 7)
         tasks[0]["due"] = friday.isoformat()
-    earlier = EARLIER_TASKS.search(prompt)
+    earlier = earlier_tasks(prompt)
     if earlier:
-        items = json.loads(earlier.group(1))
         canned = {(task["title"], task["assignee"]): task for task in tasks}
         after = (TASK_AFTER_EARLIER["title"], TASK_AFTER_EARLIER["assignee"])
         tasks = [
             canned.get(pair, {"title": pair[0], "assignee": pair[1]})
-            for item in items
+            for item in earlier
             if (pair := (item["title"], item["assignee"])) != after
         ]
-        detail = f"The earlier list held {len(items)} tasks."
+        detail = f"The earlier list held {len(earlier)} tasks."
         tasks.append({**TASK_AFTER_EARLIER, "detail": detail})
     return json.dumps(tasks)
 

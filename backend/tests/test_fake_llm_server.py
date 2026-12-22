@@ -376,7 +376,7 @@ def test_task_suggestions_repeat_the_earlier_list_as_the_prompt_words_it(
         read_suggestions,
     )
 
-    assert EARLIER_HEADING in fake.EARLIER_TASKS.pattern
+    assert fake.EARLIER_TASKS_HEADING == EARLIER_HEADING
     held_on = date(2026, 12, 21)
     earlier = [
         TaskSuggestion(
