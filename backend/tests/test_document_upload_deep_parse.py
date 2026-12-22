@@ -19,6 +19,7 @@ from httpx import ASGITransport, AsyncClient
 from backend.api.deps import get_current_user, get_db
 from backend.api.v1.endpoints import documents as documents_ep
 from backend.models.document import DocumentParseMode
+from backend.tests.shared_app import shared_api_app
 
 
 class _Stored(Exception):
@@ -50,8 +51,7 @@ def app(monkeypatch) -> FastAPI:
     monkeypatch.setattr(documents_ep, "stream_and_validate_upload", stream)
     monkeypatch.setattr(documents_ep, "insert_document_or_remove_file", insert)
 
-    app = FastAPI()
-    app.include_router(documents_ep.router)
+    app = shared_api_app(documents_ep.router, "")
     app.dependency_overrides[get_db] = lambda: None
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1)
     return app

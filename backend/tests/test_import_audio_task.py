@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Engine, event, text
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -40,10 +40,10 @@ from backend.api.deps import (
     get_current_user,
     get_db,
 )
-from backend.api.v1.api import api_router
 from backend.celery_app import celery_app
 from backend.models.recording import Recording, RecordingStatus
 from backend.tests.media_tools import FFMPEG, FFPROBE
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
     RECORDING_IMPORT_FILES_SCHEMA,
@@ -131,8 +131,7 @@ async def _api_client(async_engine, monkeypatch: pytest.MonkeyPatch):
         routes_import_upload, "enforce_upload_concurrency", _no_upload_limit
     )
     maker = sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def override_get_db():
         async with maker() as session:

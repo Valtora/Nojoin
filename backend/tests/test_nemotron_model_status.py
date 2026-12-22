@@ -19,6 +19,7 @@ from backend.api.v1.endpoints import system
 from backend.services import model_status
 from backend.tests.nemotron_asset_helpers import local_files
 from backend.tests.nemotron_asset_helpers import native_assets as native_assets
+from backend.tests.shared_app import shared_api_app
 from backend.utils import nemotron_lock as control
 from backend.utils import nemotron_model_utils as assets
 from backend.utils import pinned_model_control
@@ -33,8 +34,7 @@ def status_app(monkeypatch: pytest.MonkeyPatch) -> tuple[FastAPI, dict[str, Any]
     monkeypatch.setattr(
         model_status.config_manager, "get", lambda key, default=None: default
     )
-    app = FastAPI()
-    app.include_router(system.router, prefix="/system")
+    app = shared_api_app(system.router, "/system")
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
         role="owner", is_superuser=True
     )

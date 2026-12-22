@@ -11,7 +11,6 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -24,6 +23,7 @@ from backend.api.v1.endpoints.transcripts.router import router
 from backend.models.recording import Recording
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     AI_ANALYSIS_RUNS_SCHEMA,
     RECORDINGS_SCHEMA,
@@ -43,8 +43,7 @@ def api(monkeypatch):
         poolclass=StaticPool,
     )
     maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    app = FastAPI()
-    app.include_router(router, prefix="/transcripts")
+    app = shared_api_app(router, "/transcripts")
 
     async def override_db():
         async with maker() as session:

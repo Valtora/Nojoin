@@ -9,14 +9,12 @@ from copy import deepcopy
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Engine, delete
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlmodel import Session, select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.models.pipeline import (
     ProcessingRunKind,
     TranscriptUtterance,
@@ -29,6 +27,7 @@ from backend.tests.canonical_engine import _recording, _transcript
 from backend.tests.canonical_engine import (
     publication_engine as publication_engine,
 )
+from backend.tests.shared_app import shared_api_app
 from backend.tests.test_canonical_publication_fence import SCHEMA, Database
 from backend.tests.test_canonical_publication_fence import (
     publication_database as publication_database,
@@ -371,8 +370,7 @@ async def _endpoint_client(
             async with AsyncSession(async_engine, expire_on_commit=False) as session:
                 yield session
 
-        app = FastAPI()
-        app.include_router(api_router)
+        app = shared_api_app(prefix="")
         app.dependency_overrides[get_db] = database
         app.dependency_overrides[get_current_user] = lambda: owner
         async with AsyncClient(

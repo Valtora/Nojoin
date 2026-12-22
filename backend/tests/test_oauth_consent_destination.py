@@ -8,7 +8,6 @@ with plays no part: registration is open, so only the redirect host counts.
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -18,11 +17,11 @@ from sqlalchemy.pool import StaticPool
 from backend.api.deps import get_current_user, get_db
 from backend.api.services import oauth_service
 from backend.api.services.oauth_service import OAuthError, describe_redirect_uri
-from backend.api.v1.api import api_router
 from backend.models.invitation import (
     Invitation,  # noqa: F401 - register relationship target
 )
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import SHARING_SCHEMAS
 from backend.tests.test_oauth_mcp_connector import (
     CLAUDE_CALLBACK,
@@ -57,8 +56,7 @@ async def client():
         await session.commit()
         await session.refresh(user)
 
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def override_get_db():
         async with factory() as session:

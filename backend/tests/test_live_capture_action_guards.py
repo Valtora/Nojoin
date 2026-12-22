@@ -17,7 +17,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy import text
@@ -27,13 +26,13 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.api.v1.endpoints.transcripts import routes_notes
 from backend.core.security import MCP_READ_SCOPE, MCP_WRITE_SCOPE
 from backend.mcp_server.auth import current_mcp_scopes, current_mcp_user
 from backend.mcp_server.tools_manage import regenerate_notes, reprocess_recording
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     GLOBAL_SPEAKERS_SCHEMA,
     RECORDING_SPEAKERS_SCHEMA,
@@ -182,8 +181,7 @@ def state(session_maker) -> State:
 
 @pytest.fixture
 async def client(session_maker, owner: User):
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def database():
         async with session_maker() as session:

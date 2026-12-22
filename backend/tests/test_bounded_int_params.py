@@ -53,6 +53,7 @@ from backend.models.tag import RecordingTag, Tag
 from backend.models.task import UserTask, UserTaskTag
 from backend.models.user import User, UserRole
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 
 pytestmark = pytest.mark.anyio
 
@@ -77,8 +78,7 @@ class _UnusedSession:
 
 
 def _app(override_get_db: Any) -> FastAPI:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     app.dependency_overrides[get_db] = override_get_db
     for dependency in (
         get_current_user,

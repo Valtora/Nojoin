@@ -19,7 +19,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
@@ -28,7 +27,6 @@ from sqlalchemy.orm import sessionmaker
 from sqlmodel import Session, select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.core.security import MCP_READ_SCOPE, MCP_WRITE_SCOPE
 from backend.mcp_server.auth import current_mcp_scopes, current_mcp_user
 from backend.mcp_server.tools_manage import untag_recording
@@ -40,6 +38,7 @@ from backend.tests.backup_harness import (
     build_test_context,
     patch_backup_manager,
 )
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     RECORDING_TAGS_SCHEMA,
     RECORDINGS_SCHEMA,
@@ -128,8 +127,7 @@ async def unconstrained(tmp_path):
 
 
 def _client(session_maker) -> AsyncClient:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def override_get_db():
         async with session_maker() as session:

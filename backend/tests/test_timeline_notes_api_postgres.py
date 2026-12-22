@@ -15,7 +15,6 @@ from uuid import uuid4
 
 import psycopg
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -23,11 +22,11 @@ from sqlmodel import select
 
 import backend.api.v1.endpoints.transcripts.routes_timeline_notes as notes_routes
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.api.v1.endpoints import documents as documents_ep
 from backend.models.recording import Recording
 from backend.tests import test_note_attachments as note_files
 from backend.tests.postgres_setup import migrate_empty_database
+from backend.tests.shared_app import shared_api_app
 from backend.tests.test_timeline_notes_api import OWNER_ID, _session_user
 from backend.tests.test_timeline_notes_migration_postgres import _psycopg_url
 
@@ -96,8 +95,7 @@ async def client(
         return None
 
     monkeypatch.setattr(notes_routes, "_dispatch_meeting_edge_refresh", _no_refresh)
-    application = FastAPI()
-    application.include_router(api_router, prefix="/api/v1")
+    application = shared_api_app()
 
     async def _db() -> AsyncIterator[AsyncSession]:
         async with maker() as session:

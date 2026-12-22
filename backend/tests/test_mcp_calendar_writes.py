@@ -73,6 +73,7 @@ from backend.tests.calendar_tool_support import (
     sqlite_engine,
     timed,
 )
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     CALENDAR_ATTENDEE_INVITES_SCHEMA,
     CALENDAR_SEND_APPROVALS_SCHEMA,
@@ -684,7 +685,6 @@ async def test_cancel_warns_that_earlier_invitees_keep_it(
 
 @pytest.mark.anyio
 async def test_the_change_log_api_and_its_retention(session_maker, backend) -> None:
-    from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
     from backend.api.deps import get_current_user, get_db
@@ -694,8 +694,7 @@ async def test_the_change_log_api_and_its_retention(session_maker, backend) -> N
     user = await _alice(session_maker)
     await update_calendar_event(event_id, title="Renamed")
 
-    app = FastAPI()
-    app.include_router(router, prefix="/api/v1/calendar")
+    app = shared_api_app(router, "/api/v1/calendar")
 
     async def override_db():
         async with session_maker() as session:

@@ -16,7 +16,6 @@ from types import SimpleNamespace
 
 import pytest
 from docx import Document as WordDocument
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
 from sqlalchemy import text
@@ -40,6 +39,7 @@ from backend.tests.export_fixtures import (
     analytics_payload,
     exported_text,
 )
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
     GLOBAL_SPEAKERS_SCHEMA,
@@ -69,8 +69,7 @@ def api(monkeypatch):
         poolclass=StaticPool,
     )
     maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    app = FastAPI()
-    app.include_router(router, prefix="/transcripts")
+    app = shared_api_app(router, "/transcripts")
 
     async def override_db():
         async with maker() as session:

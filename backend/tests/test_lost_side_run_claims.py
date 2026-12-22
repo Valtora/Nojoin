@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -23,7 +23,6 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.api.v1.endpoints.recordings import routes_actions
 from backend.api.v1.endpoints.recordings.routes_query import _recording_etag
 from backend.api.v1.endpoints.transcripts import routes_analytics, routes_notes
@@ -33,6 +32,7 @@ from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.services import ai_analysis_budget
 from backend.services.recording_access import Access, caller_access
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     AI_ANALYSIS_RUNS_SCHEMA,
     GLOBAL_SPEAKERS_SCHEMA,
@@ -242,8 +242,7 @@ def seed(session_maker, owner: User):
 
 @pytest.fixture
 async def client(session_maker, owner: User):
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def database():
         async with session_maker() as session:

@@ -22,7 +22,6 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -30,7 +29,6 @@ from sqlalchemy.orm import sessionmaker
 from sqlmodel import Session, col, select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.core.db import driver_urls
 from backend.models.pipeline import (
     ProcessingRunKind,
@@ -42,6 +40,7 @@ from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing.live_transcribe import _build_live_utterance_public_id
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 from backend.tests.test_transcript_utils import FakeDiarization
 from backend.utils.canonical_pipeline.core import (
     finalize_utterances_from_segments,
@@ -355,8 +354,7 @@ async def client(
         async with session_maker() as db_session:
             yield db_session
 
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
         id=user.id, username=user.username, settings={}, force_password_change=False

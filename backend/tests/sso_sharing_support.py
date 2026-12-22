@@ -34,6 +34,7 @@ from backend.models.recording import Recording, RecordingStatus
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.models.user_identity import UserIdentity
+from backend.tests.shared_app import shared_api_app
 
 for _module in pkgutil.iter_modules(backend.models.__path__):
     importlib.import_module(f"backend.models.{_module.name}")
@@ -178,8 +179,7 @@ async def build_harness(
         async with session_maker() as session:
             yield session
 
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     app.dependency_overrides[get_db] = _get_db
     try:
         yield Harness(app=app, session_maker=session_maker)

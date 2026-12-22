@@ -19,7 +19,6 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.ext.asyncio import (
@@ -31,7 +30,6 @@ from sqlalchemy.ext.asyncio import (
 from sqlmodel import Session, select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.api.v1.endpoints.transcripts import routes_background
 from backend.core.db import driver_urls
 from backend.core.security import MCP_READ_SCOPE
@@ -50,6 +48,7 @@ from backend.processing.embedding import RecordingVoiceprint
 from backend.processing.embedding_version import EMBEDDING_METHOD_VERSION
 from backend.services.meeting_analytics.query import compute_recording_analytics
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 from backend.utils.canonical_pipeline import (
     build_transcript_segments_for_read,
     build_transcript_text_for_read,
@@ -163,8 +162,7 @@ async def client(
 
     # The MCP tools open their own sessions.
     monkeypatch.setattr(core_db, "async_session_maker", db.sessions)
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def database() -> AsyncIterator[AsyncSession]:
         async with db.sessions() as session:

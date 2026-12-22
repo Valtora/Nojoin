@@ -29,7 +29,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Engine, create_engine, text, update
 from sqlalchemy.exc import DBAPIError
@@ -38,7 +37,6 @@ from sqlalchemy.pool import NullPool
 from sqlmodel import Session, delete
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.celery_app import celery_app
 from backend.core.backup.restore.stages import _restore_preflight_overwrite
 from backend.core.backup.restore.state import _RestoreState
@@ -47,6 +45,7 @@ from backend.models.recording import Recording, RecordingStatus
 from backend.models.transcript import Transcript
 from backend.models.user import User, UserRole
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.recording_audio_sync import lock_recording_audio
 
@@ -88,8 +87,7 @@ def pg(postgres_test_url, tmp_path, monkeypatch, stub_celery_dispatch):
         session.commit()
         session.refresh(user)
 
-    app = FastAPI()
-    app.include_router(api_router)
+    app = shared_api_app(prefix="")
 
     async def override_db():
         async with maker() as session:

@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -19,6 +18,7 @@ from backend.api.deps import get_current_user, get_db
 from backend.api.v1.endpoints import settings as settings_ep
 from backend.models.user import User
 from backend.processing.processing_tuning import TUNING_KEYS
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import USERS_SCHEMA
 from backend.utils.config_manager import ConfigManager
 
@@ -72,8 +72,7 @@ async def _exchange(requests, *, stored=None, role="user", is_superuser=False):
     await session.commit()
     user = (await session.execute(select(User))).scalars().one()
 
-    app = FastAPI()
-    app.include_router(settings_ep.router, prefix="/settings")
+    app = shared_api_app(settings_ep.router, "/settings")
 
     async def override_db():
         yield session

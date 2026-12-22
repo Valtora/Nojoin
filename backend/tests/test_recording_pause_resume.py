@@ -18,7 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 from backend.api import deps
 from backend.api.deps import get_db
-from backend.api.v1.api import api_router
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
     SHARING_SCHEMAS,
@@ -450,8 +450,7 @@ async def api_app(monkeypatch, tmp_path, test_session_maker: sessionmaker) -> Fa
         lambda *args, **kwargs: SimpleNamespace(id="task-1"),
     )
 
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     app.dependency_overrides[get_db] = override_get_db
     return app
 

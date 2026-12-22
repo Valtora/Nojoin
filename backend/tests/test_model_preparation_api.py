@@ -13,7 +13,6 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -26,6 +25,7 @@ from backend.api.v1.endpoints import settings as settings_ep
 from backend.api.v1.endpoints import system
 from backend.models.user import User
 from backend.services import model_preparation
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import NOTES_TEMPLATES_SCHEMA, USERS_SCHEMA
 
 DOWNLOAD_TASK = "backend.worker.tasks.download_models_task"
@@ -73,8 +73,7 @@ def prepare_app(monkeypatch, fake_single_flight):
     monkeypatch.setattr(system, "is_download_in_progress", lambda: False)
     monkeypatch.setattr(system, "config_manager", _FakeConfigManager())
 
-    app = FastAPI()
-    app.include_router(system.router, prefix="/system")
+    app = shared_api_app(system.router, "/system")
     return app, calls
 
 
@@ -250,8 +249,7 @@ def queue_app(monkeypatch, fake_single_flight, download_progress_in_memory):
     monkeypatch.setattr(model_preparation, "dispatch_task", publish)
     monkeypatch.setattr(system, "config_manager", _FakeConfigManager())
     monkeypatch.setattr(model_preparation, "config_manager", _FakeConfigManager())
-    app = FastAPI()
-    app.include_router(system.router, prefix="/system")
+    app = shared_api_app(system.router, "/system")
     _as_user(app)
     return app, entered, release, published
 
@@ -330,8 +328,7 @@ async def _build_settings_app():
     await session.commit()
     user = (await session.execute(select(User))).scalars().one()
 
-    app = FastAPI()
-    app.include_router(settings_ep.router, prefix="/settings")
+    app = shared_api_app(settings_ep.router, "/settings")
 
     async def override_db():
         yield session

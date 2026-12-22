@@ -118,7 +118,10 @@ jobs:
           POSTGRES_DB: nojoin_test
         ports:
           - 5432:5432
+        # In memory: the suite makes and drops databases throughout, and on
+        # disk each waits for its files to be synced.
         options: >-
+          --tmpfs /var/lib/postgresql
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s

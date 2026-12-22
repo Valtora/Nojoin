@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -27,6 +26,7 @@ from backend.api.deps import get_current_user, get_db
 from backend.api.v1.endpoints import settings as settings_ep
 from backend.api.v1.endpoints import system
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import NOTES_TEMPLATES_SCHEMA, USERS_SCHEMA
 from backend.utils.config_manager import TRANSCRIPTION_SETTING_KEYS, ConfigManager
 from backend.utils.llm_config import _merge_llm_config
@@ -117,8 +117,7 @@ async def _call_settings(
         await session.commit()
         user = (await session.execute(select(User))).scalars().one()
 
-        app = FastAPI()
-        app.include_router(settings_ep.router, prefix="/settings")
+        app = shared_api_app(settings_ep.router, "/settings")
 
         async def override_db():
             yield session
@@ -465,8 +464,7 @@ def run_setup(install_config, monkeypatch):
             return "task-1"
 
         monkeypatch.setattr(system, "enqueue_model_preparation", fake_enqueue)
-        app = FastAPI()
-        app.include_router(system.router, prefix="/system")
+        app = shared_api_app(system.router, "/system")
 
         async def override_db():
             yield session

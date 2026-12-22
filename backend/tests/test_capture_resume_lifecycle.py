@@ -10,17 +10,16 @@ from typing import Any
 
 import pytest
 import soundfile as sf
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlmodel import Session, select
 
 from backend.api.deps import get_current_recording_client_user, get_db
-from backend.api.v1.api import api_router
 from backend.api.v1.endpoints.recordings import routes_capture
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing import live_settling, transcribe, vad
+from backend.tests.shared_app import shared_api_app
 from backend.tests.test_canonical_publication_fence import SCHEMA
 from backend.tests.test_canonical_publication_fence import (
     publication_database as publication_database,
@@ -118,8 +117,7 @@ async def _capture_client(harness: CaptureHarness) -> AsyncIterator[AsyncClient]
         async with AsyncSession(async_engine, expire_on_commit=False) as session:
             yield session
 
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     app.dependency_overrides[get_db] = database
     app.dependency_overrides[get_current_recording_client_user] = lambda: User(
         id=owner_id, username="fence-owner", hashed_password="x"

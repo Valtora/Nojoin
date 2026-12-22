@@ -12,13 +12,11 @@ from collections.abc import AsyncIterator
 from datetime import timedelta
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from backend.api.deps import get_db
-from backend.api.v1.api import api_router
 from backend.core import security
 from backend.mcp_server.tools_calendar import AttendeeInput, create_calendar_event
 from backend.models.calendar_send_approval import CalendarSendApproval
@@ -37,6 +35,7 @@ from backend.tests.calendar_tool_support import (
     bind_identity,
     sqlite_engine,
 )
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     CALENDAR_ATTENDEE_INVITES_SCHEMA,
     CALENDAR_SEND_APPROVALS_SCHEMA,
@@ -103,8 +102,7 @@ async def client(monkeypatch, session_maker) -> AsyncIterator[AsyncClient]:
         async with session_maker() as session:
             yield session
 
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     app.dependency_overrides[get_db] = override_get_db
     async with AsyncClient(transport=ASGITransport(app=app), base_url=ORIGIN) as http:
         yield http

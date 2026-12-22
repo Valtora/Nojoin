@@ -12,8 +12,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import RECORDING_SPEAKER_DRIFT_REFUSALS_SCHEMA
 from backend.worker.tasks import get_text_embedding_task
 
@@ -226,8 +226,7 @@ def build_test_user(user_id: int, username: str = "alice") -> User:
 
 @pytest.fixture
 async def api_app() -> FastAPI:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     return app
 
 

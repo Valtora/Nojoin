@@ -7,6 +7,11 @@ import os
 # once, on import.
 os.environ["HF_HUB_OFFLINE"] = "1"
 
+# Gives a pytest-xdist worker its own Postgres database and temp directory,
+# before anything below reads either.
+from backend.tests.xdist_worker import remove_worker_resources
+
+# isort: split
 # Keeps the checkout's .env and any LLM provider variable out of the suite
 # (#1056). Imported ahead of the backend, whose config_manager reads both as it
 # loads; suite_env.py says why.
@@ -19,6 +24,7 @@ import backend.tests.suite_env  # noqa: F401
 from backend.tests.data_dir import SUITE_DATA_DIR
 
 # isort: split
+import gc
 import shutil
 import sqlite3
 import sys
@@ -49,6 +55,7 @@ from backend.tests.redis_guard import (
     record_and_refuse,
     transcripts_route_modules,
 )
+from backend.tests.shared_app import reclaim_api_apps
 from backend.utils import stored_paths
 
 
@@ -71,6 +78,24 @@ sqlite3.register_adapter(datetime, _adapt_datetime)
 # failure. Bound the retries here; the guard below turns the silence into a
 # failure. See backend/tests/redis_guard.py for why each policy is needed.
 harden_celery_retry_policies()
+
+
+def pytest_collection_finish() -> None:
+    """Keep the imported application out of the garbage collector's sight.
+
+    Collection leaves millions of objects that live as long as the process,
+    and every full collection after it walked them all again: about a tenth of
+    the suite's time.
+    """
+    gc.collect()
+    gc.freeze()
+
+
+@pytest.fixture(autouse=True)
+def shared_api_apps() -> Iterator[None]:
+    """Take back what ``shared_api_app`` handed out, once the test is over."""
+    yield
+    reclaim_api_apps()
 
 
 @pytest.fixture(autouse=True)
@@ -604,5 +629,6 @@ def postgres_test_url() -> str:
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Drop the schemas and template databases the Postgres tests shared."""
+    """Drop what the Postgres tests shared, and a worker's own resources."""
     drop_session_objects()
+    remove_worker_resources()

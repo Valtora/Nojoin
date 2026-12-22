@@ -11,8 +11,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.models.user import User
+from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import SHARING_SCHEMAS
 
 TEST_TIMESTAMP = datetime(2026, 4, 12, 10, 0, 0)
@@ -113,8 +113,7 @@ async def seed_recording(
 
 @pytest.fixture
 async def api_app() -> FastAPI:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     return app
 
 

@@ -14,12 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 from celery.exceptions import TimeoutError as CeleryTimeoutError
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from backend.api.deps import get_current_user
 from backend.api.v1.endpoints import system
 from backend.celery_app import celery_app
+from backend.tests.shared_app import shared_api_app
 
 DELETE_TASK = "backend.worker.tasks.delete_model_task"
 
@@ -48,8 +48,7 @@ def delete_app(monkeypatch):
 
     monkeypatch.setattr(celery_app, "send_task", fake_send_task)
 
-    app = FastAPI()
-    app.include_router(system.router, prefix="/system")
+    app = shared_api_app(system.router, "/system")
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
         id=1, role="owner", is_superuser=True, settings={}
     )

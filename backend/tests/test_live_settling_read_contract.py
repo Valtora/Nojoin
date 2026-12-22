@@ -3,7 +3,6 @@
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 from sqlmodel import select
@@ -16,6 +15,7 @@ from backend.mcp_server.server import get_transcript_utterances
 from backend.models.pipeline import TranscriptUtterance, TranscriptUtteranceEvent
 from backend.models.recording_public import serialize_transcript
 from backend.models.transcript import Transcript
+from backend.tests.shared_app import shared_api_app
 from backend.tests.test_live_settling_public import _payload
 from backend.tests.test_live_speaker_naming_api import REC, USER, _seed
 from backend.tests.test_live_speaker_naming_api import session_maker as session_maker
@@ -105,8 +105,7 @@ async def _mark_line(session_maker: Any, *, locked: bool = True) -> int:
 
 @pytest.fixture
 async def read_client(session_maker: Any) -> Any:
-    app = FastAPI()
-    app.include_router(router, prefix="/api/v1/transcripts")
+    app = shared_api_app(router, "/api/v1/transcripts")
 
     async def database() -> Any:
         async with session_maker() as session:

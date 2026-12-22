@@ -30,7 +30,6 @@ from sqlalchemy.pool import NullPool
 from sqlmodel import Session
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.core.db import driver_urls
 from backend.core.security import MCP_READ_SCOPE
 from backend.mcp_server import server as mcp_server
@@ -40,6 +39,7 @@ from backend.models.task import UserTask, UserTaskRecording
 from backend.models.user import User, UserRole
 from backend.services.recording_access import Access, get_recording_for
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 
 pytestmark = pytest.mark.anyio
 
@@ -57,8 +57,7 @@ class _UnusedSession:
 
 
 def _app(override_get_db: Any) -> FastAPI:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: SIGNED_IN
     return app

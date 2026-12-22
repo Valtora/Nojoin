@@ -4,7 +4,6 @@ import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -23,6 +22,7 @@ from backend.models import registry  # noqa: F401
 from backend.models.cli_oauth import CliOAuthCredential, CliUsageDaily
 from backend.services.cli_oauth import codex_oauth, oauth
 from backend.services.cli_oauth.persistence import get_credential
+from backend.tests.shared_app import shared_api_app
 from backend.utils.time import utc_now
 
 # SQLite-friendly DDL (INTEGER PRIMARY KEY autoincrements; the model's BigInteger
@@ -81,8 +81,7 @@ async def _build_app(
         await conn.execute(text(_CREATE_CLI_USAGE_DAILY))
     maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-    app = FastAPI()
-    app.include_router(cli_oauth.router, prefix="/cli-oauth")
+    app = shared_api_app(cli_oauth.router, "/cli-oauth")
 
     async def override_db():
         async with maker() as session:

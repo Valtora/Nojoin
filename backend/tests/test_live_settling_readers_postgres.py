@@ -5,14 +5,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.api.v1.endpoints.transcripts import routes_notes
 from backend.core.db import driver_urls
 from backend.models.pipeline import TranscriptUtterance, TranscriptUtteranceState
@@ -20,6 +18,7 @@ from backend.models.recording import Recording, RecordingStatus
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 
 pytestmark = pytest.mark.anyio
 POLICY = {"eligible": True, "policy": {"enabled": True}, "phase": "live"}
@@ -60,8 +59,7 @@ async def reader_sessions(
 async def reader_client(
     reader_sessions: async_sessionmaker[AsyncSession],
 ) -> AsyncIterator[AsyncClient]:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def database() -> AsyncIterator[AsyncSession]:
         async with reader_sessions() as session:

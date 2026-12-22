@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 
 from backend.api.v1.endpoints import settings as settings_ep
+from backend.tests.shared_app import shared_api_app
 from backend.tests.test_install_wide_transcription_settings import (
     _call_settings,
     _config_file,
@@ -265,8 +265,7 @@ def test_non_admin_requests_still_validate_user_fields_and_body_shape(
 
 
 def test_settings_post_schema_keeps_the_typed_required_body() -> None:
-    app = FastAPI()
-    app.include_router(settings_ep.router, prefix="/settings")
+    app = shared_api_app(settings_ep.router, "/settings")
     schema = app.openapi()
     for path in ("/settings", "/settings/"):
         request_body = schema["paths"][path]["post"]["requestBody"]

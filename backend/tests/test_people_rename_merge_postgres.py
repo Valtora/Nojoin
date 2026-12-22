@@ -19,7 +19,6 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.ext.asyncio import (
@@ -30,13 +29,13 @@ from sqlalchemy.ext.asyncio import (
 from sqlmodel import Session, col, select
 
 from backend.api.deps import get_current_user, get_db
-from backend.api.v1.api import api_router
 from backend.core.db import driver_urls
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.tests.postgres_setup import fresh_schema
+from backend.tests.shared_app import shared_api_app
 from backend.utils.canonical_pipeline import (
     ensure_canonical_backfill,
     list_active_utterances,
@@ -115,8 +114,7 @@ async def db(postgres_test_url: str) -> AsyncIterator[Database]:
 
 @pytest.fixture
 async def client(db: Database) -> AsyncIterator[AsyncClient]:
-    app = FastAPI()
-    app.include_router(api_router, prefix="/api/v1")
+    app = shared_api_app()
 
     async def database() -> AsyncIterator[AsyncSession]:
         async with db.sessions() as session:
