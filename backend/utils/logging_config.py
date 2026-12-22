@@ -202,6 +202,9 @@ def setup_logging(log_level=None):
     # sync cursor in the query. The calendar code logs its own failures with the
     # status and the provider's error, addresses masked.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # httpx2 does the same for huggingface_hub, whose downloads redirect to signed
+    # URLs, and for the LLM SDKs.
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
 
     # Ensure Celery loggers are explicitly set to the correct level
     logging.getLogger("celery").setLevel(log_level)

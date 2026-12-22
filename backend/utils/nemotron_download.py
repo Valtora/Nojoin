@@ -18,8 +18,8 @@ def download_asset(destination: Path) -> None:
     """Fetch one pinned file; leave timeouts and transfer retries to the Hub."""
     # Keep status inspection free of Hub imports. Check the environment on each
     # preparation too, since Hub constants are captured at its first import.
-    from httpx import HTTPError
     from huggingface_hub import constants, hf_hub_download
+    from huggingface_hub.utils import httpx
 
     flag = os.getenv("HF_HUB_OFFLINE")
     offline = (
@@ -42,5 +42,5 @@ def download_asset(destination: Path) -> None:
             force_download=repair,
             local_files_only=False,
         )
-    except (OSError, ValueError, HTTPError) as exc:
+    except (OSError, ValueError, httpx.HTTPError) as exc:
         raise NemotronModelError("Native speaker asset transfer failed") from exc

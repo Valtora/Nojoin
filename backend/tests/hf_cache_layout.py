@@ -46,15 +46,15 @@ def write_hf_repo(
 def share_blob(hub: Path, repo: Path, name: str) -> Path:
     """Move one cached file's blob into the hub cache's shared store.
 
-    This is the layout a Xet download leaves (huggingface_hub 1.33.0, the same in 1.32.0,
+    This is the layout a Xet download leaves (huggingface_hub 2.8.0,
     ``utils/_shared_blobs.py``): the payload at ``<hub>/blobs/<xx>/<hash>``,
-    read-only (``_shared_blob_mode``, :192); the store marked by
-    ``.huggingface-shared-blobs`` holding ``1\\n`` (:46-48, :146-166); a
+    read-only (``_shared_blob_mode``, :201); the store marked by
+    ``.huggingface-shared-blobs`` holding ``1\\n`` (:47-49, :147-175); a
     ``<hash>.refs`` manifest naming each repo blob that links to it, relative
-    to the hub cache (:246-261, :352-371); and the repo's ``blobs/<etag>``
-    turned into a relative symlink to the payload (:374-378, :432-484). A
+    to the hub cache (:255-270, :372-391); and the repo's ``blobs/<etag>``
+    turned into a relative symlink to the payload (:394-398, :452-504). A
     second repo with the same file links to the payload already there
-    (:386-418). Returns the payload path.
+    (:406-438). Returns the payload path.
     """
     snapshot_link = repo / "snapshots" / COMMIT / name
     blob = Path(os.path.normpath(snapshot_link.parent / os.readlink(snapshot_link)))

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 import pytest
+from huggingface_hub.utils import httpx
 
 from backend.tests.nemotron_asset_helpers import local_files
 from backend.tests.nemotron_asset_helpers import native_assets as native_assets
@@ -42,7 +43,7 @@ class HubTransport:
         if self.failures.get(filename, 0):
             self.failures[filename] -= 1
             output.write(body[:3])
-            raise OSError("interrupted transport")
+            raise httpx.ReadError("interrupted transport")
         output.write(body)
 
 

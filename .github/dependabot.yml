@@ -50,15 +50,6 @@ updates:
       # numpy hold above. Remove both together.
       - dependency-name: "pytorch-metric-learning"
         versions: [">=3.0.0"]
-      # Every model download and cache lookup goes through huggingface-hub, so its
-      # move to 2.x is made and tested on its own. Remove with that change;
-      # nothing in the worker's requirements caps it below 2.x any more.
-      - dependency-name: "huggingface-hub"
-        versions: [">=2.0.0"]
-      # transformers 5.25.0 and later declare huggingface-hub>=2.4.0, so they
-      # follow the huggingface-hub hold above. Remove both together.
-      - dependency-name: "transformers"
-        versions: [">=5.25.0"]
       # Every transformers release up to 5.27.1 declares tokenizers<0.24.0, and
       # fastembed 0.10.0 declares <1.0, so tokenizers 1.0 cannot install beside
       # them. Remove when a transformers release allows it.
