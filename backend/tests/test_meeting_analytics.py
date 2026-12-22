@@ -342,3 +342,21 @@ class TestUnattributedLines:
         )
         assert [s["speaker_key"] for s in analytics["speakers"]] == ["label:UNKNOWN"]
         assert analytics["metrics"]["unattributed"]["utterance_count"] == 0
+
+    def test_delivery_measures_the_same_lines(self, monkeypatch):
+        from backend.utils.canonical_pipeline import background as background_lines
+        from backend.worker.tasks.analytics import _load_delivery_utterances
+
+        lines = [
+            self._line(1, "SPEAKER_01", 0, 10_000),
+            self._line(None, "UNKNOWN", 10_000, 10_400),
+        ]
+        monkeypatch.setattr(
+            background_lines,
+            "list_foreground_utterances",
+            lambda session, rid: lines,
+        )
+
+        rows = _load_delivery_utterances(None, 1)
+
+        assert [row.speaker_key for row in rows] == ["rs:1"]

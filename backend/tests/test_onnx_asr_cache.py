@@ -100,6 +100,24 @@ def test_an_int8_parakeet_copy_is_not_ready(hub):
     assert status["parakeet"]["partial"] is True
 
 
+def _fp32_without_its_weights(status_key: str) -> dict[str, bytes]:
+    files = onnx_asr_files(status_key, None)
+    for name in ONNX_ASR_MODELS[status_key].fp32_external_data:
+        del files[name]
+    return files
+
+
+@pytest.mark.parametrize("status_key", ONNX_ASR_MODELS)
+def test_an_fp32_download_cut_off_before_its_weights_is_missing(status_key, hub):
+    """No partial blob left behind, and still the weights onnxruntime needs are absent."""
+    model = ONNX_ASR_MODELS[status_key]
+    write_hf_repo(hub, model.repo_id, _fp32_without_its_weights(status_key))
+
+    status = preload_models.check_model_status(whisper_model_size="turbo")
+
+    assert status[status_key]["downloaded"] is False
+
+
 def test_a_partial_download_keeps_even_a_complete_precision_missing(hub):
     """A partial blob cannot be traced to a file, so any one counts.
 

@@ -115,6 +115,23 @@ def _auto(files, *, muted: bool) -> dict:
     }
 
 
+@pytest.mark.parametrize("muted", [False, True])
+def test_auto_language_is_detected_on_the_speech(model, files, muted):
+    """Muted or not, the engine transcribes its own input in the language heard
+    in the first 30 s of speech, not in its input's first 30 s."""
+    audio = files["muted" if muted else "unmuted"]
+
+    result = WhisperEngine().transcribe(audio, _auto(files, muted=muted))
+
+    expected = whisper.log_mel_spectrogram(files["speech"], 80)
+    assert len(model.detected_on) == 1
+    assert torch.equal(model.detected_on[0], expected)
+    [(path, kwargs)] = model.transcribed
+    assert path == audio
+    assert kwargs["language"] == "en"
+    assert result["language"] == "en"
+
+
 def test_a_silence_across_two_reads_is_cut_once(model, tmp_path):
     """The file is read 30 s at a time; a pause spanning 30 s still keeps 100 ms."""
     first, second = _tone(29, 0.1, 220), _tone(9, 0.2, 440)

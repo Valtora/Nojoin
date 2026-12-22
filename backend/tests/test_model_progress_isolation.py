@@ -169,3 +169,22 @@ def test_download_progress_accepts_only_known_model_names(
                 assert response.status_code == 422, (model, response.text)
 
     asyncio.run(observe())
+
+
+def test_settings_reads_each_pinned_row_from_its_own_record(
+    download_progress_in_memory: dict[str, str],
+) -> None:
+    for model in ("nemotron", "forced_aligner"):
+        set_download_progress(0, "Preparation failed.", status="error", stage=model)
+    # Newer and downloading, so it is what the aggregate reading returns.
+    set_download_progress(20, "Core transfer", stage="whisper")
+
+    async def observe() -> dict[str, Any]:
+        async with settings_client() as client:
+            response = await client.get("/system/models/status")
+            assert response.status_code == 200, response.text
+            return response.json()
+
+    status = asyncio.run(observe())
+    assert status["nemotron"]["state"] == "failed"
+    assert status["forced_aligner"]["state"] == "failed"

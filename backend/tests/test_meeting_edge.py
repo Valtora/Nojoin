@@ -143,6 +143,56 @@ def test_parse_meeting_edge_response_accepts_fenced_json() -> None:
     ]
 
 
+def test_parse_meeting_edge_response_accepts_summary_only_payload() -> None:
+    request = MeetingEdgeRequest(
+        recent_transcript="Speaker A: We should revisit budget."
+    )
+
+    result = parse_meeting_edge_response(
+        '{"summary": "Budget came up.", "questions": [], "points": [], "concepts": []}',
+        request=request,
+    )
+
+    assert result.summary == "Budget came up."
+    assert result.questions == ()
+    assert result.points == ()
+    assert result.concepts == ()
+
+
+def test_merge_meeting_edge_concept_history_preserves_prior_terms() -> None:
+    previous_payload = {
+        "concepts": [
+            {
+                "term": "Bit shifting",
+                "explanation": "Moving bits left or right to align place value.",
+            }
+        ]
+    }
+    current_payload = {
+        "concepts": [
+            {
+                "term": "Bit shifting",
+                "explanation": "Aligning place value while building partial products.",
+            },
+            {
+                "term": "Accumulator",
+                "explanation": "The higher-precision running sum of partial products.",
+            },
+        ]
+    }
+
+    assert merge_meeting_edge_concept_history(previous_payload, current_payload) == [
+        {
+            "term": "Bit shifting",
+            "explanation": "Aligning place value while building partial products.",
+        },
+        {
+            "term": "Accumulator",
+            "explanation": "The higher-precision running sum of partial products.",
+        },
+    ]
+
+
 def test_merge_meeting_edge_concept_history_can_reset_history() -> None:
     previous_payload = {
         "concepts": [

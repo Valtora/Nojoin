@@ -198,6 +198,44 @@ def _insert_utterance(
         )
 
 
+def test_chat_reads_canonical_utterances_when_the_projection_is_empty(engine):
+    # The projection is a cache of the canonical rows; when it is empty the
+    # notes path still reads the utterances, so chat must not report "no
+    # transcript" for the same recording.
+    _insert_transcript(engine, segments=None)
+    _insert_speaker(engine, "SPEAKER_00", name="Speaker 1")
+    _insert_utterance(engine, 1, (0, 2500), "SPEAKER_00", "We ship on Friday.")
+    _insert_utterance(engine, 2, (65000, 67000), "SPEAKER_00", "Docs are done.")
+
+    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
+
+    assert transcript == (
+        "[00:00] Speaker 1: We ship on Friday.\n[01:05] Speaker 1: Docs are done."
+    )
+
+
+def test_chat_prefers_canonical_text_over_a_stale_projection(engine):
+    _insert_transcript(
+        engine,
+        segments=[
+            {
+                "id": "utt-1",
+                "start": 0.0,
+                "end": 2.5,
+                "speaker": "SPEAKER_00",
+                "text": "We ship on Monday.",
+            }
+        ],
+    )
+    _insert_speaker(engine, "SPEAKER_00", name="Speaker 1")
+    _insert_utterance(engine, 1, (0, 2500), "SPEAKER_00", "We ship on Friday.")
+
+    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
+
+    assert "We ship on Friday." in transcript
+    assert "Monday" not in transcript
+
+
 def test_chat_names_speakers_the_way_the_notes_do(engine):
     # A rename stores the new name in local_name and clears the deprecated
     # name column; a link to a global speaker clears both. Chat used to read
@@ -328,6 +366,21 @@ def test_chat_keeps_unknown_lines_when_no_speaker_is_known(engine):
     transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID)
 
     assert transcript == "[00:00] Unidentified speaker: Hello."
+
+
+def test_live_chat_names_an_unlabelled_live_line_as_an_unidentified_speaker(engine):
+    # A live line is UNKNOWN until the live labeller assigns it.
+    _insert_transcript(engine, segments=None)
+    _insert_utterance(engine, 1, (0, 1000), "LIVE_PROVISIONAL_1", "Labelled.")
+    _insert_utterance(engine, 2, (1000, 2000), "UNKNOWN", "Not labelled yet.")
+    _update_utterance(engine, 1, state="provisional")
+    _update_utterance(engine, 2, state="provisional")
+
+    transcript = LLMBackend.get_mapped_transcript_for_llm(RECORDING_ID, live=True)
+
+    assert transcript == (
+        "[00:00] Speaker 1: Labelled.\n[00:01] Unidentified speaker: Not labelled yet."
+    )
 
 
 def test_chat_names_a_merged_speakers_lines_after_the_target(engine):

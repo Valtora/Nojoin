@@ -138,6 +138,16 @@ def test_an_utterance_too_long_for_a_part_is_cut_between_sentences():
             assert line.endswith(".")
 
 
+def test_a_long_utterance_keeps_a_label_with_a_colon_in_every_piece():
+    sentences = " ".join(f"Sentence {n} has a few more words in it." for n in range(60))
+    parts = split_transcript(f"[00:00 - 09:00] N:L0: {sentences}", 600)
+
+    assert len(parts) > 2
+    for part in parts:
+        for line in part.text.splitlines():
+            assert line.startswith("[00:00 - 09:00] N:L0: Sentence ")
+
+
 # --- Speaker names ---------------------------------------------------------
 
 
@@ -420,6 +430,30 @@ class _ColonModel(_TaggedModel):
             notes = "## Summary\nN:L0 and N:L2 agreed, N:L1 and N:L10 did not."
             return f"{self.title}\n{notes}\n\n{_names(self.settle)}"
         return answer
+
+
+def test_names_for_labels_with_a_colon_are_read_and_put_into_the_notes():
+    model = _ColonModel(
+        [
+            {"N:L0": "Dana", "N:L2": "Sam: Finance"},
+            {"N:L10": "Ola", "N:L0": "Dana Fox"},
+        ]
+    )
+    result = generate_meeting_intelligence_in_parts(
+        _colon_request(_transcript(60)), model, _budget()
+    )
+
+    # N:L0 is not read as label "N" with the name "L0: Dana", and a colon inside
+    # a name belongs to the name.
+    assert result.speaker_mapping == {
+        "N:L0": "Dana Fox",
+        "N:L2": "Sam: Finance",
+        "N:L10": "Ola",
+    }
+    # N:L1 is a prefix of N:L10 and is left as written, as is any unmapped label.
+    assert result.notes_markdown.startswith(
+        "## Summary\nDana Fox and Sam: Finance agreed, N:L1 and Ola did not."
+    )
 
 
 def test_the_prompts_show_the_meetings_own_label_as_the_example():

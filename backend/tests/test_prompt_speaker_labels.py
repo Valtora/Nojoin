@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 
 import backend.utils.llm_config as llm_config_module
 import backend.worker.tasks as tasks_module
+from backend.api.v1.endpoints.transcripts.helpers import _format_transcript_text
 from backend.models.pipeline import ProcessingRunKind
 from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
@@ -35,6 +36,13 @@ SEGMENTS = [
     {"speaker": "SPEAKER_01", "start": 2.0, "end": 4.0, "text": "A reply."},
 ]
 SPEAKER_MAP = {"SPEAKER_00": "Dana", "SPEAKER_01": "Priya"}
+
+
+def test_mcp_transcript_text_names_unknown_as_unidentified() -> None:
+    assert _format_transcript_text(SEGMENTS, SPEAKER_MAP).splitlines() == [
+        "[00:00] Unidentified speaker: UNKNOWN is the stored label.",
+        "[00:02] Priya: A reply.",
+    ]
 
 
 def test_automatic_summary_preserves_inference_keys_but_names_unknown() -> None:

@@ -139,6 +139,17 @@ def test_projector_prefixes_win_over_audio_prefix() -> None:
     )
 
 
+def test_another_installed_transformers_still_loads(
+    constructors: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import transformers
+
+    monkeypatch.setattr(transformers, "__version__", "5.99.0")
+    native.load_native_model(constructors.path)
+    assert len(constructors.state.calls) == 1
+    assert constructors.state.moved == ["cpu"]
+
+
 @pytest.fixture(autouse=True)
 def clear_runtime() -> Any:
     runtime.release_forced_aligner_model_cache()

@@ -472,6 +472,48 @@ class TestBaselineMeetingsFollowPeopleCount:
             )
         return baselines["rs:1"]
 
+    def test_meeting_where_all_their_lines_moved_away_is_left_out(
+        self, tmp_path: Path
+    ) -> None:
+        engine = _make_engine(tmp_path, "baselines-inactive")
+        with engine.begin() as connection:
+            self._seed_counted_history(connection)
+            # Every line of Alice's speaker here was moved to Bob Sample, so the
+            # figures measured for her before the move describe his speech.
+            _seed_recording(
+                connection, recording_id=24, payload=self._payload({104: (400, 12.0)})
+            )
+            _seed_speaker(
+                connection,
+                speaker_id=104,
+                recording_id=24,
+                global_speaker_id=77,
+                speaker_status="inactive",
+            )
+
+        assert self._baseline(engine) == self.COUNTED
+
+    def test_speaker_merged_into_another_is_left_out(self, tmp_path: Path) -> None:
+        engine = _make_engine(tmp_path, "baselines-merged")
+        with engine.begin() as connection:
+            self._seed_counted_history(connection)
+            # Alice's speaker was merged into Bob Sample's (person 88). The
+            # payload still holds her row's figures from before the merge.
+            _seed_recording(
+                connection,
+                recording_id=24,
+                payload=self._payload({104: (400, 12.0), 105: (120, 3.0)}),
+            )
+            _seed_speaker(
+                connection, speaker_id=105, recording_id=24, global_speaker_id=88
+            )
+            _seed_speaker(
+                connection, speaker_id=104, recording_id=24, global_speaker_id=77
+            )
+            self._merge(connection, 104, into=105)
+
+        assert self._baseline(engine) == self.COUNTED
+
     def test_meeting_in_the_bin_is_left_out(self, tmp_path: Path) -> None:
         engine = _make_engine(tmp_path, "baselines-binned")
         with engine.begin() as connection:
