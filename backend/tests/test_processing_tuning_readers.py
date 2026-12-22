@@ -18,10 +18,6 @@ def _fake_silero(monkeypatch) -> dict:
     """Stub Silero so only the parameters it is called with matter."""
     captured: dict = {}
 
-    class _Model:
-        def to(self, device):
-            return self
-
     def _get_speech_timestamps(*args, **kwargs):
         captured.update(kwargs)
         return [{"start": 0, "end": 16000}]
@@ -29,7 +25,7 @@ def _fake_silero(monkeypatch) -> dict:
     def _save_audio(path, tensor, sampling_rate=16000):
         sf.write(path, np.zeros(16000, dtype="float32"), sampling_rate)
 
-    monkeypatch.setattr(vad_module.silero_vad, "load_silero_vad", lambda: _Model())
+    monkeypatch.setattr(vad_module.silero_vad, "load_silero_vad", lambda **k: object())
     monkeypatch.setattr(
         vad_module.silero_vad, "get_speech_timestamps", _get_speech_timestamps
     )

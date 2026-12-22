@@ -59,6 +59,11 @@ updates:
       # follow the huggingface-hub hold above. Remove both together.
       - dependency-name: "transformers"
         versions: [">=5.25.0"]
+      # Every transformers release up to 5.27.1 declares tokenizers<0.24.0, and
+      # fastembed 0.10.0 declares <1.0, so tokenizers 1.0 cannot install beside
+      # them. Remove when a transformers release allows it.
+      - dependency-name: "tokenizers"
+        versions: [">=0.24.0"]
       # librosa 1.1.0 needs Python 3.13, and the worker runs its base image's
       # 3.12. Remove when that image moves to 3.13.
       - dependency-name: "librosa"
