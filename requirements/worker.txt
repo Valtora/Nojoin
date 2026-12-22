@@ -8,9 +8,9 @@ onnx-asr==0.13.0
 silero-vad==6.3
 numpy==2.4.6
 pandas==3.1.2
-openai>=3.69.1
-anthropic>=2.21.0
-google-genai>=3.9.0
+openai>=3.74.1
+anthropic>=2.23.0
+google-genai>=3.12.0
 watchdog==7.1.1
 
 # Document parsing. pypdfium2 (PDFium) reads PDF text and renders pages for the
@@ -47,9 +47,9 @@ pytorch-lightning==2.6.6
 # import it, and without a pin the venv uses the PyTorch base image's 2026.2.0
 # copy. docker/Dockerfile.worker upgrades that copy too.
 fsspec==2026.9.0
-opentelemetry-api==1.46.1
-opentelemetry-sdk==1.46.1
-opentelemetry-exporter-otlp==1.46.1
+opentelemetry-api==1.46.2
+opentelemetry-sdk==1.46.2
+opentelemetry-exporter-otlp==1.46.2
 # Arrives with opentelemetry-exporter-otlp. Pinned because 1.84.1 is the first
 # release whose bundled roots.pem drops the distrusted emSign ECC Root CA - G3
 # (#585), and an image built while 1.84.0 was current would otherwise keep it.
@@ -78,10 +78,10 @@ lazy-loader==0.6
 msgpack==1.2.4
 decorator==5.3.2
 pooch==1.9.0
-platformdirs==4.15.1
+platformdirs==4.16.0
 # Transformers' CLI dependency and its helpers, present in a clean
 # worker-stack resolution even though native inference uses neither CLI.
-typer==0.29.3
+typer==0.29.5
 shellingham==1.5.4
 annotated-doc==0.0.7
 torch-audiomentations==0.12.0
@@ -106,8 +106,8 @@ torchcodec==1.0.0
 # replaces it in the image.
 fastembed==0.10.0
 onnxruntime==1.32.0
-tokenizers==0.23.3
-loguru==0.7.3
+tokenizers==1.0.0
+loguru==0.8.0
 mmh3==5.3.2
 py-rust-stemmers==0.1.8
-tqdm==4.70.1
+tqdm==4.70.2
