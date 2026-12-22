@@ -224,7 +224,7 @@ def diarize_final_audio(  # noqa: PLR0913 - keyword-only stage outputs
     recording_id: int | None = None,
     native: dict | None = None,
 ) -> Annotation | None:
-    """Return today's annotation unchanged when native cannot safely improve it.
+    """Return community-1's turns when native cannot safely improve them.
 
     A recording with a speaker cap goes through ``_diarize_capped`` instead. An
     out-of-range cap is no cap, as ``diarize_audio`` treats it. ``native``, when
@@ -234,7 +234,8 @@ def diarize_final_audio(  # noqa: PLR0913 - keyword-only stage outputs
     A full Nemotron leaves community-1 alone with the gaps the union would have
     covered, so there community-1 listens again to them (``second_listen``). The
     other routes without a union (CPU, classic, no assets, a failed native pass)
-    are ordinary meetings and keep the first listen, as a capped recording does.
+    keep the first listen whatever the meeting's size, as a capped recording does:
+    it is not measured there.
     """
     from backend.processing.diarize import diarize_audio
 

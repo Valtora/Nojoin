@@ -12,8 +12,9 @@ many voices for it, which keeps community-1 alone, listens again
 ``MIN_STRETCH_S`` or more is nobody's, the windows that reach into it are scored
 once more from audio played ``SPEED`` times faster. A stretch where that finds at
 least ``MIN_HEARD_S`` of speech takes the new scores, whole windows at a time,
-because each window numbers its speakers for itself. Real silence is silent in
-both listens and keeps its first scores.
+because each window numbers its speakers for itself, so up to 10 s on either
+side is scored again too. A stretch of real silence is silent in both listens and
+is not taken.
 
 The first run's scores and voice embeddings are kept (``FirstListen``), so the
 second run embeds only the windows it scored again. It clusters all of them
