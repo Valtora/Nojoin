@@ -1,6 +1,7 @@
 import logging
 import os
 import warnings
+from concurrent.futures import CancelledError
 
 import huggingface_hub
 import torch
@@ -8,6 +9,7 @@ from pyannote.audio import Pipeline
 from pyannote.core import Annotation
 
 from backend.processing.engines.errors import is_task_interruption
+from backend.processing.second_listen import FirstListen, listen_again
 from backend.processing.speaker_cap import normalize_speaker_cap
 from backend.utils.config_manager import config_manager
 from backend.utils.pyannote_model_utils import resolve_local_pyannote_model
@@ -160,8 +162,49 @@ def _log_audio_file_info(audio_path: str) -> None:
         logger.warning("Could not read audio file info for logging: %s", e)
 
 
+def _device_and_token(config: dict | None) -> tuple[str, str | None]:
+    get_config = config.get if config else config_manager.get
+    device_str = get_config("processing_device", "auto")
+    if device_str == "auto":
+        device_str = "cuda" if torch.cuda.is_available() else "cpu"
+    return device_str, get_config("hf_token")
+
+
+def _loaded_pipeline(device_str: str, hf_token: str | None):
+    """The pipeline kept for ``device_str``, loaded when there is none."""
+    cache_key = f"{DEFAULT_PIPELINE}_{device_str}"
+    if cache_key not in _pipeline_cache:
+        _pipeline_cache[cache_key] = load_diarization_pipeline(device_str, hf_token)
+    return _pipeline_cache[cache_key]
+
+
+def _speaker_turns(output) -> Annotation:
+    """The turns of what the pipeline returned, an Annotation or a DiarizeOutput."""
+    if hasattr(output, "speaker_diarization"):
+        logger.info(
+            "Detected DiarizeOutput object, extracting 'speaker_diarization' annotation."
+        )
+        output = output.speaker_diarization
+
+    num_segments = len(list(output.itersegments()))
+    num_speakers = len(output.labels())
+    logger.info(
+        f"Diarization complete. Found {num_segments} segments and {num_speakers} speakers."
+    )
+
+    if num_segments == 0:
+        logger.warning(
+            "Diarization returned 0 segments! This explains why speakers are UNKNOWN."
+        )
+
+    return _filter_short_segments(output, min_duration_s=0.1)
+
+
 def diarize_audio(
-    audio_path: str, config: dict = None, max_speakers: int | None = None
+    audio_path: str,
+    config: dict = None,
+    max_speakers: int | None = None,
+    first_listen: FirstListen | None = None,
 ) -> Annotation | None:
     """Performs speaker diarization on the given audio file using pyannote.audio.
 
@@ -171,6 +214,7 @@ def diarize_audio(
         max_speakers: Optional upper bound on the number of speakers. ``None``
             (the default) leaves the pipeline free to determine the count
             itself, which is the unmodified auto-detect path.
+        first_listen: Given what this run heard, for ``diarize_again``.
 
     Returns:
         A pyannote.core.Annotation object containing speaker segments, or None on failure.
@@ -184,13 +228,7 @@ def diarize_audio(
             f"Diarization input {audio_path} is not a WAV file. Compressed formats like MP3 can cause sample count mismatches."
         )
 
-    get_config = config.get if config else config_manager.get
-    device_str = get_config("processing_device", "auto")
-
-    if device_str == "auto":
-        device_str = "cuda" if torch.cuda.is_available() else "cpu"
-
-    hf_token = get_config("hf_token")
+    device_str, hf_token = _device_and_token(config)
 
     speaker_cap = _resolve_speaker_cap(max_speakers, audio_path)
 
@@ -199,12 +237,7 @@ def diarize_audio(
         f"device: {device_str}, max_speakers: {speaker_cap or 'auto'}"
     )
     try:
-        cache_key = f"{DEFAULT_PIPELINE}_{device_str}"
-        if cache_key in _pipeline_cache:
-            pipeline = _pipeline_cache[cache_key]
-        else:
-            pipeline = load_diarization_pipeline(device_str, hf_token)
-            _pipeline_cache[cache_key] = pipeline
+        pipeline = _loaded_pipeline(device_str, hf_token)
 
         _log_audio_file_info(audio_path)
 
@@ -212,30 +245,28 @@ def diarize_audio(
         # the speaker count itself.
         logger.info("Running diarization inference...")
         pipeline_kwargs = {"max_speakers": speaker_cap} if speaker_cap else {}
-        diarization_result = pipeline(audio_path, **pipeline_kwargs)
-
-        # Handle different return types (Annotation vs DiarizeOutput dataclass)
-        if hasattr(diarization_result, "speaker_diarization"):
-            logger.info(
-                "Detected DiarizeOutput object, extracting 'speaker_diarization' annotation."
-            )
-            diarization_result = diarization_result.speaker_diarization
-
-        num_segments = len(list(diarization_result.itersegments()))
-        num_speakers = len(diarization_result.labels())
-        logger.info(
-            f"Diarization complete. Found {num_segments} segments and {num_speakers} speakers."
-        )
-
-        if num_segments == 0:
-            logger.warning(
-                "Diarization returned 0 segments! This explains why speakers are UNKNOWN."
-            )
-
-        return _filter_short_segments(diarization_result, min_duration_s=0.1)
+        if first_listen is not None:
+            pipeline_kwargs["hook"] = first_listen.hook
+        return _speaker_turns(pipeline(audio_path, **pipeline_kwargs))
 
     except Exception as e:
         if is_task_interruption(e):
             raise
         logger.error("Diarization failed with error: %s", e, exc_info=True)
         return None
+
+
+def diarize_again(
+    audio_path: str, config: dict | None, first_listen: FirstListen
+) -> tuple[Annotation | None, dict[str, int]]:
+    """``diarize_audio``'s turns with the speech it gave to nobody heard again
+    (#1268), or None where there is none or this fails, and what was found."""
+    try:
+        pipeline = _loaded_pipeline(*_device_and_token(config))
+        output, counts = listen_again(pipeline, audio_path, first_listen)
+        return (None if output is None else _speaker_turns(output)), counts
+    except Exception as e:  # noqa: BLE001 -- boundary: the first listen stands without the second
+        if is_task_interruption(e) or isinstance(e, CancelledError):
+            raise
+        logger.error("The second listen failed; keeping the first: %s", e)
+        return None, {}

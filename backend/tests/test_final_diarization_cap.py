@@ -59,7 +59,10 @@ def capped(lane: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> SimpleName
     lane.probabilities = np.zeros((FRAMES, 8), dtype=np.float32)
 
     def diarize_audio(
-        audio_path: str, config: dict | None = None, max_speakers: int | None = None
+        audio_path: str,
+        config: dict | None = None,
+        max_speakers: int | None = None,
+        **_kwargs: object,
     ) -> Annotation | None:
         lane.calls.append(f"community:{max_speakers}")
         # diarize_audio treats an unusable cap as none, as here.

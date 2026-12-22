@@ -34,11 +34,19 @@ def lane(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         probabilities=np.zeros((11, 8), dtype=np.float32),
         failure=None,
         assets="verified",
+        again=None,
     )
+
+    def diarize_again(*args: Any) -> tuple[Annotation | None, dict]:
+        state.calls.append("again")
+        return state.again, {"stretches": 1, "heard": int(state.again is not None)}
+
     monkeypatch.setitem(
         sys.modules,
         "backend.processing.diarize",
-        SimpleNamespace(diarize_audio=lambda *a, **kw: state.community),
+        SimpleNamespace(
+            diarize_audio=lambda *a, **kw: state.community, diarize_again=diarize_again
+        ),
     )
     monkeypatch.setattr(
         assets, "inspect_nemotron_model", lambda: SimpleNamespace(state=state.assets)
@@ -148,6 +156,19 @@ def test_route_uses_float16_threshold_on_final_frame(
         "community_channel_7" if expected == "channel_7_active" else "union"
     )
     assert status["slot_seconds"][:7] == [full] * 7
+    # Only a full Nemotron, which leaves community-1's gaps open, listens again.
+    assert ("again" in lane.calls) == (expected == "channel_7_active")
+
+
+def test_a_full_nemotron_keeps_what_community_hears_the_second_time(
+    lane: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fill_slots(lane, monkeypatch, [final.FULL_SLOT_SECONDS] * 8)
+    lane.again = Annotation(uri="meeting")
+    lane.again[Segment(0, 2)] = "SPEAKER_00"
+    result, status = _run(lane)
+    assert result is lane.again
+    assert status["second_listen"] == {"stretches": 1, "heard": 1}
 
 
 def test_a_blip_in_one_slot_keeps_the_union_when_channel_7_fires(
@@ -188,7 +209,7 @@ def test_ineligible_never_loads_native(
     result = final.diarize_final_audio("meeting.wav", config, **kwargs)
     assert result is lane.community
     assert kwargs["status"]["route"] == "ineligible"
-    assert "infer" not in lane.calls and "release" not in lane.calls
+    assert not {"infer", "release", "again"} & set(lane.calls)
 
 
 @pytest.mark.parametrize("community", [None, Annotation()])

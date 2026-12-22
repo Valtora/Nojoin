@@ -470,6 +470,22 @@ def test_unreadable_file_details_leave_diarisation_to_run(
     assert "Could not read audio file info for logging: bad header" in caplog.text
 
 
+def _listen_again(monkeypatch, diarize, error: Exception):
+    monkeypatch.setattr(diarize, "_loaded_pipeline", lambda *a: None)
+    monkeypatch.setattr(diarize, "listen_again", _raising(error))
+    return diarize.diarize_again("meeting.wav", {"processing_device": "cpu"}, None)
+
+
+@STOPS
+def test_a_stop_in_the_second_listen_ends_it(monkeypatch, diarize, stop):
+    with pytest.raises(stop):
+        _listen_again(monkeypatch, diarize, stop())
+
+
+def test_a_failed_second_listen_gives_no_result(monkeypatch, diarize):
+    assert _listen_again(monkeypatch, diarize, ValueError("bad")) == (None, {})
+
+
 # --- Live look-ahead and text embedding ----------------------------------------
 
 
