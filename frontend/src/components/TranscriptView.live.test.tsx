@@ -351,6 +351,31 @@ describe("LiveTranscriptPanel", () => {
       expect(onRename).not.toHaveBeenCalled();
     });
 
+    it("saves to the label it opened on, though the line moves to another meanwhile", async () => {
+      const onRename = vi.fn(async () => true);
+      const panel = (segments: typeof LIVE_LINES) => (
+        <LiveTranscriptPanel
+          segments={segments}
+          hasLoaded
+          liveSpeakerNames={{}}
+          onRenameLiveSpeaker={onRename}
+          loadPeopleNames={vi.fn(async () => [])}
+        />
+      );
+      const { rerender } = render(panel(LIVE_LINES));
+
+      const input = await openRename(0);
+      fireEvent.change(input, { target: { value: "Alex" } });
+      // The next read relabels the provisional first line.
+      rerender(
+        panel([{ ...LIVE_LINES[0], speaker: "LIVE_PROVISIONAL_3" }, ...LIVE_LINES.slice(1)]),
+      );
+      fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+
+      expect(onRename).toHaveBeenCalledTimes(1);
+      expect(onRename).toHaveBeenCalledWith("LIVE_PROVISIONAL_1", "Alex");
+    });
+
     it("gives focus back to the chip after Enter", async () => {
       renderNaming();
 

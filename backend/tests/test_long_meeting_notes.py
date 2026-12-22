@@ -322,6 +322,29 @@ class _TaggedModel(_Model):
         return answer
 
 
+@pytest.mark.parametrize(
+    ("labels", "next_name"),
+    [
+        pytest.param(("N:L1", "N:L2"), "Dana", id="colon-named-next"),
+        pytest.param(("SPEAKER_01", "SPEAKER_02"), "Dana", id="speaker-named-next"),
+        pytest.param(("SPEAKER_01", "SPEAKER_02"), "", id="speaker-blank-next"),
+    ],
+)
+def test_blank_draft_names_cannot_swallow_the_next_label(
+    labels: tuple[str, str], next_name: str
+) -> None:
+    first, second = labels
+    model = _TaggedModel([{first: " \t", second: next_name}])
+    request = AutomaticMeetingIntelligenceRequest(
+        resolved_transcript=_transcript(60), unresolved_speakers=labels
+    )
+
+    result = generate_meeting_intelligence_in_parts(request, model, _budget())
+
+    assert result.speaker_mapping == ({second: next_name} if next_name else {})
+    assert "<speaker_names>" not in result.notes_markdown
+
+
 def test_the_automatic_pipeline_gets_agreed_names_a_title_and_notes():
     model = _TaggedModel(
         [

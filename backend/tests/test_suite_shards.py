@@ -1,9 +1,12 @@
 """CI's split of this suite drops no test, and says so when one goes missing."""
 
+import json
+from pathlib import Path
+
 import pytest
 
 from backend.tests.suite_shards import files_of_shard
-from scripts.check_test_shards import problems
+from scripts.check_test_shards import main, problems
 
 SUITE = [f"tests/test_{file}.py::test_{n}" for file in range(9) for n in range(file)]
 
@@ -51,3 +54,19 @@ def test_parts_that_collected_different_suites_are_a_failure() -> None:
         "part 2 collected a different suite from the other jobs.",
         "Never ran: tests/test_new.py::test_added",
     ]
+
+
+def test_skipped_tests_are_named_without_failing_the_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    paths = []
+    for shard, report in enumerate(_reports(2).values(), 1):
+        paths.append(str(tmp_path / f"{shard}.json"))
+        Path(paths[-1]).write_text(
+            json.dumps({**report, "skipped": report["ran"][:shard]})
+        )
+
+    assert main(paths) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "Every collected test ran once, 3 of them skipped." in lines
+    assert sum(line.startswith("Skipped: tests/test_") for line in lines) == 3

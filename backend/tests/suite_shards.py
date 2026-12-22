@@ -6,9 +6,10 @@ part, so what a file builds once is built once, and the parts hold about the
 same number of tests. Every part collects the whole suite and works out the
 same split.
 
-``--shard-report=FILE`` writes what this run collected and what it ran.
-``scripts/check_test_shards.py`` reads the reports of every part and fails
-unless each test collected ran in exactly one of them.
+``--shard-report=FILE`` writes what this run collected, what it ran, and which
+of those it skipped. ``scripts/check_test_shards.py`` reads the reports of every
+part and fails unless each test collected ran in exactly one of them. It also
+lists the skips, so a tool or service CI has lost shows there.
 
 ``conftest.py`` imports the hooks below, which makes them its own.
 """
@@ -25,6 +26,7 @@ import pytest
 _FILE_WEIGHT = 4
 _suite: list[str] = []
 _ran: list[str] = []
+_skipped: list[str] = []
 
 
 def files_of_shard(test_ids: Iterable[str], shard: int, shards: int) -> set[str]:
@@ -85,6 +87,9 @@ def pytest_testnodedown(node: Any) -> None:
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    # An expected failure is reported as a skip too, but the test did run.
+    if report.skipped and not hasattr(report, "wasxfail"):
+        _skipped.append(report.nodeid)
     if report.when == "teardown":
         _ran.append(report.nodeid)
 
@@ -92,4 +97,5 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 def write_shard_report(config: pytest.Config) -> None:
     path = config.getoption("--shard-report", None)
     if path and not hasattr(config, "workeroutput"):
-        Path(path).write_text(json.dumps({"collected": _suite, "ran": _ran}))
+        report = {"collected": _suite, "ran": _ran, "skipped": _skipped}
+        Path(path).write_text(json.dumps(report))

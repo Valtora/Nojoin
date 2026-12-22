@@ -158,6 +158,12 @@ describe("PersonModal voiceprint lock", () => {
     },
   );
 
+  it("still offers Unlock for a locked person whose voiceprint was cleared", () => {
+    render(modal(dana(false, true)));
+
+    expect(screen.getByRole("button", { name: "Unlock voiceprint" })).toBeTruthy();
+  });
+
   it("lets the voiceprint row wrap, so Delete stays in a phone-width dialog", () => {
     render(modal(dana(true, true)));
 
@@ -354,6 +360,25 @@ describe("PersonModal new tag", () => {
 
     fireEvent.keyDown(field, { key: "Enter" });
     await waitFor(() => expect(createPeopleTag).toHaveBeenCalledWith("きゃく"));
+  });
+
+  it("tells the page about a tag it made, before the person is saved", async () => {
+    const made = { id: 9, name: "Clients", color: "orange" };
+    createPeopleTag.mockResolvedValue(made);
+    const onTagCreated = vi.fn();
+    const onSave = vi.fn();
+    render(
+      <PersonModal person={null} isOpen onClose={vi.fn()} onSave={onSave} onTagCreated={onTagCreated} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "New Tag" }));
+    fireEvent.change(screen.getByPlaceholderText("New tag name..."), {
+      target: { value: "Clients" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+
+    await waitFor(() => expect(onTagCreated).toHaveBeenCalledWith(made));
+    expect(onSave).not.toHaveBeenCalled();
   });
 });
 

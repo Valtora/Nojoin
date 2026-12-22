@@ -75,6 +75,24 @@ describe("the note box on a chosen line", () => {
     return { onSubmit, box: screen.getByRole("textbox", { name: "New note" }) };
   };
 
+  it("sends a note on the line, then goes back to where typing starts", () => {
+    const { onSubmit, box } = renderOnLine("typing");
+    fireEvent.change(box, { target: { value: "Check the figure" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    expect(onSubmit).toHaveBeenCalledWith({
+      kind: "selection",
+      body: "Check the figure",
+      anchorMs: null,
+      selection: ON_LINE,
+    });
+    expect(screen.getByTestId("live-note-status")).toHaveTextContent("Note added at 00:12.");
+    expect(screen.queryByTestId("note-selection-chip")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("note-placement-chip")).not.toBeInTheDocument();
+    expect(draftNow()).toMatchObject({ text: "", mode: "typing", typingStartMs: null });
+    expect(draftNow().selection ?? null).toBeNull();
+  });
+
   it("takes the line off with the chip's button, keeping the text and the place before it", () => {
     const { box } = renderOnLine("tail");
     fireEvent.change(box, { target: { value: "Keep me" } });
@@ -87,5 +105,15 @@ describe("the note box on a chosen line", () => {
     // Said, not shown: the chip shows it.
     expect(screen.getByTestId("live-note-status")).toHaveTextContent("The next note goes after the transcript.");
     expect(screen.getByTestId("live-note-status")).toHaveClass("sr-only");
+  });
+
+  it("takes the line off when the whole meeting is chosen instead", () => {
+    renderOnLine("typing");
+    fireEvent.click(screen.getByRole("button", { name: "Note on the whole meeting" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Before the transcript" }));
+
+    expect(screen.queryByTestId("note-selection-chip")).not.toBeInTheDocument();
+    expect(screen.getByTestId("note-placement-chip")).toHaveTextContent("Before the transcript");
+    expect(draftNow()).toMatchObject({ mode: "head", selection: null });
   });
 });

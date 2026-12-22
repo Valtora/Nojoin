@@ -87,7 +87,7 @@ describe("a finished line's ⋯ menu", () => {
     expect(note).toHaveFocus();
   });
 
-  it("closes on Escape with focus back on its button, and on Tab or a press outside", () => {
+  it("closes on Escape or Tab with focus back on its button, and on a press outside", () => {
     renderView();
     openMenu();
     fireEvent.keyDown(items()[1], { key: "Escape" });
@@ -97,6 +97,8 @@ describe("a finished line's ⋯ menu", () => {
     openMenu();
     fireEvent.keyDown(items()[0], { key: "Tab" });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    // The browser's own Tab carries on from there.
+    expect(trigger()).toHaveFocus();
 
     openMenu();
     fireEvent.pointerDown(document.body);

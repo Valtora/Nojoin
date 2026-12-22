@@ -131,6 +131,16 @@ def test_a_partial_download_keeps_even_a_complete_precision_missing(hub):
     assert status["parakeet"]["downloaded"] is False
 
 
+def test_a_snapshot_without_refs_main_is_missing(hub):
+    """Offline, huggingface_hub finds the snapshot through refs/main only."""
+    model = ONNX_ASR_MODELS["parakeet"]
+    write_hf_repo(hub, model.repo_id, onnx_asr_files("parakeet", None), ref=False)
+
+    status = preload_models.check_model_status(whisper_model_size="turbo")
+
+    assert status["parakeet"]["downloaded"] is False
+
+
 @pytest.mark.parametrize(
     ("status_key", "nemo_repo"),
     [("parakeet", "nvidia/parakeet-tdt-0.6b-v3")],

@@ -180,10 +180,13 @@ describe("speaker row controls", () => {
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: "error", message: "Please rename them first." }));
   });
 
-  it.each(["name-match"])("leaves promotion out of the menu for %s rows", (kind) => {
-    const entry = speaker("A", "Alex");
-    if (kind === "linked") entry.global_speaker_id = 7;
-    render(<SpeakerPanel {...panelProps()} speakers={[entry]} globalSpeakers={[person(7, "Alex")]} />);
+  // The linked person has another name, or the name match alone would hide the item.
+  it.each([
+    { kind: "linked", linkedTo: 7, personName: "Alexandra" },
+    { kind: "name-match", linkedTo: undefined, personName: "Alex" },
+  ])("leaves promotion out of the menu for $kind rows", ({ linkedTo, personName }) => {
+    const entry = { ...speaker("A", "Alex"), global_speaker_id: linkedTo };
+    render(<SpeakerPanel {...panelProps()} speakers={[entry]} globalSpeakers={[person(7, personName)]} />);
     menuItem("Alex", "Change identity");
     expect(screen.queryByRole("menuitem", { name: "Add to People" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add to People" })).toBeNull();

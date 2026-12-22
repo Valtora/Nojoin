@@ -6,7 +6,7 @@ Usage: check_test_shards.py REPORT...
 Each report comes from one job's ``pytest --shard=I/N --shard-report=FILE``
 (backend/tests/suite_shards.py). Every job collects the whole suite, so the
 reports must agree on what it holds, and each test in it must have run in one
-job and no other.
+job and no other. A skipped test counts as run, so the skips are listed by name.
 """
 
 import json
@@ -44,8 +44,11 @@ def main(paths: list[str]) -> int:
         print(line, file=sys.stderr)
     if len(found) > SHOWN:
         print(f"... and {len(found) - SHOWN} more.", file=sys.stderr)
+    skipped = sorted(test for report in reports.values() for test in report["skipped"])
     if not found:
-        print("Every collected test ran once.")
+        print(f"Every collected test ran once, {len(skipped)} of them skipped.")
+    for test in skipped:
+        print(f"Skipped: {test}")
     return 1 if found else 0
 
 

@@ -329,6 +329,18 @@ NOTE_CHANGES = {
 }
 
 
+def test_regenerated_notes_keep_the_notes_the_model_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, (status, _, notes, _) = _regenerate_with(
+        tmp_path, monkeypatch, while_answering=NOTE_CHANGES["deleted"]
+    )
+
+    assert "Remember the launch date" in fake.observed[0][0]
+    assert status == "completed"
+    assert "Remember the launch date" in notes.split("## User Notes", 1)[1]
+
+
 # --- Automatic notes -------------------------------------------------------
 
 

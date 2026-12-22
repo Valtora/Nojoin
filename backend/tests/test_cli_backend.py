@@ -7,6 +7,8 @@ The manager is faked, so no Claude Agent SDK / io image is needed.
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from backend.processing.cli_backend import (
@@ -189,13 +191,15 @@ def _manager_timeouts(backend):
     return [call["timeout"] for call in manager.calls + manager.stream_calls]
 
 
-@pytest.mark.parametrize("method", sorted(_CALLS))
-def test_an_explicit_limit_reaches_the_manager(method):
+@pytest.mark.parametrize(
+    ("method", "timeout"), list(zip(sorted(_CALLS), itertools.cycle([90, 180])))
+)
+def test_an_explicit_limit_reaches_the_manager(method, timeout):
     backend = _plumbing_only(_backend(response="answer", chunks=["answer"]))
 
-    _CALLS[method](backend, timeout=90)
+    _CALLS[method](backend, timeout=timeout)
 
-    assert _manager_timeouts(backend) == [90]
+    assert _manager_timeouts(backend) == [timeout]
 
 
 def test_the_key_check_leaves_the_managers_default():

@@ -1385,6 +1385,16 @@ describe("RecordingPage (detail)", () => {
     });
   });
 
+  it.each(["speakers", "my-notes"])(
+    "falls back to the transcript on desktop from the phone's %s panel",
+    async (panel) => {
+      activePanel = panel;
+      await openTabs(1440);
+
+      await waitFor(() => expect(setActivePanel).toHaveBeenCalledWith("transcript"));
+    },
+  );
+
   it("opens Speakers in the side column from Analytics' link on desktop", async () => {
     await openTabs(1440);
 
@@ -1422,6 +1432,7 @@ describe("RecordingPage (detail)", () => {
   // transcript; the first tab stands in for it meanwhile.
   it.each([
     [1440, "speakers", "transcript"],
+    [360, "my-notes", "my-notes"],
   ])("at %i px with %s open, only the %s tab is in the Tab order", async (width, open, focusable) => {
     activePanel = open;
     const tablist = await openTabs(width);
@@ -1433,6 +1444,8 @@ describe("RecordingPage (detail)", () => {
 
   it.each([
     [360, "glossary", "ArrowRight", "tasks"],
+    [360, "transcript", "ArrowLeft", "meeting-edge"],
+    [360, "analytics", "Home", "transcript"],
     [360, "notes", "End", "meeting-edge"],
     [360, "documents", "ArrowLeft", "captures"],
     [360, "my-notes", "ArrowRight", "captures"],

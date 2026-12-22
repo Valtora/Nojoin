@@ -62,6 +62,8 @@ describe("person meeting history", () => {
     expect(months[1]).toHaveTextContent("Sep 2026");
     expect(months[0].querySelector('[style]')).toHaveStyle({ width: "100%" });
     expect(months[1].querySelector('[style]')).toHaveStyle({ width: "50%" });
+    // Nothing in the bars takes focus, so the region itself must, or the keyboard cannot scroll it.
+    expect(screen.getByRole("region", { name: "Talk time by month" })).toHaveAttribute("tabindex", "0");
   });
 
   it("shows a quiet month as an empty slot, across a year boundary", async () => {

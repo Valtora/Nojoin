@@ -72,7 +72,7 @@ The `CI` workflow in [ci.yml](../.github/workflows/ci.yml) runs on pull requests
 | `Docs validation`, `Alembic validation`, `Whitespace check`, `Held pin drift check` | always run |
 | `Dependency vulnerability scan` (Trivy) | always runs, never fails |
 
-The backend suite runs in two jobs at once, `Backend tests, part 1` and `part 2`, each with four pytest-xdist workers. [suite_shards.py](../backend/tests/suite_shards.py) gives each test file to one part, and every part reports what it collected and what it ran. `Backend tests` then reads the reports with [check_test_shards.py](../scripts/check_test_shards.py) and fails unless every test collected ran in exactly one part. To change the number of parts, edit the `shard` list in `ci.yml`. The runners have no GPU, so these jobs install torch from PyTorch's CPU index.
+The backend suite runs in two jobs at once, `Backend tests, part 1` and `part 2`, each with four pytest-xdist workers. [suite_shards.py](../backend/tests/suite_shards.py) gives each test file to one part, and every part reports what it collected and what it ran. `Backend tests` then reads the reports with [check_test_shards.py](../scripts/check_test_shards.py) and fails unless every test collected ran in exactly one part. A skipped test counts as run, so the job also names every skip: more than usual means the runner has lost something, such as ffmpeg or Postgres. To change the number of parts, edit the `shard` list in `ci.yml`. The runners have no GPU, so these jobs install torch from PyTorch's CPU index.
 
 A change to a deployment path (`docker/**`, `docker-compose*.yml`, `nginx/**` or `.github/workflows/ci.yml`) also runs the first seven jobs. Other workflow files run only the always-on jobs.
 

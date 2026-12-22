@@ -88,6 +88,22 @@ describe("transcript toolbar", () => {
     }
   });
 
+  it("rings the fields and the search options with the focus ring", () => {
+    renderView();
+    openEverything();
+
+    const controls = [
+      findField(),
+      screen.getByPlaceholderText("Replace..."),
+      ...screen.getAllByRole("checkbox"),
+    ];
+    expect(controls).toHaveLength(5);
+    for (const control of controls) {
+      expect(control.className).toContain(FOCUS_RING);
+      expect(control.className).not.toContain("focus:ring");
+    }
+  });
+
   it("moves between matches with the named arrows", () => {
     renderView();
     fireEvent.click(button("Search"));
