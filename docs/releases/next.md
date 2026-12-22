@@ -62,6 +62,10 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Deployment and dependencies
 
 - Indexing a document or a long transcript for search needs far less memory on the worker: a peak of about 0.5 GB for 155 transcript passages that took 4.7 GB before. Search results are unchanged and nothing is indexed again (#1342).
+- The worker moves to PyTorch 2.16.0. A capture running across the upgrade continues its live speaker labels with clustering instead of Nemotron (#1345).
+- Speech detection (VAD) runs on the CPU on every host, because PyTorch 2.16 can no longer load the model file it used on a GPU. It finds the same speech in about a third of the time it took on a GPU (#1345).
+- On a GPU, Parakeet takes about 45 ms longer for each window of 15 to 30 seconds, because of the newer cuDNN library that comes with PyTorch 2.16. Its transcripts are unchanged, and final processing as a whole took about 10% less time on the test meetings (#1345).
+- Whisper on a GPU can word a few passages differently than before when a meeting is processed again, because PyTorch 2.16 rounds slightly differently. It was as accurate as before on the test meetings (#1345).
 
 ## Upgrade
 

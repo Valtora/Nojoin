@@ -1,3 +1,4 @@
+import functools
 import logging
 import os
 import threading
@@ -28,44 +29,26 @@ del _torch_threads
 
 logger = logging.getLogger(__name__)
 
-# One Silero model per device, loaded on first use and kept for the life of the
-# worker process (#776). The live lane runs VAD on every 2 s chunk, and loading
-# the model took longer than running it there. get_speech_timestamps resets the
-# model's state before each input, so a reused model finds the same speech.
-_VAD_MODELS: dict[str, Any] = {}
 # The model carries recurrent state from one 32 ms window to the next, so two
 # threads must never run it at once. The lock covers the first load as well.
 _VAD_LOCK = threading.Lock()
 
 
-def _cached_vad_model(device: torch.device) -> Any:
-    """The model on ``device``, loading it once. A failed load caches nothing."""
-    key = str(device)
-    model = _VAD_MODELS.get(key)
-    if model is None:
-        model = silero_vad.load_silero_vad()
-        if hasattr(model, "to"):
-            model.to(device)
-        _VAD_MODELS[key] = model
-        logger.info(f"[VAD] Model loaded successfully on {device}")
-    return model
+@functools.cache
+def _vad_model() -> Any:
+    """The Silero model, kept for the life of the worker process (#776).
 
+    Hold ``_VAD_LOCK``. The live lane runs VAD on every 2 s chunk, and loading
+    the model took longer than running it there. get_speech_timestamps resets
+    the model's state before each input, so a reused model finds the same
+    speech. A load that fails is not cached.
 
-def _vad_model(device: torch.device) -> tuple[Any, torch.device]:
-    """The model to run and the device it runs on. Hold ``_VAD_LOCK``.
-
-    A GPU load that fails falls back to the CPU for this call only, and the
-    next call tries the GPU again, as a load on every call used to.
+    The ONNX model rather than the package's default TorchScript one, because
+    torch 2.16 removed torch.jit.load. It runs on the CPU on every host.
     """
-    try:
-        return _cached_vad_model(device), device
-    except Exception as e:
-        logger.error(f"[VAD] Failed to load model on {device}: {e}")
-        if device.type != "cuda":
-            raise
-        logger.warning("[VAD] Attempting fallback to CPU")
-        cpu = torch.device("cpu")
-        return _cached_vad_model(cpu), cpu
+    model = silero_vad.load_silero_vad(onnx=True)
+    logger.info("[VAD] Model loaded successfully")
+    return model
 
 
 def safe_read_audio(
@@ -178,36 +161,12 @@ def mute_non_speech_segments(
             f"[VAD] Audio duration: {total_duration_s:.2f}s ({total_samples:,} samples at {sampling_rate}Hz)"
         )
 
-        from backend.utils.config_manager import config_manager
-
-        device_str = config_manager.get("processing_device", "auto")
-        device = torch.device("cpu")
-
-        if device_str == "auto":
-            if torch.cuda.is_available():
-                device = torch.device("cuda")
-                logger.info("[VAD] Auto-detected GPU available, using CUDA")
-            else:
-                logger.info("[VAD] Auto-detected GPU unavailable, using CPU")
-        elif device_str == "cuda":
-            if torch.cuda.is_available():
-                device = torch.device("cuda")
-                logger.info("[VAD] Configured for CUDA, using GPU")
-            else:
-                logger.warning(
-                    "[VAD] Configured for CUDA but not available, falling back to CPU"
-                )
+        logger.info("[VAD] Running speech detection...")
 
         with _VAD_LOCK:
-            model, device = _vad_model(device)
-
-            logger.info("[VAD] Running speech detection...")
-
-            wav_tensor = torch.from_numpy(wav_np).to(device)
-
             speech_timestamps = silero_vad.get_speech_timestamps(
-                wav_tensor,
-                model,
+                torch.from_numpy(wav_np),
+                _vad_model(),
                 sampling_rate=sampling_rate,
                 threshold=threshold,
                 window_size_samples=window_size_samples,
@@ -457,26 +416,6 @@ def detect_speech_segments(
     """
     from pathlib import Path
 
-    from backend.utils.config_manager import config_manager
-
-    device_str = config_manager.get("processing_device", "auto")
-    device = torch.device("cpu")
-
-    if device_str == "auto":
-        if torch.cuda.is_available():
-            device = torch.device("cuda")
-            logger.info("[VAD] Auto-detected GPU available, using CUDA")
-        else:
-            logger.info("[VAD] Auto-detected GPU unavailable, using CPU")
-    elif device_str == "cuda":
-        if torch.cuda.is_available():
-            device = torch.device("cuda")
-            logger.info("[VAD] Configured for CUDA, using GPU")
-        else:
-            logger.warning(
-                "[VAD] Configured for CUDA but not available, falling back to CPU"
-            )
-
     if isinstance(audio, (str, Path)):
         tensor = safe_read_audio(str(audio), sampling_rate=sample_rate)
     else:
@@ -495,10 +434,9 @@ def detect_speech_segments(
         speech_pad_ms = vad_config.get("speech_pad_ms", 30)
 
     with _VAD_LOCK:
-        model, device = _vad_model(device)
         timestamps = silero_vad.get_speech_timestamps(
-            tensor.to(device),
-            model,
+            tensor.cpu(),
+            _vad_model(),
             sampling_rate=sample_rate,
             return_seconds=True,
             threshold=threshold,
