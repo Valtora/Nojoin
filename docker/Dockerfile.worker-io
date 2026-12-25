@@ -28,7 +28,7 @@ ARG WORKER_BASE_IMAGE=ghcr.io/valtora/nojoin-worker:latest
 # in the Ubuntu base at all, and npm would pick the CLIs' musl builds. The
 # frontend image has the opposite requirement — it runs Node standalone, so it
 # takes the smaller Alpine base. The two therefore stay different on purpose.
-FROM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS node
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS node
 
 # The two subscription CLIs, installed in the Node image so that npm, its cache
 # and its bundled deps (picomatch, sigstore, which would trip the Trivy HIGH
@@ -73,7 +73,7 @@ RUN npm install -g @anthropic-ai/claude-code @openai/codex \
 # as its proton-helper target and hands that build to both images in place of
 # this stage. Modules are checked against proton/go.sum, and GOTOOLCHAIN=local
 # stops the go command fetching a different toolchain.
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS proton-helper
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS proton-helper
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV GOTOOLCHAIN=local
