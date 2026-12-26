@@ -237,6 +237,8 @@ def test_streams_tokens_persists_single_assistant_message(monkeypatch):
         1, "What happened?", [{"role": "user", "parts": [{"text": "hi"}]}]
     )
 
+    # Nothing is read after the save, which would hold a transaction open.
+    assert not tasks_module.meeting_chat_task.session.in_transaction()
     pub = _FakePublisher.instances[0]
     assert [e for e in pub.events if e[0] != "close"] == [
         ("tok", "Hel"),

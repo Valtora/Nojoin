@@ -124,9 +124,13 @@ def _store_answer(
 ) -> None:
     """Save the answer, then offer the notes it proposes, if it does."""
     session.add(answer)
+    session.flush()
+    # Read before the commit: a read after it would open another transaction,
+    # held for as long as the session.
+    message_id, proposal = answer.id, answer.notes_proposal
     session.commit()
-    if answer.notes_proposal is not None and answer.id is not None:
-        publisher.publish_proposal(answer.id, answer.notes_proposal)
+    if proposal is not None and message_id is not None:
+        publisher.publish_proposal(message_id, proposal)
 
 
 def _relay_failure(
