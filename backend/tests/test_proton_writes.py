@@ -349,9 +349,10 @@ async def test_a_reply_goes_to_the_organiser_by_default(session_maker, helper) -
     )
     helper.ok("send_itip", {"sent": [{"email": "bob@example.org"}], "failed": []})
 
-    result = await respond_to_calendar_invitation(
+    held = await respond_to_calendar_invitation(
         event_id, "accepted", note="Will be there"
     )
+    result = (await approve_pending(held)).result
 
     (respond,) = _requests(helper, "respond")
     assert respond["response"] == "accepted"

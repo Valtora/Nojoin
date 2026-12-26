@@ -144,8 +144,9 @@ async def test_refresh_waits_for_a_bump_in_progress_and_is_refused(
 
 
 @pytest.mark.anyio
-async def test_bump_during_a_refresh_revokes_the_token_it_issues(
-    sessions, isolated_keyring, monkeypatch
+@pytest.mark.parametrize("ending", ["bump", "disconnect"])
+async def test_ending_access_during_a_refresh_revokes_the_token_it_issues(
+    sessions, isolated_keyring, monkeypatch, ending
 ):
     user_id, refresh_token = await _seed(sessions)
 
@@ -160,26 +161,31 @@ async def test_bump_during_a_refresh_revokes_the_token_it_issues(
         await release.wait()
         return await issue(db, grant)
 
-    async def bump() -> None:
+    async def end_access() -> None:
         async with sessions() as db:
+            if ending == "disconnect":
+                await oauth_service.revoke_grant_for_user(
+                    db, grant_id="grant-1", user_id=user_id
+                )
+                return
             user = await db.get(User, user_id)
             await bump_user_token_version(db, user)
 
     monkeypatch.setattr(oauth_service, "_issue_refresh_token", held_issue)
     refreshing = asyncio.ensure_future(_refresh(sessions, refresh_token))
-    bumping = None
+    ended = None
     try:
         await asyncio.wait_for(reached.wait(), timeout=5)
-        bumping = asyncio.ensure_future(bump())
+        ended = asyncio.ensure_future(end_access())
         await asyncio.sleep(BLOCK_PROBE_SECONDS)
-        bump_waited = not bumping.done()
+        waited = not ended.done()
     finally:
         # Let both transactions end even when an assertion fails, or the
         # held refresh keeps its locks and the schema teardown never runs.
         release.set()
-        issued, _ = await asyncio.gather(refreshing, bumping or asyncio.sleep(0))
+        issued, _ = await asyncio.gather(refreshing, ended or asyncio.sleep(0))
 
-    assert bump_waited, "bump did not wait for the refresh in flight"
+    assert waited, f"the {ending} did not wait for the refresh in flight"
     assert issued["refresh_token"] != refresh_token
     assert await _live_tokens(sessions, user_id) == []
     with pytest.raises(oauth_service.OAuthError):

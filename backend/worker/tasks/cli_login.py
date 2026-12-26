@@ -12,6 +12,7 @@ one sign-in at a time: ``attempt`` names it, and a task whose attempt the user h
 replaced by starting again ends within a few seconds, or before it begins.
 """
 
+from backend.core.single_flight import release_claim
 from backend.processing.cli.codex_login import (
     CodexLoginError,
     CodexLoginReplaced,
@@ -96,13 +97,18 @@ def _wipe_auth_json(user_id: int) -> None:
     name="backend.worker.tasks.refresh_codex_models_task",
     bind=True,  # noqa: F405
 )
-def refresh_codex_models_task(self) -> None:
-    """Fetch the codex model catalogue and cache it for the model picker."""
+def refresh_codex_models_task(self, claim_token: str | None = None) -> None:
+    """Fetch the codex model catalogue and cache it for the model picker.
+
+    ``claim_token`` is the caller's hold on the one fetch allowed at a time,
+    freed once there is a catalogue to serve."""
     from backend.processing.cli.codex_models import fetch_model_catalog
 
     models = fetch_model_catalog()
     if models:
         codex_oauth.publish_model_catalog(models)
+        if claim_token:
+            release_claim(codex_oauth.CATALOG_REFRESH_CLAIM, claim_token)
         logger.info(  # noqa: F405
             "Refreshed Codex model catalogue (%d models).", len(models)
         )

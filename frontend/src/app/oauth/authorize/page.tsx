@@ -363,10 +363,10 @@ function AuthorizeContent() {
                       In your library, archived and binned items can be
                       restored and transcript edits are tracked. Calendar
                       changes happen at your calendar provider: a cancelled
-                      event is removed there. Invitations, updates and
-                      cancellations wait for your approval in Nojoin before
-                      anyone is emailed. {appLabel} can answer an invitation
-                      without it, and the reply goes to the organiser.
+                      event is removed there. Invitations, updates,
+                      cancellations and answers with a note wait for your
+                      approval in Nojoin before anyone is emailed. An answer
+                      without a note goes to the organiser at once.
                     </>
                   )}
                 </p>

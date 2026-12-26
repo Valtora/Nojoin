@@ -23,19 +23,37 @@ export const SEND_APPROVAL_KINDS: Record<CalendarSendApproval["action"], string>
   create: "New invitation",
   update: "Update",
   cancel: "Cancellation",
+  respond: "Answer to invitation",
 };
 
 const KIND_PHRASES: Record<CalendarSendApproval["action"], string> = {
   create: "an invitation to",
   update: "an update to",
   cancel: "a cancellation of",
+  respond: "your answer and a note about",
 };
 
 export const RECIPIENT_KINDS: Record<CalendarSendApprovalRecipient["kind"], string> = {
   invitation: "Invitation",
   update: "Update",
   cancellation: "Cancellation",
+  reply: "Reply",
 };
+
+const NOT_ANSWERED = "Not answered";
+
+const ANSWERS: Record<string, string> = {
+  accepted: "Accepted",
+  tentative: "Tentative",
+  declined: "Declined",
+};
+
+/** The answer a held reply would give, and the one the invitation keeps until then. */
+export function answerChange(approval: CalendarSendApproval): { answer: string; current: string } {
+  const change = approval.changes.find((item) => item.field === "my_response");
+  const name = (value: unknown) => ANSWERS[String(value)] ?? NOT_ANSWERED;
+  return { answer: name(change?.after), current: name(change?.before) };
+}
 
 function whom(recipients: CalendarSendApprovalRecipient[]): string {
   if (recipients.length === 1) {

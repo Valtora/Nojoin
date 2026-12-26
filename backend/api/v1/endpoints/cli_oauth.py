@@ -25,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.api.deps import get_current_admin_user, get_current_user, get_db
 from backend.api.params import PageLimit, PageOffset
+from backend.core.single_flight import claim, release_claim
 from backend.core.task_dispatch import dispatch_task
 from backend.models.cli_oauth import (
     CliOAuthCredential,
@@ -354,6 +355,29 @@ async def get_cli_oauth_status(
     return await _full_status(db, current_user.id)
 
 
+async def _queue_codex_models_refresh() -> None:
+    """Fetch the Codex catalogue in worker-io, unless a fetch is already due.
+
+    A job that waited out its claim is dropped, since a later call has queued
+    another by then or nobody is asking any more.
+    """
+    ttl = codex_oauth.CATALOG_REFRESH_TTL_SECONDS
+    token = await run_in_threadpool(
+        claim, codex_oauth.CATALOG_REFRESH_CLAIM, ttl_seconds=ttl
+    )
+    if token is None:
+        return
+    try:
+        await dispatch_task(
+            "backend.worker.tasks.refresh_codex_models_task",
+            kwargs={"claim_token": token},
+            expires=ttl,
+        )
+    except Exception:
+        await run_in_threadpool(release_claim, codex_oauth.CATALOG_REFRESH_CLAIM, token)
+        raise
+
+
 @router.get("/codex/models", response_model=CliCodexModelsRead)
 async def get_codex_models(
     current_user: User = Depends(get_current_user),
@@ -367,7 +391,7 @@ async def get_codex_models(
             models=[CliCodexModel(**model) for model in cached], source="live"
         )
     # Warm the cache for next time (runs in worker-io); serve the fallback now.
-    await dispatch_task("backend.worker.tasks.refresh_codex_models_task")
+    await _queue_codex_models_refresh()
     return CliCodexModelsRead(models=_CODEX_FALLBACK_MODELS, source="fallback")
 
 
@@ -404,7 +428,7 @@ async def refresh_codex_models(
     stale list it was pressed to replace.
     """
     await codex_oauth.clear_model_catalog()
-    await dispatch_task("backend.worker.tasks.refresh_codex_models_task")
+    await _queue_codex_models_refresh()
     return CliCodexModelsRead(models=_CODEX_FALLBACK_MODELS, source="fallback")
 
 
