@@ -7,7 +7,9 @@ from fastapi import HTTPException, Request, UploadFile
 
 logger = logging.getLogger(__name__)
 
-# Size limit configuration (defaults in bytes)
+# Size limit configuration (defaults in bytes). The bundled nginx limits each
+# upload route too (client_max_body_size in nginx/nginx.conf) and refuses a larger
+# upload whatever the API allows, so raise the route's limit there as well.
 UPLOAD_LIMIT_SEGMENT = int(os.getenv("UPLOAD_LIMIT_SEGMENT", 15 * 1024 * 1024))
 UPLOAD_LIMIT_LEGACY_RECORDING = int(
     os.getenv("UPLOAD_LIMIT_LEGACY_RECORDING", 250 * 1024 * 1024)

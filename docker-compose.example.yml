@@ -446,8 +446,9 @@ services:
     image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     user: "10001:10001"
     read_only: true
-    # Request bodies are collected here, up to 2 MB each. Uploads are not
-    # (nginx/upload.conf). The size keeps them from filling the host's memory.
+    # Request bodies are collected here, up to 2 MB each, or 4 MB for the MCP
+    # connector. Uploads and whole transcripts are not (nginx/upload.conf). The
+    # size keeps them from filling the host's memory.
     tmpfs: ["/tmp:size=256m"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

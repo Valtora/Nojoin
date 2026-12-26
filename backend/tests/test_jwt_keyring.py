@@ -50,6 +50,23 @@ def test_session_token_round_trip_carries_jti_iat_and_tv(isolated_keyring):
     assert "iat" in decoded
 
 
+def test_the_first_keyring_is_the_one_another_process_was_quicker_to_write(
+    isolated_keyring, monkeypatch
+):
+    keyring_file = isolated_keyring / ".secret_keys.json"
+    quicker = {"active": "k_first", "keys": {"k_first": "a" * 64}}
+    new_kid = security._new_kid
+
+    def another_process_writes_first() -> str:
+        keyring_file.write_text(json.dumps(quicker), encoding="utf-8")
+        return new_kid()
+
+    monkeypatch.setattr(security, "_new_kid", another_process_writes_first)
+
+    assert security.get_signing_keyring() == quicker
+    assert json.loads(keyring_file.read_text(encoding="utf-8")) == quicker
+
+
 def test_keyring_rotation_keeps_old_tokens_verifying(isolated_keyring):
     token_before = security.create_access_token(
         "alice",

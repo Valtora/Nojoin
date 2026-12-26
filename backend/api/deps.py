@@ -292,7 +292,14 @@ async def get_authenticated_token_details(
             headers={"WWW-Authenticate": "Bearer"},
         )
     if not user.is_active:
-        raise HTTPException(status_code=400, detail="Inactive user")
+        # 401, like any session that has ended: the web app then asks for a
+        # sign-in instead of retrying, and nginx's check before an upload
+        # (nginx/upload.conf) passes on only a 401 or a 403.
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Inactive user",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     if token_type in REVOCABLE_TOKEN_TYPES:
         token_version = payload.get("tv")

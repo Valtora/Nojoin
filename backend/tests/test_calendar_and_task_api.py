@@ -1127,6 +1127,14 @@ async def test_calendar_dashboard_includes_unlinked_recordings_and_deduplicates_
         recording_id=601,
         tag_id=1001,
     )
+    # Somebody the meeting is shared with put their own tag on it (excluded)
+    await seed_tag(test_session_maker, tag_id=1002, name="Client", user_id=2)
+    await seed_recording_tag(
+        test_session_maker,
+        row_id=1102,
+        recording_id=601,
+        tag_id=1002,
+    )
     await seed_recording(
         test_session_maker,
         recording_id=602,

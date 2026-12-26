@@ -20,7 +20,9 @@ import logging
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from itertools import chain, islice
 from pathlib import Path
+from typing import BinaryIO
 
 from backend.utils.path_manager import PathManager
 
@@ -58,13 +60,16 @@ def logs_directory() -> Path:
     return PathManager().user_data_directory / "logs"
 
 
+def _log_names(service: str, directory: Path | None) -> list[Path]:
+    """The current file and its rotated copies, newest first."""
+    base = (directory or logs_directory()) / f"{service}.log"
+    copies = range(1, ROTATED_COPIES + 1)
+    return [base, *(base.with_name(f"{base.name}.{index}") for index in copies)]
+
+
 def log_files(service: str, directory: Path | None = None) -> list[Path]:
     """The service's log files that exist, oldest first."""
-    base = (directory or logs_directory()) / f"{service}.log"
-    candidates = [
-        base.with_name(f"{base.name}.{index}") for index in range(ROTATED_COPIES, 0, -1)
-    ]
-    return [path for path in [*candidates, base] if path.is_file()]
+    return [path for path in _log_names(service, directory)[::-1] if path.is_file()]
 
 
 def one_service_log(files: Sequence[Path]) -> Iterator[bytes]:
@@ -79,38 +84,74 @@ def one_service_log(files: Sequence[Path]) -> Iterator[bytes]:
             continue
 
 
-def _reverse_lines(path: Path, block: int = 65536) -> Iterator[bytes]:
-    """The file's complete lines, last first, read from the end."""
-    with path.open("rb") as handle:
+def _open_each(newest_first: Iterable[Path]) -> dict[Path, BinaryIO]:
+    """The files that exist, each opened once and standing at its end.
+
+    Newest first, because a rotation gives a file the next older name: one that
+    moves meanwhile is met again and skipped, where the other way round it
+    would be missed.
+    """
+    opened: dict[Path, BinaryIO] = {}
+    for path in newest_first:
+        try:
+            handle = path.open("rb")
+        except FileNotFoundError:
+            continue
+        if any(_same_file(handle, other) for other in opened.values()):
+            handle.close()
+            continue
         handle.seek(0, os.SEEK_END)
-        position = handle.tell()
-        remainder = b""
-        while position > 0:
-            step = min(block, position)
-            position -= step
-            handle.seek(position)
-            data = handle.read(step) + remainder
-            lines = data.split(b"\n")
-            remainder = lines.pop(0)
-            for line in reversed(lines):
-                if line:
-                    yield line + b"\n"
-        if remainder:
-            yield remainder + b"\n"
+        opened[path] = handle
+    return opened
+
+
+def _same_file(handle: BinaryIO, other: BinaryIO | Path) -> bool:
+    status = os.stat(other if isinstance(other, Path) else other.fileno())
+    return os.path.samestat(os.fstat(handle.fileno()), status)
+
+
+def _newer_file(handle: BinaryIO | None, path: Path) -> BinaryIO | None:
+    """The file at ``path``, opened, once it is no longer the one in ``handle``."""
+    try:
+        if handle and _same_file(handle, path):
+            return None
+        return path.open("rb")
+    except FileNotFoundError:
+        # No log yet, or between the two steps of a rotation.
+        return None
+
+
+def _reverse_lines(handle: BinaryIO, block: int = 65536) -> Iterator[bytes]:
+    """The lines before the handle's position, last first."""
+    position = handle.tell()
+    remainder = b""
+    while position > 0:
+        step = min(block, position)
+        position -= step
+        handle.seek(position)
+        data = handle.read(step) + remainder
+        lines = data.split(b"\n")
+        remainder = lines.pop(0)
+        for line in reversed(lines):
+            if line:
+                yield line + b"\n"
+    if remainder:
+        yield remainder + b"\n"
+
+
+def _newest_lines(newest_first: Iterable[BinaryIO], count: int) -> list[bytes]:
+    lines = chain.from_iterable(_reverse_lines(handle) for handle in newest_first)
+    return list(islice(lines, count))[::-1]
 
 
 def tail_lines(files: Sequence[Path], count: int) -> list[bytes]:
     """The newest ``count`` lines across ``files`` (oldest first), in order."""
-    newest_first: list[bytes] = []
-    for path in reversed(files):
-        try:
-            for line in _reverse_lines(path):
-                newest_first.append(line)
-                if len(newest_first) >= count:
-                    return newest_first[::-1]
-        except FileNotFoundError:
-            continue
-    return newest_first[::-1]
+    opened = _open_each(reversed(files))
+    try:
+        return _newest_lines(opened.values(), count)
+    finally:
+        for handle in opened.values():
+            handle.close()
 
 
 def _keyed(prefix: bytes, lines: Iterable[bytes]) -> Iterator[tuple[bytes, bytes]]:
@@ -157,43 +198,39 @@ def follow(
     file is rotated it carries on from the start of the new one. A service with
     no log yet is waited for.
     """
-    path = (directory or logs_directory()) / f"{service}.log"
-    yield from tail_lines(log_files(service, directory), tail)
-    handle = None
-    inode = None
-    pending = b""
+    path, *copies = _log_names(service, directory)
+    opened = _open_each([path, *copies])
+    # The current file is opened before the tail is read and stays open, so a
+    # line written meanwhile comes after the point this carries on from.
+    handle = opened.get(path)
     try:
-        try:
-            handle = path.open("rb")
-            handle.seek(0, os.SEEK_END)
-            inode = os.fstat(handle.fileno()).st_ino
-        except FileNotFoundError:
-            handle = None
+        end = handle.tell() if handle else 0
+        newest = _newest_lines(opened.values(), tail)
+        for copy in copies:
+            if copy in opened:
+                opened[copy].close()
+        if handle:
+            handle.seek(end)
+        yield from newest
+
+        pending = b""
         while not should_stop():
             data = handle.read(65536) if handle else b""
-            if data:
-                pending += data
-                *lines, pending = pending.split(b"\n")
-                for line in lines:
-                    yield line + b"\n"
-                continue
-            time.sleep(interval)
-            try:
-                current = os.stat(path).st_ino
-            except FileNotFoundError:
-                continue
-            if handle is None or current != inode:
-                # Rotated, or created at last: read what the old file still
-                # had, then the new one from its start.
-                if handle is not None:
-                    rest = handle.read()
+            if not data:
+                time.sleep(interval)
+                newer = _newer_file(handle, path)
+                if newer is None:
+                    continue
+                # Read what the old file still had, then the new one from its
+                # start.
+                if handle:
+                    data = handle.read()
                     handle.close()
-                    pending += rest
-                    *lines, pending = pending.split(b"\n")
-                    for line in lines:
-                        yield line + b"\n"
-                handle = path.open("rb")
-                inode = current
+                handle = newer
+            pending += data
+            *lines, pending = pending.split(b"\n")
+            for line in lines:
+                yield line + b"\n"
     finally:
-        if handle is not None:
+        if handle:
             handle.close()

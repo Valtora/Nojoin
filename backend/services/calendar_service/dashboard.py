@@ -29,8 +29,8 @@ from backend.models.calendar import (
 )
 from backend.models.recording import Recording
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
-from backend.models.tag import RecordingTag, Tag
 from backend.models.user import User
+from backend.services.recording_tag_reads import load_tags_by_recording
 from backend.utils.timezones import (
     get_timezone,
     get_user_timezone_name,
@@ -223,37 +223,18 @@ async def _get_dashboard_recording_speaker_names(
 async def _get_dashboard_recording_tags(
     db: AsyncSession,
     recording_ids: list[int],
+    *,
+    user_id: int,
 ) -> dict[int, list[CalendarDashboardTagRead]]:
-    if not recording_ids:
-        return {}
-
-    statement = (
-        select(
-            RecordingTag.recording_id,
-            Tag.id,
-            Tag.name,
-            Tag.color,
-        )
-        .select_from(RecordingTag)
-        .join(Tag, RecordingTag.tag_id == Tag.id)
-        .where(RecordingTag.recording_id.in_(recording_ids))
-    )
-    rows = (await db.execute(statement)).all()
-
-    tags_by_recording_id: dict[int, list[CalendarDashboardTagRead]] = {}
-    for recording_id, tag_id, tag_name, tag_color in rows:
-        tags_by_recording_id.setdefault(recording_id, []).append(
-            CalendarDashboardTagRead(
-                id=tag_id,
-                name=tag_name,
-                color=tag_color,
-            )
-        )
-
-    for tags in tags_by_recording_id.values():
-        tags.sort(key=lambda tag: (tag.name.casefold(), tag.id))
-
-    return tags_by_recording_id
+    """``user_id``'s own tags on each recording, by name. Tags are personal."""
+    tags_by_recording = await load_tags_by_recording(db, recording_ids, user_id=user_id)
+    return {
+        recording_id: [
+            CalendarDashboardTagRead(id=tag.id, name=tag.name, color=tag.color)
+            for tag in sorted(tags, key=lambda tag: (tag.name.casefold(), tag.id))
+        ]
+        for recording_id, tags in tags_by_recording.items()
+    }
 
 
 def _to_dashboard_recording(
@@ -403,6 +384,7 @@ async def get_dashboard_summary(
     recording_tags_by_id = await _get_dashboard_recording_tags(
         db,
         all_dashboard_recording_ids,
+        user_id=user.id,
     )
 
     if events or unlinked_recordings:

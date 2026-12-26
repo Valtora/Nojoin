@@ -13,6 +13,7 @@ import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
+from backend.utils.key_file import create_key_file, replace_key_file
 from backend.utils.path_manager import path_manager
 from backend.utils.time import utc_now
 
@@ -137,20 +138,21 @@ def _key_file_access_error(
     )
 
 
-def _write_keyring_file(data: dict[str, Any]) -> None:
+def _keyring_text(data: dict[str, Any]) -> str:
+    return json.dumps(data, indent=2, sort_keys=True)
+
+
+def _create_keyring_file(data: dict[str, Any]) -> dict[str, Any]:
+    """Store the first keyring, and return the one that every process uses.
+
+    That is ``data``, or the keyring of another process that was quicker.
+    """
     keyring_file = _keyring_path()
-    keyring_file.parent.mkdir(parents=True, exist_ok=True)
-    keyring_file.write_text(
-        json.dumps(data, indent=2, sort_keys=True), encoding="utf-8"
-    )
-    try:
-        keyring_file.chmod(0o600)
-    except OSError as e:
-        logger.warning(
-            "Could not set owner-only permissions on keyring file %s: %s",
-            keyring_file,
-            e,
-        )
+    create_key_file(keyring_file, _keyring_text(data))
+    keyring = _read_keyring_file()
+    if keyring is None:
+        raise FileNotFoundError(f"{keyring_file} was removed while it was in use")
+    return keyring
 
 
 def _read_legacy_key(legacy_file: Path) -> Optional[str]:
@@ -176,7 +178,7 @@ def _bootstrap_keyring() -> dict[str, Any]:
             "active": DEFAULT_LEGACY_KID,
             "keys": {DEFAULT_LEGACY_KID: legacy_value},
         }
-        _write_keyring_file(data)
+        data = _create_keyring_file(data)
         try:
             legacy_file.replace(legacy_file.with_name(f"{legacy_file.name}.migrated"))
         except OSError:
@@ -191,9 +193,7 @@ def _bootstrap_keyring() -> dict[str, Any]:
         return data
 
     kid = _new_kid()
-    data = {"active": kid, "keys": {kid: secrets.token_hex(32)}}
-    _write_keyring_file(data)
-    return data
+    return _create_keyring_file({"active": kid, "keys": {kid: secrets.token_hex(32)}})
 
 
 def _load_keyring() -> dict[str, Any]:
@@ -261,7 +261,7 @@ def rotate_signing_key(*, retire_others: bool = False) -> str:
             existing["keys"] = {}
         existing["keys"][new_kid] = secrets.token_hex(32)
         existing["active"] = new_kid
-        _write_keyring_file(existing)
+        replace_key_file(_keyring_path(), _keyring_text(existing))
         logger.info("Rotated JWT signing key. New active kid=%s.", new_kid)
         return new_kid
 
@@ -280,7 +280,7 @@ def prune_signing_keys(keep_kids: set[str]) -> list[str]:
         for kid in removed:
             existing["keys"].pop(kid, None)
         if removed:
-            _write_keyring_file(existing)
+            replace_key_file(_keyring_path(), _keyring_text(existing))
             logger.info("Pruned retired JWT signing keys: %s", removed)
         return removed
 
@@ -305,16 +305,7 @@ def _migrate_legacy_secret_file(
         current_value = current_key_file.read_text(encoding="utf-8").strip()
 
     if current_value != legacy_value:
-        current_key_file.parent.mkdir(parents=True, exist_ok=True)
-        current_key_file.write_text(legacy_value, encoding="utf-8")
-        try:
-            current_key_file.chmod(0o600)
-        except OSError as e:
-            logger.warning(
-                "Could not set owner-only permissions on migrated secret file %s: %s",
-                current_key_file,
-                e,
-            )
+        replace_key_file(current_key_file, legacy_value)
         logger.warning(
             "Migrated legacy SECRET_KEY from %s to %s so tokens survive container restarts.",
             legacy_key_file,

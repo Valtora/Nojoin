@@ -39,6 +39,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - In a meeting shared with you, the Analytics tab, exports and the MCP connector compare people with each other but not with their usual figures, which come from the owner's other meetings. The owner still gets both (#1361).
 - Filtering by a tag, in the recordings list, a connected assistant's search and the **Context** tags of Meeting Chat, matches your own tags only (#1361).
+- The dashboard shows only your own tags on a meeting you share. It also showed the tags that the people you share it with put on it (#1366).
 
 ### Notes and AI providers
 
@@ -54,9 +55,11 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - **Invitations** loads again after the account that made one has been deleted (#1364).
 - Changing your password allows 10 attempts in 10 minutes for each user and client address (#1364).
 - The live log view closes within about a minute once its user can no longer open it, for example after they sign out in another tab or are deactivated (#1364).
+- The live log no longer skips a line written while it opens (#1366).
 
 ### API and MCP
 
+- A token or session of a deactivated account gets `401` with the detail "Inactive user", where it got `400`. A browser that is still uploading a recording for that account asks for a sign-in instead of trying again (#1366).
 - In the tasks API, a linked meeting that is no longer shared with the caller has a null `status` and `duration_seconds` (#1361).
 - Disconnecting an app under **Settings > Integrations > Connected apps** ends its access at its next request, not when its access token expires within the hour (#1363).
 - A connected app that exchanges its sign-in code twice, or uses a refresh token that has already been replaced, loses access at once and must be connected again (#1363).
@@ -64,9 +67,9 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Deployment and dependencies
 
-- The bundled nginx limits a request to the size its route needs: 500 MB for a recording or backup sent in one request, 255 MB for documents and files on notes, 16 MB for capture segments and upload parts, 4 MB for the MCP connector and 2 MB for everything else. It checks the sign-in of an upload before it accepts the body, and an upload that is too large gets a message the web app shows (#1362).
+- The bundled nginx limits a request to the size its route needs: 500 MB for a recording or backup sent in one request, 255 MB for documents and files on notes, 40 MB for a whole transcript saved through the API, 16 MB for capture segments and upload parts, 4 MB for the MCP connector and 2 MB for everything else. It checks the sign-in of an upload or a whole transcript before it accepts the body, and an upload that is too large gets a message the web app shows (#1362, #1366).
 - In `docker-compose.example.yml`, PostgreSQL and Redis move to an internal network that only the api and the workers join, `worker-parse` receives only the settings and folders that reading documents needs, and nginx's temporary storage is capped at 256 MB (#1362).
-- `.env.example` leaves `DATA_ENCRYPTION_KEY` empty, so that a new install generates its own key and keeps it in `data/.data_encryption_key` (#1362).
+- `.env.example` leaves `DATA_ENCRYPTION_KEY` empty, so that a new install generates its own key and keeps it in `data/.data_encryption_key` (#1362). Every process uses the one key when several need it at the same moment, and an empty key file is reported by name in the log instead of being used (#1366).
 - A restore reads its archive only from `data/temp_restores`, where Nojoin puts uploaded archives (#1362).
 - Rate limits count an IPv6 client by its /64 network, or by its own address when that is a private one, such as a Tailscale device's. If Nojoin sits behind an edge proxy, tunnel or other gateway, list it in `NOJOIN_TRUSTED_PROXIES`, or all your remote users share one limit ([DEPLOYMENT.md](../DEPLOYMENT.md#trusted-proxy-ips-for-rate-limiting)) (#1364).
 

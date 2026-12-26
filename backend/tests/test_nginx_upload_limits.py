@@ -1,7 +1,7 @@
-"""The bundled nginx takes a large body only where the API takes a file.
+"""The bundled nginx takes a large body only where the API needs one.
 
-``client_max_body_size`` is small for the whole server, and the upload routes
-get a larger one each in ``nginx.conf``. A new upload route that nobody adds
+``client_max_body_size`` is small for the whole server, and the routes that take
+a file or a whole transcript get a larger one each in ``nginx.conf``. A new upload route that nobody adds
 there works in development and answers 413 behind the bundled proxy, so the
 list is checked against the API's own schema.
 """
@@ -9,6 +9,7 @@ list is checked against the API's own schema.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from fastapi import FastAPI
 
@@ -46,6 +47,10 @@ LARGEST_FILE = {
     # The API allows more, but a larger archive is restored in parts.
     "/api/v1/backup/import": 499 * MB,
 }
+# The other large bodies, by the largest each route has to take. A transcript of
+# twelve hours with word timings is about 27 MB, and 37 MB with a non-Latin
+# script escaped.
+LARGEST_JSON = {"/api/v1/transcripts/{recording_id}/segments": 37 * MB}
 # A file's part headers, boundaries and the other form fields.
 MULTIPART_OVERHEAD = 64 * 1024
 
@@ -73,10 +78,14 @@ def _upload_locations() -> dict[re.Pattern[str], Block]:
     }
 
 
-def _routes_taking_a_file() -> set[str]:
+def _api_schema() -> dict[str, Any]:
     app = FastAPI()
     app.include_router(api_router, prefix="/api/v1")
-    schema = app.openapi()
+    return app.openapi()
+
+
+def _routes_taking_a_file() -> set[str]:
+    schema = _api_schema()
     taking: set[str] = set()
     for path, operations in schema["paths"].items():
         for operation in operations.values():
@@ -98,10 +107,10 @@ def _routes_taking_a_file() -> set[str]:
     return taking
 
 
-def test_every_upload_route_takes_its_largest_file_through_the_proxy() -> None:
+def test_every_large_body_fits_through_the_proxy() -> None:
     assert _routes_taking_a_file() == LARGEST_FILE.keys()
     locations = _upload_locations()
-    for route, largest in LARGEST_FILE.items():
+    for route, largest in (LARGEST_FILE | LARGEST_JSON).items():
         path = re.sub(r"\{\w+\}", "7f3c", route)
         (block,) = [b for pattern, b in locations.items() if pattern.search(path)]
         assert _max_body(block) >= largest + MULTIPART_OVERHEAD, route
@@ -124,5 +133,15 @@ def test_a_large_body_is_taken_only_with_a_session_and_never_collected() -> None
     steps = {b.name.removeprefix("location = "): b for b in own_steps.children}
     session = steps[_directive(upload, "auth_request")]
     assert _directive(session, "proxy_pass").endswith("/api/v1/users/me")
+    # No method that takes a body on these paths skips the check.
+    (condition,) = [b.name for b in session.children]
+    skipped = re.fullmatch(r"if \(\$request_method ~ (\S+)\)", condition)
+    assert skipped, condition
+    paths = _api_schema()["paths"]
+    for route in LARGEST_FILE | LARGEST_JSON:
+        methods = [m for m, op in paths[route].items() if "requestBody" in op]
+        assert methods, route
+        for method in methods:
+            assert not re.search(skipped[1], method.upper()), (method, route)
     pages = {d.split()[-1] for d in upload.directives if d.startswith("error_page")}
     assert pages <= steps.keys()
