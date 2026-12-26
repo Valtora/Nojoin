@@ -1174,7 +1174,7 @@ services:
 
   nginx-dev:
     container_name: nojoin-dev-nginx
-    image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+    image: nginx:1.31.11-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
     user: "10001:10001"
     read_only: true
     tmpfs: [/tmp]
