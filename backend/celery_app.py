@@ -334,7 +334,8 @@ celery_app.conf.update(
             "task": "backend.worker.tasks.renew_calendar_push_channels_task",
             "schedule": 1800.0,
         },
-        # The assistants' change log is kept 12 months (docs/MCP.md).
+        # The assistants' change log is kept 12 months (docs/MCP.md). Their
+        # expired refresh tokens go in the same run.
         "prune-mcp-write-audit-every-24h": {
             "task": "backend.worker.tasks.prune_mcp_write_audit_task",
             "schedule": 86400.0,

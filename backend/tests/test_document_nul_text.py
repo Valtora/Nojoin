@@ -69,7 +69,7 @@ def parse(monkeypatch: pytest.MonkeyPatch) -> Iterator[Parse]:
             "_resolve_vision",
             lambda *_args: (backend, backend is not None, None),
         )
-        monkeypatch.setattr(documents_task, "ocr_images", lambda _images: ocr)
+        monkeypatch.setattr(documents_task, "ocr_images", lambda *_: ocr)
         document = Document(
             id=1,
             recording_id=10,

@@ -28,7 +28,7 @@ from backend.models.recording import (
     recording_is_discardable,
 )
 from backend.models.speaker import GlobalSpeakerRead, RecordingSpeaker
-from backend.models.tag import Tag, TagRead
+from backend.models.tag import TagRead
 from backend.models.transcript import Transcript
 from backend.processing.embedding import (
     LIBRARY_VOICEPRINT_MIN_SPEECH_S,
@@ -691,14 +691,13 @@ def serialize_recording(
     processing_eta_sample_size: int = 0,
     include_transcript: bool = False,
     include_speakers: bool = False,
-    include_tags: bool = False,
     include_calendar_event: bool = False,
     calendar_event: Optional[CalendarEvent] = None,
     transcript_segments_override: Optional[list[dict]] = None,
     transcript_text_override: Optional[str] = None,
     transcript_retry_keeps_lines: bool = False,
     speakers_override: Optional[list[RecordingSpeaker]] = None,
-    tags_override: Optional[Sequence[TagRead]] = None,
+    tags: Sequence[TagRead] = (),
     captured_audio_seconds: Optional[float] = None,
     capture_playback_sequence: Optional[int] = None,
     live_audio_ms: Optional[int] = None,
@@ -707,6 +706,11 @@ def serialize_recording(
     owner: Optional[RecordingOwnerRead] = None,
     can_leave: bool = False,
 ) -> RecordingPublicRead:
+    """``recording`` as the API gives it to one reader.
+
+    ``tags`` are the reader's own tags on it, since tags are personal and
+    ``recording.tags`` holds everyone's.
+    """
     transcript = None
     notice = None
     if include_transcript and recording.transcript is not None:
@@ -742,17 +746,6 @@ def serialize_recording(
             for speaker in source_speakers
             if not speaker.merged_into_id
         ]
-
-    tags: list[TagRead] = []
-    if tags_override is not None:
-        # A list reads its whole page's tags in one query
-        # (backend/services/recording_tag_reads.py) rather than per row.
-        tags = list(tags_override)
-    elif include_tags and getattr(recording, "tags", None):
-        for recording_tag in recording.tags:
-            tag = getattr(recording_tag, "tag", recording_tag)
-            if isinstance(tag, Tag):
-                tags.append(TagRead.model_validate(tag))
 
     calendar_event_link: Optional[CalendarEventLinkRead] = None
     if include_calendar_event and calendar_event is not None:
@@ -804,6 +797,6 @@ def serialize_recording(
         language_notice=LanguageNoticeRead(**notice) if notice else None,
         transcript=transcript,
         speakers=speakers,
-        tags=tags,
+        tags=list(tags),
         calendar_event=calendar_event_link,
     )

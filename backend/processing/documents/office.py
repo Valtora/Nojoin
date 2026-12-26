@@ -20,6 +20,7 @@ from backend.processing.engines.errors import is_task_interruption
 from backend.utils.vision import VisionImage
 
 from .markdown_tables import iter_non_empty, rows_to_markdown_table
+from .office_package import check_office_package
 from .types import DocumentSource, PageSource
 
 logger = logging.getLogger(__name__)
@@ -186,6 +187,7 @@ def _shape_content(
 def open_pptx(path: str, *, want_images: bool) -> DocumentSource:
     from pptx import Presentation
 
+    check_office_package(path)
     presentation = Presentation(path)
     slides = list(presentation.slides)
 
@@ -242,6 +244,26 @@ def _docx_body_blocks(document):
             yield Table(child, document)
 
 
+def _paragraph_style_names(document) -> dict[Optional[str], str]:
+    """Each paragraph style's name in lower case, by the id a paragraph gives.
+
+    ``None`` holds the default style, which a paragraph without a known style
+    takes. Read once, because ``paragraph.style`` searches every style in the
+    document each time it is asked.
+    """
+    from docx.enum.style import WD_STYLE_TYPE
+
+    names: dict[Optional[str], str] = {None: ""}
+    for style in document.styles:
+        if style.type != WD_STYLE_TYPE.PARAGRAPH:
+            continue
+        name = (style.name or "").lower()
+        names.setdefault(style.style_id, name)
+        if style.element.default:
+            names[None] = name
+    return names
+
+
 def _docx_images(document, *, want_images: bool) -> List[VisionImage]:
     """Every embedded image in the document.
 
@@ -280,6 +302,7 @@ class _DocxSectionBuilder:
         self.sections: List[PageSource] = []
         self._title: Optional[str] = None
         self._fragments: List[str] = []
+        self._length = 0
 
     def flush(self) -> None:
         body = "\n\n".join(iter_non_empty(self._fragments))
@@ -292,6 +315,7 @@ class _DocxSectionBuilder:
                 )
             )
         self._fragments = []
+        self._length = 0
         self._title = None
 
     def start_section(self, title: str) -> None:
@@ -300,9 +324,10 @@ class _DocxSectionBuilder:
 
     def add(self, fragment: str) -> None:
         self._fragments.append(fragment)
+        self._length += len(fragment)
         # Cut a runaway section that never meets another heading, so a
         # heading-free report does not collapse into one enormous page.
-        if sum(len(item) for item in self._fragments) >= DOCX_SECTION_CHAR_BUDGET:
+        if self._length >= DOCX_SECTION_CHAR_BUDGET:
             self.flush()
 
 
@@ -310,7 +335,9 @@ def open_docx(path: str, *, want_images: bool) -> DocumentSource:
     from docx import Document as DocxDocument
     from docx.table import Table
 
+    check_office_package(path)
     document = DocxDocument(path)
+    style_names = _paragraph_style_names(document)
     builder = _DocxSectionBuilder()
 
     for block in _docx_body_blocks(document):
@@ -322,7 +349,7 @@ def open_docx(path: str, *, want_images: bool) -> DocumentSource:
         text = (block.text or "").strip()
         if not text:
             continue
-        style = (getattr(block.style, "name", "") or "").lower()
+        style = style_names.get(block._p.style, style_names[None])
         if style.startswith("heading 1") or style.startswith("heading 2"):
             builder.start_section(text)
         else:

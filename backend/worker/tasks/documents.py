@@ -1,12 +1,15 @@
 """Document parsing: structural extraction, optional visual analysis, indexing.
 
-Runs on its own Celery lane. Parsing is unbounded by design -- there is no page
-cap -- so a large document can occupy a worker slot for a long time, and putting
-that on the shared io lane would starve Meeting Edge and meeting chat during a
-live recording.
+Runs on its own Celery lane. There is no page cap and no limit on the time spent
+waiting for an AI provider, so a large document can occupy a worker slot for a
+long time, and putting that on the shared io lane would starve Meeting Edge and
+meeting chat during a live recording.
 
-Two properties make an unbounded parse survivable:
+Three properties make so long a parse survivable:
 
+* What the server does itself, reading, local OCR and indexing, is limited in
+  time and memory (``documents.limits``). A document past a limit ends as
+  failed, with a message that says what to do.
 * Pages are persisted as they complete, so progress is real and a document
   whose worker died shows as stalled, for its user to have parsed again.
 * Vision calls fan out a few at a time, which cuts wall-clock on a long document
@@ -14,9 +17,11 @@ Two properties make an unbounded parse survivable:
 """
 
 import concurrent.futures
+import contextlib
+import itertools
 import logging
 import os
-from typing import List, Optional
+from typing import Callable, ContextManager, List, Optional
 
 from sqlalchemy import func, or_, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -27,6 +32,8 @@ from backend.models.context_chunk import ContextChunk
 from backend.models.document import Document, DocumentParseMode, DocumentStatus
 from backend.models.document_page import DocumentPage, PageParseMode
 from backend.processing.documents import (
+    DocumentLimitError,
+    DocumentLimits,
     UnsupportedDocumentError,
     chunk_page_content,
     is_rendered_page_format,
@@ -286,19 +293,35 @@ def _record_transcription(
         on_pictures_missed(transcription.left_out, failed)
 
 
-def _index_page(session, document: Document, page: DocumentPage) -> int:
-    """Embed and store the chunks for one page. Returns the chunk count."""
+def _index_page(
+    session,
+    document: Document,
+    page: DocumentPage,
+    working: Callable[[], ContextManager[None]] = contextlib.nullcontext,
+) -> int:
+    """Embed and store the chunks for one page. Returns the chunk count.
+
+    ``working`` is entered around each chunk, to count the time against the
+    document's limit (``DocumentLimits.working``).
+    """
     chunks = chunk_page_content(page.content)
     if not chunks:
         return 0
 
     from backend.processing.text_embedding import get_text_embedding_service
 
-    vectors = get_text_embedding_service().embed(chunks)
-    if not vectors or len(vectors) != len(chunks):
+    # One at a time: a chunk can fill the model's context, and the memory a
+    # batch needs is that of its longest chunk times its size. Only a page too
+    # long for one chunk has more than one.
+    service = get_text_embedding_service()
+    vectors: List = []
+    for chunk in chunks:
+        with working():
+            vectors.extend(service.embed([chunk]) or [])
+    if len(vectors) != len(chunks):
         logger.warning(
             "Embedding returned %s vectors for %s chunks on page %s",
-            len(vectors or []),
+            len(vectors),
             len(chunks),
             page.page_number,
         )
@@ -414,7 +437,7 @@ def process_document_task(
         _parse_document(session, document, file_path, requested_by_user_id)
 
     except Exception as e:  # noqa: BLE001 -- boundary: any parse failure marks the document
-        if is_task_interruption(e):
+        if is_task_interruption(e) and not isinstance(e, DocumentLimitError):
             # Not a parse failure: left PROCESSING, as a lost worker leaves it.
             raise
         _record_parse_failure(session, document, document_id, e)
@@ -448,7 +471,9 @@ def _record_parse_failure(
         # Deleted mid-parse, with its recording or on its own.
         logger.info("Document %s was deleted while parsing; stopped.", document_id)
         return
-    if not isinstance(error, UnsupportedDocumentError):
+    if isinstance(error, (DocumentLimitError, UnsupportedDocumentError)):
+        logger.warning("Document %s was not read: %s", document_id, error)
+    else:
         logger.error(
             "Failed to process document %s: %s", document_id, error, exc_info=error
         )
@@ -492,12 +517,14 @@ class _PageWriter:
         use_vision: bool,
         is_rendered: bool,
         already_parsed: int,
+        limits: Optional[DocumentLimits] = None,
     ) -> None:
         self._session = session
         self._document = document
         self._backend = backend
         self._is_rendered = is_rendered
         self._already_parsed = already_parsed
+        self._limits = limits or DocumentLimits()
         self.use_vision = use_vision
         self.warning: Optional[str] = None
         self.used_ocr = False
@@ -576,7 +603,7 @@ class _PageWriter:
             return None
         if len((page_source.text or "").strip()) >= OCR_TEXT_LAYER_THRESHOLD:
             return None
-        return ocr_images(page_source.images)
+        return ocr_images(page_source.images, self._limits.working)
 
     def flush(self, batch: List) -> None:
         if not batch:
@@ -751,7 +778,9 @@ def _parse_document(
         session, document, requested_by_user_id
     )
 
-    source = open_document(file_path, want_images=use_vision)
+    limits = DocumentLimits()
+    with limits.reading():
+        source = open_document(file_path, want_images=use_vision)
     is_rendered = is_rendered_page_format(file_path)
 
     document.page_count = source.page_count
@@ -767,17 +796,16 @@ def _parse_document(
         use_vision=use_vision,
         is_rendered=is_rendered,
         already_parsed=len(already_parsed),
+        limits=limits,
     )
 
-    pending: List = []
-    for page_source in source.pages():
-        if page_source.page_number in already_parsed:
-            continue
-        pending.append(page_source)
-        if len(pending) >= PAGE_FLUSH_BATCH:
-            writer.flush(pending)
-            pending = []
-    writer.flush(pending)
+    unread = (page for page in source.pages() if page.page_number not in already_parsed)
+    while True:
+        with limits.reading():
+            batch = list(itertools.islice(unread, PAGE_FLUSH_BATCH))
+        if not batch:
+            break
+        writer.flush(batch)
 
     # An image upload has no text layer at all, so a structural fallback
     # produces nothing. That is an error, not an empty success.
@@ -794,7 +822,7 @@ def _parse_document(
 
     total_chunks = 0
     for page in writer.stored:
-        total_chunks += _index_page(session, document, page)
+        total_chunks += _index_page(session, document, page, limits.working)
     session.commit()
 
     document.status = DocumentStatus.READY

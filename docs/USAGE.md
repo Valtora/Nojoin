@@ -505,6 +505,7 @@ Meeting notes are generated once, at the end of processing, from every document 
 - If the model fails on some pages, those pages keep the text Nojoin read without it, and the document card says how many. It also counts pictures the model failed on, and pictures Nojoin left out because it cannot open them, such as EMF or WMF drawings.
 - Without visual analysis, Nojoin uses OCR on your own server, which sends nothing anywhere and keeps scanned pages searchable but cannot describe a chart. Failing that, the document is parsed from its text layer. The document card says what was skipped; once a suitable model is configured, use **Parse again with visual analysis** on the card. Someone the meeting is shared with to view reads only that visual analysis did not read all of the file, since the reason can name the model of whoever added it.
 - PowerPoint, Word and Excel files are also read structurally, which recovers speaker notes, table cells and the values behind native charts. For a deck built mostly from SmartArt or drawn diagrams, export it to PDF first.
+- A file that unpacks to far more than a real document holds, or takes your server too long or too much memory to read, is marked failed, and the document card says what to do. Time spent waiting for your AI model does not count, so a long scan is read to the end.
 
 ### Meeting Titles and Summaries
 

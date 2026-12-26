@@ -11,7 +11,10 @@ behaves identically on a developer host without it and in the worker image.
 
 from __future__ import annotations
 
+import io
+
 import pytest
+from PIL import Image
 
 from backend.models.document_page import PageParseMode
 from backend.processing.documents import ocr as ocr_module
@@ -92,13 +95,38 @@ def test_one_unreadable_image_does_not_lose_the_others(monkeypatch):
     assert "Readable content" in result
 
 
+@pytest.mark.parametrize(
+    ("image_format", "read_at"), [("PNG", []), ("JPEG", [(60, 40)])]
+)
+def test_a_picture_with_too_many_pixels_is_halved_or_passed_over(
+    monkeypatch, image_format, read_at
+):
+    """Only a JPEG can be decoded at half its size."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (120, 80), "white").save(buffer, format=image_format)
+    sizes = []
+
+    def read(handle, *, config, timeout):
+        assert timeout == ocr_module.OCR_TIMEOUT_SECONDS
+        sizes.append(handle.size)
+        return ""
+
+    monkeypatch.setattr(ocr_module, "MAX_DECODED_PIXELS", 120 * 80 - 1)
+    monkeypatch.setattr(ocr_module, "ocr_is_available", lambda: True)
+    monkeypatch.setattr("pytesseract.image_to_string", read)
+
+    ocr_module.ocr_images([VisionImage(data=buffer.getvalue(), media_type="image/x")])
+
+    assert sizes == read_at
+
+
 # ---------------------------------------------------------------------------
 # When the tier runs
 # ---------------------------------------------------------------------------
 
 
 def _writer(monkeypatch, *, ocr_result):
-    monkeypatch.setattr(documents_task, "ocr_images", lambda _images: ocr_result)
+    monkeypatch.setattr(documents_task, "ocr_images", lambda *_: ocr_result)
 
     class _Session:
         def add(self, _obj):

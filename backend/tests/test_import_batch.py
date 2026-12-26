@@ -46,12 +46,14 @@ from backend.tests.test_reprocess import (
     TRANSCRIPTS_SCHEMA,
     build_test_user,
 )
+from backend.utils import rate_limit
 from backend.utils.import_audio import KEEPING_AUDIO_STEP, NoAudioStreamError
 from backend.utils.import_batch import (
     FILE_NOT_UPLOADED_DETAIL,
     JOINING_FILES_STEP,
     MAX_IMPORT_BATCH_BYTES,
     MAX_IMPORT_BATCH_FILES,
+    MAX_UPLOAD_PART_BYTES,
 )
 from backend.utils.recording_storage import recording_upload_temp_dir
 from backend.worker.tasks import joined_import
@@ -427,6 +429,63 @@ async def test_joined_init_refuses_a_batch_past_its_limits(
     assert response.status_code == status, response.text
     with env.engine.connect() as connection:
         assert connection.execute(text("SELECT count(*) FROM recordings")).scalar() == 0
+
+
+async def _send_part(env: _Env, recording_id: str, sequence: int, data: bytes):
+    return await env.client.post(
+        "/api/v1/recordings/import/chunked/segment",
+        params={"recording_id": recording_id, "sequence": sequence},
+        files={"file": ("blob", data, "application/octet-stream")},
+    )
+
+
+def _stored_parts(env: _Env) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in env.recordings.rglob("*.part")}
+
+
+@pytest.mark.anyio
+async def test_a_part_no_file_declared_is_refused(env: _Env) -> None:
+    response = await env.client.post(
+        "/api/v1/recordings/import/joined/init", json={"files": _files_of(2)}
+    )
+    recording_id = response.json()["recording"]["id"]
+
+    answers = [
+        (await _send_part(env, recording_id, n, b"audio")).status_code for n in range(4)
+    ]
+
+    assert answers == [400, 200, 200, 400]
+    assert sorted(_stored_parts(env)) == ["1.part", "2.part"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("refusal", [413, 507, 429])
+async def test_a_refused_part_leaves_the_copy_sent_before(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, refusal: int
+) -> None:
+    response = await env.client.post(
+        "/api/v1/recordings/import/chunked/init", params={"filename": "call.wav"}
+    )
+    recording_id = response.json()["id"]
+    for data in (b"first", b"again"):
+        assert (await _send_part(env, recording_id, 1, data)).status_code == 200
+
+    in_flight = f"{rate_limit.RATE_LIMIT_KEY_PREFIX}:concurrency:import_part:1"
+    held = 5 if refusal == 429 else 0
+    for _ in range(held):
+        assert await rate_limit.acquire_concurrency_limit(in_flight, held)
+    if refusal == 507:
+        usage = shutil.disk_usage(env.tmp)._replace(free=64 * 1024 * 1024)
+        monkeypatch.setattr(shutil, "disk_usage", lambda path: usage)
+    size = MAX_UPLOAD_PART_BYTES + 1 if refusal == 413 else 5
+    try:
+        refused = await _send_part(env, recording_id, 1, b"x" * size)
+    finally:
+        for _ in range(held):
+            await rate_limit.release_concurrency_limit(in_flight)
+
+    assert refused.status_code == refusal, refused.text
+    assert _stored_parts(env) == {"1.part": b"again"}
 
 
 @pytest.mark.anyio

@@ -335,7 +335,7 @@ class _RecordingSession:
 def _progress_writer(monkeypatch, *, use_vision, transcriptions=None, ocr=None):
     import backend.worker.tasks.documents as documents_task
 
-    monkeypatch.setattr(documents_task, "ocr_images", lambda _images: ocr)
+    monkeypatch.setattr(documents_task, "ocr_images", lambda *_: ocr)
     if transcriptions is not None:
 
         def _fake_batch(
@@ -478,7 +478,7 @@ def image_parse(monkeypatch, tmp_path):
         monkeypatch.setattr(
             documents_task, "_resolve_vision", lambda *_args: (backend, True, None)
         )
-        monkeypatch.setattr(documents_task, "ocr_images", lambda _images: ocr)
+        monkeypatch.setattr(documents_task, "ocr_images", lambda *_: ocr)
         monkeypatch.setattr(documents_task, "ocr_is_available", lambda: ocr_installed)
         documents_task._parse_document(session, document, str(path))
         assert path.read_bytes() == original, "the stored file must never change"
@@ -769,7 +769,7 @@ def parse_file(monkeypatch):
     session = Session(engine)
     monkeypatch.setattr(documents_task, "_index_page", lambda *_args: 0)
     monkeypatch.setattr(documents_task, "_flag_notes_stale", lambda *_args: None)
-    monkeypatch.setattr(documents_task, "ocr_images", lambda _images: None)
+    monkeypatch.setattr(documents_task, "ocr_images", lambda *_: None)
     monkeypatch.setattr(documents_task, "ocr_is_available", lambda: False)
 
     def run(path, backend):

@@ -18,6 +18,7 @@ from .formats import (
     is_vision_only_format,
     open_document,
 )
+from .limits import WORKER_LOST, DocumentLimitError, DocumentLimits
 from .types import (
     DocumentSource,
     PageSource,
@@ -25,11 +26,14 @@ from .types import (
 )
 
 __all__ = [
+    "DocumentLimitError",
+    "DocumentLimits",
     "DocumentSource",
     "PageSource",
     "SUPPORTED_EXTENSIONS",
     "UnsupportedDocumentError",
     "VISION_ONLY_EXTENSIONS",
+    "WORKER_LOST",
     "chunk_page_content",
     "extension_of",
     "is_rendered_page_format",

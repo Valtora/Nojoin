@@ -275,7 +275,7 @@ async def list_recordings(
                 recording,
                 has_proxy=_recording_has_proxy(recording),
                 has_audio=_recording_has_audio(recording),
-                tags_override=tags_by_recording.get(recording.id, []),
+                tags=tags_by_recording.get(recording.id, []),
                 access=levels[recording.id].label,
                 owner=owners.get(recording.user_id),
                 can_leave=recording.id in leavable,
@@ -677,7 +677,6 @@ async def get_recording(
         processing_eta_sample_size=processing_eta_sample_size,
         include_transcript=True,
         include_speakers=True,
-        include_tags=True,
         include_calendar_event=True,
         calendar_event=linked_event,
         transcript_segments_override=transcript_segments_override,
@@ -690,7 +689,7 @@ async def get_recording(
         live_audio_ms=live_audio_ms,
         timeline_notes_list_signature=timeline_notes_list_signature,
         # Tags are personal: the viewer's own, on their own meetings too.
-        tags_override=[
+        tags=[
             TagRead.model_validate(link.tag)
             for link in recording.tags
             if link.tag is not None and link.tag.user_id == current_user.id

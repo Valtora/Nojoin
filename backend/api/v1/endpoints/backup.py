@@ -38,9 +38,15 @@ from backend.core.backup.export_job import ExportJob
 from backend.core.redis import REDIS_URL
 from backend.core.task_dispatch import dispatch_task
 from backend.models.user import User
+from backend.utils.import_batch import MAX_UPLOAD_PART_BYTES
 from backend.utils.path_manager import PathManager
 from backend.utils.rate_limit import enforce_upload_concurrency
-from backend.utils.upload_limit import UPLOAD_LIMIT_BACKUP, stream_and_validate_upload
+from backend.utils.upload_limit import (
+    UPLOAD_LIMIT_BACKUP,
+    ensure_disk_headroom,
+    request_content_length,
+    stream_and_validate_upload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -635,9 +641,11 @@ async def init_upload(filename: str, file_size: int, total_chunks: int):
 @router.post(
     "/upload/{upload_id}/chunk", dependencies=[Depends(get_current_active_superuser)]
 )
-async def upload_chunk(upload_id: str, chunk_index: int, file: UploadFile = File(...)):
+async def upload_chunk(
+    request: Request, upload_id: str, chunk_index: int, file: UploadFile = File(...)
+):
     """
-    Upload a single chunk.
+    Upload a single chunk, at most 15 MB.
     """
     path_manager = PathManager()
     # get_chunk_path validates both request-derived components (upload_id via
@@ -648,15 +656,20 @@ async def upload_chunk(upload_id: str, chunk_index: int, file: UploadFile = File
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid upload_id or chunk_index.")
 
+    ensure_disk_headroom(
+        str(chunk_path.parent), request_content_length(request), what="backup"
+    )
     try:
-        content = await file.read()
+        await stream_and_validate_upload(
+            file=file, dest_path=str(chunk_path), max_size=MAX_UPLOAD_PART_BYTES
+        )
 
         # Enforce the limit against what has actually been written, not against what the
         # client declared at init. A declared size is a hint; this is the real bound.
-        existing_bytes = sum(
+        written_bytes = sum(
             part.stat().st_size for part in chunk_path.parent.glob("*.part")
         )
-        if existing_bytes + len(content) > UPLOAD_LIMIT_BACKUP:
+        if written_bytes > UPLOAD_LIMIT_BACKUP:
             shutil.rmtree(chunk_path.parent, ignore_errors=True)
             raise HTTPException(
                 status_code=413,
@@ -665,9 +678,6 @@ async def upload_chunk(upload_id: str, chunk_index: int, file: UploadFile = File
                     f"{UPLOAD_LIMIT_BACKUP // (1024 * 1024)} MB upload limit."
                 ),
             )
-
-        with open(chunk_path, "wb") as f:
-            f.write(content)
         return {"status": "ok", "chunk_index": chunk_index}
     except HTTPException:
         raise

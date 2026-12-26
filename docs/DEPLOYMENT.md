@@ -599,14 +599,14 @@ The bundled proxy sets its own limit for each route, in `nginx/nginx.conf`:
 
 | Requests | Limit |
 | --- | --- |
-| A recording or a backup sent in one request | 500 MB |
+| A recording or a backup sent in one request | 500 MB (the API accepts 250 MB for a recording) |
 | Documents, and files on notes | 255 MB (the API accepts 250 MB) |
 | A whole transcript, saved with `PUT /api/v1/transcripts/{id}/segments` | 40 MB |
-| Capture segments, and the 10 MB parts in which the web app sends imports and backups | 16 MB (the API accepts 15 MB for a segment) |
+| Capture segments, and the 10 MB parts in which the web app sends imports and backups | 16 MB (the API accepts 15 MB for each) |
 | The MCP connector, `/mcp` | 4 MB |
 | Everything else | 2 MB |
 
-The API's own limits for a segment and for a document are `UPLOAD_LIMIT_SEGMENT` and `UPLOAD_LIMIT_DOCUMENT`, in bytes. The proxy does not read them. If you raise one, also raise the `client_max_body_size` of the same route in `nginx/nginx.conf` above it, and the limit of any edge proxy, or the proxy refuses the upload with `413`. `docker-compose.example.yml` does not pass either variable through from `.env`, so add it under the `api` service's `environment:`.
+The API's own limits for a segment, for a document and for a recording sent in one request are `UPLOAD_LIMIT_SEGMENT`, `UPLOAD_LIMIT_DOCUMENT` and `UPLOAD_LIMIT_LEGACY_RECORDING`, in bytes. The limit for a part is fixed. The proxy does not read them. If you raise one, also raise the `client_max_body_size` of the same route in `nginx/nginx.conf` above it, and the limit of any edge proxy, or the proxy refuses the upload with `413`. `docker-compose.example.yml` does not pass them through from `.env`, so add the one you change under the `api` service's `environment:`.
 
 The bundled proxy checks the sign-in of an upload or a whole transcript before it accepts the body, then passes the body to the API as it arrives. Other request bodies wait in its `/tmp`, 256 MB of memory shared by all requests. While that is full, a request too large for nginx's own buffers gets a `500` and the rest carry on.
 

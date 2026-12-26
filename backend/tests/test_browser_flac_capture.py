@@ -218,6 +218,19 @@ def test_a_segment_in_any_other_shape_is_refused(tmp_path: Path, body: bytes) ->
     assert not (tmp_path / "0.wav").exists()
 
 
+def test_a_segment_of_hours_is_refused_before_it_is_decoded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Silence packs tightly: 11 minutes of it are a file of about 40 KB."""
+    source = tmp_path / "0.flac"
+    silence = np.zeros((11 * 60 * 16_000, 2), dtype=np.int16)
+    soundfile.write(source, silence, 16_000, subtype="PCM_16")
+    monkeypatch.setattr(soundfile, "read", lambda *_, **__: pytest.fail("decoded"))
+
+    with pytest.raises(BrowserAudioFormatError, match="660 seconds"):
+        decode_browser_flac_segment(source, tmp_path / "0.wav")
+
+
 def test_the_master_is_every_frame_in_order(tmp_path: Path) -> None:
     paths = []
     for sequence, frames in enumerate([SEGMENT_FRAMES, SEGMENT_FRAMES, 7_123]):

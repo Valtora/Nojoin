@@ -41,6 +41,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - In a meeting shared with you, the Analytics tab, exports and the MCP connector compare people with each other but not with their usual figures, which come from the owner's other meetings. The owner still gets both (#1361).
 - Filtering by a tag, in the recordings list, a connected assistant's search and the **Context** tags of Meeting Chat, matches your own tags only (#1361).
 - The dashboard shows only your own tags on a meeting you share (#1366).
+- A Word, PowerPoint or Excel file that unpacks to far more than a real document holds, or any document that takes the server too long or too much memory to read, is marked failed with a message that says what to do. Waiting for your AI model does not count towards the time. Word files with a great many paragraphs are read much faster (#NNNN).
 
 ### Notes and AI providers
 
@@ -63,6 +64,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### API and MCP
 
 - A token or session of a deactivated account gets `401` with the detail "Inactive user", where it got `400`. A browser that is still uploading a recording for that account asks for a sign-in instead of trying again (#1366).
+- A part of a chunked import or of a backup restore can be up to 15 MB; the web app sends 10 MB. A larger one gets `413`, and one that does not fit on the disk `507`. A joined import answers `400` to a part number its files did not declare (#NNNN).
+- A capture segment longer than 10 minutes is left out of the recording, like one Nojoin cannot decode, and the number of a segment or part can be at most 2,000,000. The web app sends two seconds at a time (#NNNN).
 - In the tasks API, a linked meeting that is no longer shared with the caller has a null `status` and `duration_seconds` (#1361).
 - Disconnecting an app under **Settings > Integrations > Connected apps** ends its access at its next request, not when its access token expires within the hour (#1363).
 - A connected app that exchanges its sign-in code twice, or uses a refresh token that has already been replaced, loses access at once and must be connected again (#1363).

@@ -5,8 +5,9 @@ took it as a Python int, and Postgres refused it for bigint once the query ran.
 Row ids are BIGINT and LIMIT and OFFSET bind as INTEGER, so ids, paging and the
 utterance revision cursor are bounded in validation now, and a value outside
 them gets the 422 any other invalid parameter gets. So are the capture and
-import counters, to the columns that hold them (#927): a segment's sequence to
-BIGINT, the capture epoch and the upload progress to INTEGER. The MCP tools
+import counters (#927): a resume's sequences to BIGINT, the capture epoch and the
+upload progress to INTEGER, the columns that hold them, and the sequence of a
+segment or part being sent to two million. The MCP tools
 that hand a caller's value on to a route take the same types, since a direct
 call skips FastAPI's validation. Request bodies are covered in
 ``test_bounded_int_bodies.py``.
@@ -63,6 +64,9 @@ ALICE = 1
 BIGINT_MAX = 2**63 - 1
 INTEGER_MAX = 2**31 - 1
 ID_OVER = BIGINT_MAX + 1
+# The highest number a segment or part being sent may have.
+SEQUENCE_MAX = 2_000_000
+SEQUENCE_OVER = SEQUENCE_MAX + 1
 PAGE_OVER = INTEGER_MAX + 1
 
 SIGNED_IN = SimpleNamespace(
@@ -133,11 +137,11 @@ OUT_OF_RANGE = [
     _over("GET", "/recordings/?skip=-1", ["query", "skip"], TOO_SMALL),
     _over("GET", f"/recordings/?limit={PAGE_OVER}", ["query", "limit"], TOO_LARGE),
     _over("GET", "/recordings?limit=-1", ["query", "limit"], TOO_SMALL),
-    # Capture and import (#927): a segment's sequence is a BIGINT chunk
-    # sequence, and the epoch and upload progress are INTEGER columns.
+    # Capture and import (#927): the epoch and upload progress are INTEGER
+    # columns.
     _over(
         "POST",
-        f"/recordings/rec-1/segment?sequence={ID_OVER}",
+        f"/recordings/rec-1/segment?sequence={SEQUENCE_OVER}",
         ["query", "sequence"],
         TOO_LARGE,
     ),
@@ -155,7 +159,7 @@ OUT_OF_RANGE = [
     ),
     _over(
         "POST",
-        f"/recordings/import/chunked/segment?recording_id=rec-1&sequence={ID_OVER}",
+        f"/recordings/import/chunked/segment?recording_id=rec-1&sequence={SEQUENCE_OVER}",
         ["query", "sequence"],
         TOO_LARGE,
     ),
@@ -337,20 +341,20 @@ async def test_an_out_of_range_integer_is_refused_in_validation(
         ),
         (
             "POST",
-            f"/recordings/rec-1/segment?sequence={BIGINT_MAX}"
+            f"/recordings/rec-1/segment?sequence={SEQUENCE_MAX}"
             f"&epoch={INTEGER_MAX}&resume_mark={BIGINT_MAX}",
         ),
         (
             "POST",
             "/recordings/import/chunked/segment"
-            f"?recording_id=rec-1&sequence={BIGINT_MAX}",
+            f"?recording_id=rec-1&sequence={SEQUENCE_MAX}",
         ),
     ],
 )
 async def test_a_capture_counter_at_its_bound_reaches_the_route(
     client: AsyncClient, method: str, url: str
 ) -> None:
-    """The largest value the column holds passes validation."""
+    """The largest value each may take passes validation."""
     with pytest.raises(AssertionError, match="the route ran"):
         await client.request(
             method,
