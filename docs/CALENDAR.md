@@ -5,7 +5,7 @@ Nojoin shows Google Calendar, Microsoft Outlook and Proton Calendar events on th
 ## Before You Begin
 
 - Set `WEB_APP_URL` to the exact origin users open Nojoin at, ideally a stable HTTPS one. Nojoin builds the OAuth redirect URI and the webhook addresses from it, so behind a reverse proxy it must match the public origin.
-- Set a stable `DATA_ENCRYPTION_KEY` before anyone stores provider secrets or connects a calendar. It encrypts both.
+- Keep the encryption key unchanged once anyone stores provider secrets or connects a calendar, since it encrypts both: the `DATA_ENCRYPTION_KEY` in `.env`, or `data/.data_encryption_key` when that is empty ([DATA_ENCRYPTION_KEY Guidance](DEPLOYMENT.md#data_encryption_key-guidance)).
 
 [DEPLOYMENT.md](DEPLOYMENT.md) covers both variables.
 

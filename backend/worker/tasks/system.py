@@ -361,21 +361,33 @@ def restore_backup_task(
     Runs here rather than as a FastAPI background task so job state lives in the Celery
     result backend: it survives an API restart, it is visible however many API workers
     are running, and multi-gigabyte extraction happens off the request path.
+
+    The archive must lie in data/temp_restores, where both upload routes put it. A
+    path anywhere else is refused before it is read and is not deleted.
     """
     import os
 
     from backend.core.backup import BackupManager
+    from backend.utils.path_manager import PathManager
+    from backend.utils.recording_storage import resolve_path_within_root
 
     def report(progress: str) -> None:
         self.update_state(state="PROCESSING", meta={"progress": progress})
 
+    archive = resolve_path_within_root(
+        zip_path, PathManager().user_data_directory / "temp_restores"
+    )
     try:
-        logger.info("Starting restore task for %s", zip_path)
+        if archive is None:
+            raise ValueError(
+                "The archive to restore is not in the folder for uploaded archives."
+            )
+        logger.info("Starting restore task for %s", archive)
         report("Queued")
 
         result = BackupManager.restore_backup_blocking(
             job_id=self.request.id,
-            zip_path=zip_path,
+            zip_path=str(archive),
             clear_existing=clear_existing,
             overwrite_existing=overwrite_existing,
             progress_callback=report,
@@ -390,10 +402,10 @@ def restore_backup_task(
         # The uploaded archive has served its purpose either way. The periodic sweep is
         # the backstop for a worker that dies before reaching this point.
         try:
-            if os.path.exists(zip_path):
-                os.remove(zip_path)
+            if archive is not None and os.path.exists(archive):
+                os.remove(archive)
         except OSError as e:
-            logger.warning("Failed to remove restored archive %s: %s", zip_path, e)
+            logger.warning("Failed to remove restored archive %s: %s", archive, e)
 
         # Let the next restore through. The lock also carries a TTL, so a worker killed
         # before this point does not block restores forever.

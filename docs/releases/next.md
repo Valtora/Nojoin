@@ -45,9 +45,17 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Deployment and dependencies
 
+- The bundled nginx limits a request to the size its route needs: 500 MB for a recording or backup sent in one request, 255 MB for documents and files on notes, 16 MB for capture segments and upload parts, 4 MB for the MCP connector and 2 MB for everything else. It checks the sign-in of an upload before it accepts the body, and an upload that is too large gets a message the web app shows (#1362).
+- In `docker-compose.example.yml`, PostgreSQL and Redis move to an internal network that only the api and the workers join, `worker-parse` receives only the settings and folders that reading documents needs, and nginx's temporary storage is capped at 256 MB (#1362).
+- `.env.example` leaves `DATA_ENCRYPTION_KEY` empty, so that a new install generates its own key and keeps it in `data/.data_encryption_key` (#1362).
+- A restore reads its archive only from `data/temp_restores`, where Nojoin puts uploaded archives (#1362).
+
 ## Upgrade
 
 <!-- Steps beyond the usual upgrade commands, which the release body and DEPLOYMENT.md give. -->
+
+- An existing install works as before with its own `docker-compose.yml` and `.env`. `git pull` brings the new nginx limits. To gain the separate database network, the reduced `worker-parse` and the cap on nginx's temporary storage, edit `docker-compose.yml` as [Upgrading From Before 4.3.0](../DEPLOYMENT.md#upgrading-from-before-430) shows. A port published on `db` or `redis` stops working once they are on the new network (#1362).
+- Do not clear or change the `DATA_ENCRYPTION_KEY` in an existing `.env`, even if it is the example value of earlier releases: the stored calendar and AI subscription sign-ins would become unreadable (#1362).
 
 ## Migration
 

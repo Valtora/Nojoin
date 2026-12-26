@@ -27,7 +27,8 @@ Use GitHub's [Private Vulnerability Reporting](https://github.com/Valtora/Nojoin
 
 ## Operator Rules
 
-- Set `FIRST_RUN_PASSWORD` and `DATA_ENCRYPTION_KEY` to long random values before first start, and keep `DATA_ENCRYPTION_KEY` unchanged afterwards, since changing it makes the secrets it protects unreadable ([DEPLOYMENT.md](DEPLOYMENT.md#configure-env)).
+- Set `FIRST_RUN_PASSWORD`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD` to long random values before first start ([DEPLOYMENT.md](DEPLOYMENT.md#configure-env)).
+- Keep the encryption key unchanged, whether it is a value in `DATA_ENCRYPTION_KEY` or the generated `data/.data_encryption_key`, since changing it makes the secrets it protects unreadable ([DEPLOYMENT.md](DEPLOYMENT.md#data_encryption_key-guidance)).
 - Make sure reverse proxies, ingress layers and HTTP logging do not record `Authorization` headers or setup request bodies.
 - Keep one-time codes in request URLs out of your proxy's access log: `code`, `state` and `session_state` on the calendar sign-in callback, `invite` on an invitation link, and `validationToken` on the Microsoft calendar webhook. Mask those query parameters, or log the path without the query string. The API's access log and the bundled proxy's mask them, along with `api_key`, the standard OAuth token parameters and the code in `/api/v1/invitations/validate/<code>`, and leave the rest of each line as it was.
 - Set `WEB_APP_URL` to the exact public HTTPS origin, and configure the proxy and `NOJOIN_TRUSTED_PROXIES` as [DEPLOYMENT.md](DEPLOYMENT.md#reverse-proxy-requirements) describes. Without the trusted proxy list, every client behind the proxy shares one rate-limit bucket.
@@ -168,7 +169,7 @@ Nojoin encrypts these secrets in the database with a key derived from `DATA_ENCR
 - calendar push-notification channel secrets
 - CLI OAuth subscription credentials
 
-If `DATA_ENCRYPTION_KEY` is unset, Nojoin generates `data/.data_encryption_key` and uses that. Changing the key makes these secrets unreadable. MCP authorization codes and refresh tokens are stored only as SHA-256 hashes. Nojoin encrypts nothing else: the database, recordings and transcripts rely on the host's own storage security.
+If `DATA_ENCRYPTION_KEY` is empty, as `.env.example` leaves it, Nojoin generates `data/.data_encryption_key` and uses that. The file sits beside the data it protects, so keep a copy of the key apart from copies of the database. Changing the key makes these secrets unreadable. MCP authorization codes and refresh tokens are stored only as SHA-256 hashes. Nojoin encrypts nothing else: the database, recordings and transcripts rely on the host's own storage security.
 
 ## MCP Connector Access
 
@@ -241,6 +242,13 @@ Google and Microsoft call the push endpoints (`/api/v1/calendar/webhooks/google`
 
 No process in the Compose stack runs as root, and no service mounts the Docker socket. The api, the workers and the bundled nginx run as uid 10001 from their first process, the frontend as uid 1001, and PostgreSQL and Redis as their images' own users; every service drops all Linux capabilities and sets `no-new-privileges` ([DEPLOYMENT.md](DEPLOYMENT.md#container-privileges)). The admin log viewer reads log files the api and workers write, not the Docker API. `scripts/release.py` checks both before every release: no process in any container of the smoke stack has uid 0, and no container mounts a Docker socket.
 
+Two services get less than the rest ([DEPLOYMENT.md](DEPLOYMENT.md#container-privileges)):
+
+- **`worker-parse`**, which opens attached documents, receives only the settings a parse reads, and sees empty folders in place of the recordings, backups, uploads, restores and the TLS key. It keeps the AI provider keys and the encryption key, which visual parsing uses, and can still read the files directly in `data/`.
+- **nginx and the frontend** cannot reach PostgreSQL or Redis, which sit on an internal network that only the api and the workers join.
+
+The bundled nginx checks the sign-in of an upload before it accepts the body, and allows 2 MB for a request that is not an upload ([DEPLOYMENT.md](DEPLOYMENT.md#streaming-websocket-and-upload-forwarding)).
+
 The limit is the container boundary itself. Without user namespace remapping or rootless Docker, uid 10001 in a container is uid 10001 on the host, so a process that escaped a container would run as that unprivileged host user. An operator who wants container users mapped to an unused host range can run Docker with `userns-remap` or in rootless mode.
 
 ## Outbound Connections and Anonymous Telemetry
@@ -259,7 +267,7 @@ The server makes these outbound connections:
 The api and worker images run Python against OpenSSL 3.5 or later, so the TLS connections they open to AI providers, calendar providers, Hugging Face and the telemetry collector offer the hybrid post-quantum key exchange X25519MLKEM768 by default, and use it with any server that supports it. Nojoin sets no TLS group or cipher list of its own, so the library's defaults apply.
 
 - **Browser to server.** The proxy that terminates HTTPS in front of Nojoin chooses this key exchange. The bundled nginx is built against OpenSSL 3.5 and names no group list, so it offers X25519MLKEM768. So do Cloudflare, Caddy 2.10 or later (built with Go 1.24 or later) and nginx built against OpenSSL 3.5 or later, unless their configuration sets its own list of groups, such as nginx's `ssl_ecdh_curve`.
-- **Inside the stack.** The api and workers reach PostgreSQL and Redis without TLS, over the Compose network on one host. If you move either to another host, add TLS to that connection.
+- **Inside the stack.** The api and workers reach PostgreSQL and Redis without TLS, over a Compose network of their own on one host. If you move either to another host, add TLS to that connection.
 
 ## Vulnerability Scanning and Severity Policy
 

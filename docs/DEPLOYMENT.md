@@ -19,7 +19,7 @@ This is the operator reference for running Nojoin. For a first install, follow [
 
 `docker-compose.example.yml` is the deployment template and pulls the published GHCR images. `.env.example` is the configuration template. Copy them to `docker-compose.yml` and `.env` as [GETTING_STARTED.md](GETTING_STARTED.md) describes, then before the first start:
 
-1. Set `FIRST_RUN_PASSWORD`, `DATA_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD` in `.env` ([Always Set](#always-set)).
+1. Set `FIRST_RUN_PASSWORD`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD` in `.env` ([Always Set](#always-set)). `DATA_ENCRYPTION_KEY` can stay empty: Nojoin generates one ([DATA_ENCRYPTION_KEY Guidance](#data_encryption_key-guidance)).
 2. Set `WEB_APP_URL` if anyone will reach Nojoin from another machine ([Remote Access](#remote-access-and-trusted-public-origin)).
 3. Keep private or machine-specific changes in `docker-compose.yml`. The repository ships no other compose override.
 4. Create `data/` owned by uid 10001, the user Nojoin runs as: `mkdir -p data && sudo chown 10001:10001 data` ([Data Directory Ownership](#data-directory-ownership)).
@@ -27,7 +27,7 @@ This is the operator reference for running Nojoin. For a first install, follow [
 
 Compose stops with `Set FIRST_RUN_PASSWORD in .env` while that variable is unset or empty. After changing it, run `docker compose up -d` again so the `api` container receives it. [SECURITY.md](SECURITY.md#first-run-bootstrap-protection) describes how setup reports a denial.
 
-First-run setup refuses the example `FIRST_RUN_PASSWORD` from `.env.example`, and the wizard asks for your own. If `FIRST_RUN_PASSWORD`, `DATA_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` or `REDIS_PASSWORD` still holds its example value, the api and workers also log a warning at startup and the web app shows one to signed-in users. The warnings block nothing, and an install that is already set up is unaffected.
+First-run setup refuses the example `FIRST_RUN_PASSWORD` from `.env.example`, and the wizard asks for your own. If `FIRST_RUN_PASSWORD`, `DATA_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` or `REDIS_PASSWORD` still holds its example value, the api and workers also log a warning at startup and the web app shows one to signed-in users. The warnings block nothing, and an install that is already set up is unaffected. The one value to leave alone is an example `DATA_ENCRYPTION_KEY` already in use: changing it loses the stored calendar and subscription sign-ins ([DATA_ENCRYPTION_KEY Guidance](#data_encryption_key-guidance)).
 
 `frontend` waits for a healthy `api`, and `nginx` waits for both. Compose does not start a dependent service you leave out, so name `nginx` in a partial start:
 
@@ -146,12 +146,19 @@ No process in the stack runs as root, and no service mounts the Docker socket. E
 | Service | User | Root file system |
 | --- | --- | --- |
 | `api`, `worker-*` | `appuser`, uid 10001 | Writable: `/tmp` holds upload spools and pipeline scratch audio, which a tmpfs would keep in memory. Everything else in it belongs to root. |
-| `nginx` | uid 10001, to read the TLS key the api writes | Read-only, `tmpfs` at `/tmp` |
+| `nginx` | uid 10001, to read the TLS key the api writes | Read-only, `tmpfs` of 256 MB at `/tmp`, where it collects request bodies ([Request body size](#streaming-websocket-and-upload-forwarding)) |
 | `frontend` | `nextjs`, uid 1001 | Read-only, `tmpfs` at `/tmp` and `.next/cache` |
 | `db` | `postgres`, uid 999 | Read-only, `tmpfs` at `/tmp` and `/var/run/postgresql` |
 | `redis` | `redis`, uid 999 | Read-only, `tmpfs` at `/tmp` |
 
 `worker-gpu` reaches the GPU as uid 10001 through the device nodes the NVIDIA Container Toolkit mounts. The driver creates `/dev/nvidia*` world-readable and writable (`crw-rw-rw-`), so no group or capability is needed.
+
+`worker-parse` opens the documents people attach, so it gets less than the other workers:
+
+- **Settings:** its own `x-parse-environment` block holds the database and queue addresses, the AI provider keys and URLs that visual parsing uses, and `DATA_ENCRYPTION_KEY`, which it needs to read the sign-in of a user whose AI runs on their own Claude or ChatGPT subscription. The setup password, the Hugging Face token and the transcription endpoint keys stay with the services that use them.
+- **Folders:** an empty `tmpfs` covers `recordings`, `backups`, `temp_uploads`, `temp_restores`, `restore_staging` and `tls` under `/app/data`. It still sees `documents`, `cli-oauth`, `logs` and the files directly in `data/`, including `config.json`, `.secret_keys.json` and a generated `.data_encryption_key`.
+
+PostgreSQL and Redis sit on a network of their own, `data_net`, which only the api and the workers join. nginx and the frontend cannot reach them. It is an `internal` network, so neither service has a route out, and Docker does not publish a port for a service on it alone. To use a database tool, run `docker compose exec db psql -U postgres nojoin`, or attach the tool's container to `data_net`.
 
 The limit: Docker's default setup maps uid 10001 in a container to uid 10001 on the host. A process that escaped a container would be that user on the host, with no capability, not root. To map container users to unprivileged host ranges as well, run Docker with user namespace remapping (`userns-remap` in `daemon.json`) or in rootless mode; both are host-wide choices outside Compose, and Docker's documentation covers them.
 
@@ -163,7 +170,7 @@ The viewer reads those files, so no container needs the Docker API. PostgreSQL, 
 
 ## Host Firewall for the Stack
 
-Compose gives the stack a bridge network with a route to the internet, which the AI providers, calendar sync, model downloads and the update check need. That network can also reach your LAN and other private ranges. To keep the stack off them while it still reaches the internet, add rules to Docker's `DOCKER-USER` chain on the host. This example is for iptables, run as root; it lets replies through, keeps traffic inside the stack's own network, allows one Ollama server you name, and rejects the private and link-local ranges:
+Compose gives the stack a bridge network, `nojoin_net`, with a route to the internet, which the AI providers, calendar sync, model downloads and the update check need. That network can also reach your LAN and other private ranges. To keep the stack off them while it still reaches the internet, add rules to Docker's `DOCKER-USER` chain on the host. This example is for iptables, run as root; it lets replies through, keeps traffic inside the stack's own network, allows one Ollama server you name, and rejects the private and link-local ranges. The database network, `data_net`, has no route out and needs no rule:
 
 ```bash
 SUBNET=$(docker network inspect nojoin_nojoin_net --format '{{(index .IPAM.Config 0).Subnet}}')
@@ -188,7 +195,7 @@ iptables -I DOCKER-USER 8 -s "$SUBNET" -d 169.254.0.0/16 -j REJECT
 
 Each container keeps a private `/tmp`, discarded when the container is recreated. The pipeline removes its own scratch files and periodic cleanup tasks remove any a killed worker left behind.
 
-A finished backup archive, built by a worker and served by the API, is the one file that passes between containers. It goes through `data/backups` on the `./data` mount every service has, and stays until a newer one replaces it ([BACKUP_RESTORE.md](BACKUP_RESTORE.md#the-saved-backup)). Uploaded archives and restore staging use `data/temp_uploads` and `data/restore_staging`. `BACKUP_EXPORT_DIR` moves exports elsewhere. The api and every worker must see the same path, so a directory outside `/app/data` has to be mounted into all of them.
+A finished backup archive, built by a worker and served by the API, is the one file that passes between containers. It goes through `data/backups` on the `./data` mount, and stays until a newer one replaces it ([BACKUP_RESTORE.md](BACKUP_RESTORE.md#the-saved-backup)). An uploaded archive is assembled in `data/temp_uploads`, waits for its restore in `data/temp_restores`, the only folder a restore reads an archive from, and is unpacked in `data/restore_staging`. `BACKUP_EXPORT_DIR` moves exports elsewhere. The api and every worker but `worker-parse` must see the same path, so a directory outside `/app/data` has to be mounted into all of them.
 
 ## Storage Hygiene
 
@@ -334,7 +341,7 @@ ONNX Runtime runs Parakeet (on `worker-gpu`, in a CPU install) and the text embe
 
 Nojoin sizes the pool to the limit instead: the CPUs in the worker's affinity mask (`cpuset:`), capped by any cgroup v2 quota (`cpus:`) on the worker or a parent group, rounded up, so `cpus: 1.5` gives two threads. The worker logs `Sizing ONNX Runtime thread pools to N CPU(s)` when it does this. A worker with no limit keeps ONNX Runtime's default. A cgroup v1 host has no quota to read, so limit the worker with `cpuset:` there. Each prefork child on `worker-io` and `worker-parse` loads its own copy of the embedding model and takes the full count.
 
-To set the count yourself, set `ORT_INTRA_OP_NUM_THREADS` in the service's `environment:` in `docker-compose.yml`. `0` restores ONNX Runtime's default. `worker-io` and `worker-parse` use the shared `*worker-environment` block unchanged, so give the one you change its own block that merges it, as `worker-gpu` does. `OMP_NUM_THREADS` has no effect on ONNX Runtime, which is built without OpenMP.
+To set the count yourself, set `ORT_INTRA_OP_NUM_THREADS` in the service's `environment:` in `docker-compose.yml`. `0` restores ONNX Runtime's default. `worker-io` uses the shared `*worker-environment` block unchanged and `worker-parse` uses `*parse-environment`, so give the one you change its own block that merges it, as `worker-gpu` does. `OMP_NUM_THREADS` has no effect on ONNX Runtime, which is built without OpenMP.
 
 PyTorch does read `OMP_NUM_THREADS`. On a CPU install it runs diarisation and voice embeddings on `worker-gpu`, and the shipped file sets the variable to 2 on every worker. Diarisation speed scales with it, so to use a larger CPU allowance, set `OMP_NUM_THREADS` to match in `worker-gpu`'s own `environment:` block.
 
@@ -342,7 +349,7 @@ PyTorch does read `OMP_NUM_THREADS`. On a CPU install it runs diarisation and vo
 
 `.env`, copied from `.env.example`, is the operator configuration. Compose derives the internal PostgreSQL, Redis and Celery URLs itself. A variable reaches a container only if that container's compose service declares it under `environment:`. The shipped template declares every variable in this section unless a table says otherwise. If you maintain your own compose file, a variable set in `.env` but not declared is discarded without a warning and the application default applies.
 
-Nojoin generates its JWT signing keyring at `data/.secret_keys.json` ([JWT Signing Key Rotation](SECURITY.md#jwt-signing-key-rotation)). If that file is empty or unreadable, the api still starts but nobody can sign in, and the api log names the file. Nojoin can also generate `data/.data_encryption_key`, but treat that as a fallback and set `DATA_ENCRYPTION_KEY`.
+Nojoin generates its JWT signing keyring at `data/.secret_keys.json` ([JWT Signing Key Rotation](SECURITY.md#jwt-signing-key-rotation)). If that file is empty or unreadable, the api still starts but nobody can sign in, and the api log names the file. While `DATA_ENCRYPTION_KEY` is empty, Nojoin also generates `data/.data_encryption_key` ([DATA_ENCRYPTION_KEY Guidance](#data_encryption_key-guidance)).
 
 Restart after changing `.env` (`docker compose up -d`). The LLM provider, Ollama URL and Ollama context window variables take precedence over the same settings in `data/config.json`.
 
@@ -350,10 +357,12 @@ Put each comment on a line of its own. Compose strips a comment that follows a v
 
 ### Always Set
 
+Every variable here needs a value of your own except `DATA_ENCRYPTION_KEY`.
+
 | Variable | Purpose |
 | --- | --- |
 | `FIRST_RUN_PASSWORD` | Password for the setup wizard at `/setup` on an uninitialised system. Setup refuses the example value from `.env.example`. Unused once setup is done. |
-| `DATA_ENCRYPTION_KEY` | Encrypts calendar OAuth client secrets, users' calendar tokens, a Proton connection's session and key passphrase, and subscription (CLI OAuth) credentials. See [DATA_ENCRYPTION_KEY Guidance](#data_encryption_key-guidance). |
+| `DATA_ENCRYPTION_KEY` | Empty by default, so that each install generates its own key. Encrypts calendar OAuth client secrets, users' calendar tokens, a Proton connection's session and key passphrase, and subscription (CLI OAuth) credentials. See [DATA_ENCRYPTION_KEY Guidance](#data_encryption_key-guidance). |
 | `POSTGRES_PASSWORD` | Database password. Set it before the first start: PostgreSQL keeps the password its data directory was initialised with. |
 | `REDIS_PASSWORD` | Redis password. |
 
@@ -428,10 +437,10 @@ Not in `.env.example` and not passed by the shipped compose file. Set them in th
 
 ### DATA_ENCRYPTION_KEY Guidance
 
-- Set it before anyone connects a calendar or a subscription, or an admin stores calendar provider secrets.
-- On a deployment that already has `data/.data_encryption_key`, copy that file's value into `DATA_ENCRYPTION_KEY` before restarting.
-- Keep it unchanged across restarts, upgrades, image changes and host migrations, and store it with your other secrets.
-- Changing it makes stored calendar credentials and subscription tokens unreadable.
+- **Leave it empty on a new install.** The first time Nojoin encrypts a secret it generates a key, writes it to `data/.data_encryption_key` and uses it from then on. The api and every worker read that file, and it survives restarts and upgrades.
+- **Leave it alone on an existing install.** If `.env` already holds a value, keep that value, even if it is the `change_this_to_a_long_random_secret` of earlier `.env.example` files. Clearing or changing it makes the stored calendar credentials and subscription sign-ins unreadable, and people have to connect them again.
+- **To keep the key in `.env` instead,** set a long random value before anyone connects a calendar or a subscription, or an admin stores calendar provider secrets. If `data/.data_encryption_key` already exists, copy its value into `DATA_ENCRYPTION_KEY` rather than choosing a new one: the variable wins over the file.
+- **Keep a copy with your other secrets.** A backup archive does not contain the key and does not need it, because a restore encrypts the secrets again with the target's own key. Moving an install by copying `data/` and the database does need it: take `data/.data_encryption_key`, a dotfile that a copy of `data/*` misses, or the value in `.env`.
 
 ### Custom Frontend Build Value
 
@@ -583,7 +592,19 @@ Browser capture uploads its segments as ordinary HTTP requests. Three things nee
 
 - **Server-sent events.** Meeting chat answers stream as `text/event-stream`. A buffering proxy holds the whole answer until it ends, so replies arrive all at once or time out. Turn off response buffering and allow read timeouts of several minutes. The bundled proxy uses `proxy_buffering off` and 300 second timeouts.
 - **WebSocket upgrades.** Only `/api/v1/system/logs/live`, the live log viewer in **Settings > System and logs**, uses a WebSocket. Without upgrades, that panel fails to connect and nothing else is affected. Pass the browser's `Origin` header through unchanged: the API refuses a handshake signed in with the session cookie unless it comes from `WEB_APP_URL`.
-- **Request body size.** The bundled proxy accepts bodies up to 500 MB. A smaller limit at the edge rejects uploads with `413`. Nginx defaults to 1 MB, below the 15 MB live capture segment limit and far below document and backup uploads.
+- **Request body size.** An edge proxy needs a limit of 500 MB, the most the bundled proxy accepts on any route. A smaller limit at the edge rejects uploads with `413`. Nginx defaults to 1 MB, below the 15 MB live capture segment limit and far below document and backup uploads.
+
+The bundled proxy sets its own limit for each route, in `nginx/nginx.conf`:
+
+| Requests | Limit |
+| --- | --- |
+| A recording or a backup sent in one request | 500 MB |
+| Documents, and files on notes | 255 MB (the API accepts 250 MB) |
+| Capture segments, and the 10 MB parts in which the web app sends imports and backups | 16 MB (the API accepts 15 MB for a segment) |
+| The MCP connector, `/mcp` | 4 MB |
+| Everything else | 2 MB |
+
+It checks the sign-in of an upload before it accepts the body, then passes the body to the API as it arrives. Other request bodies wait in its `/tmp`, 256 MB of memory shared by all requests. While that is full, a request too large for nginx's own buffers gets a `500` and the rest carry on.
 
 Caddy streams responses, forwards upgrades and has no body limit by default. Nginx needs all three configured.
 
@@ -777,6 +798,28 @@ If your `docker-compose.yml` has its own `build:` directives, run `docker compos
 ### Version Notes
 
 These run on the first start after the upgrade and need no action unless a note says so.
+
+#### Upgrading From Before 4.3.0
+
+An install that keeps its old `docker-compose.yml` and `.env` works as before. The new request limits arrive with `git pull`, and the other changes need an edit by hand:
+
+1. **nginx.** `git pull` brings `nginx/nginx.conf` and the new `nginx/upload.conf`, and the usual upgrade commands restart nginx with them. If you keep your own `nginx.conf`, copy both files or carry the changes over. Without `git`, copy both files from the release into `nginx/`. If you pull under a strict umask, make them readable as [Data Directory Ownership](#data-directory-ownership) shows.
+2. **`docker-compose.yml`: the database network.** Add the network at the end of the file, under the existing `networks:`:
+
+   ```yaml
+   networks:
+     nojoin_net:
+       driver: bridge
+     data_net:
+       driver: bridge
+       internal: true
+   ```
+
+   Then change the `networks:` list of `db` and `redis` from `nojoin_net` to `data_net`, and add `- data_net` below `- nojoin_net` in the shared `x-worker-base` block and in `api`. Leave `frontend` and `nginx` as they are. A port you published on `db` or `redis` stops working, and a container of your own that uses either must join `data_net` ([Container Privileges](#container-privileges)).
+3. **`docker-compose.yml`: nginx's memory.** Under `nginx`, change `tmpfs: [/tmp]` to `tmpfs: ["/tmp:size=256m"]`.
+4. **`docker-compose.yml`: `worker-parse`.** Copy the `x-parse-environment` block and the whole `worker-parse` service from `docker-compose.example.yml`, and carry over anything you had changed in that service. `worker-parse` no longer reads the shared environment blocks, so if you added a variable there that reading documents needs, such as a proxy or certificate setting or `FASTEMBED_CACHE_PATH`, add it to `x-parse-environment` too. If your file has `build:` directives, keep your own `image:` and `build:` lines.
+5. **`.env`.** Change nothing. In particular, do not clear `DATA_ENCRYPTION_KEY`, although `.env.example` now leaves it empty ([DATA_ENCRYPTION_KEY Guidance](#data_encryption_key-guidance)).
+6. Run `docker compose config -q` to check the file, then `docker compose up -d`. To see the separation at work, `docker compose exec nginx nc -z -w 2 db 5432` should fail and `docker compose exec worker-parse ls /app/data/backups` should list nothing.
 
 #### Upgrading From Before 4.0.0
 
