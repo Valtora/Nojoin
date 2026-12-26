@@ -188,7 +188,7 @@ async def _meeting_parts(
         )
     )
     analytics = (
-        await read_recording_analytics(db, recording, transcript)
+        await read_recording_analytics(db, recording, transcript, user.id)
         if "analytics" in sections
         else None
     )

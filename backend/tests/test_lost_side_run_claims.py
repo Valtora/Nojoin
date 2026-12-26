@@ -276,7 +276,7 @@ def analytics_dispatches(monkeypatch) -> list:
     monkeypatch.setattr(
         routes_analytics,
         "_backfill_and_compute",
-        lambda _session, _recording: (
+        lambda _session, _recording, _viewer: (
             1,
             {"speakers": [], "metrics": {}, "attribution_warning": None},
             {},

@@ -234,11 +234,13 @@ def has_any_speaker(speaker_ids: Sequence[int]) -> ColumnElement[bool]:
     )
 
 
-def has_any_tag(tag_ids: Sequence[int]) -> ColumnElement[bool]:
-    """Meetings carrying any of these tags."""
+def has_any_tag(tag_ids: Sequence[int], user_id: int) -> ColumnElement[bool]:
+    """Meetings carrying any of these tags, counting only ``user_id``'s own."""
     return exists(
         select(col(RecordingTag.id))
+        .join(Tag, col(Tag.id) == col(RecordingTag.tag_id))
         .where(col(RecordingTag.recording_id) == col(Recording.id))
         .where(col(RecordingTag.tag_id).in_(list(tag_ids)))
+        .where(col(Tag.user_id) == user_id)
         .correlate(Recording)
     )

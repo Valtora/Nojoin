@@ -79,6 +79,20 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 INSTALL_WIDE_ONLY_USER_SETTING_KEYS = frozenset(INSTALL_WIDE_AI_SETTING_KEYS)
 
+# The install's own addresses and directories. Settings give them to an
+# administrator, who sets them, and leave them out for everyone else. Nothing
+# stands in their place: the page checks an address it is given before it saves.
+ADMIN_ONLY_SETTING_KEYS = frozenset(
+    {
+        "worker_url",
+        "recordings_directory",
+        "ollama_api_url",
+        "secondary_ollama_api_url",
+        "transcription_endpoint_url",
+        "transcription_endpoint_cloudflare_account_id",
+    }
+)
+
 
 class SettingsUpdate(BaseModel):
     llm_provider: Optional[str] = None
@@ -503,6 +517,25 @@ async def _merge_settings(user_settings: dict, db: AsyncSession) -> dict:
     return merged
 
 
+async def _settings_for(user: User, db: AsyncSession) -> dict:
+    """The merged settings as ``user`` may read them.
+
+    An administrator sees the start and end of each API key, enough to tell
+    which one is set. Anyone else sees only that one is.
+    """
+    merged = await _merge_settings(user.settings, db)
+    if _is_settings_admin(user):
+        return merged
+    for key in SENSITIVE_KEYS:
+        if merged.get(key):
+            merged[key] = "***"
+    return {
+        key: value
+        for key, value in merged.items()
+        if key not in ADMIN_ONLY_SETTING_KEYS
+    }
+
+
 def _get_mutable_user_settings(user_settings: dict | None) -> dict[str, Any]:
     sanitized = strip_legacy_automatic_ai_settings(
         dict(user_settings) if user_settings else {}
@@ -747,7 +780,7 @@ async def _save_user_settings(
     # POST /system/models/prepare after the admin has been asked; a model that is
     # never prepared is still fetched lazily on first use.
 
-    return await _merge_settings(current_user.settings, db)
+    return await _settings_for(current_user, db)
 
 
 @router.get("", response_model=Any)
@@ -759,7 +792,7 @@ async def get_settings_root(
     Get current user settings (root path).
     Returns a merged view of system config, defaults, and user overrides.
     """
-    return await _merge_settings(current_user.settings, db)
+    return await _settings_for(current_user, db)
 
 
 @router.get("/", response_model=Any)
@@ -771,7 +804,7 @@ async def get_settings(
     Get current user settings.
     Returns a merged view of system config, defaults, and user overrides.
     """
-    return await _merge_settings(current_user.settings, db)
+    return await _settings_for(current_user, db)
 
 
 @router.post("", response_model=Any)

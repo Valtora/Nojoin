@@ -74,15 +74,14 @@ def _serialise_link(link: UserTaskRecording, can_open: bool) -> UserTaskRecordin
             is_deleted=recording.is_deleted,
         )
     # A meeting no longer shared with the task's user: the name it had when
-    # their access ended, and nothing of what its owner has done with it since
-    # (issue #1093). Only a link restored from an archive older than the
-    # remembered name lacks one, and it falls back to the meeting's name.
+    # their access ended and when it was recorded, and nothing of what its
+    # owner has done with it since (issue #1093). Only a link restored from an
+    # archive older than the remembered name lacks one, and it falls back to
+    # the meeting's name.
     return UserTaskRecordingRead(
         id=recording.public_id,
         name=link.recording_name or recording.name,
         created_at=utc_naive_to_aware(recording.created_at),
-        duration_seconds=recording.duration_seconds,
-        status=recording.status,
         can_open=False,
     )
 

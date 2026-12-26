@@ -22,7 +22,7 @@ vi.mock("@/components/notes/CapturesGallery", () => ({ default: () => null }));
 
 const recording: Recording = {
   id: "r1", created_at: "2026-10-27T10:00:00Z", updated_at: "2026-10-27T10:00:00Z",
-  name: "Meeting", meeting_uid: "meeting-1", audio_path: "/audio.wav", status: RecordingStatus.UPLOADING,
+  name: "Meeting", meeting_uid: "meeting-1", status: RecordingStatus.UPLOADING,
   client_status: ClientStatus.RECORDING, has_audio: true, has_proxy: false, speakers: [],
   upload_progress: 0, processing_progress: 0, is_archived: false, is_deleted: false,
 };

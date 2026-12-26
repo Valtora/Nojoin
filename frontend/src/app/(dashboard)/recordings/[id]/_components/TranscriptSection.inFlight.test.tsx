@@ -31,7 +31,7 @@ const transcriptRow = (transcript_status: string) => ({
 });
 const recording = (overrides: Partial<Recording> = {}): Recording => ({
   id: "rec-1", created_at: "2026-10-30T10:00:00Z", updated_at: "2026-10-30T10:00:00Z",
-  name: "Example standup", meeting_uid: "meeting-1", audio_path: "/tmp/audio.wav",
+  name: "Example standup", meeting_uid: "meeting-1",
   status: RecordingStatus.UPLOADING, client_status: ClientStatus.RECORDING,
   upload_progress: 10, processing_progress: 0, is_archived: false, is_deleted: false, speakers: [],
   transcript: transcriptRow("processing"),

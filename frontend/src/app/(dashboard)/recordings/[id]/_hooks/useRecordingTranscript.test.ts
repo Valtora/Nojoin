@@ -15,7 +15,7 @@ vi.mock("@/lib/notificationStore", () => ({ useNotificationStore: () => ({ addNo
 
 const recording = (overrides: Partial<Recording> = {}): Recording => ({
   id: "rec-1", created_at: "2026-10-27T10:00:00Z", updated_at: "2026-10-27T10:00:00Z",
-  name: "Meeting", meeting_uid: "meeting-1", audio_path: "/audio.wav", status: RecordingStatus.UPLOADING,
+  name: "Meeting", meeting_uid: "meeting-1", status: RecordingStatus.UPLOADING,
   client_status: ClientStatus.RECORDING, has_audio: true, speakers: [],
   upload_progress: 10, processing_progress: 0, is_archived: false, is_deleted: false, ...overrides,
 });

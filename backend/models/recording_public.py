@@ -205,7 +205,6 @@ class DocumentPublicRead(PublicModel):
     updated_at: datetime
     recording_id: str
     title: str
-    file_path: str
     file_type: str
     # NULL for documents uploaded before the column existed; the UI omits the
     # size rather than stat()-ing a file that may since have changed.
@@ -308,7 +307,6 @@ class RecordingPublicRead(PublicModel):
     gist: Optional[str] = None
     gist_live: bool = False
     meeting_uid: str
-    audio_path: str
     has_proxy: bool = False
     # False when neither the recording's audio nor its playback proxy is on disk
     # (a recording restored from a backup taken without audio, for one), so the
@@ -613,7 +611,6 @@ def serialize_document(
         updated_at=document.updated_at,
         recording_id=recording_public_id,
         title=document.title,
-        file_path=document.file_path,
         file_type=document.file_type,
         file_size_bytes=document.file_size_bytes,
         status=document.status,
@@ -749,7 +746,6 @@ def serialize_recording(
         gist=recording.gist,
         gist_live=recording.gist_live,
         meeting_uid=recording.meeting_uid,
-        audio_path=recording.audio_path,
         has_proxy=has_proxy,
         has_audio=has_audio,
         duration_seconds=recording.duration_seconds,

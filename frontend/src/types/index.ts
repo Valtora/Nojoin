@@ -709,12 +709,13 @@ export interface UserTaskRecordingLink {
   name: string;
   created_at: string;
   duration_seconds?: number | null;
-  status: RecordingStatus;
+  status?: RecordingStatus | null;
   is_archived: boolean;
   is_deleted: boolean;
   /**
    * False once the meeting is no longer shared with you: `name` is then the
-   * name it had when your access ended (issue #1093). Absent means true.
+   * name it had when your access ended (issue #1093), and the length and
+   * status are null. Absent means true.
    */
   can_open?: boolean;
 }
@@ -760,7 +761,6 @@ export interface Recording extends Omit<BaseDBModel, "id"> {
   /** The gist was written during capture, so it summarises the transcript so far. */
   gist_live?: boolean;
   meeting_uid: string;
-  audio_path: string;
   has_proxy?: boolean;
   /** Last playable browser chunk; -1 while empty, null when no snapshot is advertised. */
   capture_playback_sequence?: number | null;

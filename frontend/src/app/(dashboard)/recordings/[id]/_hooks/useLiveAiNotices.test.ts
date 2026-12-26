@@ -22,7 +22,7 @@ const stopped: LiveAiNotice = {
 
 const capture = (notices: LiveAiNotice[], overrides: Partial<Recording> = {}): Recording => ({
   id: "rec-1", created_at: "2026-11-13T10:00:00Z", updated_at: "2026-11-13T10:00:00Z",
-  name: "Weekly sync", meeting_uid: "m-1", audio_path: "/a.wav", status: RecordingStatus.UPLOADING,
+  name: "Weekly sync", meeting_uid: "m-1", status: RecordingStatus.UPLOADING,
   client_status: ClientStatus.RECORDING, upload_progress: 0, processing_progress: 0,
   is_archived: false, is_deleted: false, live_ai_notices: notices, ...overrides,
 });

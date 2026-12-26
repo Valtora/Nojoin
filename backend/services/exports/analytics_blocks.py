@@ -533,8 +533,9 @@ def delivery_blocks(
             "Pitch movement is the spread of someone's pitch, in semitones. Pauses are "
             "silences within a speaker's own turn, shown as a rate so a long contribution "
             "does not look like a hesitant one. Neither has a yardstick to measure against, "
-            "so both are compared with the other people in this meeting and, where Nojoin "
-            "has measured enough of a person's meetings, with their own usual figures.",
+            "so both are compared with the other people in this meeting. In a meeting of "
+            "your own, a person is also compared with their usual figures once Nojoin has "
+            "measured enough of their meetings.",
         )
     )
 

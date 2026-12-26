@@ -109,6 +109,26 @@ describe("getServerProviderGap", () => {
   });
 });
 
+describe("an Ollama address the server leaves out", () => {
+  it("lets the model alone decide, since only administrators are given it", () => {
+    const user = base({
+      llm_provider: "ollama",
+      ollama_model: "qwen3",
+      secondary_llm_provider: "ollama",
+      secondary_ollama_model: "qwen3",
+    });
+    expect(resolveAiAvailability(user, null)).toEqual({ available: true });
+    expect(getSecondaryProviderGap(user)).toBeNull();
+
+    const noModel = base({
+      llm_provider: "ollama",
+      secondary_llm_provider: "ollama",
+    });
+    expect(getServerProviderGap(noModel)).toBe("model");
+    expect(getSecondaryProviderGap(noModel)).toBe("model");
+  });
+});
+
 describe("getSecondaryProviderGap", () => {
   it("has no gap when no fallback is configured", () => {
     expect(getSecondaryProviderGap(base(SERVER_READY))).toBeNull();

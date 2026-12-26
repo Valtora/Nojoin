@@ -233,8 +233,8 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
 
 SPEAKERS_ROUTE_CONTRACT = [
     ("/", ("GET",), "list_global_speakers", "List"),
-    ("/", ("POST",), "create_global_speaker", "GlobalSpeaker"),
-    ("/merge", ("POST",), "merge_speakers", "GlobalSpeaker"),
+    ("/", ("POST",), "create_global_speaker", "GlobalSpeakerRead"),
+    ("/merge", ("POST",), "merge_speakers", "GlobalSpeakerRead"),
     ("/recordings/{recording_id}", ("PUT",), "update_recording_speaker", "List"),
     (
         "/recordings/{recording_id}/live/{label}",
@@ -339,7 +339,7 @@ SPEAKERS_ROUTE_CONTRACT = [
         None,
     ),
     ("/{speaker_id}", ("DELETE",), "delete_global_speaker", None),
-    ("/{speaker_id}", ("PUT",), "update_global_speaker", "GlobalSpeaker"),
+    ("/{speaker_id}", ("PUT",), "update_global_speaker", "GlobalSpeakerRead"),
     (
         "/{speaker_id}/embedding",
         ("DELETE",),

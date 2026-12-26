@@ -33,7 +33,7 @@ vi.mock("@/components/ViewportDensityProvider", () => ({
 const line: TranscriptSegment = { id: "u1", revision: 3, speaker: "SPEAKER_1", start: 0, end: 1, text: "Original" };
 const recording: Recording = {
   id: "rec-1", created_at: "2026-10-27", updated_at: "2026-10-27", name: "Meeting", meeting_uid: "meeting-1",
-  audio_path: "/audio.wav", status: RecordingStatus.PROCESSED, client_status: ClientStatus.IDLE,
+  status: RecordingStatus.PROCESSED, client_status: ClientStatus.IDLE,
   has_audio: true, has_proxy: true, speakers: [], upload_progress: 100, processing_progress: 100,
   is_archived: false, is_deleted: false,
 };

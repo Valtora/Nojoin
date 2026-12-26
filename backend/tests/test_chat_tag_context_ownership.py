@@ -2,9 +2,7 @@
 
 The chat endpoint widens RAG retrieval to recordings carrying the tag ids
 the client supplies. Those ids are caller-controlled, so the widening query
-must be constrained to the caller's own recordings; before the ownership
-join was added, any tag id (including another user's) pulled that user's
-recordings into the retrieval pool. The pgvector search itself cannot run
+takes only the caller's own tags on the caller's own recordings. The pgvector search itself cannot run
 on SQLite, so this exercises the widening subquery directly.
 """
 
@@ -126,6 +124,25 @@ def test_own_tags_widen_to_own_recordings_only():
         async with maker() as session:
             result = await session.execute(_tag_context_recording_ids([1], 1))
             assert sorted(result.scalars().all()) == [1, 2]
+        await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_another_users_tag_on_an_own_recording_widens_to_nothing():
+    async def _run():
+        engine, maker = await _make_session_maker()
+        async with maker() as session:
+            # Recording 1 is shared with user 2, who tagged it for themselves.
+            await session.execute(
+                text(
+                    "INSERT INTO recording_tags (id, created_at, updated_at, "
+                    "recording_id, tag_id) VALUES (4, :n, :n, 1, 2)"
+                ),
+                {"n": _NOW},
+            )
+            result = await session.execute(_tag_context_recording_ids([2], 1))
+            assert result.scalars().all() == []
         await engine.dispose()
 
     asyncio.run(_run())

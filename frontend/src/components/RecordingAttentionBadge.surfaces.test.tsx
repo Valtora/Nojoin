@@ -35,7 +35,6 @@ const recording = (status: RecordingStatus): Recording => ({
   created_at: "2026-10-27T09:00:00Z",
   updated_at: "2026-10-27T09:00:00Z",
   meeting_uid: "planning",
-  audio_path: "/audio.wav",
   is_archived: false,
   is_deleted: false,
   capture_stalled: status === RecordingStatus.UPLOADING,

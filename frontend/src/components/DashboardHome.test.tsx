@@ -39,7 +39,6 @@ const recording = (id: string, status = RecordingStatus.PROCESSED): Recording =>
     id,
     name: `Recording ${id}`,
     meeting_uid: `uid-${id}`,
-    audio_path: "/tmp/audio.wav",
     status,
     created_at: "2026-07-01T10:00:00Z",
     updated_at: "2026-07-01T10:00:00Z",

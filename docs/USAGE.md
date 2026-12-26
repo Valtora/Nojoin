@@ -457,7 +457,7 @@ After you edit a transcript, its delivery figures are re-measured the next time 
 
 - Pace is read as deliberate, measured, conversational, brisk or fast. The bands come from English speech, so treat them as rough for other languages.
 - Pitch movement and pausing are compared with the other people in the same meeting, and someone who barely spoke gets no comparison. Pitch height gets no reading.
-- A speaker linked to a person in your People library, with at least three measured meetings, gets a note when this meeting departs from their usual figures, and the note gives the number of meetings behind it. Their usual figures come from the meetings their **Person Details** counts, so meetings in the bin and any where all of their lines were moved to other speakers are left out.
+- A speaker linked to a person in your People library, with at least three measured meetings, gets a note when this meeting departs from their usual figures, and the note gives the number of meetings behind it. Their usual figures come from the meetings their **Person Details** counts, so meetings in the bin and any where all of their lines were moved to other speakers are left out. Only the meeting's owner gets these notes, in the tab, exports and the MCP connector.
 - Loudness is not shown, because it reflects each person's microphone and connection as much as their voice.
 - Someone without enough uninterrupted speech is left out.
 
