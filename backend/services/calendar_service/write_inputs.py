@@ -13,10 +13,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
 from backend.models.calendar import CalendarEvent
+from backend.utils.hidden_chars import without_hidden, without_unseen
 from backend.utils.timezones import (
     UTC_TIMEZONE,
     normalise_timezone_name,
@@ -97,6 +98,34 @@ class RespondRequest:
     notify_organiser: bool = True
     expected_revision: str | None = None
     dry_run: bool = False
+
+
+WrittenRequest = TypeVar("WrittenRequest", CreateRequest, UpdateRequest, RespondRequest)
+
+
+def as_read(request: WrittenRequest) -> WrittenRequest:
+    """The request with its text as the user would read it before approving it.
+
+    Characters that show nothing or reorder the text are left out, so what the
+    user approves is what is written and sent. Addresses and links keep none.
+    """
+    changes: dict[str, Any] = {}
+    for name in ("title", "description", "location", "note"):
+        if text := getattr(request, name, None):
+            changes[name] = without_hidden(text)
+    if link := getattr(request, "meeting_url", None):
+        changes["meeting_url"] = without_unseen(link)
+    for name in ("attendees", "add_attendees"):
+        if people := getattr(request, name, None):
+            changes[name] = [
+                replace(
+                    person,
+                    email=without_unseen(person.email),
+                    name=without_hidden(person.name) if person.name else person.name,
+                )
+                for person in people
+            ]
+    return replace(request, **changes)
 
 
 def _casefold(value: str | None) -> str:
@@ -547,7 +576,8 @@ def _attendee_changes(
         if key in present:
             removed.append(str(present[key].get("email")))
         else:
-            warnings.append(f"{email} is not on the event, so it was not removed.")
+            shown = without_unseen(email)
+            warnings.append(f"{shown} is not on the event, so it was not removed.")
     return added, removed, warnings
 
 

@@ -1,4 +1,4 @@
-import { getErrorMessage, isAbortError } from "@/lib/errors";
+import { describeErrorDetail, getErrorMessage, isAbortError } from "@/lib/errors";
 import type {
   ChatMessage,
   NotesProposal,
@@ -62,7 +62,7 @@ export const streamChatMessage = (
       if (!response.ok) {
         try {
           const err = await response.json();
-          onError(err.detail || "Failed to send message");
+          onError(describeErrorDetail(err.detail) ?? "Failed to send message");
         } catch {
           onError(`Error: ${response.statusText}`);
         }

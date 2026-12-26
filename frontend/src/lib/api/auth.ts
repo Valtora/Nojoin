@@ -1,6 +1,9 @@
+import { browserStorage } from "@/lib/browserStorage";
+import { errorCodeMessage } from "@/lib/errorCodes";
 import { noteLegalAcceptance } from "@/lib/legalAcceptance";
 import { clearStoredNotes, storedNotesSignedIn } from "@/lib/notes/noteStore";
-import { noteSignedIn } from "@/lib/session";
+import { useNotificationStore } from "@/lib/notificationStore";
+import { noteSignedIn, useSessionStore } from "@/lib/session";
 import type { User } from "@/types";
 import api, { API_BASE_URL } from "./client";
 
@@ -12,6 +15,38 @@ export interface LoginResponse {
   /** Whether the account must accept the terms of use first (#1004). */
   legal_acceptance_required?: boolean;
 }
+
+/** Set while this browser's HTTP cache may hold what an account opened. */
+const CACHE_IN_USE_KEY = "nojoin-cache-in-use";
+
+/**
+ * Asks the browser to drop its HTTP cache for Nojoin, which holds the audio,
+ * images and previews an account opened. Resolves to whether the server could
+ * be asked. No page may wait for it: a browser may go through its whole cache
+ * first, for up to a minute, so the request outlives the page. Storage stays:
+ * recorded audio still to be uploaded is kept there.
+ */
+const clearBrowserCache = (): Promise<boolean> =>
+  fetch(`${API_BASE_URL}/login/clear-cache`, {
+    method: "POST",
+    credentials: "include",
+    keepalive: true,
+  }).then(({ ok }) => ok, () => false);
+
+/**
+ * For the sign-in page, once the server says nobody is signed in. A session
+ * that ended by itself never signed out, so its cache is still there. After a
+ * sign-out it asks once more, because the page that left could not see whether
+ * its own request went out.
+ */
+export const clearCacheLeftBehind = (): void => {
+  if (browserStorage.getItem(CACHE_IN_USE_KEY) === null) return;
+  browserStorage.removeItem(CACHE_IN_USE_KEY);
+  void clearBrowserCache().then((asked) => {
+    // The next visit to the sign-in page asks again.
+    if (!asked) browserStorage.setItem(CACHE_IN_USE_KEY, "1");
+  });
+};
 
 /**
  * Records who the browser is signed in as. Once the account's id is known,
@@ -25,6 +60,9 @@ const signedInAs = (user: {
   id?: number;
   legal_acceptance_required?: boolean;
 }) => {
+  if (browserStorage.getItem(CACHE_IN_USE_KEY) === null) {
+    browserStorage.setItem(CACHE_IN_USE_KEY, "1");
+  }
   noteSignedIn(user);
   noteLegalAcceptance(user);
   void storedNotesSignedIn(user.id);
@@ -47,20 +85,59 @@ export const login = async (
   return response.data;
 };
 
-export const logout = async (): Promise<void> => {
+/**
+ * Removes what this page keeps for the account: its notification history and
+ * its notes not saved yet. It never throws, so nothing here stops a sign-out.
+ */
+const clearKeptByPage = async (): Promise<void> => {
   try {
-    await api.post("/login/logout");
-
-    } catch (error: unknown) {
-    console.error("Logout failed:", error);
-  } finally {
-    // Notes not saved yet leave the browser with the session.
-    await clearStoredNotes();
-    if (typeof window !== "undefined") {
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full reload is required: this runs outside React (no router), and the reload clears the signed-in session's in-memory client state
-      window.location.href = "/login";
-    }
+    useNotificationStore.getState().clearHistory();
+  } catch (error: unknown) {
+    console.error("Failed to clear the notification history:", error);
   }
+  try {
+    await clearStoredNotes();
+  } catch (error: unknown) {
+    console.error("Failed to clear the notes kept in the browser:", error);
+  }
+};
+
+/** How long a sign-out waits for the server. */
+const LOGOUT_TIMEOUT_MS = 10_000;
+
+/**
+ * Signs out and leaves for the sign-in page. Resolves to false, with a notice,
+ * if the server did not confirm it. The session may then still work, and only
+ * the server can end it, so the page stays: the sign-in page would either look
+ * like a finished sign-out or lead straight back here.
+ */
+export const logout = async (): Promise<boolean> => {
+  // Before the session ends: from then on, any other request of this page may
+  // be refused and send it to the sign-in page.
+  await clearKeptByPage();
+  try {
+    await api.post("/login/logout", undefined, { timeout: LOGOUT_TIMEOUT_MS });
+  } catch (error: unknown) {
+    console.error("Logout failed:", error);
+    // The page goes on, so it keeps unsaved notes in the browser again.
+    void storedNotesSignedIn(useSessionStore.getState().userId ?? undefined);
+    useNotificationStore.getState().addNotification({
+      id: "sign-out-not-confirmed",
+      type: "error",
+      persistent: true,
+      message:
+        "The server did not confirm that you are signed out, so this browser may still be signed in. Try again.",
+    });
+    return false;
+  }
+  // Again, for anything kept while the server answered.
+  await clearKeptByPage();
+  void clearBrowserCache();
+  if (typeof window !== "undefined") {
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full reload is required: this runs outside React (no router), and the reload clears the signed-in session's in-memory client state
+    window.location.href = "/login";
+  }
+  return true;
 };
 
 export const getCurrentUser = async (): Promise<User> => {
@@ -99,22 +176,6 @@ export const startSsoLink = async (): Promise<string> => {
   return response.data.authorization_url;
 };
 
-const SSO_ERROR_MESSAGES: Record<string, string> = {
-  sso_state: "The sign-in took too long or was started in another browser. Please try again.",
-  sso_cancelled: "Sign-in was cancelled at the identity provider.",
-  sso_not_allowed: "Your account at the identity provider is not allowed to use Nojoin. Ask an administrator for access.",
-  sso_no_account: "No Nojoin account is linked to this identity. Ask an administrator to create or link one.",
-  sso_setup_required: "Nojoin is not set up yet. Single sign-on works once its owner has finished first-run setup.",
-  sso_inactive: "This Nojoin account is deactivated.",
-  sso_identity_in_use: "That identity is already linked to another Nojoin account.",
-  sso_already_linked: "This account is already linked to another identity.",
-  invalid_token: "The identity provider's answer could not be verified. Please try again, or ask an administrator to check the SSO settings.",
-  token_exchange_failed: "The identity provider refused the sign-in. Please try again.",
-  provider_unreachable: "The identity provider could not be reached. Please try again later.",
-  provider_error: "The identity provider is misconfigured. Ask an administrator to check the SSO settings.",
-  password_login_disabled: "Password sign-in is turned off for this account. Use single sign-on instead.",
-};
-
 /** A readable message for an SSO error code from a redirect's query string. */
 export const ssoErrorMessage = (code: string): string =>
-  SSO_ERROR_MESSAGES[code] ?? "Single sign-on failed. Please try again.";
+  errorCodeMessage(code) ?? "Single sign-on failed. Please try again.";

@@ -63,7 +63,7 @@ const NOTES_WORDING = {
   blocked: "your notes cannot save",
 };
 const NOTES_SITUATION =
-  "Your sign-in ended with notes on this page not saved yet. They stay on this page and save once you sign in.";
+  "Your sign-in ended with notes on this page not saved yet. Sign in to keep them, and Nojoin then saves those still waiting.";
 const NOTES_LEAVING =
   "Going to the sign-in page leaves this page, and your browser asks first where it supports that. Signing in there as a different account removes the notes kept in this browser.";
 

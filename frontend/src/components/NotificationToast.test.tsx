@@ -46,6 +46,19 @@ describe("NotificationToast", () => {
     expect(active()).toHaveLength(0);
   });
 
+  it("offers only its actions when one has to be chosen", () => {
+    add({
+      type: "warning",
+      message: "Someone else changed these notes",
+      persistent: true,
+      mustChoose: true,
+      actions: [{ label: "Keep mine", onClick: vi.fn() }],
+    });
+    render(<NotificationToast />);
+
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Keep mine"]);
+  });
+
   // jsdom has no layout, so these read the toast-compact classes that apply
   // only on a small screen; the real sizes were checked in a browser (#973).
   const folded = (message: string) =>

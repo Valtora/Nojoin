@@ -54,7 +54,7 @@ describe("proxy", () => {
     vi.stubEnv("NEXT_PUBLIC_API_URL", "/api");
     const directives = cspDirectives();
 
-    expect(directives.get("connect-src")).toBe("'self' ws: wss:");
+    expect(directives.get("connect-src")).toBe("'self'");
     expect(directives.get("font-src")).toBe("'self'");
     expect(directives.get("img-src")).toBe("'self' data:");
     expect(directives.get("media-src")).toBe("'self' blob:");
@@ -64,12 +64,12 @@ describe("proxy", () => {
     }
   });
 
-  it("allows an absolute API origin for fetches, recording streams and capture images", () => {
+  it("allows an absolute API origin for fetches, the log viewer, recording streams and capture images", () => {
     vi.stubEnv("NEXT_PUBLIC_API_URL", "https://api.example.com/api");
     const directives = cspDirectives();
 
     expect(directives.get("connect-src")).toBe(
-      "'self' https://api.example.com ws: wss:",
+      "'self' https://api.example.com wss://api.example.com",
     );
     expect(directives.get("media-src")).toBe(
       "'self' https://api.example.com blob:",

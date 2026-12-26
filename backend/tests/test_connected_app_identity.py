@@ -175,7 +175,8 @@ async def test_approvals_and_the_change_log_name_the_app_the_same_way(
 ):
     alice, grants = connections
     for key, grant_id in grants.items():
-        await _ask_and_change(harness, alice, grant_id, EXPECTED[key][0])
+        # Before 4.3.0 the name was stored as the app sent it.
+        await _ask_and_change(harness, alice, grant_id, f"{EXPECTED[key][0]}\u202e ")
     # A request whose connection is gone, or that predates grant ids.
     await _ask_and_change(harness, alice, "grant-gone", "Claude")
     await _ask_and_change(harness, alice, None, "Claude")

@@ -1,6 +1,6 @@
 "use client";
 
-import type { NotesSaveOutcome } from "@/lib/notesSave";
+import type { NotesSaveOutcome, UnsavedNotes } from "@/lib/notesSave";
 import { ButtonBase } from "@/components/ui/nativeBases";
 import { memo, useState } from "react";
 import { AlertCircle, FileText, Loader2, RefreshCw, X } from "lucide-react";
@@ -20,6 +20,8 @@ interface NotesSectionProps {
   recording: Recording;
   canExport?: boolean;
   inFlight?: boolean;
+  /** Notes typed here that are not saved yet, or null (`useUnsavedNotes`). */
+  unsavedNotes?: UnsavedNotes | null;
   isGenerating: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -33,7 +35,7 @@ interface NotesSectionProps {
     find: string,
     replace: string,
     options?: { caseSensitive?: boolean; useRegex?: boolean },
-  ) => void | Promise<void>;
+  ) => void | Promise<void | boolean>;
   onUndo: () => void;
   onRedo: () => void;
   onExport: () => void;
@@ -73,6 +75,7 @@ export default function NotesSection({
   recording,
   canExport = true,
   inFlight = false,
+  unsavedNotes = null,
   isGenerating,
   canUndo,
   canRedo,
@@ -89,6 +92,7 @@ export default function NotesSection({
   // new reason brings it back.
   const staleReason = staleNotesReason(recording);
   const [dismissedReason, setDismissedReason] = useState<string | null>(null);
+  const shownNotes = unsavedNotes?.notes ?? recording.transcript?.notes;
   // Editors generate notes too, on their own AI settings.
   const canGenerate = canEditRecording(recording);
   const viewerLine = canGenerate ? null : notesLineForViewer(recording, isGenerating, inFlight);
@@ -160,13 +164,14 @@ export default function NotesSection({
         {/* A reprocess or a retry keeps the notes until it writes new ones, on
             every recording (NOTES_KEPT_ON_REQUEUE in
             backend/utils/reprocess_publication.py). */}
-        {recording.transcript?.notes ?
-          <ReadOnlyNotes content={recording.transcript.notes} editable={false} onChange={ignoreChange} /> :
+        {shownNotes ?
+          <ReadOnlyNotes content={shownNotes} editable={false} onChange={ignoreChange} /> :
           <p className="m-auto p-6 text-center text-sm text-contrast-helper">Meeting notes will be available once processing finishes. Add your own notes beneath the transcript.</p>}
       </> : <NotesView
         recordingId={recording.id}
         notes={recording.transcript?.notes || null}
         notesRevision={recording.transcript?.notes_revision}
+        unsavedNotes={unsavedNotes}
         onNotesChange={onNotesChange}
         onGenerateNotes={onGenerateNotes}
         onCancelNotes={onCancelNotes}

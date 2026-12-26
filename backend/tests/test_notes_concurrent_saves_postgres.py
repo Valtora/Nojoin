@@ -32,8 +32,9 @@ from backend.tests.postgres_setup import migrate_empty_database
 from backend.tests.test_timeline_notes_migration_postgres import _psycopg_url
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import acquire_run
-from backend.utils.notes_proposal import NOTES_BUSY_CODE, propose_notes
+from backend.utils.notes_proposal import propose_notes
 from backend.utils.notes_revision import NOTES_CONFLICT_CODE, notes_revision
+from backend.utils.notes_save import NOTES_BUSY_CODE
 
 OWNER_ID = 1
 RECORDING_ID = 10

@@ -1,6 +1,6 @@
 "use client";
 
-import type { NotesSaveOutcome } from "@/lib/notesSave";
+import type { NotesSaveOutcome, UnsavedNotes } from "@/lib/notesSave";
 import { canEditRecording } from "@/lib/sharing/access";
 import { ButtonBase } from "@/components/ui/nativeBases";
 import { SurfaceBase } from "@/components/ui/SurfaceBase";
@@ -103,7 +103,7 @@ interface RecordingMainContentProps {
     find: string,
     replace: string,
     options?: { caseSensitive?: boolean; useRegex?: boolean },
-  ) => void | Promise<void>;
+  ) => void | Promise<void | boolean>;
   onUndo: () => void;
   onRedo: () => void;
   onActiveEditUtteranceChange: (id: string | null) => void;
@@ -112,6 +112,7 @@ interface RecordingMainContentProps {
   isGeneratingNotes: boolean;
   notesCanUndo: boolean;
   notesCanRedo: boolean;
+  unsavedNotes: UnsavedNotes | null;
   onNotesChange: (
     notes: string,
     baseRevision: () => string | undefined,
@@ -219,6 +220,7 @@ export default function RecordingMainContent({
   isGeneratingNotes,
   notesCanUndo,
   notesCanRedo,
+  unsavedNotes,
   onNotesChange,
   onGenerateNotes,
   onCancelNotes,
@@ -388,6 +390,7 @@ export default function RecordingMainContent({
           isGenerating={isGeneratingNotes}
           canUndo={notesCanUndo}
           canRedo={notesCanRedo}
+          unsavedNotes={unsavedNotes}
           onNotesChange={onNotesChange}
           onGenerateNotes={onGenerateNotes}
           onCancelNotes={onCancelNotes}

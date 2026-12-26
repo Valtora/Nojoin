@@ -88,7 +88,7 @@ interface TranscriptViewProps {
     find: string,
     replace: string,
     options?: { caseSensitive?: boolean; useRegex?: boolean },
-  ) => void | Promise<void>;
+  ) => void | Promise<void | boolean>;
   speakerColors: Record<string, string>;
   onUndo: () => void;
   onRedo: () => void;

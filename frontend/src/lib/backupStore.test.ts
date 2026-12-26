@@ -34,6 +34,6 @@ describe("backupStore", () => {
 
     const persisted = JSON.parse(localStorage.getItem("nojoin-backup-store") ?? "{}");
 
-    expect(persisted.state).toEqual({ taskId: "task-abc", readyExport: ready });
+    expect(persisted.state).toEqual({ account: null, taskId: "task-abc", readyExport: ready });
   });
 });

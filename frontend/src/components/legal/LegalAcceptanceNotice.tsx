@@ -43,7 +43,7 @@ export default function LegalAcceptanceNotice() {
 
   const signOut = async () => {
     setSigningOut(true);
-    await logout();
+    if (!(await logout())) setSigningOut(false);
   };
 
   return (

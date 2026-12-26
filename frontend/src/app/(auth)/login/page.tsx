@@ -7,6 +7,7 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import {
+  clearCacheLeftBehind,
   login,
   getCurrentUser,
   getLoginMethods,
@@ -14,6 +15,7 @@ import {
   ssoSignInUrl,
   type LoginMethods,
 } from "@/lib/api";
+import { getErrorStatus } from "@/lib/errors";
 import { DEMO_MODE, DEMO_PASSWORD, DEMO_USERNAME } from "@/lib/demo";
 import { KeyRound, Lock, User } from "lucide-react";
 import { loadingButtonProps } from "@/components/ui/loadingButton";
@@ -80,8 +82,9 @@ export default function LoginPage() {
         const user = await getCurrentUser();
         router.push(user.force_password_change ? "/settings/profile" : "/");
         return;
-      } catch {
-        // no-op, user is not logged in
+      } catch (error: unknown) {
+        // Any other failure does not say that nobody is signed in.
+        if (getErrorStatus(error) === 401) clearCacheLeftBehind();
       }
     };
 

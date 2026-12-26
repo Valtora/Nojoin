@@ -55,6 +55,21 @@ def _asked_for(
     return asked
 
 
+def test_the_demo_server_runs_the_locked_web_stack() -> None:
+    lock = (REQUIREMENTS / "backend.lock").read_text(encoding="utf-8")
+    locked = {
+        _normal(pin.name): pin.specifier
+        for pin in map(Requirement, re.findall(r"^\S+==\S+", lock, re.MULTILINE))
+    }
+    demo = _pins("../demo/server/requirements.txt")
+    assert demo
+    for pin in demo:
+        assert pin.specifier == locked[_normal(pin.name)], (
+            f"demo/server/requirements.txt has {pin}, and requirements/backend.lock "
+            f"{pin.name}{locked[_normal(pin.name)]}. Copy the lock's version"
+        )
+
+
 def test_the_lock_matches_the_files_it_was_compiled_from() -> None:
     text = (REQUIREMENTS / "backend.lock").read_text(encoding="utf-8")
     locked: dict[str, Requirement] = {}

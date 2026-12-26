@@ -27,6 +27,7 @@ from backend.utils.canonical_pipeline.live_compatibility import (
 )
 from backend.utils.capture_markers import edit_around_capture_markers
 from backend.utils.live_speaker_labels import speaker_prompt_name
+from backend.utils.notes_save import NOTES_BUSY_CODE, NOTES_BUSY_MESSAGE
 from backend.utils.reprocess_publication import (
     REPROCESS_RUNNING_MESSAGE,
     reprocess_replacement_running,
@@ -51,6 +52,14 @@ async def _get_owned_recording(
     if recording is None:
         raise HTTPException(status_code=404, detail="Recording not found")
     return recording
+
+
+def _notes_busy_error() -> HTTPException:
+    """The refusal of a notes save that a run under way would write over."""
+    return HTTPException(
+        status_code=409,
+        detail={"code": NOTES_BUSY_CODE, "message": NOTES_BUSY_MESSAGE},
+    )
 
 
 async def _dispatch_meeting_edge_refresh(

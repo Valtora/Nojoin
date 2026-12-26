@@ -2,7 +2,7 @@
 
 import { SurfaceBase } from '@/components/ui/SurfaceBase';
 import { Trash2, Bell } from 'lucide-react';
-import { useNotificationStore } from '@/lib/notificationStore';
+import { useNotificationStore, useOwnNotificationHistory } from '@/lib/notificationStore';
 import { formatTimeZoneDate } from '@/lib/timezone';
 import { useUserTimeZone } from '@/lib/useUserTimeZone';
 
@@ -24,7 +24,8 @@ const TONES: Record<string, BadgeTone> = {
 };
 
 export default function NotificationHistoryModal({ isOpen, onClose }: NotificationHistoryModalProps) {
-  const { history, clearHistory } = useNotificationStore();
+  const history = useOwnNotificationHistory();
+  const clearHistory = useNotificationStore((state) => state.clearHistory);
   const timeZone = useUserTimeZone();
 
   return (

@@ -39,6 +39,7 @@ from backend.models.oauth import (
 )
 from backend.models.user import User
 from backend.utils.config_manager import get_trusted_web_origin
+from backend.utils.hidden_chars import app_name
 from backend.utils.time import utc_now
 
 logger = logging.getLogger(__name__)
@@ -206,7 +207,8 @@ async def register_client(db: AsyncSession, metadata: dict[str, Any]) -> dict[st
     if client_name is not None:
         if not isinstance(client_name, str):
             raise OAuthError("invalid_client_metadata", "client_name must be a string.")
-        client_name = client_name.strip()[:256] or None
+        # The user reads it before they allow what the app asks for.
+        client_name = (app_name(client_name) or "")[:256] or None
 
     client = OAuthClient(
         client_id=uuid.uuid4().hex,
@@ -232,6 +234,11 @@ async def register_client(db: AsyncSession, metadata: dict[str, Any]) -> dict[st
         "response_types": ["code"],
         "client_id_issued_at": int(client.created_at.timestamp()),
     }
+
+
+def shown_client_name(client: OAuthClient) -> str:
+    """The app's name as the user reads it."""
+    return app_name(client.client_name) or "Unnamed client"
 
 
 async def get_client(db: AsyncSession, client_id: str) -> Optional[OAuthClient]:
@@ -696,7 +703,7 @@ async def list_active_grants(db: AsyncSession, *, user_id: int) -> list[dict[str
             token.grant_id,
             {
                 "grant_id": token.grant_id,
-                "client_name": client.client_name or "Unnamed client",
+                "client_name": shown_client_name(client),
                 "scope": token.scope,
                 "created_at": token.created_at,
                 "last_used_at": token.last_used_at,

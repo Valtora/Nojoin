@@ -24,7 +24,7 @@ export interface UseTranscriptEditingOptions {
     find: string,
     replace: string,
     options?: { caseSensitive?: boolean; useRegex?: boolean },
-  ) => void | Promise<void>;
+  ) => void | Promise<void | boolean>;
   onActiveEditUtteranceChange?: (utteranceId: string | null) => void;
   search: TranscriptSearch;
   /** Called after Replace All completes, to close the find bar. */
@@ -234,10 +234,12 @@ export function useTranscriptEditing(
     }
 
     await trackSave(async () => {
-      await onFindAndReplace(findText, replaceText, {
+      const replaced = await onFindAndReplace(findText, replaceText, {
         caseSensitive,
         useRegex,
       });
+      // Refused: what was typed stays, to try again.
+      if (replaced === false) return;
       search.resetFindReplace();
       onFindReplaceDone();
     });

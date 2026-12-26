@@ -456,6 +456,7 @@ async def download_export(export_id: str):
         path=backup_cache.archive_path(export_dir, cached),
         filename=cached.download_filename(),
         media_type="application/zip",
+        headers={"Cache-Control": "private, no-store"},
     )
 
 

@@ -12,7 +12,8 @@ import type {
   TimelineNoteUpdate,
 } from "@/types";
 import api, { API_BASE_URL } from "./client";
-import { isAxiosError, isRecord } from "@/lib/errors";
+import { getErrorStatus, isAxiosError, isRecord } from "@/lib/errors";
+import { isSessionEndedError, useSessionStore } from "@/lib/session";
 
 export const getNotes = async (
   recordingId: RecordingId,
@@ -39,7 +40,8 @@ export interface NotesSaveResult {
 /**
  * Saves the notes. With `baseRevision`, the revision the edit started from,
  * the server refuses the save with 409 if someone else changed the notes
- * meanwhile; `notesConflictOf` reads what they hold now.
+ * meanwhile; `notesConflictOf` reads what they hold now. While a run under way
+ * will write the notes itself, no save is taken (`isNotesBusy`).
  */
 export const updateNotes = async (
   recordingId: RecordingId,
@@ -59,16 +61,44 @@ export interface NotesConflict {
   notes_revision: string;
 }
 
-export const notesConflictOf = (error: unknown): NotesConflict | null => {
+/** The coded reason a save of the notes was refused with 409, if it was. */
+const notesRefusalOf = (error: unknown): Record<string, unknown> | null => {
   const response = (error as { response?: { status?: number; data?: unknown } })?.response;
-  if (response?.status !== 409) return null;
-  const detail = (response.data as { detail?: unknown } | undefined)?.detail as
-    | { code?: string; notes?: string | null; notes_revision?: string }
-    | undefined;
+  const detail = response?.status === 409 && isRecord(response.data) ? response.data.detail : null;
+  return isRecord(detail) ? detail : null;
+};
+
+export const notesConflictOf = (error: unknown): NotesConflict | null => {
+  const detail = notesRefusalOf(error);
   if (detail?.code !== "notes_conflict" || typeof detail.notes_revision !== "string") {
     return null;
   }
-  return { notes: detail.notes ?? null, notes_revision: detail.notes_revision };
+  return {
+    notes: typeof detail.notes === "string" ? detail.notes : null,
+    notes_revision: detail.notes_revision,
+  };
+};
+
+/** Whether a save was refused because a run under way will write the notes. */
+export const isNotesBusy = (error: unknown): boolean =>
+  notesRefusalOf(error)?.code === "notes_busy";
+
+/**
+ * Whether sending the same save again would be refused again: the caller may
+ * no longer edit the notes, say, or the text is not accepted. An ended session
+ * is not final, nor is any refusal while the browser is signed in as somebody
+ * else, whose requests this recording refuses.
+ */
+export const isFinalNotesRefusal = (error: unknown): boolean => {
+  const status = getErrorStatus(error);
+  return (
+    status !== null &&
+    status >= 400 &&
+    status < 500 &&
+    ![408, 425, 429].includes(status) &&
+    !isSessionEndedError(error) &&
+    !useSessionStore.getState().signInRequired
+  );
 };
 
 const timelineNotesPath = (recordingId: RecordingId) =>

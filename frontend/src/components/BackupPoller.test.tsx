@@ -1,10 +1,11 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders, waitFor } from "@/test/renderWithProviders";
 import type { BackupExport, BackupStatus } from "@/lib/api";
 import { useBackupStore } from "@/lib/backupStore";
 import { useNotificationStore } from "@/lib/notificationStore";
+import { noteSignedIn, resetSessionForTests } from "@/lib/session";
 
 const getBackupStatus = vi.fn();
 const downloadBackupFile = vi.fn();
@@ -16,6 +17,9 @@ vi.mock("@/lib/api", () => ({
 
 import BackupPoller from "./BackupPoller";
 import NotificationToast from "./NotificationToast";
+
+const ALICE = { id: 1, username: "alice", force_password_change: false };
+const BOB = { id: 2, username: "bob", force_password_change: false };
 
 const backup = (warnings: Record<string, number> = {}): BackupExport => ({
   export_id: "build-1",
@@ -52,7 +56,11 @@ describe("BackupPoller", () => {
     getBackupStatus.mockReset();
     downloadBackupFile.mockReset();
     useNotificationStore.setState({ activeNotifications: [], history: [] });
-    useBackupStore.setState({ taskId: "task-1", progress: null, readyExport: null });
+    resetSessionForTests();
+    noteSignedIn(ALICE);
+    useBackupStore.setState({
+      account: ALICE.id, taskId: "task-1", progress: null, readyExport: null,
+    });
   });
 
   it("offers the finished backup instead of downloading it unasked", async () => {
@@ -85,6 +93,20 @@ describe("BackupPoller", () => {
       await screen.findByRole("button", { name: "Download Now" }),
     ).toBeInTheDocument();
     expect(getBackupStatus).not.toHaveBeenCalled();
+  });
+
+  it("offers it to the account that asked for it, and to no other", async () => {
+    useBackupStore.setState({ taskId: null, readyExport: backup() });
+    resetSessionForTests();
+    renderPoller();
+    expect(active()).toEqual([]);
+
+    act(() => noteSignedIn(ALICE));
+    await screen.findByRole("button", { name: "Download Now" });
+
+    act(() => noteSignedIn(BOB));
+    expect(active()).toEqual([]);
+    expect(useBackupStore.getState().readyExport).toBeNull();
   });
 
   it("forgets the backup when the notification is closed", async () => {
@@ -163,7 +185,11 @@ describe("BackupPoller warnings about files left out of the archive", () => {
     getBackupStatus.mockReset();
     downloadBackupFile.mockReset();
     useNotificationStore.setState({ activeNotifications: [], history: [] });
-    useBackupStore.setState({ taskId: "task-1", progress: null, readyExport: null });
+    resetSessionForTests();
+    noteSignedIn(ALICE);
+    useBackupStore.setState({
+      account: ALICE.id, taskId: "task-1", progress: null, readyExport: null,
+    });
   });
 
   const finishWith = async (warnings: Record<string, number>) => {

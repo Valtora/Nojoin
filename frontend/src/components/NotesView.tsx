@@ -2,7 +2,7 @@
 
 import { ButtonBase, InputBase } from '@/components/ui/nativeBases';
 import { SurfaceBase } from '@/components/ui/SurfaceBase';
-import { useState, useEffect, useRef, memo } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, memo } from "react";
 
 import { DEMO_MODE } from "@/lib/demo";
 import { isImeComposing } from "@/lib/imeComposition";
@@ -35,7 +35,7 @@ import { spellCheckService } from "@/lib/spellCheckService";
 import { getSpellCheckErrorAtPos } from "@/lib/SpellCheckExtension";
 import { getSettings } from "@/lib/api";
 import type { RecordingId } from "@/types";
-import type { NotesSaveOutcome } from "@/lib/notesSave";
+import type { NotesSaveOutcome, UnsavedNotes } from "@/lib/notesSave";
 import { loadingButtonProps } from "@/components/ui/loadingButton";
 import { useStableCallback } from "./transcript/_hooks/useStableCallback";
 
@@ -53,10 +53,13 @@ interface NotesViewProps {
   notes: string | null;
   /** Revision of ``notes``, the base a save of the edited text is checked against. */
   notesRevision?: string;
+  /** Text of these notes not saved yet, which the editor goes on with. */
+  unsavedNotes?: UnsavedNotes | null;
   /**
    * Saves the edited notes. ``baseRevision`` is read when the save runs: the
    * revision this text was edited from. A conflict's outcome settles once the
-   * user has chosen between the other version and theirs.
+   * user has chosen between the other version and theirs, and a waiting save's
+   * once it has been sent again.
    */
   onNotesChange: (
     notes: string,
@@ -67,11 +70,12 @@ interface NotesViewProps {
   notesRunId?: string | null;
   /** Template that produced the current notes, for the picker's tick. */
   activeTemplateId?: number | null;
+  /** Resolves to false when nothing was replaced. */
   onFindAndReplace: (
     find: string,
     replace: string,
     options?: { caseSensitive?: boolean; useRegex?: boolean },
-  ) => void | Promise<void>;
+  ) => void | Promise<void | boolean>;
   onUndo: () => void;
   onRedo: () => void;
   canUndo: boolean;
@@ -93,6 +97,7 @@ interface NotesViewProps {
 export default function NotesView({
   notes,
   notesRevision,
+  unsavedNotes = null,
   onNotesChange,
   onGenerateNotes,
   onCancelNotes,
@@ -120,7 +125,8 @@ export default function NotesView({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const lastSavedNotes = useRef(displayNotes || "");
-  const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // The save the debounce holds back.
+  const pendingSaveRef = useRef<{ timer: NodeJS.Timeout; send: () => void } | null>(null);
 
   // Find & Replace State
   const [showSearch, setShowSearch] = useState(false);
@@ -160,6 +166,8 @@ export default function NotesView({
   const baseRevisionRef = useRef(notesRevision);
   const holdRef = useRef(false);
   const savesInFlightRef = useRef(0);
+  // The last text sent was not saved, so ``lastSavedNotes`` is not on the server.
+  const unsavedRef = useRef(false);
   const incomingRef = useRef({ displayNotes, notesRevision });
   incomingRef.current = { displayNotes, notesRevision };
 
@@ -182,9 +190,23 @@ export default function NotesView({
     }
   }, [displayNotes]);
 
+  const dropPendingSave = () => {
+    clearTimeout(pendingSaveRef.current?.timer);
+    pendingSaveRef.current = null;
+  };
+
+  // What was typed just before the editor goes is sent as it goes, before the
+  // page paints again: the page then knows of it, and so does the next editor.
+  useLayoutEffect(() => () => {
+    clearTimeout(pendingSaveRef.current?.timer);
+    pendingSaveRef.current?.send();
+  }, []);
+
   /** Let go of the held text and show the notes as they are now. */
   const adoptIncoming = () => {
+    dropPendingSave();
     holdRef.current = false;
+    unsavedRef.current = false;
     const { displayNotes: incoming, notesRevision: revision } = incomingRef.current;
     setLocalNotes(incoming || "");
     lastSavedNotes.current = incoming || "";
@@ -192,7 +214,7 @@ export default function NotesView({
   };
 
   const releaseIfSettled = () => {
-    if (savesInFlightRef.current === 0 && !saveTimeoutRef.current) {
+    if (savesInFlightRef.current === 0 && !pendingSaveRef.current && !unsavedRef.current) {
       holdRef.current = false;
     }
   };
@@ -204,46 +226,71 @@ export default function NotesView({
     }
     if (outcome.status === "saved") {
       if (outcome.revision) baseRevisionRef.current = outcome.revision;
+      unsavedRef.current = false;
       releaseIfSettled();
-    } else if (outcome.status === "conflict") {
-      // Keep holding the refused text until the user chooses.
-      void outcome.resolution.then((resolved) => {
-        if (resolved.choice === "theirs") {
-          adoptIncoming();
-        } else {
-          followOutcome(resolved.outcome);
-        }
-      });
+      return;
+    }
+    // The save that took this one's place has an outcome of its own.
+    if (outcome.status === "superseded") return;
+    if (outcome.status === "theirs" || readOnly) {
+      adoptIncoming();
+      return;
     }
     // A failed save keeps the text held; the next edit saves it again.
+    unsavedRef.current = true;
   };
+  const onOutcome = useStableCallback(followOutcome);
+  const follow = (ended: Promise<NotesSaveOutcome> | void) => {
+    savesInFlightRef.current += 1;
+    void Promise.resolve(ended)
+      .finally(() => {
+        savesInFlightRef.current -= 1;
+      })
+      .then(onOutcome, () => releaseIfSettled());
+  };
+
+  // Goes on with the text not saved yet, which an editor before this one may
+  // have sent: a new layout or a run replaces the editor. An undo in conflict
+  // comes the same way. What is being typed here is newer.
+  const takeUp = useStableCallback((unsaved: UnsavedNotes) => {
+    if (pendingSaveRef.current) return;
+    holdRef.current = true;
+    setLocalNotes(unsaved.notes);
+    lastSavedNotes.current = unsaved.notes;
+    baseRevisionRef.current = unsaved.base();
+    follow(unsaved.ended);
+  });
+  useLayoutEffect(() => {
+    if (unsavedNotes) takeUp(unsavedNotes);
+  }, [unsavedNotes, takeUp]);
+
+  // Text refused for good is not the notes, and can no longer be edited here.
+  const onReadOnly = useStableCallback(() => {
+    if (unsavedRef.current) adoptIncoming();
+  });
+  useEffect(() => {
+    if (readOnly) onReadOnly();
+  }, [readOnly, onReadOnly]);
 
   const handleEditorChange = (newContent: string) => {
     setLocalNotes(newContent);
 
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-      saveTimeoutRef.current = null;
-    }
+    dropPendingSave();
 
     // The editor can report the notes exactly as they were saved: on load, or
     // after an edit is undone. Saving that would rewrite them for nothing.
-    if (newContent === lastSavedNotes.current) {
+    if (newContent === lastSavedNotes.current && !unsavedRef.current) {
       releaseIfSettled();
       return;
     }
 
     holdRef.current = true;
-    saveTimeoutRef.current = setTimeout(() => {
-      saveTimeoutRef.current = null;
+    const send = () => {
+      pendingSaveRef.current = null;
       lastSavedNotes.current = newContent;
-      savesInFlightRef.current += 1;
-      void Promise.resolve(onNotesChange(newContent, () => baseRevisionRef.current))
-        .finally(() => {
-          savesInFlightRef.current -= 1;
-        })
-        .then(followOutcome, () => releaseIfSettled());
-    }, 1000); // 1 second debounce
+      follow(onNotesChange(newContent, () => baseRevisionRef.current));
+    };
+    pendingSaveRef.current = { timer: setTimeout(send, 1000), send }; // 1 second debounce
   };
   const onEditorChange = useStableCallback(handleEditorChange);
 
@@ -465,10 +512,12 @@ export default function NotesView({
     if (!findText || isSubmitting) return;
     setIsSubmitting(true);
     try {
-      await onFindAndReplace(findText, replaceText, {
+      const replaced = await onFindAndReplace(findText, replaceText, {
         caseSensitive,
         useRegex,
       });
+      // Refused: what was typed stays, to try again.
+      if (replaced === false) return;
       setFindText("");
       setReplaceText("");
       setShowReplace(false);

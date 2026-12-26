@@ -40,6 +40,11 @@ def _password_from_url(url: str | None) -> str | None:
 
 
 def get_deployment_warnings() -> list[DeploymentWarning]:
+    """The secrets still at their example values, each with what to do about it.
+
+    The web app shows each ``message`` as it stands, so following one must never
+    cost stored data or lock Nojoin out of its database.
+    """
     warnings: list[DeploymentWarning] = []
 
     first_run_password = os.getenv("FIRST_RUN_PASSWORD")
@@ -50,8 +55,8 @@ def get_deployment_warnings() -> list[DeploymentWarning]:
                 "key": "FIRST_RUN_PASSWORD",
                 "title": "Placeholder bootstrap password configured",
                 "message": (
-                    "FIRST_RUN_PASSWORD still matches the tracked deployment-template "
-                    "placeholder. Update .env and restart or redeploy Nojoin."
+                    "FIRST_RUN_PASSWORD still has its example value. Set your own in "
+                    ".env and redeploy Nojoin."
                 ),
             }
         )
@@ -64,8 +69,10 @@ def get_deployment_warnings() -> list[DeploymentWarning]:
                 "key": "DATA_ENCRYPTION_KEY",
                 "title": "Placeholder data encryption key configured",
                 "message": (
-                    "DATA_ENCRYPTION_KEY still matches the tracked deployment-template "
-                    "placeholder. Update .env and restart or redeploy Nojoin."
+                    "DATA_ENCRYPTION_KEY still has its example value. Leave it as it "
+                    "is while calendars or AI subscriptions are connected: another key "
+                    "cannot read their stored sign-ins, and people would have to "
+                    "connect them again."
                 ),
             }
         )
@@ -78,8 +85,8 @@ def get_deployment_warnings() -> list[DeploymentWarning]:
                 "key": "REDIS_PASSWORD",
                 "title": "Placeholder Redis password configured",
                 "message": (
-                    "REDIS_PASSWORD still matches a tracked deployment-template "
-                    "placeholder. Update .env and restart or redeploy Nojoin."
+                    "REDIS_PASSWORD still has an example value. Set your own in .env "
+                    "and redeploy Nojoin."
                 ),
             }
         )
@@ -92,8 +99,9 @@ def get_deployment_warnings() -> list[DeploymentWarning]:
                 "key": "POSTGRES_PASSWORD",
                 "title": "Placeholder PostgreSQL password configured",
                 "message": (
-                    "POSTGRES_PASSWORD still matches the tracked deployment-template "
-                    "placeholder. Update .env and restart or redeploy Nojoin."
+                    "POSTGRES_PASSWORD still has its example value. PostgreSQL keeps "
+                    "the password it first started with, so change it in the database "
+                    "and in .env together."
                 ),
             }
         )
@@ -109,13 +117,9 @@ def log_deployment_warnings(
         return findings
 
     active_logger = logger_instance or logger
-    affected_keys = ", ".join(sorted(finding["key"] for finding in findings))
     active_logger.warning(
-        (
-            "Nojoin %s is running with known placeholder secrets from the deployment "
-            "templates: %s. Update .env and restart or redeploy Nojoin."
-        ),
+        "Nojoin %s is running with example secrets. %s",
         startup_path,
-        affected_keys,
+        " ".join(finding["message"] for finding in findings),
     )
     return findings

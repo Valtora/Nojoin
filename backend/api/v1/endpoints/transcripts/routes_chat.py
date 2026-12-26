@@ -41,16 +41,17 @@ from backend.utils.live_speaker_labels import render_indexed_transcript_for_llm
 from backend.utils.llm_config import CLI_PROVIDER, resolve_llm_config_async
 from backend.utils.meeting_notes import escape_prompt_attribute, fenced_document_text
 from backend.utils.note_attachments import unread_attachment_ids
-from backend.utils.notes_proposal import (
-    NOTES_BUSY_CODE,
-    NotesBusy,
-    accept_proposal,
-    dismiss_proposal,
-)
+from backend.utils.notes_proposal import accept_proposal, dismiss_proposal
 from backend.utils.notes_revision import NOTES_CONFLICT_CODE, NotesConflict
+from backend.utils.notes_save import NotesBusy
 from backend.utils.nul_chars import strip_nul
 
-from .helpers import ChatRequest, _build_speaker_map, _get_owned_recording
+from .helpers import (
+    ChatRequest,
+    _build_speaker_map,
+    _get_owned_recording,
+    _notes_busy_error,
+)
 from .router import router
 
 # Retrieval budgets, per source. Kept separate so an attached document can never
@@ -171,14 +172,7 @@ async def accept_notes_proposal(
             accept_proposal, grant.recording, message_id, db, current_user
         )
     except NotesBusy:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": NOTES_BUSY_CODE,
-                "message": "The meeting is being processed or its notes are being "
-                "generated. Try again once that has finished.",
-            },
-        )
+        raise _notes_busy_error()
     except NotesConflict as conflict:
         raise HTTPException(
             status_code=409,

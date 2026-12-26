@@ -66,6 +66,7 @@ from backend.utils.config_manager import (
     config_manager,
     get_trusted_web_origin,
 )
+from backend.utils.deployment_warnings import get_deployment_warnings
 from backend.utils.download_progress import (
     PROGRESS_MODELS,
     get_download_progress,
@@ -357,9 +358,10 @@ async def get_system_health(
 
     status = await get_system_health_status()
     # Ride the existing health poll rather than adding a second polling surface.
-    # Admin-only: a standard user can neither act on the notice nor change the
-    # setting, so telling them about it would be noise.
+    # Admin-only: a standard user can neither act on these nor change the
+    # settings behind them, and how the deployment is set up is not theirs to see.
     if current_user.role in ("owner", "admin") or current_user.is_superuser:
+        status["deployment_warnings"] = get_deployment_warnings()
         status["telemetry_notice_pending"] = telemetry.notice_pending()
     # The caller's own calendar sends waiting for approval, which the web app
     # raises a notification for. Health still answers with the database down.

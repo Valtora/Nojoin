@@ -65,6 +65,7 @@ from .write_backend import (
 )
 from .write_inputs import (
     CreateRequest,
+    as_read,
     build_draft,
     draft_record,
     naive_utc,
@@ -119,6 +120,7 @@ async def create_event(
 
     ``approved`` is the user's approval of a held create, which then runs.
     """
+    request = as_read(request)
     (state,) = await user_calendars(db, actor.user, [request.calendar_id])
     key = request.idempotency_key
     if key is not None and not _IDEMPOTENCY_KEY.match(key):

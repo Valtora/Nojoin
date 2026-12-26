@@ -5,8 +5,8 @@ import { recordRequestOutcome } from "@/lib/connectivity/monitor";
 interface DetailedHealthStatus {
   status: string;
   version: string;
-  deployment_warnings: DeploymentWarning[];
-  /** Admin-only: absent for standard users, who cannot act on the notice. */
+  /** Admin-only, as is the next: absent for standard users, who cannot act on either. */
+  deployment_warnings?: DeploymentWarning[];
   telemetry_notice_pending?: boolean;
   /** The caller's calendar sends waiting for approval, newest first. */
   calendar_send_approvals_pending?: number[];
@@ -123,8 +123,8 @@ export const useServiceStatusStore = create<ServiceStatusState>((set, get) => {
             db: data.components.db === "connected",
             worker: data.components.worker === "active",
             backendVersion: data.version,
-            deploymentWarnings: data.deployment_warnings,
-            // Absent for non-admins, who must never see the notice.
+            // Both absent for non-admins, who must never see them.
+            deploymentWarnings: data.deployment_warnings ?? [],
             telemetryNoticePending: data.telemetry_notice_pending === true,
             ...(pendingChanged ? { pendingSendApprovalIds: pending } : {}),
           });

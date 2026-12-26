@@ -78,8 +78,9 @@ export default function RecordingPage({ params }: PageProps) {
     future,
     isUndoing,
     isGeneratingNotes,
-    notesHistory,
-    notesFuture,
+    canUndoNotes,
+    canRedoNotes,
+    unsavedNotes,
     audioRef,
     currentTime,
     isPlaying,
@@ -267,8 +268,9 @@ export default function RecordingPage({ params }: PageProps) {
       onActiveEditUtteranceChange={setActiveTranscriptEditId}
       onExport={() => { if (canExport) setShowExportModal(true); }}
       isGeneratingNotes={notesGenerating}
-      notesCanUndo={notesHistory.length > 0}
-      notesCanRedo={notesFuture.length > 0}
+      notesCanUndo={canUndoNotes}
+      notesCanRedo={canRedoNotes}
+      unsavedNotes={unsavedNotes}
       onNotesChange={handleNotesChange}
       onGenerateNotes={handleGenerateNotes}
       onCancelNotes={handleCancelNotes}

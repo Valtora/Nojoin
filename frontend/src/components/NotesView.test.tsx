@@ -4,7 +4,7 @@ import type { ComponentProps } from "react";
 
 import NotesView from "./NotesView";
 import { renderCounter } from "@/test/renderCounts";
-import type { NotesConflictChoice, NotesSaveOutcome } from "@/lib/notesSave";
+import type { NotesSaveOutcome } from "@/lib/notesSave";
 
 vi.mock("@/lib/api", () => ({
   getSettings: vi.fn().mockResolvedValue({}),
@@ -247,28 +247,83 @@ describe("NotesView with someone else editing the same notes", () => {
     await act(async () => finishSave({ status: "saved", revision: "rev-mine" }));
   });
 
-  it("holds the refused text until the user picks their version or the other one", async () => {
-    let choose: (choice: NotesConflictChoice) => void = () => undefined;
+  it("holds the text until its save has ended, and drops it if the user takes their version", async () => {
+    const ends: ((outcome: NotesSaveOutcome) => void)[] = [];
     const onNotesChange = vi.fn(
-      async (): Promise<NotesSaveOutcome> => ({
-        status: "conflict",
-        resolution: new Promise<NotesConflictChoice>((resolve) => {
-          choose = resolve;
-        }),
-      }),
+      () => new Promise<NotesSaveOutcome>((resolve) => { ends.push(resolve); }),
     );
     const view = renderNotes(onNotesChange, { notesRevision: "rev-a" });
-
-    act(() => {
-      reportUpdate(MINE);
+    const type = (text: string) => act(() => {
+      reportUpdate(text);
       vi.advanceTimersByTime(1100);
     });
-    await act(async () => {});
+
+    type(MINE);
     view.rerender(notesView(onNotesChange, { notes: OTHERS, notesRevision: "rev-bob" }));
     expect(editorContent).toBe(MINE);
+    await act(async () => ends[0]({ status: "saved", revision: "rev-mine" }));
 
-    await act(async () => choose({ choice: "theirs" }));
+    type(`${MINE}, longer`);
+    // Typed while the choice is open, and not sent yet when it is made.
+    act(() => reportUpdate(`${MINE}, longer still`));
+    view.rerender(notesView(onNotesChange, { notes: OTHERS, notesRevision: "rev-bob-2" }));
+    await act(async () => ends[1]({ status: "theirs" }));
+    act(() => { vi.advanceTimersByTime(1100); });
+
     expect(editorContent).toBe(OTHERS);
+    expect(onNotesChange).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("NotesView when something is refused", () => {
+  it("saves refused text again once an edit comes back to it", async () => {
+    vi.useFakeTimers();
+    const onNotesChange = vi.fn(async (): Promise<NotesSaveOutcome> => ({ status: "failed" }));
+    renderNotes(onNotesChange);
+    const settle = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    act(() => reportUpdate("Mine"));
+    await settle(1100);
+
+    act(() => reportUpdate("Mine too"));
+    act(() => reportUpdate("Mine"));
+    await settle(1100);
+
+    expect(onNotesChange).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it.each(["after", "before"])("shows the saved notes when the user may only read them %s the refusal", async (when) => {
+    vi.useFakeTimers();
+    let refuse: () => void = () => undefined;
+    const onNotesChange = vi.fn(() => new Promise<NotesSaveOutcome>((resolve) => {
+      refuse = () => resolve({ status: "failed" });
+    }));
+    const view = renderNotes(onNotesChange);
+    act(() => reportUpdate("Mine"));
+    act(() => { vi.advanceTimersByTime(1100); });
+    if (when === "after") await act(async () => refuse());
+    expect(editorContent).toBe("Mine");
+
+    view.rerender(notesView(onNotesChange, { readOnly: true }));
+    if (when === "before") await act(async () => refuse());
+
+    expect(editorContent).toBe(NOTES);
+    vi.useRealTimers();
+  });
+
+  it("keeps the words of a replacement that was refused", async () => {
+    const onFindAndReplace = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    renderNotes(vi.fn(), { onFindAndReplace });
+    fireEvent.click(screen.getByTitle("Find & Replace"));
+    fireEvent.change(screen.getByPlaceholderText("Find..."), { target: { value: "First" } });
+    fireEvent.change(screen.getByPlaceholderText("Replace..."), { target: { value: "Second" } });
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Replace All" })); });
+    expect(screen.getByPlaceholderText("Find...")).toHaveValue("First");
+    expect(screen.getByPlaceholderText("Replace...")).toHaveValue("Second");
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Replace All" })); });
+    expect(screen.queryByPlaceholderText("Find...")).not.toBeInTheDocument();
   });
 });
 

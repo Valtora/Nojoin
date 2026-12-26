@@ -17,7 +17,6 @@ from backend.core.redis import get_redis_url
 from backend.core.task_dispatch import dispatch_task
 from backend.preload_models import check_model_status
 from backend.utils.config_manager import async_get_system_api_keys, config_manager
-from backend.utils.deployment_warnings import get_deployment_warnings
 from backend.utils.download_progress import (
     get_download_progress,
     is_download_in_progress,
@@ -800,7 +799,6 @@ async def get_system_health_status() -> dict[str, Any]:
     health_status = {
         "status": "ok",
         "version": get_installed_version(),
-        "deployment_warnings": get_deployment_warnings(),
         "components": {
             "db": "unknown",
             "worker": "unknown",

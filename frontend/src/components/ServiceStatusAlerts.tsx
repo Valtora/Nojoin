@@ -116,14 +116,11 @@ export default function ServiceStatusAlerts() {
       removeActiveNotification(notificationIds.current.placeholderSecrets);
     }
 
-    const affectedKeys = deploymentWarnings
-      .map((warning) => warning.key)
-      .sort()
-      .join(", ");
-
     notificationIds.current.placeholderSecrets = addNotification({
       type: "warning",
-      message: `Security warning: Nojoin is using known placeholder secrets from the deployment templates (${affectedKeys}). Update .env and restart or redeploy Nojoin.`,
+      // Each warning says what to do about its own secret: a changed
+      // DATA_ENCRYPTION_KEY, for one, loses the sign-ins stored with it.
+      message: `Security warning: ${deploymentWarnings.map(({ message }) => message).join(" ")}`,
       persistent: true,
     });
     placeholderWarningSignature.current = nextPlaceholderSignature;

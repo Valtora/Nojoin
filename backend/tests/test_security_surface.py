@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from backend.api.deps import get_current_admin_user, get_current_user, get_db
+from backend.api.services import health_service
 from backend.api.v1.api import legacy_companion_router
 from backend.api.v1.endpoints import invitations, setup, system
 from backend.main import create_app
@@ -744,7 +745,7 @@ async def test_detailed_system_health_returns_component_status_for_authenticated
 ) -> None:
     app, _ = _build_app(initialized=True)
     # A standard user: the health payload must not carry the admin-only
-    # telemetry notice flag for them.
+    # telemetry notice flag or the deployment's warnings for them.
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
         id=1, role="user", is_superuser=False
     )
@@ -753,14 +754,6 @@ async def test_detailed_system_health_returns_component_status_for_authenticated
         return {
             "status": "warning",
             "version": "2.0.0",
-            "deployment_warnings": [
-                {
-                    "code": "placeholder_first_run_password",
-                    "key": "FIRST_RUN_PASSWORD",
-                    "title": "Placeholder bootstrap password configured",
-                    "message": "Update it.",
-                }
-            ],
             "components": {
                 "db": "connected",
                 "worker": "inactive",
@@ -785,19 +778,44 @@ async def test_detailed_system_health_returns_component_status_for_authenticated
         "calendar_send_approvals_pending": [7],
         "status": "warning",
         "version": "2.0.0",
-        "deployment_warnings": [
-            {
-                "code": "placeholder_first_run_password",
-                "key": "FIRST_RUN_PASSWORD",
-                "title": "Placeholder bootstrap password configured",
-                "message": "Update it.",
-            }
-        ],
         "components": {
             "db": "connected",
             "worker": "inactive",
         },
     }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("role", ["user", "admin"])
+async def test_only_an_administrator_is_told_of_example_secrets(
+    monkeypatch, role: str
+) -> None:
+    app, _ = _build_app(initialized=True)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=1, role=role, is_superuser=False
+    )
+    monkeypatch.setenv("FIRST_RUN_PASSWORD", "change_this_before_first_start")
+
+    async def database_component():
+        return {}, True
+
+    async def worker_status():
+        return "active"
+
+    async def fake_pending_ids(_db, _user_id):
+        return []
+
+    monkeypatch.setattr(health_service, "_get_db_component", database_component)
+    monkeypatch.setattr(health_service, "_resolve_worker_status", worker_status)
+    monkeypatch.setattr(send_approvals, "pending_ids", fake_pending_ids)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url=SECURE_TEST_BASE_URL
+    ) as client:
+        response = await client.get("/api/v1/system/health")
+
+    assert response.status_code == 200
+    assert ("FIRST_RUN_PASSWORD" in response.text) == (role == "admin")
 
 
 @pytest.mark.anyio

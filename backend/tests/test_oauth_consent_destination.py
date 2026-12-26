@@ -94,12 +94,13 @@ async def authorize_info(client: AsyncClient, client_id: str, redirect_uri: str)
 
 @pytest.mark.anyio
 async def test_a_client_named_claude_elsewhere_is_unverified(client: AsyncClient):
-    client_id = await register(client, "Claude", OTHER_CALLBACK)
+    client_id = await register(client, "Clau\u200bde\u202e", OTHER_CALLBACK)
 
     response = await authorize_info(client, client_id, OTHER_CALLBACK)
 
     assert response.status_code == 200, response.text
     body = response.json()
+    # Characters that show nothing are not part of the name.
     assert body["client_name"] == "Claude"
     assert body["redirect_host"] == "connector.example.net"
     assert body["redirect_kind"] == "unverified"

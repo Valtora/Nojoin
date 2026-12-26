@@ -27,7 +27,7 @@ This is the operator reference for running Nojoin. For a first install, follow [
 
 Compose stops with `Set FIRST_RUN_PASSWORD in .env` while that variable is unset or empty. After changing it, run `docker compose up -d` again so the `api` container receives it. [SECURITY.md](SECURITY.md#first-run-bootstrap-protection) describes how setup reports a denial.
 
-First-run setup refuses the example `FIRST_RUN_PASSWORD` from `.env.example`, and the wizard asks for your own. If `FIRST_RUN_PASSWORD`, `DATA_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` or `REDIS_PASSWORD` still holds its example value, the api and workers also log a warning at startup and the web app shows one to signed-in users. The warnings block nothing, and an install that is already set up is unaffected. The one value to leave alone is an example `DATA_ENCRYPTION_KEY` already in use: changing it loses the stored calendar and subscription sign-ins ([DATA_ENCRYPTION_KEY Guidance](#data_encryption_key-guidance)).
+First-run setup refuses the example `FIRST_RUN_PASSWORD` from `.env.example`, and the wizard asks for your own. If `FIRST_RUN_PASSWORD`, `DATA_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` or `REDIS_PASSWORD` still holds its example value, the api and workers also log a warning at startup and the web app shows one to administrators. The warnings block nothing, and an install that is already set up is unaffected. The one value to leave alone is an example `DATA_ENCRYPTION_KEY` already in use: changing it loses the stored calendar and subscription sign-ins ([DATA_ENCRYPTION_KEY Guidance](#data_encryption_key-guidance)).
 
 `frontend` waits for a healthy `api`, and `nginx` waits for both. Compose does not start a dependent service you leave out, so name `nginx` in a partial start:
 
@@ -445,7 +445,7 @@ Not in `.env.example` and not passed by the shipped compose file. Set them in th
 
 ### Custom Frontend Build Value
 
-`NEXT_PUBLIC_API_URL` is a frontend build argument. Set it only when building your own frontend image whose API is not at the same-origin `/api` path. The app's Content-Security-Policy then allows that URL's origin for API requests, recording playback and the images of notes' files.
+`NEXT_PUBLIC_API_URL` is a frontend build argument. Set it only when building your own frontend image whose API is not at the same-origin `/api` path. The app's Content-Security-Policy then allows that URL's origin for API requests, the log viewer, recording playback and the images of notes' files.
 
 ## Stall Detection
 
