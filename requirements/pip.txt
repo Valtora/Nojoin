@@ -1,4 +1,4 @@
-# The pip that installs backend.txt into the API image's venv and worker.txt
+# The pip that installs backend.lock into the API image's venv and worker.txt
 # into the worker image's. Dockerfile.api and Dockerfile.worker install it
 # before their requirements and uninstall it afterwards, so it ships in neither
 # image, and Dockerfile.worker-io does the same around its one install.

@@ -102,7 +102,7 @@ Nothing about your meetings, your people, or your server's identity leaves your 
 - **No secrets.** No API keys, tokens, passwords, OAuth credentials, or encryption keys.
 - **No configuration detail.** No `.env` contents, no Ollama URL, no transcription endpoint address, no model names, no file paths.
 
-The receiving service also stores **nothing derived from the connection**. Your server's IP address is used only to decide whether a request is part of a flood, and is never written to the database. No User-Agent or geolocation is recorded.
+The receiving service also stores **nothing derived from the connection**. Your server's IP address is used only to decide whether a request is part of a flood, and is never written to the database. No User-Agent or geolocation is recorded. Cloudflare's log of each request is switched off for the service. It logs one line of its own when it fails to handle a request, `/v1/heartbeat failed` or `/v1/ping failed`, and Cloudflare keeps that line for up to seven days.
 
 ONNX Runtime, which runs the Parakeet engine and the search embeddings, sends its own usage telemetry to Microsoft by default in its Linux builds from 1.29. Nojoin turns that off: the worker image sets `ORT_DISABLE_TELEMETRY=1`, and the backend sets the same default before ONNX Runtime loads, which covers an install built from the requirements files too.
 

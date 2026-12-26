@@ -13,7 +13,7 @@ The Cloudflare Worker that receives Nojoin's anonymous telemetry: the daily inst
 | Retention | Indefinite. Nothing is rolled up or deleted |
 | Limits | 20 requests a minute per connecting address (`PING_LIMITER`). Bodies up to 1,024 bytes for a heartbeat and 8,192 bytes for a ping |
 
-The ingest stores what the client sent plus a server-side `day` and `received_at`, and for the heartbeat only the install ID and version. **No IP address, User-Agent, or geolocation is stored.** The connecting address is used only for the rate-limit decision.
+The ingest stores what the client sent plus a server-side `day` and `received_at`, and for the heartbeat only the install ID and version. **No IP address, User-Agent, or geolocation is stored.** The connecting address is used only for the rate-limit decision. `invocation_logs` stays `false` in `wrangler.jsonc`, because Cloudflare's invocation logs record each request's headers, the address among them.
 
 ## Layout
 

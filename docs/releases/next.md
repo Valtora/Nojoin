@@ -58,6 +58,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Changing your password allows 10 attempts in 10 minutes for each user and client address (#1364).
 - The live log view closes within about a minute once its user can no longer open it, for example after they sign out in another tab or are deactivated (#1364).
 - The live log no longer skips a line written while it opens (#1366).
+- Cloudflare's request log is now switched off for the service that receives Nojoin's telemetry. Since telemetry began on 25 July 2026 that log held each request's IP address, approximate location and User-Agent for up to seven days, although [TELEMETRY.md](../TELEMETRY.md) said they were not recorded. They were never stored in the telemetry database (#1367).
 
 ### API and MCP
 
@@ -74,6 +75,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - `.env.example` leaves `DATA_ENCRYPTION_KEY` empty, so that a new install generates its own key and keeps it in `data/.data_encryption_key` (#1362). Every process uses the one key when several need it at the same moment, and an empty key file is reported by name in the log instead of being used (#1366).
 - A restore reads its archive only from `data/temp_restores`, where Nojoin puts uploaded archives (#1362).
 - Rate limits count an IPv6 client by its /64 network, or by its own address when that is a private one, such as a Tailscale device's. If Nojoin sits behind an edge proxy, tunnel or other gateway, list it in `NOJOIN_TRUSTED_PROXIES`, or all your remote users share one limit ([DEPLOYMENT.md](../DEPLOYMENT.md#trusted-proxy-ips-for-rate-limiting)) (#1364).
+- The API image installs its Python packages from a lock with fixed versions and hashes, so rebuilding a release from source gives the same packages. The worker images still take the newest versions their requirements allow (#1367).
+- Before it signs a release's images, the release workflow now also checks that the release's commit is on `main` and passed CI (#1367).
 
 ## Upgrade
 

@@ -64,6 +64,14 @@ def test_a_waiver_for_a_green_commit_is_refused(release):
         release_script.check_ci(rel, [GREEN])
 
 
+def test_the_release_commit_itself_cannot_be_waived(release):
+    """release.yml signs nothing for a tag whose own CI gate is red."""
+    rel, states = release
+    states[GREEN] = ("completed", "failure")
+    with pytest.raises(release_script.ReleaseError, match="is the release commit"):
+        release_script.check_ci(rel, [RED, GREEN])
+
+
 @pytest.mark.parametrize("prefix", ["eeeee", "c" * 40])
 def test_a_waiver_must_name_one_commit_in_the_range(release, prefix):
     rel, _ = release

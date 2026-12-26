@@ -34,6 +34,12 @@ updates:
     directory: /requirements
     schedule:
       interval: weekly
+    # Three days is also Dependabot's default. It is written out because the
+    # command that refreshes requirements/backend.lock leaves out releases as
+    # young ("The API Image Lock" in docs/DEVELOPMENT.md): with a shorter
+    # cooldown Dependabot would propose pins that command cannot resolve.
+    cooldown:
+      default-days: 3
     open-pull-requests-limit: 5
     commit-message:
       prefix: build
@@ -125,6 +131,7 @@ updates:
     directories:
       - /docker
       - /frontend
+      - /demo/server
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -153,3 +160,28 @@ updates:
       # Trivy surface of both, so it is reviewed by hand.
       - dependency-name: "node"
         versions: [">=27.0.0"]
+
+  # --- Images the compose files pull ---
+  # docs/DEVELOPMENT.md holds a third copy of the nginx pin, in its development
+  # compose template, which Dependabot does not read. Move it in the same pull
+  # request.
+  - package-ecosystem: docker-compose
+    directories:
+      - /
+      - /demo
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+    groups:
+      compose-images:
+        patterns:
+          - "*"
+    # Only nginx. PostgreSQL and Redis follow a moving tag, so `docker compose
+    # pull` brings their fixes, and a new major of either must never arrive as
+    # an ordinary update: a PostgreSQL major needs a data migration. An
+    # `ignore:` on majors would not stop one, because the major is part of the
+    # tag's name (pg18-trixie), which Dependabot does not read as a version.
+    allow:
+      - dependency-name: "nginx"

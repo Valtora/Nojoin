@@ -56,7 +56,9 @@ def test_every_stage_upgrades_os_packages_before_installing(dockerfile: str) -> 
 def test_api_installs_its_requirements_with_the_hash_pinned_pip() -> None:
     builder = _stages("docker/Dockerfile.api")[0]
     pinned = builder.find("--require-hashes -r requirements/pip.txt")
-    backend = builder.find("-r requirements/backend.txt")
+    backend = builder.find(
+        "--require-hashes --only-binary :all: -r requirements/backend.lock"
+    )
     assert pinned != -1
     assert pinned < backend
     assert "pip uninstall -y pip" in builder[backend:]

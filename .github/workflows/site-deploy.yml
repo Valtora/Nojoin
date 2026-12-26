@@ -35,9 +35,11 @@ concurrency:
   group: site-deploy
   cancel-in-progress: false
 
+# Two jobs, so that the packages the build runs never share a runner with the
+# Cloudflare token.
 jobs:
-  deploy:
-    name: Build and deploy
+  build:
+    name: Build
     runs-on: ubuntu-latest
 
     steps:
@@ -71,6 +73,44 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_TOKEN }}
         run: npm run build
+
+      - name: Upload the built site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-dist
+          path: site/dist
+          if-no-files-found: error
+          include-hidden-files: true
+          # Long enough to re-run a failed deploy on its own after a weekend.
+          retention-days: 7
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      # For wrangler, which needs no install script: esbuild and workerd ship
+      # their binaries as packages of their own.
+      - name: Install wrangler
+        working-directory: site
+        run: npm ci --ignore-scripts
+
+      - name: Download the built site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-dist
+          path: site/dist
 
       - name: Deploy to Cloudflare Workers
         working-directory: site

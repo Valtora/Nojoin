@@ -102,6 +102,9 @@
 - name: "ffmpeg-pin"
   color: "b60205"
   description: "FFmpeg has a newer point release than the images' pin"
+- name: "requirements-advisory"
+  color: "b60205"
+  description: "A pinned Python package has a published advisory with a fix"
 
 # --- Type: applied by the issue templates (GitHub defaults, kept as created) ---
 - name: "bug"

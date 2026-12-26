@@ -758,11 +758,12 @@ def test_anthropic_kwargs_are_accepted_by_the_installed_sdk() -> None:
     """Every Anthropic request must bind against the real SDK signature.
 
     requirements/backend.txt and worker.txt declare ``anthropic`` with an open
-    lower bound and there is no lockfile, so each image build installs whatever
-    is current on PyPI, majors included. That is deliberate -- the AI SDKs are
-    meant to track upstream -- but it removes the usual safety net: a parameter
-    the SDK drops in a major starts raising ``TypeError`` in a built image with
-    nothing in CI to notice.
+    lower bound, so each worker image build installs whatever is current on
+    PyPI, majors included, and the API image takes it when
+    requirements/backend.lock is refreshed. That is deliberate -- the AI SDKs
+    are meant to track upstream -- but it removes the usual safety net: a
+    parameter the SDK drops in a major starts raising ``TypeError`` in a built
+    image with nothing in CI to notice.
 
     That is not hypothetical. ``anthropic`` 1.0.0 removed ``temperature``,
     ``top_p`` and ``top_k`` from ``messages.create`` and ``messages.stream``, and

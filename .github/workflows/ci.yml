@@ -84,6 +84,8 @@ jobs:
               - 'backend/alembic.ini'
               - 'backend/models/**'
               - 'scripts/check_migrations.py'
+              # What the job installs, as the api image runs the chain with it.
+              - 'requirements/backend.lock'
             telemetry:
               - 'telemetry/**'
             demo:
@@ -268,12 +270,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements/backend.txt
+          cache-dependency-path: requirements/backend.lock
 
       - name: Install migration dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements/backend.txt
+          python -m pip install --require-hashes --only-binary :all: -r requirements/backend.lock
 
       - name: Run migration chain against Postgres
         env:
@@ -296,13 +298,17 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: |
-            requirements/backend.txt
+            requirements/backend.lock
             requirements/lint.txt
 
+      # The lock as Dockerfile.api installs it. No CI job builds the image, so
+      # this is where a hash that matches no wheel first fails. The rest has no
+      # hashes and needs a command of its own.
       - name: Install quality dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements/backend.txt -r requirements/lint.txt
+          python -m pip install --require-hashes --only-binary :all: -r requirements/backend.lock
+          python -m pip install -r requirements/lint.txt "$(grep '^pytest==' requirements/test.txt)"
 
       - name: Ruff lint
         run: ruff check .
@@ -318,6 +324,16 @@ jobs:
 
       - name: Type-check stable boundaries
         run: mypy
+
+      # `Backend tests` installs the newest AI SDKs, as the worker images do.
+      # The api image takes the lock's, which this job has. conftest.py needs
+      # the worker's packages, and these tests use none of its fixtures.
+      - name: Check the LLM calls against the api image's SDKs
+        run: >-
+          pytest --noconftest
+          backend/tests/test_llm_services_unified.py::test_anthropic_kwargs_are_accepted_by_the_installed_sdk
+          backend/tests/test_llm_services_unified.py::test_openai_kwargs_are_accepted_by_the_installed_sdk
+          backend/tests/test_llm_services_unified.py::test_gemini_kwargs_are_accepted_by_the_installed_sdk
 
   frontend-lint:
     name: Frontend lint
@@ -552,12 +568,12 @@ jobs:
       # the blocking image scan and severity policy.
       #
       # Trivy's pip analyzer only picks up files named exactly requirements.txt,
-      # so without the file pattern the Python pins in requirements/*.txt are
-      # never read and only the npm lockfiles are scanned.
+      # so without the file pattern the Python pins in requirements/ are never
+      # read and only the npm lockfiles are scanned.
       - name: Scan repository dependencies and config
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
-          TRIVY_FILE_PATTERNS: 'pip:^requirements/.*\.txt$'
+          TRIVY_FILE_PATTERNS: 'pip:^requirements/.*\.(txt|lock)$'
         with:
           scan-type: fs
           scan-ref: .
