@@ -20,20 +20,29 @@ detail of the problem, and take it out again for the next release
 
 ## Nojoin {{VERSION}}
 
-Nojoin 4.2.0 suggests glossary terms and tasks from your meetings, closes gaps in speaker separation on large meetings, and keeps an update in view until it is installed.
+Nojoin 4.3.0 tightens security across accounts, uploads, connected apps and the Docker setup, and keeps your notes safe while a meeting is processed.
+
+### Security update
+
+- This release fixes security problems. Update as soon as you can.
 
 ### Before you upgrade
 
-- Let any recording finish first. One that runs across the upgrade carries on, with simpler live speaker labels.
-- This release has two database migrations, which run on the first start. Going back to 4.1.2 needs a schema downgrade first, described in the full notes.
+- Let any recording finish first.
+- Do not clear or change `DATA_ENCRYPTION_KEY` in your `.env`. If it is empty, check that `data/.data_encryption_key` is not, as the full notes show.
+- To give the database its own network, edit your `docker-compose.yml` as [Upgrading From Before 4.3.0](https://github.com/Valtora/Nojoin/blob/main/docs/DEPLOYMENT.md#upgrading-from-before-430) shows. Everything works without it.
+- Behind a proxy or tunnel, list it in `NOJOIN_TRUSTED_PROXIES`, or remote users can share one rate limit.
+- API clients: settings, people, recordings and documents return fewer fields, and chat no longer saves notes by itself.
+- An assistant's answer to an invitation waits for your approval if it carries a note.
+- Two database migrations run on the first start. Rolling back needs a schema downgrade first.
 
 ### What's new
 
-- A **Glossary** tab on a processed meeting suggests projects, products, acronyms and likely mishearings for your own glossary, when you ask for them.
-- A **Tasks** tab on every meeting replaces the side panel. On a processed meeting, **Suggest tasks** lists the action items it agreed, for you to add, edit or dismiss.
-- On a server with a GPU, large meetings no longer lose the speaker for long stretches of clear speech. Reprocess an older meeting to apply it.
-- An available update stays in the navigation for owners and administrators until the server has it, and a tab left open learns of a new release within about an hour.
-- A Settings page left open in another tab no longer puts back older values when it saves.
+- Meeting Chat shows the changes it proposes to your notes, and saves them only when you choose **Accept**.
+- Notes you edit while a meeting is processed are kept and saved afterwards, and you choose if someone else changed them too.
+- Disconnecting an app ends its access at once, and signing out clears your notifications and Nojoin's cached files from the browser.
+- A document that is too large to read in full keeps the pages read so far, with a warning.
+- Cloudflare's request log is now off for the telemetry service. It had held IP addresses for up to seven days, although the documentation said otherwise.
 
 ### Upgrade
 

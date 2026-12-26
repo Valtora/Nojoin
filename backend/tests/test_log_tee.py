@@ -105,13 +105,14 @@ def test_the_exit_code_after_a_forwarded_signal(
     tmp_path: Path, on_signal: str, sent: signal.Signals, expected: int
 ) -> None:
     log = tmp_path / "worker-io.log"
+    # os.write, since a signal during a print cannot print itself.
     code = (
         "import os, signal, sys, time\n"
         "def stop(signum, _frame):\n"
-        "    print('shutting down', flush=True)\n"
+        "    os.write(1, b'shutting down\\n')\n"
         f"    {on_signal}\n"
         f"signal.signal(signal.{sent.name}, stop)\n"
-        "print('ready', flush=True)\n"
+        "os.write(1, b'ready\\n')\n"
         "time.sleep(60)\n"
     )
 
