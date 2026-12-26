@@ -724,7 +724,7 @@ The subnet form (`172.19.0.0/16`) survives a new gateway address if the network 
 docker compose logs --tail 20 nginx
 ```
 
-If Nojoin sits behind an edge proxy, tunnel or other gateway, set this. Otherwise the limits on sign-in and the other limited requests count all your remote users as one client, so one person's failed sign-ins can hold up everyone's. List only your own proxies, because Nojoin believes the client address they pass on.
+If Nojoin sits behind an edge proxy, tunnel or other gateway, set this. Otherwise the limits on sign-in and the other limited requests count all your remote users as one client, so one person's failed sign-ins can hold up everyone's. List only your own proxies, because Nojoin believes the client address they pass on. It reads that address with or without a port, and counts each private IPv6 address, such as a Tailscale device's, by itself ([SECURITY.md](SECURITY.md#passwords-sign-in-and-rate-limits)).
 
 ## Image Trust and Supply Chain
 

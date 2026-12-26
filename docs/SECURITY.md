@@ -55,7 +55,7 @@ Passwords are hashed with Argon2 and need at least eight characters, not all of 
 
 A new or changed username is trimmed and Unicode-normalised, holds no control, format or other invisible character, and is refused when another account has it in different capitals. The API holds one database lock while it checks and saves the name, so two requests at once cannot make such a pair. Usernames stored before these rules, or restored from a backup, are kept as they are. Letters of different alphabets that look alike count as different.
 
-These endpoints are rate limited per client address. An IPv6 client counts by its /64 network, since one device can use any address inside it:
+These endpoints are rate limited per client address. An IPv6 client counts by its /64 network, since one device can use any address inside it. A private or link-local IPv6 address, such as a Tailscale device's, counts by itself, and one that carries the client's IPv4 address, as behind NAT64, counts as that IPv4 address:
 
 | Endpoint | Limit |
 | --- | --- |

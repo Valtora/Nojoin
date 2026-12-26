@@ -37,16 +37,27 @@ def make_mock_request(client_ip: str | None, headers_dict: dict[str, str]) -> Re
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("second_address", "same_count"),
+    ("first_address", "second_address", "same_count"),
     [
-        ("2001:db8:1:2:ffff::9", True),
-        ("2001:db8:1:3::1", False),
-        ("::ffff:203.0.113.5", True),
-        ("203.0.113.6", False),
+        ("203.0.113.5", "203.0.113.6", False),
+        ("203.0.113.5:4000", "203.0.113.5:5000", True),
+        ("2001:db8:1:2::1", "2001:db8:1:2:ffff::9", True),
+        ("2001:db8:1:2::1", "2001:db8:1:3::1", False),
+        ("[fd7a:115c:a1e0::1]:4000", "[fd7a:115c:a1e0::1]:5000", True),
+        # Local addresses, where one /64 holds many devices.
+        ("fd7a:115c:a1e0:ab12::1", "fd7a:115c:a1e0:ab12::2", False),
+        ("fe80::1", "fe80::2", False),
+        ("64:ff9b:1::203.0.113.5", "64:ff9b:1::203.0.113.6", False),
+        # IPv6 addresses that carry the client's IPv4 one: IPv4-mapped, NAT64,
+        # 6to4 and Teredo, which stores it inverted.
+        ("203.0.113.5", "::ffff:203.0.113.5", True),
+        ("203.0.113.5", "64:ff9b::203.0.113.5", True),
+        ("203.0.113.5", "2002:cb00:7105::1", True),
+        ("203.0.113.5", "2001:0:c633:6401:8000:63bf:34ff:8efa", True),
     ],
 )
-async def test_limits_count_an_ipv6_client_by_its_network(
-    monkeypatch, second_address: str, same_count: bool
+async def test_what_the_limits_count_as_one_client(
+    monkeypatch, first_address: str, second_address: str, same_count: bool
 ) -> None:
     monkeypatch.setenv("NOJOIN_TRUSTED_PROXIES", "127.0.0.1,::1")
 
@@ -62,7 +73,6 @@ async def test_limits_count_an_ipv6_client_by_its_network(
             return False
         return True
 
-    first_address = "2001:db8:1:2::1" if "db8" in second_address else "203.0.113.5"
     assert await attempt(first_address)
     assert await attempt(second_address) is not same_count
 
@@ -78,6 +88,41 @@ def test_direct_access_untrusted_peer():
     )
     with patch.dict(os.environ, {"NOJOIN_TRUSTED_PROXIES": "127.0.0.1,::1"}):
         assert get_client_address(req) == "203.0.113.5"
+
+
+@pytest.mark.parametrize(
+    ("trusted", "peer", "forwarded_for", "client"),
+    [
+        ("172.19.0.0/16", "::ffff:172.19.0.1", "203.0.113.5", "203.0.113.5"),
+        ("::ffff:172.19.0.0/112", "::ffff:172.19.0.1", "203.0.113.5", "203.0.113.5"),
+        ("127.0.0.1", "127.0.0.1", "203.0.113.5:4000, 127.0.0.1:80", "203.0.113.5"),
+        ("127.0.0.1", "::ffff:198.51.100.7", "203.0.113.5", "198.51.100.7"),
+    ],
+    ids=["mapped peer", "mapped entry", "ports", "untrusted mapped peer"],
+)
+def test_the_trust_check_reads_an_address_in_any_form(
+    monkeypatch, trusted: str, peer: str, forwarded_for: str, client: str
+):
+    monkeypatch.setenv("NOJOIN_TRUSTED_PROXIES", trusted)
+    request = make_mock_request(peer, {"X-Forwarded-For": forwarded_for})
+    assert get_client_address(request) == client
+
+
+@pytest.mark.parametrize(
+    "hop",
+    [
+        "127.0.0.1:",
+        "127.0.0.1:http",
+        "127.0.0.1:80:80",
+        "[127.0.0.1]:80",
+        "[::1",
+        "::1]",
+    ],
+)
+def test_text_that_is_no_address_is_never_trusted(monkeypatch, hop: str):
+    monkeypatch.setenv("NOJOIN_TRUSTED_PROXIES", "127.0.0.1,::1")
+    request = make_mock_request("127.0.0.1", {"X-Forwarded-For": f"203.0.113.5, {hop}"})
+    assert get_client_address(request) == hop
 
 
 def test_single_trusted_proxy():
