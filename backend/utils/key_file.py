@@ -11,6 +11,7 @@ link, and the file it points to is the one written.
 
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
 import time
@@ -21,6 +22,15 @@ from pathlib import Path
 # Creating a small file takes milliseconds. This long means that the process
 # holding the claim has gone.
 CLAIM_WAIT_SECONDS = 5.0
+# Claims this process has waited for in vain. It does not wait for one again,
+# because the JWT keyring is asked for on every request.
+_abandoned_claims: set[Path] = set()
+
+# What os.link raises on a filesystem without hard links, such as exFAT and some
+# network and desktop shares: every process there gets the same answer. Any
+# other error may be this process's alone, while another one links its key, so
+# it is raised instead of taking the way that could replace that key.
+_NO_HARD_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 
 def create_key_file(path: Path, text: str) -> None:
@@ -36,9 +46,9 @@ def create_key_file(path: Path, text: str) -> None:
             os.link(copy, path)
         except FileExistsError:
             return
-        except OSError:
-            # exFAT and some network and desktop shares have no hard links. A
-            # full or read-only disk ends up here too, and fails again below.
+        except OSError as exc:
+            if exc.errno not in _NO_HARD_LINKS:
+                raise
             _move_under_claim(copy, path)
 
 
@@ -79,7 +89,8 @@ def _move_under_claim(copy: Path, path: Path) -> None:
         try:
             os.close(os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         except FileExistsError:
-            if time.monotonic() > deadline:
+            if claim in _abandoned_claims or time.monotonic() > deadline:
+                _abandoned_claims.add(claim)
                 raise TimeoutError(
                     f"Another process started to create {path} and did not finish. "
                     f"Stop Nojoin, delete {claim} and start it again."

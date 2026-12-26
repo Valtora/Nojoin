@@ -1,6 +1,7 @@
 """The encryption key file: made once for every process, and never replaced."""
 
 import errno
+import math
 import multiprocessing
 import os
 import stat
@@ -44,6 +45,8 @@ def _first_uses(directory: str, hard_links: bool) -> list[str]:
     os.environ["HOME"] = directory
     if not hard_links:
         os.link = _no_hard_links
+        # However long a busy machine stalls the process that has the claim.
+        key_file.CLAIM_WAIT_SECONDS = math.inf
     seeds = []
     for number in range(ROUNDS):
         encryption.path_manager = SimpleNamespace(
@@ -83,7 +86,7 @@ def test_processes_that_need_the_first_key_together_get_the_same_one(
 
 @pytest.mark.parametrize("content", [b"", b" \n", b"\xff\xfe"])
 def test_a_key_file_without_a_key_is_refused_and_left_alone(
-    data_dir: Path, content: bytes
+    data_dir: Path, caplog: pytest.LogCaptureFixture, content: bytes
 ) -> None:
     file = data_dir / ".data_encryption_key"
     file.write_text("the first key", encoding="utf-8")
@@ -95,6 +98,8 @@ def test_a_key_file_without_a_key_is_refused_and_left_alone(
         with pytest.raises(encryption.EncryptionKeyUnavailableError) as refused:
             use(stored)
         assert str(refused.value).startswith(f"The encryption key file {file} is")
+        # However the caller answers it, the log names the file.
+        assert caplog.messages.pop() == str(refused.value)
     assert file.read_bytes() == content
 
 
@@ -111,7 +116,20 @@ def test_a_legacy_key_is_taken_over_but_never_replaces_a_key(data_dir: Path) -> 
     assert (data_dir / ".data_encryption_key").read_text() == "legacy key"
 
 
-def test_a_claim_left_by_a_stopped_process_is_named(
+def test_a_link_that_fails_on_a_filesystem_with_hard_links_makes_no_key(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fails_here_only(*_args, **_kwargs) -> None:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(os, "link", fails_here_only)
+
+    with pytest.raises(encryption.EncryptionKeyUnavailableError, match="Input/output"):
+        encryption.encrypt_secret("calendar-token")
+    assert list(data_dir.iterdir()) == []
+
+
+def test_a_claim_left_by_a_stopped_process_is_named_and_waited_for_once(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(os, "link", _no_hard_links)
@@ -119,6 +137,11 @@ def test_a_claim_left_by_a_stopped_process_is_named(
     claim = data_dir / ".data_encryption_key.claim"
     claim.touch()
 
-    with pytest.raises(TimeoutError, match=str(claim)):
+    with pytest.raises(encryption.EncryptionKeyUnavailableError, match=str(claim)):
+        encryption.encrypt_secret("calendar-token")
+
+    monkeypatch.setattr(key_file, "CLAIM_WAIT_SECONDS", math.inf)
+    monkeypatch.setattr(key_file.time, "sleep", lambda _: pytest.fail("waited again"))
+    with pytest.raises(encryption.EncryptionKeyUnavailableError, match=str(claim)):
         encryption.encrypt_secret("calendar-token")
     assert not (data_dir / ".data_encryption_key").exists()
