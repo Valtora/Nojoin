@@ -7,10 +7,11 @@ import hashlib
 import logging
 from base64 import urlsafe_b64encode
 from contextlib import contextmanager
+from datetime import timedelta
 
 import pytest
 from fastapi import Depends, FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -26,8 +27,10 @@ from backend.mcp_server.auth import MCPAuthMiddleware, current_mcp_user
 from backend.models.invitation import (
     Invitation,  # noqa: F401 - register relationship target
 )
+from backend.models.oauth import OAuthClient, OAuthRefreshToken
 from backend.models.user import User
 from backend.tests.sqlite_schemas import SHARING_SCHEMAS
+from backend.utils.time import utc_now
 
 TEST_ORIGIN = "https://nojoin.example.com"
 CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
@@ -912,6 +915,28 @@ def _build_mcp_test_app(inner_seen: dict):
     return MCPAuthMiddleware(inner_app)
 
 
+@pytest.fixture
+async def app_grant(session_maker, test_user: User) -> str:
+    """The live grant of app "abc", which every token made below names."""
+    async with session_maker() as session:
+        session.add(
+            OAuthClient(client_id="abc", client_name="Codex", redirect_uris="[]")
+        )
+        session.add(
+            OAuthRefreshToken(
+                token_hash="h1",
+                grant_id="grant-1",
+                client_id="abc",
+                user_id=test_user.id,
+                scope="mcp:read mcp:write",
+                resource=f"{TEST_ORIGIN}/mcp",
+                expires_at=utc_now() + timedelta(days=1),
+            )
+        )
+        await session.commit()
+    return "grant-1"
+
+
 @pytest.mark.anyio
 async def test_mcp_auth_rejects_missing_token(fixed_origin):
     seen: dict = {}
@@ -928,8 +953,13 @@ async def test_mcp_auth_rejects_missing_token(fixed_origin):
 
 
 @pytest.mark.anyio
-async def test_mcp_auth_accepts_valid_token(
-    monkeypatch, fixed_origin, isolated_keyring, session_maker, test_user: User
+async def test_mcp_auth_accepts_valid_token(  # noqa: PLR0913 - one fixture per concern
+    monkeypatch,
+    fixed_origin,
+    isolated_keyring,
+    session_maker,
+    test_user: User,
+    app_grant,
 ):
     import backend.core.db as core_db
 
@@ -955,8 +985,13 @@ async def test_mcp_auth_accepts_valid_token(
 
 
 @pytest.mark.anyio
-async def test_mcp_auth_rejects_session_tokens_and_wrong_resource(
-    monkeypatch, fixed_origin, isolated_keyring, session_maker, test_user: User
+async def test_mcp_auth_rejects_session_tokens_and_wrong_resource(  # noqa: PLR0913 - one fixture per concern
+    monkeypatch,
+    fixed_origin,
+    isolated_keyring,
+    session_maker,
+    test_user: User,
+    app_grant,
 ):
     import backend.core.db as core_db
 
@@ -988,8 +1023,13 @@ async def test_mcp_auth_rejects_session_tokens_and_wrong_resource(
 
 
 @pytest.mark.anyio
-async def test_mcp_token_dies_on_token_version_bump(
-    monkeypatch, fixed_origin, isolated_keyring, session_maker, test_user: User
+async def test_mcp_token_dies_on_token_version_bump(  # noqa: PLR0913 - one fixture per concern
+    monkeypatch,
+    fixed_origin,
+    isolated_keyring,
+    session_maker,
+    test_user: User,
+    app_grant,
 ):
     import backend.core.db as core_db
 
@@ -1019,40 +1059,23 @@ async def test_mcp_token_dies_on_token_version_bump(
 
 
 @pytest.mark.anyio
-async def test_authenticated_requests_stamp_grant_last_used(
-    monkeypatch, fixed_origin, isolated_keyring, session_maker, test_user: User
+async def test_authenticated_requests_stamp_grant_last_used(  # noqa: PLR0913 - one fixture per concern
+    monkeypatch,
+    fixed_origin,
+    isolated_keyring,
+    session_maker,
+    test_user: User,
+    app_grant,
 ):
     """An authenticated /mcp request stamps the grant's active refresh row.
 
     Rotation only ever writes last_used_at onto rows it simultaneously
     revokes, which the Connected Apps query excludes, so without this stamp
-    the view shows "Never" forever. The stamp is throttled, and tokens
-    issued before the grant_id claim existed skip it without failing.
+    the view shows "Never" forever. The stamp is throttled.
     """
-    from datetime import timedelta
-
     import backend.core.db as core_db
-    from backend.models.oauth import OAuthClient, OAuthRefreshToken
-    from backend.utils.time import utc_now
 
     monkeypatch.setattr(core_db, "async_session_maker", session_maker)
-
-    async with session_maker() as session:
-        session.add(
-            OAuthClient(client_id="abc", client_name="Codex", redirect_uris="[]")
-        )
-        session.add(
-            OAuthRefreshToken(
-                token_hash="h1",
-                grant_id="grant-1",
-                client_id="abc",
-                user_id=test_user.id,
-                scope="mcp:read mcp:write",
-                resource=f"{TEST_ORIGIN}/mcp",
-                expires_at=utc_now() + timedelta(days=1),
-            )
-        )
-        await session.commit()
 
     def make_token(extra_claims: dict) -> str:
         return security.create_access_token(
@@ -1065,7 +1088,7 @@ async def test_authenticated_requests_stamp_grant_last_used(
             | extra_claims,
         )
 
-    token = make_token({"grant_id": "grant-1"})
+    token = make_token({"grant_id": app_grant})
     legacy_token = make_token({})
 
     async def read_stamp():
@@ -1093,17 +1116,107 @@ async def test_authenticated_requests_stamp_grant_last_used(
         assert third.status_code == 200
         assert await read_stamp() >= stamped
 
-        # Tokens issued before the claim existed still authenticate.
-        legacy = await c.post(
-            "/", json={}, headers={"Authorization": f"Bearer {legacy_token}"}
-        )
-        assert legacy.status_code == 200
+        # A token issued before the grant_id claim existed is good while its
+        # app holds a live grant.
+        legacy = {"Authorization": f"Bearer {legacy_token}"}
+        assert (await c.post("/", json={}, headers=legacy)).status_code == 200
 
     # The Connected Apps listing now surfaces the usage.
     async with session_maker() as session:
         grants = await oauth_service.list_active_grants(session, user_id=test_user.id)
     assert [g["grant_id"] for g in grants] == ["grant-1"]
     assert grants[0]["last_used_at"] is not None
+
+    async with session_maker() as session:
+        await oauth_service.revoke_grant(session, grant_id=app_grant)
+    async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+        assert (await c.post("/", json={}, headers=legacy)).status_code == 401
+
+
+def _exchange_form(client_id: str, code: str, verifier: str) -> dict[str, str]:
+    return {
+        "grant_type": "authorization_code",
+        "client_id": client_id,
+        "code": code,
+        "redirect_uri": CLAUDE_CALLBACK,
+        "code_verifier": verifier,
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("ending", "refused"),
+    [
+        ("disconnected", True),
+        ("refresh token reused", True),
+        ("code reused", True),
+        ("code reused without its verifier", False),
+    ],
+)
+async def test_an_app_loses_access_as_soon_as_its_grant_is_revoked(  # noqa: PLR0913 - one fixture per concern
+    monkeypatch,
+    client: AsyncClient,
+    fixed_origin,
+    isolated_keyring,
+    session_maker,
+    ending,
+    refused,
+):
+    """The access token it holds has most of its hour left. Another app the
+    user connected keeps working."""
+    import backend.core.db as core_db
+
+    monkeypatch.setattr(core_db, "async_session_maker", session_maker)
+    verifier, challenge = make_pkce_pair()
+
+    async def connect() -> tuple[dict[str, str], dict]:
+        client_id = await register_claude_client(client)
+        form = _exchange_form(
+            client_id, await obtain_code(client, client_id, challenge), verifier
+        )
+        issued = await client.post("/api/v1/oauth/token", data=form)
+        assert issued.status_code == 200, issued.text
+        return form, issued.json()
+
+    async def call(tokens: dict) -> Response:
+        transport = ASGITransport(app=_build_mcp_test_app({}))
+        async with AsyncClient(transport=transport, base_url="http://testserver") as c:
+            return await c.post(
+                "/",
+                json={},
+                headers={"Authorization": f"Bearer {tokens['access_token']}"},
+            )
+
+    form, tokens = await connect()
+    _, other = await connect()
+    assert (await call(tokens)).status_code == 200
+
+    if ending == "disconnected":
+        claims = security.decode_access_token(tokens["access_token"])
+        ended = await client.delete(f"/api/v1/oauth/grants/{claims['grant_id']}")
+        assert ended.status_code == 204
+    elif ending == "refresh token reused":
+        refresh = {
+            "grant_type": "refresh_token",
+            "client_id": form["client_id"],
+            "refresh_token": tokens["refresh_token"],
+        }
+        rotated = await client.post("/api/v1/oauth/token", data=refresh)
+        tokens = rotated.json()
+        assert (await call(tokens)).status_code == 200
+        ended = await client.post("/api/v1/oauth/token", data=refresh)
+        assert ended.json()["error"] == "invalid_grant"
+    else:
+        if not refused:
+            form["code_verifier"] = "w" * 43
+        ended = await client.post("/api/v1/oauth/token", data=form)
+        assert ended.json()["error"] == "invalid_grant"
+
+    after = await call(tokens)
+    assert after.status_code == (401 if refused else 200)
+    if refused:
+        assert "resource_metadata=" in after.headers["www-authenticate"]
+    assert (await call(other)).status_code == 200
 
 
 @pytest.fixture
@@ -1359,6 +1472,7 @@ async def test_mcp_protocol_tools_list_end_to_end(  # noqa: PLR0913 - one fixtur
     isolated_keyring,
     session_maker,
     test_user: User,
+    app_grant,
     anonymous_discovery_enabled,
     anonymous_rate_limit_fallback,
 ):

@@ -4,7 +4,8 @@ Pure ASGI middleware so it can wrap the MCP SDK's Starlette app without
 FastAPI dependency plumbing. Validation reuses
 :func:`backend.api.deps.get_authenticated_token_details`, so ``mcp``-type
 JWTs honour the same ``token_version`` and ``jti``-denylist containment as
-browser sessions.
+browser sessions. A token must also belong to a grant that is still live, so
+an app loses access as soon as it is disconnected, not when its token expires.
 
 An unauthenticated request receives the RFC 9728 challenge pointing at the
 protected-resource metadata, which is what lets MCP clients bootstrap the
@@ -24,7 +25,7 @@ positively classify, still gets the strict 401.
 import json
 import logging
 from contextvars import ContextVar
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from fastapi import HTTPException
 from starlette.datastructures import Headers
@@ -33,6 +34,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from backend.core.security import MCP_READ_SCOPE, MCP_TOKEN_TYPE
 from backend.models.user import User
 from backend.utils.mcp_flags import is_mcp_anonymous_discovery_enabled
+
+if TYPE_CHECKING:
+    from backend.api.services.oauth_service import LiveGrant
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +142,24 @@ async def _read_bounded_body(receive: Receive) -> Optional[bytes]:
         if not message.get("more_body", False):
             break
     return b"".join(chunks)
+
+
+async def _record_usage(grant: "LiveGrant") -> None:
+    """Best-effort usage stamp for the Connected Apps view, written at most
+    once a minute for a grant. No failure here may cost the request itself."""
+    from backend.api.services.oauth_service import (
+        touch_grant_last_used,
+        usage_stamp_due,
+    )
+    from backend.core.db import async_session_maker
+
+    if not usage_stamp_due(grant):
+        return
+    try:
+        async with async_session_maker() as db:
+            await touch_grant_last_used(db, grant.grant_id)
+    except Exception:  # noqa: BLE001 -- boundary: usage telemetry must never 500
+        logger.warning("Failed to record MCP grant usage.", exc_info=True)
 
 
 class MCPAuthMiddleware:
@@ -251,8 +273,8 @@ class MCPAuthMiddleware:
         # into contexts (tests, tooling) that only need the contextvar.
         from backend.api.deps import get_authenticated_token_details
         from backend.api.services.oauth_service import (
+            find_live_grant,
             mcp_resource_url,
-            touch_grant_last_used,
         )
         from backend.core.db import async_session_maker
 
@@ -264,6 +286,8 @@ class MCPAuthMiddleware:
                     allowed_token_types={MCP_TOKEN_TYPE},
                     required_scopes_by_type={MCP_TOKEN_TYPE: {MCP_READ_SCOPE}},
                 )
+                assert user.id is not None
+                grant = await find_live_grant(db, user_id=user.id, claims=payload)
         except HTTPException as exc:
             # The challenge must win the header merge: deps attaches a bare
             # "WWW-Authenticate: Bearer" which would otherwise replace the
@@ -286,27 +310,25 @@ class MCPAuthMiddleware:
             )
             return
 
+        if grant is None:
+            await _send_json_error(
+                send,
+                status_code=401,
+                detail="This app's access has been revoked. Connect it again.",
+                headers=_challenge_header(),
+            )
+            return
+
         token_scopes = payload.get("scopes")
         granted_scopes = frozenset(
             item for item in (token_scopes or []) if isinstance(item, str)
         )
 
-        # Best-effort usage stamp for the Connected Apps view, throttled in
-        # the service. Tokens issued before the grant_id claim existed skip
-        # it, and no failure here may cost the request itself.
-        grant_id = payload.get("grant_id")
-        if isinstance(grant_id, str) and grant_id:
-            try:
-                async with async_session_maker() as db:
-                    await touch_grant_last_used(db, grant_id)
-            except Exception:  # noqa: BLE001 -- boundary: usage telemetry must never 500
-                logger.warning("Failed to record MCP grant usage.", exc_info=True)
+        await _record_usage(grant)
 
         context_token = current_mcp_user.set(user)
         scopes_token = current_mcp_scopes.set(granted_scopes)
-        grant_token = current_mcp_grant_id.set(
-            grant_id if isinstance(grant_id, str) and grant_id else None
-        )
+        grant_token = current_mcp_grant_id.set(payload.get("grant_id") or None)
         try:
             await self.app(scope, receive, send)
         finally:

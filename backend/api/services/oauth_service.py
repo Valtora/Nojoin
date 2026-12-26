@@ -23,7 +23,7 @@ import secrets
 import uuid
 from base64 import urlsafe_b64encode
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal, Optional
 from urllib.parse import urlparse
 
@@ -420,6 +420,15 @@ async def _load_user(db: AsyncSession, user_id: int, *, lock: bool = False) -> U
     return user
 
 
+def _grant_id_for_code(code: str) -> str:
+    """The id of the one grant a code opens.
+
+    Worked out from the code, so an exchange that repeats the code can name
+    the grant the first one opened without the code's row recording it.
+    """
+    return _hash_secret(f"grant:{code}")[:32]
+
+
 async def exchange_authorization_code(
     db: AsyncSession,
     *,
@@ -442,21 +451,28 @@ async def exchange_authorization_code(
     record = result.scalar_one_or_none()
     if record is None or record.client_id != client_id:
         raise OAuthError("invalid_grant", "Unknown or expired authorization code.")
-    if record.used_at is not None:
-        # Single-use enforcement: a replayed code is a strong signal of
-        # interception, so drop the code outright.
-        await db.delete(record)
-        await db.commit()
-        raise OAuthError("invalid_grant", "Authorization code already used.")
-    if record.expires_at <= utc_now().replace(tzinfo=None):
+    used = record.used_at is not None
+    if not used and record.expires_at <= utc_now().replace(tzinfo=None):
         raise OAuthError("invalid_grant", "Authorization code has expired.")
     if record.redirect_uri != redirect_uri:
         raise OAuthError("invalid_grant", "redirect_uri does not match.")
     if not code_verifier or not _verify_pkce(record.code_challenge, code_verifier):
         raise OAuthError("invalid_grant", "PKCE verification failed.")
+    grant_id = _grant_id_for_code(code)
+    if used:
+        # A second request that would have been valid: revoke the grant the
+        # first one opened (OAuth 2.1, section 4.1.3). One without the verifier
+        # is refused above and leaves the grant alone.
+        await revoke_grant(db, grant_id=grant_id)
+        logger.warning(
+            "Authorization code reuse detected for grant %s (client %s); "
+            "grant revoked.",
+            grant_id,
+            client_id,
+        )
+        raise OAuthError("invalid_grant", "Authorization code already used.")
 
     user = await _load_user(db, record.user_id)
-    grant_id = uuid.uuid4().hex
     # Mint before spending the code: if signing fails, the client can retry
     # with the same code instead of having it refused as a replay.
     access_token, expires_in = _build_access_token(
@@ -578,23 +594,66 @@ async def refresh_access_token(
     }
 
 
-async def revoke_grant(db: AsyncSession, *, grant_id: str) -> int:
-    result = await db.execute(
-        select(OAuthRefreshToken).where(OAuthRefreshToken.grant_id == grant_id)
-    )
-    revoked = 0
-    for token in result.scalars():
-        if token.revoked_at is None:
-            token.revoked_at = utc_now()
-            revoked += 1
+async def revoke_grant(db: AsyncSession, *, grant_id: str) -> None:
+    """Revoke every unrevoked token of a grant, which ends its access at once.
+
+    The update waits for a refresh in flight, whose new token that update
+    cannot see, so it repeats until the grant has none left.
+    """
+    while await _grant_has_live_token(db, grant_id):
+        await db.execute(
+            update(OAuthRefreshToken)
+            .where(OAuthRefreshToken.grant_id == grant_id)
+            .where(OAuthRefreshToken.revoked_at.is_(None))  # type: ignore[union-attr]
+            .values(revoked_at=utc_now())
+        )
     await db.commit()
-    return revoked
+
+
+@dataclass(frozen=True)
+class LiveGrant:
+    """The unrevoked grant an MCP access token was issued under."""
+
+    grant_id: str
+    last_used_at: Optional[datetime]
+
+
+async def find_live_grant(
+    db: AsyncSession, *, user_id: int, claims: dict[str, Any]
+) -> Optional[LiveGrant]:
+    """The grant behind an access token's claims, or None once it is revoked.
+
+    Every connector request asks, so it is one indexed read. A token issued
+    before the grant_id claim existed is good while its app holds any grant.
+    """
+    query = (
+        select(OAuthRefreshToken.grant_id, OAuthRefreshToken.last_used_at)
+        .where(OAuthRefreshToken.user_id == user_id)
+        .where(OAuthRefreshToken.revoked_at.is_(None))  # type: ignore[union-attr]
+        .where(OAuthRefreshToken.expires_at > utc_now())
+        .limit(1)
+    )
+    if claims.get("grant_id"):
+        query = query.where(OAuthRefreshToken.grant_id == claims["grant_id"])
+    else:
+        query = query.where(OAuthRefreshToken.client_id == claims.get("client_id", ""))
+    row = (await db.execute(query)).first()
+    return LiveGrant(row.grant_id, row.last_used_at) if row else None
 
 
 # One write per grant per interval keeps the usage stamp off the hot path:
 # a busy assistant makes many tool calls per minute, and per-request writes
 # to the busiest auth table would buy no extra precision the UI can show.
 GRANT_LAST_USED_THROTTLE_SECONDS = 60
+
+
+def _stamp_threshold() -> datetime:
+    return utc_now() - timedelta(seconds=GRANT_LAST_USED_THROTTLE_SECONDS)
+
+
+def usage_stamp_due(grant: LiveGrant) -> bool:
+    """Whether the grant's last-used time is old enough to stamp again."""
+    return grant.last_used_at is None or grant.last_used_at < _stamp_threshold()
 
 
 async def touch_grant_last_used(db: AsyncSession, grant_id: str) -> None:
@@ -606,10 +665,6 @@ async def touch_grant_last_used(db: AsyncSession, grant_id: str) -> None:
     active row on authenticated /mcp requests makes "last used" mean what
     it says — the last actual tool traffic, not the last token rotation.
     """
-    now = utc_now()
-    threshold = (now - timedelta(seconds=GRANT_LAST_USED_THROTTLE_SECONDS)).replace(
-        tzinfo=None
-    )
     await db.execute(
         update(OAuthRefreshToken)
         .where(
@@ -617,10 +672,10 @@ async def touch_grant_last_used(db: AsyncSession, grant_id: str) -> None:
             OAuthRefreshToken.revoked_at.is_(None),  # type: ignore[union-attr]
             or_(
                 OAuthRefreshToken.last_used_at.is_(None),  # type: ignore[union-attr]
-                OAuthRefreshToken.last_used_at < threshold,
+                OAuthRefreshToken.last_used_at < _stamp_threshold(),
             ),
         )
-        .values(last_used_at=now)
+        .values(last_used_at=utc_now())
     )
     await db.commit()
 

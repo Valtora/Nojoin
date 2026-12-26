@@ -25,6 +25,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - `GET /api/v1/settings` tells a caller who is not an administrator only that an API key is set, as `***`, and leaves out `worker_url`, `recordings_directory`, `ollama_api_url`, `secondary_ollama_api_url`, `transcription_endpoint_url` and `transcription_endpoint_cloudflare_account_id` (#1361).
 - Recordings no longer carry `audio_path`, and documents no longer carry `file_path`. Download the files through their own routes, as before (#1361).
 - Creating, updating and merging people under `/api/v1/speakers/` answers with the person as the list gives them, tags included, without `embedding`, `embedding_version` and `user_id` (#1361).
+- When an assistant answers a calendar invitation with a note, the answer and the note now wait for your approval under **Settings > Integrations > Pending approvals**, as its other calendar mail does: `respond_to_calendar_invitation` returns `outcome` "pending_approval". An answer without a note still goes at once (#1363).
 
 ## Changes
 
@@ -51,6 +52,9 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### API and MCP
 
 - In the tasks API, a linked meeting that is no longer shared with the caller has a null `status` and `duration_seconds` (#1361).
+- Disconnecting an app under **Settings > Integrations > Connected apps** ends its access at its next request, not when its access token expires within the hour (#1363).
+- A connected app that exchanges its sign-in code twice, or uses a refresh token that has already been replaced, loses access at once and must be connected again (#1363).
+- `GET /api/v1/calendar/send-approvals` lists an answer to an invitation with `action` "respond", its `note`, and the organiser as a recipient of `kind` "reply" (#1363).
 
 ### Deployment and dependencies
 

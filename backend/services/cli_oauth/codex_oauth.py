@@ -154,6 +154,11 @@ async def read_login_state(user_id: int) -> Optional[dict]:
 
 _CATALOG_KEY = "nojoin:cli_oauth:codex:models"
 _CATALOG_TTL_SECONDS = 21600  # 6 hours
+# One fetch at a time serves every caller (core/single_flight.py). A fetch that
+# finds no models keeps the claim until it ends, so a model picker left open
+# starts one a minute, not one per poll.
+CATALOG_REFRESH_CLAIM = "codex-model-catalogue"
+CATALOG_REFRESH_TTL_SECONDS = 60
 
 
 def publish_model_catalog(models: list) -> None:

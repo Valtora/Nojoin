@@ -138,7 +138,7 @@ describe("OAuth consent page", () => {
 
     expect(await screen.findByText(/wait for your approval in Nojoin/)).toBeTruthy();
     expect(pageText()).toContain(
-      "Invitations, updates and cancellations wait for your approval in Nojoin before anyone is emailed. This app can answer an invitation without it, and the reply goes to the organiser.",
+      "Invitations, updates, cancellations and answers with a note wait for your approval in Nojoin before anyone is emailed. An answer without a note goes to the organiser at once.",
     );
     expect(pageText()).toContain("email the people on them once you approve it in Nojoin");
     // The name the client chose appears once, in the line that says it chose it.

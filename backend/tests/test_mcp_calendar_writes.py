@@ -396,9 +396,10 @@ async def test_reply_is_emailed_by_default_and_shows_in_a_dry_run(
     ]
     assert backend.calls == []
 
-    answered = await respond_to_calendar_invitation(
+    held = await respond_to_calendar_invitation(
         event_id, "accepted", note="See you there"
     )
+    answered = (await approve_pending(held)).result
     assert answered["outcome"] == "responded"
     assert backend.called("send_notifications") == [{"kinds": ["reply"]}]
     assert backend.mails[0].note == "See you there"

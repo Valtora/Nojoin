@@ -3,8 +3,9 @@
 Read tools need ``mcp:read``; the four write tools need ``mcp:write``, and
 change the user's real calendar where list_calendars shows it writable. The
 writes run in ``backend/services/calendar_service/writes.py``. A create,
-update or cancel that would email someone waits for the user's approval in
-the web app (``send_approvals``) and returns the request, which
+update or cancel that would email someone, or an answer to an invitation that
+carries a note, waits for the user's approval in the web app
+(``send_approvals``) and returns the request, which
 get_calendar_send_approval reads. Each refusal is a ToolError whose text is one
 JSON object, ``{"error": {"code", "message", "retryable", "field",
 "details"}}`` (``backend/services/calendar_service/tool_errors.py``), so an
@@ -672,9 +673,19 @@ async def respond_to_calendar_invitation(  # noqa: PLR0913 - one parameter per o
     under shown_by_provider. Other organisers then learn nothing. note needs
     notify_organiser true.
 
+    An answer without a note goes at once. An answer whose note would be
+    emailed waits for the user instead: it returns outcome
+    "pending_approval" and an `approval` with an `id` and `expires_at`.
+    Nothing is sent and the invitation keeps its present answer until the
+    user reads the note and approves it in Nojoin, under Settings >
+    Integrations > Pending approvals, within 24 hours; then the answer and
+    the note go together. Tell the user the invitation is not answered yet,
+    and read the outcome with get_calendar_send_approval. Calling again with
+    the same answer and note returns the request already waiting. Pass a
+    note only when the user wants to say something to the organiser.
+
     dry_run true says what would change and who would hear (the reply shows
-    under would_email), and changes nothing. A reply does not wait for the
-    user's approval in Nojoin: it reaches only the organiser.
+    under would_email), and changes nothing.
     """
     from backend.core.db import async_session_maker
 
@@ -698,9 +709,10 @@ async def get_calendar_send_approval(approval_id: RowId) -> dict[str, Any]:
     """Read a calendar send that waits for, or had, the user's approval. Changes nothing.
 
     create_calendar_event, update_calendar_event and cancel_calendar_event
-    return `approval.id` when the call would email someone, because Nojoin
-    holds such a send until the user approves it in the web app. Pass that
-    id here to learn what happened.
+    return `approval.id` when the call would email someone, and
+    respond_to_calendar_invitation when it would email a note, because
+    Nojoin holds such a send until the user approves it in the web app. Pass
+    that id here to learn what happened.
 
     `status` is "pending_approval" (waiting; nothing has been sent),
     "sending" (approved, being carried out), "sent" (approved and done; the

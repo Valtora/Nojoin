@@ -1,7 +1,7 @@
 """Calendar sends that email people wait for the user's approval.
 
-A create, update or cancel that would email someone returns a pending request
-and calls no provider. Approving it runs the stored call once, through the
+A create, update or cancel that would email someone, or an answer that would
+email a note, returns a pending request and calls no provider. Approving it runs the stored call once, through the
 same write path; declining it or letting it expire sends nothing. The fake
 backend from the write tests stands in for Proton and records every call.
 Names are made up.
@@ -290,22 +290,135 @@ async def test_writes_that_email_nobody_go_through_at_once(
     assert await _rows(session_maker, CalendarSendApproval) == []
 
 
-@pytest.mark.anyio
-async def test_a_reply_to_an_invitation_never_waits(session_maker, backend) -> None:
-    event_id = await _seed_event(
+async def _seed_invitation(session_maker) -> int:
+    """Bob's event, which Alice has not answered."""
+    return await _seed_event(
         session_maker,
         is_organiser=False,
         my_response="needs_action",
         organiser={"name": "Bob Example", "email": "bob@example.org"},
         attendees=[{"name": "Alice Example", "email": "alice@example.com"}],
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("note", [None, " \n"])
+async def test_an_answer_without_a_note_goes_at_once(
+    session_maker, backend, note
+) -> None:
+    event_id = await _seed_invitation(session_maker)
     await _as(session_maker)
 
-    answered = await respond_to_calendar_invitation(event_id, "accepted")
+    answered = await respond_to_calendar_invitation(event_id, "accepted", note=note)
 
     assert answered["outcome"] == "responded"
     assert backend.called("send_notifications") == [{"kinds": ["reply"]}]
+    assert backend.mails[0].note is None
     assert await _rows(session_maker, CalendarSendApproval) == []
+
+
+@pytest.mark.anyio
+async def test_an_answer_with_a_note_waits_then_both_go(session_maker, backend) -> None:
+    event_id = await _seed_invitation(session_maker)
+    await _as(session_maker)
+    await _grant(session_maker)
+    note = "I may be late.\nPlease start without me."
+
+    preview = await respond_to_calendar_invitation(
+        event_id, "tentative", note=note, dry_run=True
+    )
+    assert preview["outcome"] == "would_respond"
+    assert await _rows(session_maker, CalendarSendApproval) == []
+
+    held = await respond_to_calendar_invitation(event_id, "tentative", note=note)
+    again = await respond_to_calendar_invitation(event_id, "tentative", note=note)
+
+    assert held["outcome"] == "pending_approval"
+    assert "has not been answered" in held["message"]
+    assert held["event"]["my_response"] == "needs_action"
+    assert held["notifications"]["would_email"] == [
+        {"email": "bob@example.org", "kind": "reply"}
+    ]
+    assert again["approval"]["id"] == held["approval"]["id"]
+    assert again["idempotent_replay"] is True
+    assert backend.calls == []
+    view = send_approvals.read_model(
+        await _approval(session_maker, held["approval"]["id"])
+    )
+    assert (view.action, view.note) == ("respond", note)
+    assert [(r.email, r.kind) for r in view.recipients] == [
+        ("bob@example.org", "reply")
+    ]
+    assert view.changes == [
+        {"field": "my_response", "before": "needs_action", "after": "tentative"}
+    ]
+
+    decision = await _decide(session_maker, approve, view.id)
+
+    assert decision.row.status == "sent"
+    assert decision.result["event"]["my_response"] == "tentative"
+    assert backend.called("respond") == [{"response": "tentative"}]
+    (mail,) = backend.mails
+    assert mail.note == note
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("ending", ["declined", "expired"])
+async def test_an_answer_not_approved_leaves_the_invitation_as_it_was(
+    session_maker, backend, ending
+) -> None:
+    event_id = await _seed_invitation(session_maker)
+    await _as(session_maker)
+    held = await respond_to_calendar_invitation(event_id, "declined", note="Sorry")
+    approval_id = held["approval"]["id"]
+    if ending == "declined":
+        await _decide(session_maker, decline, approval_id)
+    else:
+        async with session_maker() as session:
+            row = await session.get(CalendarSendApproval, approval_id)
+            row.expires_at = utc_now() - timedelta(minutes=1)
+            session.add(row)
+            await session.commit()
+
+    status = await get_calendar_send_approval(approval_id)
+    assert status["status"] == ending
+    assert backend.calls == []
+    async with session_maker() as session:
+        event = await session.get(CalendarEvent, event_id)
+    assert event.my_response == "needs_action"
+    if ending == "declined":
+        assert "The invitation was not answered" in status["message"]
+    asked_again = await respond_to_calendar_invitation(
+        event_id, "declined", note="Sorry"
+    )
+    assert asked_again["approval"]["id"] != approval_id
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("meanwhile", "code"),
+    [("moved", "conflict"), ("removed", "not_found"), ("answered", "conflict")],
+)
+async def test_an_approved_answer_is_not_sent_for_an_invitation_that_changed(
+    session_maker, backend, meanwhile, code
+) -> None:
+    event_id = await _seed_invitation(session_maker)
+    await _as(session_maker)
+    held = await respond_to_calendar_invitation(event_id, "accepted", note="See you")
+    async with session_maker() as session:
+        event = await session.get(CalendarEvent, event_id)
+        if meanwhile == "removed":
+            await session.delete(event)
+        elif meanwhile == "moved":
+            event.provider_revision = "p1:5:2"
+        else:
+            event.my_response = "accepted"
+        await session.commit()
+
+    decision = await _decide(session_maker, approve, held["approval"]["id"])
+
+    assert (decision.row.status, decision.row.error_code) == ("failed", code)
+    assert backend.calls == []
 
 
 # --- approving runs the stored write once ----------------------------------

@@ -36,10 +36,12 @@ from .send_approvals import (
     check_approved,
     hold_for_approval,
     needs_approval,
+    request_arguments,
 )
 from .tool_errors import CalendarToolError
 from .write_audit import (
     Actor,
+    fingerprint,
     finish_audit,
     new_audit_row,
     save_audit,
@@ -540,9 +542,25 @@ async def cancel_event(
     return result
 
 
+def _organiser_of(event: CalendarEvent) -> Person | None:
+    organiser = event.organiser
+    if not isinstance(organiser, dict) or not organiser.get("email"):
+        return None
+    return Person(str(organiser["email"]), organiser.get("name"))
+
+
 async def respond_to_invitation(
-    db: AsyncSession, actor: Actor, request: RespondRequest
+    db: AsyncSession,
+    actor: Actor,
+    request: RespondRequest,
+    *,
+    approved: ApprovedSend | None = None,
 ) -> dict[str, Any]:
+    """Answer the invitation, or hold an answer whose note would be emailed.
+
+    A plain answer goes at once. ``approved`` is the user's approval of a held
+    answer, which then runs with its note.
+    """
     event, state = await user_event(db, actor.user, request.event_id)
     if request.note is not None and not request.notify_organiser:
         raise CalendarToolError(
@@ -550,6 +568,7 @@ async def respond_to_invitation(
             "note travels in the reply email, so it needs notify_organiser true.",
             field="note",
         )
+    note = request.note if request.note and request.note.strip() else None
     backend = write_backend_for(state.connection.provider)
     scope = "series" if event.series_key else "single"
     snapshot = {"action": "respond", "scope": scope, "state": state, "event": event}
@@ -566,11 +585,10 @@ async def respond_to_invitation(
         if not request.dry_run:
             await _log_refusal(db, actor, error, **snapshot)
         raise
-    organiser = None
-    if isinstance(event.organiser, dict) and event.organiser.get("email"):
-        organiser = Person(str(event.organiser["email"]), event.organiser.get("name"))
     unchanged = event.my_response == request.response
-    plan = plan_respond(organiser, notify=request.notify_organiser, unchanged=unchanged)
+    plan = plan_respond(
+        _organiser_of(event), notify=request.notify_organiser, unchanged=unchanged
+    )
     changes = (
         []
         if unchanged
@@ -582,18 +600,52 @@ async def respond_to_invitation(
             }
         ]
     )
-    if request.dry_run or unchanged:
+    if approved is not None:
+        check_approved(approved, plan, event)
+    waits = (
+        approved is None
+        and note is not None
+        and needs_approval(
+            notify=request.notify_organiser, dry_run=request.dry_run, plan=plan
+        )
+    )
+    preview_only = request.dry_run or waits
+    if preview_only or unchanged:
         result = _result(
             "no_change" if unchanged else "would_respond",
-            dry_run=request.dry_run,
+            dry_run=preview_only,
             verified=False,
             scope=scope,
             event=event_view(event, state, user_zone=actor.user_zone, full=True),
             notifications=notifications_object(
-                plan, notify_requested=request.notify_organiser, dry_run=request.dry_run
+                plan, notify_requested=request.notify_organiser, dry_run=preview_only
             ),
             changes=changes,
         )
+        if waits:
+            return await hold_for_approval(
+                db,
+                actor,
+                Hold(
+                    action="respond",
+                    scope=scope,
+                    state=state,
+                    request=request,
+                    preview=result,
+                    plan=plan,
+                    title=event.title,
+                    start=event.range_start,
+                    event=event,
+                    # A retried call gets the request that is already waiting.
+                    fingerprint=fingerprint(
+                        {
+                            **request_arguments(request),
+                            "grant_id": actor.grant_id,
+                            "revision": event.provider_revision,
+                        }
+                    ),
+                ),
+            )
         if unchanged and not request.dry_run:
             row = await save_audit(
                 db, new_audit_row(actor, outcome="succeeded", **snapshot)
@@ -617,7 +669,7 @@ async def respond_to_invitation(
     )
     report = NotificationReport()
     if request.notify_organiser:
-        report = await _send(backend, ctx, ref, plan, note=request.note)
+        report = await _send(backend, ctx, ref, plan, note=note)
     notifications = notifications_object(
         plan,
         notify_requested=request.notify_organiser,

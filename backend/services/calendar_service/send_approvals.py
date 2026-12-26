@@ -1,11 +1,13 @@
 """Calendar sends that wait for the user's approval.
 
 A create, update or cancel that would email someone (``notify_attendees``
-true, and the plan has mail in it) stops where its dry run would: every
-argument and state check has passed, nothing has reached the provider and no
-mail has gone out. Instead of writing, the call is stored as a
-``calendar_send_approvals`` row with the dry run's event, changes and
-recipients, and the tool returns the request.
+true, and the plan has mail in it), and an answer to an invitation that would
+email the organiser a note, stop where their dry run would: every argument and
+state check has passed, nothing has reached the provider and no mail has gone
+out. Instead of writing, the call is stored as a ``calendar_send_approvals``
+row with the dry run's event, changes and recipients, and the tool returns the
+request. An answer with no note is not held: its reply carries the answer
+alone.
 
 The user approves or declines it in the web app, from a browser session
 (``send_approval_decisions``). Approving runs the stored call as that user,
@@ -63,6 +65,12 @@ PENDING_MESSAGE = (
     "sends that email people wait for the user's approval. Ask the user to "
     f"approve this in Nojoin, under {REVIEW_PLACE}, within 24 hours. Read its "
     "outcome with get_calendar_send_approval."
+)
+PENDING_ANSWER_MESSAGE = (
+    "The invitation has not been answered and nobody has been emailed: an "
+    "answer with a note waits for the user's approval, and the two go together. "
+    f"Ask the user to approve this in Nojoin, under {REVIEW_PLACE}, within 24 "
+    "hours. Read its outcome with get_calendar_send_approval."
 )
 _STATUS_MESSAGES = {
     PENDING_APPROVAL: "Waiting for the user to approve it in Nojoin "
@@ -211,6 +219,8 @@ async def hold_for_approval(
 ) -> dict[str, Any]:
     """Store the write for the user to approve and return the request."""
     key = hold.idempotency_key
+    if key is None and hold.fingerprint is not None:
+        return await _hold_once(db, actor, hold, hold.fingerprint)
     if key is None:
         return pending_result(await _save(db, actor, hold))
     async with advisory_lock(
@@ -219,6 +229,28 @@ async def hold_for_approval(
         existing = await keyed_approval(db, actor.user_id, key)
         if existing is not None:
             return _replay(existing, hold.fingerprint)
+        return pending_result(await _save(db, actor, hold))
+
+
+async def _hold_once(
+    db: AsyncSession, actor: Actor, hold: Hold, fingerprint: str
+) -> dict[str, Any]:
+    """Hold a write with no key, or return the same request if it still waits."""
+    async with advisory_lock(
+        idempotency_lock_key(actor.user_id, fingerprint), wait=IDEMPOTENCY_WAIT_SECONDS
+    ):
+        waiting = (
+            await db.execute(
+                select(CalendarSendApproval)
+                .where(CalendarSendApproval.user_id == actor.user_id)
+                .where(CalendarSendApproval.status == PENDING_APPROVAL)
+                .where(CalendarSendApproval.expires_at > _utc_now())
+                .where(CalendarSendApproval.request_fingerprint == fingerprint)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if waiting is not None:
+            return _replay(waiting, fingerprint)
         return pending_result(await _save(db, actor, hold))
 
 
@@ -254,6 +286,7 @@ def _summary(row: CalendarSendApproval, status: str) -> dict[str, Any]:
 def pending_result(row: CalendarSendApproval) -> dict[str, Any]:
     """The write tool's answer: the dry run's view, held as a request."""
     status = effective_status(row)
+    waiting = PENDING_ANSWER_MESSAGE if row.action == "respond" else PENDING_MESSAGE
     result = dict(row.preview or {})
     result.update(
         {
@@ -263,7 +296,7 @@ def pending_result(row: CalendarSendApproval) -> dict[str, Any]:
             "audit_id": None,
             "idempotent_replay": False,
             "approval": _summary(row, status),
-            "message": PENDING_MESSAGE
+            "message": waiting
             if status == PENDING_APPROVAL
             else status_message(row, status),
         }
@@ -275,6 +308,9 @@ def status_message(row: CalendarSendApproval, status: str) -> str:
     if status == FAILED:
         reason = row.error_message or "it could not be sent"
         return f"The user approved it, but it did not go through: {reason}"
+    if status == DECLINED and row.action == "respond":
+        # "Declined it" would read as turning the invitation down.
+        return "The user chose not to send it. The invitation was not answered."
     return _STATUS_MESSAGES[status]
 
 
@@ -336,6 +372,7 @@ def read_model(
     assert row.id is not None
     preview = row.preview or {}
     event = preview.get("event")
+    note = (row.arguments or {}).get("note")
     return CalendarSendApprovalRead(
         id=row.id,
         created_at=utc_naive_to_aware(row.created_at) or row.created_at,
@@ -364,6 +401,7 @@ def read_model(
             for entry in _recipients(row)
         ],
         changes=list(preview.get("changes") or []),
+        note=str(note) if note else None,
         warnings=[str(item) for item in preview.get("warnings") or []],
         error_code=row.error_code,
         error_message=row.error_message,
