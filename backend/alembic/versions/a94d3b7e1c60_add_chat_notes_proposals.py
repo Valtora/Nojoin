@@ -8,7 +8,7 @@ One nullable column, so there is nothing to backfill. Downgrade drops it, and
 every proposal nobody decided on with it. The meetings' notes stay as they are.
 
 Revision ID: a94d3b7e1c60
-Revises: edb027025874
+Revises: c81f5e0a9d24
 """
 
 import sqlalchemy as sa
@@ -16,7 +16,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision = "a94d3b7e1c60"
-down_revision = "edb027025874"
+down_revision = "c81f5e0a9d24"
 branch_labels = None
 depends_on = None
 
