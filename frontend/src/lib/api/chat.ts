@@ -1,5 +1,10 @@
 import { getErrorMessage, isAbortError } from "@/lib/errors";
-import type { ChatMessage, RecordingId } from "@/types";
+import type {
+  ChatMessage,
+  NotesProposal,
+  NotesProposalDecision,
+  RecordingId,
+} from "@/types";
 import api, { API_BASE_URL } from "./client";
 
 export const getChatHistory = async (
@@ -15,6 +20,24 @@ export const clearChatHistory = async (recordingId: RecordingId): Promise<void> 
   await api.delete(`/transcripts/${recordingId}/chat`);
 };
 
+/**
+ * Accepts or dismisses the notes a chat answer proposed. Accept saves them,
+ * and is refused with 409 when the notes changed since (`notesConflictOf`).
+ */
+export const decideNotesProposal = async (
+  recordingId: RecordingId,
+  messageId: number,
+  decision: NotesProposalDecision,
+): Promise<ChatMessage> => {
+  const response = await api.post<ChatMessage>(
+    `/transcripts/${recordingId}/chat/${messageId}/notes-proposal/${decision}`,
+  );
+  return response.data;
+};
+
+type OnNotesProposal = (messageId: number, proposal: NotesProposal) => void;
+
+/** `onNotesProposal` gets the notes an answer proposed and the stored answer's id. */
 export const streamChatMessage = (
   recordingId: RecordingId,
   message: string,
@@ -22,7 +45,7 @@ export const streamChatMessage = (
   onComplete: () => void,
   onError: (error: string) => void,
   tagIds?: number[],
-  onNotesUpdate?: () => void,
+  onNotesProposal?: OnNotesProposal,
 ): AbortController => {
   const controller = new AbortController();
 
@@ -59,7 +82,7 @@ export const streamChatMessage = (
         const { done, value } = await reader.read();
         if (done) {
           if (pendingLine.trim()) {
-            handleChatStreamLine(pendingLine, onToken, onError, onNotesUpdate);
+            handleChatStreamLine(pendingLine, onToken, onError, onNotesProposal);
           }
           onComplete();
           break;
@@ -70,7 +93,7 @@ export const streamChatMessage = (
         pendingLine = lines.pop() ?? "";
 
         for (const line of lines) {
-          handleChatStreamLine(line, onToken, onError, onNotesUpdate);
+          handleChatStreamLine(line, onToken, onError, onNotesProposal);
         }
       }
     })
@@ -89,13 +112,8 @@ const handleChatStreamLine = (
   line: string,
   onToken: (token: string) => void,
   onError: (error: string) => void,
-  onNotesUpdate?: () => void,
+  onNotesProposal?: OnNotesProposal,
 ) => {
-  if (line.startsWith("event: notes_update")) {
-    onNotesUpdate?.();
-    return;
-  }
-
   if (!line.startsWith("data: ")) {
     return;
   }
@@ -109,6 +127,8 @@ const handleChatStreamLine = (
     const parsed = JSON.parse(data);
     if (parsed.token !== undefined) {
       onToken(parsed.token);
+    } else if (parsed.notes_proposal) {
+      onNotesProposal?.(parsed.message_id, parsed.notes_proposal);
     } else if (parsed.error) {
       onError(parsed.error);
     }

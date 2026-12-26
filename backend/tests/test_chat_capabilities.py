@@ -3,7 +3,7 @@
 Each case drives a real backend chat path against a fake SDK or HTTP client
 (the LLM edge) and reads back what actually went out: the tools the request
 carried and the prompt text. The capability statement must match the tools:
-a path that sends ``update_meeting_notes`` says it can change the notes, and
+a path that sends ``propose_meeting_notes`` says it can propose notes, and
 every other path says it cannot. Neither may offer to act after the reply.
 Only a backend set up for someone who may edit the notes sends the tool.
 
@@ -37,7 +37,7 @@ from backend.utils.chat_prompt import (
 QUESTION = "What is this meeting about?"
 NOTES = "# Notes\n- launch moved to May"
 TRANSCRIPT = "[00:01] Speaker A: we move the launch to May"
-NOTES_TOOL = "update_meeting_notes"
+NOTES_TOOL = "propose_meeting_notes"
 
 # What one chat request sent: the tool names it offered and its prompt text.
 Sent = tuple[set[str], str]

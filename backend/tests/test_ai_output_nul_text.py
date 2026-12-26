@@ -344,55 +344,36 @@ def test_a_relayed_chat_answer_is_stored_without_nul(
 
 
 CHAT_NOTES = "# Notes\n- Launch moves to May"
-NOTES_UPDATE = {"type": "notes_update"}
 
 
 @pytest.fixture
-def saved_notes(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """What the chat notes tool saves, kept here instead of in a database."""
-    saved: dict[str, str] = {}
-
-    def _save_notes(_session, _recording_id, notes, _revision):
-        saved["notes"] = notes
-        return object()
-
-    class _Session:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc) -> bool:
-            return False
-
-        def commit(self) -> None:
-            pass
-
-    monkeypatch.setattr("backend.utils.notes_revision.save_notes", _save_notes)
-    monkeypatch.setattr("backend.core.db.get_sync_session", _Session)
+def mapped_transcript(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         LLMBackend,
         "get_mapped_transcript_for_llm",
         staticmethod(lambda *_args, **_kwargs: "[00:01] Alice Example: May it is."),
     )
-    return saved
 
 
-def test_the_chat_notes_tool_saves_notes_without_nul(
-    saved_notes: dict[str, str],
-) -> None:
-    """Gemini hands the saver the tool's arguments already decoded."""
+def _proposed(replies: list[Any]) -> str:
+    """The notes a chat reply proposes."""
+    return replies[0]["notes_proposal"]["notes"]
+
+
+def test_the_chat_notes_tool_proposes_notes_without_nul() -> None:
+    """Gemini hands over the tool's arguments already decoded."""
     backend = LLMBackend().for_notes_editor()
 
     replies = list(
-        backend._save_chat_notes(1, "# Notes\x00\n- Launch moves to May", "# Notes\n")
+        backend._propose_chat_notes(
+            1, "# Notes\x00\n- Launch moves to May", "# Notes\n"
+        )
     )
 
-    assert saved_notes == {"notes": CHAT_NOTES}
-    assert replies[0] == NOTES_UPDATE
+    assert _proposed(replies) == CHAT_NOTES
 
 
-def test_the_chat_notes_tool_saves_only_the_captures_the_notes_had(
-    saved_notes: dict[str, str],
-) -> None:
+def test_the_chat_notes_tool_proposes_only_the_captures_the_notes_had() -> None:
     """One it made up is dropped, one it left out stays out, one it moved moves."""
     first, second, unknown = (
         f"[[capture:00000000-0000-4000-8000-00000000000{n}]]" for n in (1, 2, 3)
@@ -400,13 +381,13 @@ def test_the_chat_notes_tool_saves_only_the_captures_the_notes_had(
     before = f"# Notes\n\n{first}\n\n{second}\n\n- Launch"
     backend = LLMBackend().for_notes_editor()
 
-    list(
-        backend._save_chat_notes(
+    replies = list(
+        backend._propose_chat_notes(
             1, f"# Notes\n\n- Launch\n\n{second}\n\n{unknown}", before
         )
     )
 
-    assert saved_notes == {"notes": f"# Notes\n\n- Launch\n\n{second}"}
+    assert _proposed(replies) == f"# Notes\n\n- Launch\n\n{second}"
 
 
 class _AnthropicToolStream:
@@ -418,7 +399,9 @@ class _AnthropicToolStream:
     def __iter__(self):
         yield SimpleNamespace(
             type="content_block_start",
-            content_block=SimpleNamespace(type="tool_use", name="update_meeting_notes"),
+            content_block=SimpleNamespace(
+                type="tool_use", name="propose_meeting_notes"
+            ),
         )
         yield SimpleNamespace(
             type="content_block_delta",
@@ -444,7 +427,7 @@ def _anthropic_client(arguments: str) -> SimpleNamespace:
 def _openai_client(arguments: str) -> SimpleNamespace:
     call = SimpleNamespace(
         index=0,
-        function=SimpleNamespace(name="update_meeting_notes", arguments=arguments),
+        function=SimpleNamespace(name="propose_meeting_notes", arguments=arguments),
     )
     chunk = SimpleNamespace(
         choices=[
@@ -467,7 +450,7 @@ def _openai_client(arguments: str) -> SimpleNamespace:
     ids=["anthropic", "openai"],
 )
 def test_chat_notes_tool_arguments_are_decoded_without_nul(
-    saved_notes: dict[str, str], written, backend_class, client
+    mapped_transcript, written, backend_class, client
 ) -> None:
     """Anthropic and OpenAI stream the tool's arguments as JSON text. A raw NUL
     in it failed the decode, so the edit was logged and lost."""
@@ -486,5 +469,4 @@ def test_chat_notes_tool_arguments_are_decoded_without_nul(
         )
     )
 
-    assert saved_notes == {"notes": CHAT_NOTES}
-    assert replies[0] == NOTES_UPDATE
+    assert _proposed(replies) == CHAT_NOTES

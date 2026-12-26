@@ -52,7 +52,7 @@ def save_notes(
     notes: str,
     base_revision: Optional[str],
 ) -> Optional[Transcript]:
-    """Replace a meeting's notes: the save behind ``PUT /notes`` and chat's notes tool.
+    """Replace a meeting's notes: the save behind ``PUT /notes`` and a chat proposal.
 
     The transcript row is locked so two saves from the same base cannot both
     pass the check: the second waits, then sees the first one's notes. With

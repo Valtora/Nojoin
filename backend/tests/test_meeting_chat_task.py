@@ -109,7 +109,8 @@ CREATE TABLE chat_messages (
     recording_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,
     role VARCHAR NOT NULL,
-    content TEXT NOT NULL
+    content TEXT NOT NULL,
+    notes_proposal JSON
 );
 """
 
@@ -194,6 +195,9 @@ class _FakePublisher:
     def publish_token(self, text):
         self.events.append(("tok", text))
 
+    def publish_proposal(self, message_id, proposal):
+        self.events.append(("notes", (message_id, proposal)))
+
     def publish_done(self):
         self.events.append(("done", None))
 
@@ -248,6 +252,27 @@ def test_streams_tokens_persists_single_assistant_message(monkeypatch):
     assert len(rows) == 1
     assert rows[0].role == "assistant"
     assert rows[0].content == "Hello"
+
+
+def test_a_fallback_providers_notes_proposal_is_kept_with_the_answer(monkeypatch):
+    engine = _engine()
+    proposal = {"status": "pending", "notes": "# New", "base_revision": "r1"}
+    _wire(
+        monkeypatch,
+        engine,
+        _FakeBackend(chunks=[{"notes_proposal": proposal}, "Proposed."]),
+    )
+
+    tasks_module.meeting_chat_task.run(1, "Change the notes", None, 1, True)
+
+    [answer] = _chat_rows(engine)
+    assert (answer.content, answer.notes_proposal) == ("Proposed.", proposal)
+    # Once the answer is stored, so its proposal can be accepted at once.
+    assert _FakePublisher.instances[0].events[:3] == [
+        ("tok", "Proposed."),
+        ("notes", (answer.id, proposal)),
+        ("done", None),
+    ]
 
 
 def test_backend_failure_publishes_error_and_persists_nothing(monkeypatch):
@@ -325,4 +350,4 @@ def test_notes_tool_is_offered_only_when_the_api_says_the_asker_may_edit(
     tasks_module.meeting_chat_task.run(1, "Edit the notes", None, *task_args)
 
     tools = {tool["name"] for tool in sent.get("tools") or []}
-    assert ("update_meeting_notes" in tools) is offered
+    assert ("propose_meeting_notes" in tools) is offered

@@ -333,7 +333,12 @@ export default function RecordingPage({ params }: PageProps) {
                   </ButtonBase>
                 </header>
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom)]">
-                  <ChatPanel inFlight={transcriptInProgress} onNotesUpdate={fetchRecording} />
+                  <ChatPanel
+                    inFlight={transcriptInProgress}
+                    canEditNotes={canEditRecording(recording)}
+                    notesRevision={recording.transcript?.notes_revision}
+                    onNotesUpdate={fetchRecording}
+                  />
                 </div>
               </SurfaceBase>
             )}
@@ -388,6 +393,8 @@ export default function RecordingPage({ params }: PageProps) {
                       }
                       chatPanelHeight={compactChatPanelHeight}
                       onChatPanelHeightChange={setChatPanelHeight}
+                      canEditNotes={canEditRecording(recording)}
+                      notesRevision={recording.transcript?.notes_revision}
                       onNotesUpdate={fetchRecording}
                       onResizeDragging={setIsPanelResizing}
                     />

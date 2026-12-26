@@ -1503,11 +1503,29 @@ export interface RecordingsCalendar {
   day_counts: CalendarDashboardDayCount[];
 }
 
+export interface NotesProposalLine {
+  kind: "same" | "removed" | "added";
+  text: string;
+}
+
+export type NotesProposalDecision = "accept" | "dismiss";
+
+/** New meeting notes a chat answer proposes. Once decided, only `status` is left. */
+export interface NotesProposal {
+  status: "pending" | "accepted" | "dismissed";
+  notes?: string | null;
+  /** The revision of the notes it was written from; it is accepted only onto those. */
+  base_revision?: string | null;
+  /** What would change, one list of lines per place that does. */
+  changes?: NotesProposalLine[][];
+}
+
 export interface ChatMessage extends BaseDBModel {
   recording_id: RecordingId;
   user_id: number;
   role: "user" | "assistant";
   content: string;
+  notes_proposal?: NotesProposal | null;
 }
 
 // Voiceprint-related types

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 import redis
 import redis.asyncio as aioredis
@@ -30,6 +30,7 @@ _BLPOP_TIMEOUT_SECONDS = 5  # per blocking pop; the loop then consults task stat
 _RELAY_DEADLINE_SECONDS = 300  # overall wait; matches the chat inference timeout
 
 _T_TOKEN = "tok"
+_T_PROPOSAL = "notes"
 _T_DONE = "done"
 _T_ERROR = "err"
 
@@ -38,6 +39,10 @@ _GENERIC_ERROR = (
     "Please try again."
 )
 _DEADLINE_ERROR = "The AI provider took too long to respond. Please try again."
+# The answer is on screen, but the notes it proposed were not kept to accept.
+PROPOSAL_LOST_ERROR = (
+    "The proposed notes could not be kept, so nothing can be accepted. Ask again."
+)
 
 
 def _key(task_id: str) -> str:
@@ -61,6 +66,9 @@ class ChatStreamPublisher:
     def publish_token(self, text: str) -> None:
         if text:
             self._push({"t": _T_TOKEN, "v": text})
+
+    def publish_proposal(self, message_id: int, proposal: dict[str, Any]) -> None:
+        self._push({"t": _T_PROPOSAL, "id": message_id, "v": proposal})
 
     def publish_done(self) -> None:
         self._push({"t": _T_DONE})
@@ -122,11 +130,22 @@ def _frame_for(raw: str) -> tuple[str, bool]:
     kind = envelope.get("t")
     if kind == _T_TOKEN:
         return f"data: {json.dumps({'token': str(envelope.get('v', ''))})}\n\n", False
+    if kind == _T_PROPOSAL:
+        return proposal_frame(envelope["id"], envelope["v"]), False
     if kind == _T_ERROR:
         return _error_frame(str(envelope.get("v", "")) or _GENERIC_ERROR), True
     if kind == _T_DONE:
         return "", True
     return "", False
+
+
+def proposal_frame(message_id: int, proposal: dict[str, Any]) -> str:
+    """The notes an answer proposed, and the stored answer to accept them on.
+
+    Sent once the answer is saved, so whoever reads it can decide at once.
+    """
+    payload = {"message_id": message_id, "notes_proposal": proposal}
+    return f"event: notes_proposal\ndata: {json.dumps(payload)}\n\n"
 
 
 def _error_frame(message: str) -> str:
