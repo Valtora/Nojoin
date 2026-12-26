@@ -13,6 +13,7 @@ import { IDLE_RECORDING_POLL_INTERVAL_MS, useRecordingDetail } from "./useRecord
 const mocks = vi.hoisted(() => ({
   getRecording: vi.fn(), getRecordingIfChanged: vi.fn(), getTranscript: vi.fn(),
   updateSpeaker: vi.fn(), updateNotes: vi.fn(), updateSpeakerColor: vi.fn(), notify: vi.fn(),
+  dismissToast: vi.fn(),
   router: { push: vi.fn(), refresh: vi.fn() },
   navigation: { activePanel: "transcript", chatPanelHeight: 30, setChatPanelHeight: vi.fn(), setActivePanel: vi.fn() },
   notes: [] as TimelineNote[],
@@ -33,7 +34,9 @@ vi.mock("@/lib/api/transcript", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/api/transcript")>(),
   getTranscriptUtterances: (...args: unknown[]) => mocks.getTranscript(...args),
 }));
-vi.mock("@/lib/notificationStore", () => ({ useNotificationStore: () => ({ addNotification: mocks.notify }) }));
+vi.mock("@/lib/notificationStore", () => ({ useNotificationStore: () => ({
+  addNotification: mocks.notify, dismissToast: mocks.dismissToast,
+}) }));
 vi.mock("@/lib/store", () => ({ useNavigationStore: () => mocks.navigation }));
 vi.mock("@/lib/notes/useNoteOutbox", () => ({ useRecordingNotes: () => mocks.notes }));
 vi.mock("@/lib/notes/useNoteEdits", () => ({ useNoteEdits: () => ({}) }));
@@ -75,6 +78,9 @@ const withNotes = (changeSequence: number, notes: string, revision: string): Rec
 const conflict = (notes: string, revision: string) => Object.assign(new Error("conflict"), {
   response: { status: 409, data: { detail: { code: "notes_conflict", notes, notes_revision: revision } } },
 });
+const busy = () => Object.assign(new Error("busy"), {
+  response: { status: 409, data: { detail: { code: "notes_busy", message: "Notes are being generated." } } },
+});
 const conflictActions = (): NotificationAction[] => {
   const call = mocks.notify.mock.calls.find(([payload]) => payload.persistent);
   return call?.[0].actions ?? [];
@@ -89,6 +95,7 @@ describe("saving notes someone else may also be editing", () => {
     mocks.getTranscript.mockReset().mockResolvedValue(utterances("Original", 1));
     mocks.updateNotes.mockReset();
     mocks.notify.mockReset();
+    mocks.dismissToast.mockReset();
     mocks.notes = [];
   });
   afterEach(() => {
@@ -209,5 +216,31 @@ describe("saving notes someone else may also be editing", () => {
 
     expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", "Mine", "rev-undone");
     expect(conflictActions().map((action) => action.label)).toEqual(["Show their version", "Keep mine"]);
+  });
+
+  it("keeps a save made while the notes are being generated, and sends it once they are", async () => {
+    const generating = recording(1);
+    generating.transcript!.notes_status = "generating";
+    mocks.updateNotes.mockRejectedValue(busy());
+    // Somebody else started the run, so this page has not heard of it yet.
+    const hook = await mount();
+    mocks.getRecording.mockResolvedValue(generating);
+
+    await act(async () => { await hook.result.current.handleNotesChange("One"); });
+    await act(async () => { await hook.result.current.handleNotesChange("One and two"); });
+
+    expect(conflictActions().map((action) => action.label)).toEqual(["Try again"]);
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(2);
+
+    mocks.updateNotes.mockReset().mockRejectedValue(conflict("Generated notes", "rev-new"));
+    mocks.notify.mockReset();
+    mocks.getRecording.mockResolvedValue(withNotes(2, "Generated notes", "rev-new"));
+    await advance(IDLE_RECORDING_POLL_INTERVAL_MS);
+
+    // The latest text only, from the notes it was typed into. The run wrote
+    // new ones, so the user picks between the two.
+    expect(mocks.updateNotes.mock.calls).toEqual([["rec-1", "One and two", "rev-a"]]);
+    expect(mocks.dismissToast).toHaveBeenCalledWith("notes-save-waiting");
+    expect(conflictActions().map((action) => action.label)).toEqual(["Show the new notes", "Keep mine"]);
   });
 });

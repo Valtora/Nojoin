@@ -269,13 +269,13 @@ async def test_cancel_restores_current_content_and_preserves_independent_edits(
     notes: str | None,
 ) -> None:
     token = await generate(client)
-    response = await client.put(BASE, json={"notes": notes or ""})
-    assert response.status_code == 200
     with engine.begin() as conn:
         conn.execute(
             text(
-                "UPDATE transcripts SET notes_progress='Drafting', error_message='old notes error'"
-            )
+                "UPDATE transcripts SET notes=:notes, notes_progress='Drafting', "
+                "error_message='old notes error'"
+            ),
+            {"notes": notes or ""},
         )
     before = state(engine)
 

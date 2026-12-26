@@ -58,19 +58,19 @@ describe("ServiceStatusAlerts", () => {
     serviceStatusState.deploymentWarnings = [];
   });
 
-  it("creates one persistent placeholder warning toast", async () => {
+  it("creates one persistent warning toast that says what to do about each secret", async () => {
     serviceStatusState.deploymentWarnings = [
       {
         code: "placeholder_first_run_password",
         key: "FIRST_RUN_PASSWORD",
         title: "Placeholder bootstrap password configured",
-        message: "Update it.",
+        message: "Set your own FIRST_RUN_PASSWORD.",
       },
       {
         code: "placeholder_data_encryption_key",
         key: "DATA_ENCRYPTION_KEY",
         title: "Placeholder data encryption key configured",
-        message: "Update it.",
+        message: "Leave DATA_ENCRYPTION_KEY as it is.",
       },
     ];
 
@@ -80,7 +80,7 @@ describe("ServiceStatusAlerts", () => {
       expect(addNotification).toHaveBeenCalledWith({
         type: "warning",
         message:
-          "Security warning: Nojoin is using known placeholder secrets from the deployment templates (DATA_ENCRYPTION_KEY, FIRST_RUN_PASSWORD). Update .env and restart or redeploy Nojoin.",
+          "Security warning: Set your own FIRST_RUN_PASSWORD. Leave DATA_ENCRYPTION_KEY as it is.",
         persistent: true,
       });
     });

@@ -47,8 +47,11 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - With AI on a Claude subscription, the Claude CLI now offers the model no tools and gets only the environment variables it needs, and on a kernel with Landlock it can reach only its own folders and the network ports it needs, as the Codex CLI already did (#1360).
 - Connecting a ChatGPT subscription now runs one sign-in at a time: starting again replaces one you left unfinished. A user can start 10 subscription sign-ins in 10 minutes (#1360).
 - Meeting Chat now proposes changes to the meeting notes instead of saving them. The chat shows the lines it would add and remove, and nothing is saved until you choose **Accept**. If the notes change before that, the proposal is marked out of date and the notes stay as they are. **Accept** is withheld while the notes are being generated or the meeting is processed (#1365).
+- Notes you edit while the meeting is processed or its notes are being generated are no longer lost. The editor keeps your text, says that it is not saved yet and saves it once the run has ended. If new notes were written meanwhile, you choose which to keep (#1371).
 
 ### People, tasks and calendar
+
+- What an assistant writes into a calendar event, an invitation or a reply no longer carries characters that show nothing or that change the order of the text. What you read under **Pending approvals** is what is sent. Emoji, Persian, Hindi and Arabic stay as they are (#1371).
 
 ### Settings and administration
 
@@ -58,6 +61,10 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Changing your password allows 10 attempts in 10 minutes for each user and client address (#1364).
 - The live log view closes within about a minute once its user can no longer open it, for example after they sign out in another tab or are deactivated (#1364).
 - The live log no longer skips a line written while it opens (#1366).
+- **Notifications** lists only what was shown to the account signed in, and signing out clears the list. Entries from before the upgrade are removed (#1371).
+- Signing out also empties the browser's cache of recordings, images and documents. Audio still waiting to upload stays (#1371).
+- The security warning about example secrets says what to do about each one, and to leave `DATA_ENCRYPTION_KEY` as it is while calendars or AI subscriptions are connected (#1371).
+- An error that the API gives as a code, such as `insufficient_access`, is shown as a sentence (#1371).
 - Cloudflare's request log is now switched off for the service that receives Nojoin's telemetry. Since telemetry began on 25 July 2026 that log held each request's IP address, approximate location and User-Agent for up to seven days, although [TELEMETRY.md](../TELEMETRY.md) said they were not recorded. They were never stored in the telemetry database (#1367).
 
 ### API and MCP
@@ -67,6 +74,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Disconnecting an app under **Settings > Integrations > Connected apps** ends its access at its next request, not when its access token expires within the hour (#1363).
 - A connected app that exchanges its sign-in code twice, or uses a refresh token that has already been replaced, loses access at once and must be connected again (#1363).
 - `GET /api/v1/calendar/send-approvals` lists an answer to an invitation with `action` "respond", its `note`, and the organiser as a recipient of `kind` "reply" (#1363).
+- `PUT /api/v1/transcripts/{id}/notes` answers `409` with the code `notes_busy` while the notes are being generated or the meeting is processed (#1371).
 
 ### Deployment and dependencies
 
@@ -77,6 +85,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Rate limits count an IPv6 client by its /64 network, or by its own address when that is a private one, such as a Tailscale device's. If Nojoin sits behind an edge proxy, tunnel or other gateway, list it in `NOJOIN_TRUSTED_PROXIES`, or all your remote users share one limit ([DEPLOYMENT.md](../DEPLOYMENT.md#trusted-proxy-ips-for-rate-limiting)) (#1364).
 - The API image installs its Python packages from a lock with fixed versions and hashes, so rebuilding a release from source gives the same packages. The worker images still take the newest versions their requirements allow (#1367).
 - Before it signs a release's images, the release workflow now also checks that the release's commit is on `main` and passed CI (#1367).
+- The web app's Content-Security-Policy allows a WebSocket to Nojoin's own origin only, and to the API's when the frontend was built with an absolute `NEXT_PUBLIC_API_URL` (#1371).
 
 ## Upgrade
 

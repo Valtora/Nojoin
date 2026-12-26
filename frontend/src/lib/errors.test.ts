@@ -56,6 +56,16 @@ describe("describeErrorDetail", () => {
     expect(describeErrorDetail([{ loc: [0], msg: "Bad entry" }])).toBe("Bad entry");
   });
 
+  it("reads a bare code as its sentence, and never shows the code itself", () => {
+    expect(describeErrorDetail("insufficient_access")).toBe(
+      "Your access to this meeting does not allow that. Ask its owner.",
+    );
+    expect(describeErrorDetail("a_code_added_later")).toBeNull();
+    expect(describeErrorDetail("Tag with this name already exists")).toBe(
+      "Tag with this name already exists",
+    );
+  });
+
   it("finds no text in a detail that has none", () => {
     expect(describeErrorDetail([{ loc: ["query", "max_speakers"], type: "missing" }])).toBeNull();
     expect(describeErrorDetail({ code: "example" })).toBeNull();

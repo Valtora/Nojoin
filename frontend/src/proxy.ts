@@ -8,6 +8,10 @@ import { NextRequest, NextResponse } from "next/server";
 // Images, fonts and media come from the app's own origin. The API does too,
 // unless the image was built with an absolute NEXT_PUBLIC_API_URL, and then
 // fetches, recording streams and capture images need that origin allowed too.
+//
+// The log viewer's WebSocket goes to the API as well. 'self' covers ws: and
+// wss: on the page's own host and port, but an https: source does not cover
+// wss:, so an absolute API origin is named for both.
 
 // Mirrors the fallback in lib/api/client.ts. A relative URL such as the
 // release build's "/api" is same-origin and adds nothing.
@@ -34,11 +38,12 @@ export function proxy(request: NextRequest) {
   const nonce = generateNonce();
   const api = apiOrigin();
   const apiSource = api ? ` ${api}` : "";
+  const apiSocket = api ? ` ${api.replace(/^http/, "ws")}` : "";
 
   const csp = [
     "default-src 'self'",
     "base-uri 'self'",
-    `connect-src 'self'${apiSource} ws: wss:`,
+    `connect-src 'self'${apiSource}${apiSocket}`,
     "font-src 'self'",
     "frame-ancestors 'none'",
     "form-action 'self'",

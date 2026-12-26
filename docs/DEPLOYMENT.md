@@ -445,7 +445,7 @@ Not in `.env.example` and not passed by the shipped compose file. Set them in th
 
 ### Custom Frontend Build Value
 
-`NEXT_PUBLIC_API_URL` is a frontend build argument. Set it only when building your own frontend image whose API is not at the same-origin `/api` path. The app's Content-Security-Policy then allows that URL's origin for API requests, recording playback and the images of notes' files.
+`NEXT_PUBLIC_API_URL` is a frontend build argument. Set it only when building your own frontend image whose API is not at the same-origin `/api` path. The app's Content-Security-Policy then allows that URL's origin for API requests, the log viewer, recording playback and the images of notes' files.
 
 ## Stall Detection
 

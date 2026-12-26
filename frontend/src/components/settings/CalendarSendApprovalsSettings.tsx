@@ -136,7 +136,7 @@ function PendingRequest({
                 <li key={`${recipient.email}-${recipient.kind}`} className="break-words">
                   {recipient.name && recipient.name !== recipient.email ? (
                     <>
-                      {recipient.name} <span className="contrast-helper">&lt;{recipient.email}&gt;</span>
+                      <bdi>{recipient.name}</bdi> <span className="contrast-helper">&lt;{recipient.email}&gt;</span>
                     </>
                   ) : (
                     recipient.email

@@ -202,7 +202,10 @@ async def logout_user(
     Endpoint to clear the HttpOnly access token on logout.
 
     The captured JWT itself is added to the revocation denylist so that any
-    copy outside the browser cookie also stops verifying immediately.
+    copy outside the browser cookie also stops verifying immediately. The
+    browser also drops its HTTP cache, which holds the recordings and images
+    this account opened. Storage stays: recorded audio still to be uploaded is
+    kept there, for its owner alone.
     """
     enforce_trusted_browser_origin(request)
 
@@ -229,4 +232,5 @@ async def logout_user(
         samesite="lax",
         path="/",
     )
+    response.headers["Clear-Site-Data"] = '"cache"'
     return {"message": "Logged out successfully"}

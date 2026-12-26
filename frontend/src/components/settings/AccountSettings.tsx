@@ -100,7 +100,6 @@ export default function AccountSettings({
       const trimmedUsername = trimString(value.username);
       const updatedUser = await updateUserMe({ username: trimmedUsername });
       setUsername(updatedUser.username);
-      localStorage.setItem('username', updatedUser.username);
       onUsernameSaved?.(updatedUser.username);
     },
     pendingMessage: 'Profile changes pending...',

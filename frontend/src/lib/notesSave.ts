@@ -2,6 +2,8 @@
 export type NotesSaveOutcome =
   | { status: "saved"; revision?: string }
   | { status: "conflict"; resolution: Promise<NotesConflictChoice> }
+  /** A run under way will write the notes: how the save ends once it is sent again. */
+  | { status: "waiting"; resolution: Promise<NotesSaveOutcome> }
   | { status: "failed" };
 
 /**

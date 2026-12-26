@@ -249,7 +249,7 @@ const docs = "https://github.com/Valtora/Nojoin/blob/main/docs";
             <ol class="qs-steps">
               <li>Clone the repository.</li>
               <li>Create your deployment files from the tracked examples.</li>
-              <li>Set <code>FIRST_RUN_PASSWORD</code> and <code>DATA_ENCRYPTION_KEY</code> in <code>.env</code>.</li>
+              <li>Set <code>FIRST_RUN_PASSWORD</code>, <code>POSTGRES_PASSWORD</code> and <code>REDIS_PASSWORD</code> in <code>.env</code>.</li>
               <li>Start it, then finish first-run setup at <code>/setup</code>.</li>
             </ol>
             <a class="text-link" href={`${docs}/GETTING_STARTED.md`} style="display: inline-flex; margin-top: 1.25rem;">
@@ -260,7 +260,7 @@ const docs = "https://github.com/Valtora/Nojoin/blob/main/docs";
 <span class="c-kw">cd</span> Nojoin
 <span class="c-kw">cp</span> docker-compose.example.yml docker-compose.yml
 <span class="c-kw">cp</span> .env.example .env
-<span class="c-com"># set FIRST_RUN_PASSWORD and DATA_ENCRYPTION_KEY</span>
+<span class="c-com"># set the three passwords in .env</span>
 <span class="c-kw">docker</span> <span class="c-name">compose</span> up <span class="c-p">-d</span></code></pre>
         </div>
       </div>

@@ -92,10 +92,11 @@ api.interceptors.response.use(
       typeof error.response.data === "object" &&
       !Array.isArray(error.response.data)
     ) {
-      // A request validation error's list becomes its text here, for code
-      // that reads the detail itself; getErrorDetail reads any shape.
+      // A request validation error's list and a bare code become their text
+      // here, for code that reads the detail itself; getErrorDetail reads any
+      // shape. A coded object stays, for code that acts on its code.
       const detail = error.response.data.detail;
-      if (Array.isArray(detail)) {
+      if (Array.isArray(detail) || typeof detail === "string") {
         error.response.data.detail = describeErrorDetail(detail) ?? detail;
       }
     }

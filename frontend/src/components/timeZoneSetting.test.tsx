@@ -3,6 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useNotificationStore } from "@/lib/notificationStore";
+import { useSessionStore } from "@/lib/session";
 import { setCachedUserTimeZone } from "@/lib/timezone";
 import { withProcessTimeZone } from "@/test/processTimeZone";
 import type { UserTask } from "@/types";
@@ -77,8 +78,9 @@ describe.each([
   });
 
   it("dates the notification history in the setting's zone", () => {
+    useSessionStore.setState({ userId: 1 });
     useNotificationStore.setState({
-      history: [{ id: "n1", type: "info", message: "Backup ready", timestamp: Date.parse(INSTANT) }],
+      history: [{ id: "n1", type: "info", message: "Backup ready", timestamp: Date.parse(INSTANT), account: 1 }],
     });
     render(<NotificationHistoryModal isOpen onClose={vi.fn()} />);
 

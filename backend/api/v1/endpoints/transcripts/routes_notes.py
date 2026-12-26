@@ -38,8 +38,8 @@ from backend.utils.notes_revision import (
     NOTES_CONFLICT_CODE,
     NotesConflict,
     notes_revision,
-    save_notes,
 )
+from backend.utils.notes_save import NotesBusy, save_notes
 from backend.utils.notes_templates import resolve_notes_template_async
 from backend.utils.reprocess_publication import (
     REPROCESS_RUNNING_MESSAGE,
@@ -56,6 +56,7 @@ from .helpers import (
     NotesUpdate,
     _dispatch_meeting_edge_refresh,
     _get_owned_recording,
+    _notes_busy_error,
 )
 from .router import router
 
@@ -154,7 +155,9 @@ async def update_notes(
     Update the meeting notes for a recording.
 
     With ``base_revision``, the revision the edited text started from, a save
-    made after someone else's is refused with 409 ``notes_conflict``.
+    made after someone else's is refused with 409 ``notes_conflict``. A save
+    is refused with 409 ``notes_busy`` while the notes are being generated or
+    the meeting is being processed, since that run would write over it.
     """
     grant = await resolve_grant(
         grant, db, recording_id, current_user, owned=_get_owned_recording
@@ -165,6 +168,8 @@ async def update_notes(
         transcript = await db.run_sync(
             save_notes, recording.id, update.notes, update.base_revision
         )
+    except NotesBusy:
+        raise _notes_busy_error()
     except NotesConflict as conflict:
         # Someone else saved since this edit started. Hand back what is there
         # now, so the client can show it and let its user choose.

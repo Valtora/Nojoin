@@ -256,6 +256,7 @@ async def test_any_file_attaches_but_one_nojoin_cannot_read_stays_download_only(
     assert served.headers["content-type"] == "application/octet-stream"
     assert served.headers["content-disposition"].startswith("attachment;")
     assert served.headers["x-content-type-options"] == "nosniff"
+    assert served.headers["cache-control"] == "private, no-store"
     assert preview.status_code == 404
 
 

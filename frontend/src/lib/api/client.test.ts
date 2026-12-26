@@ -63,6 +63,15 @@ describe("api client auth redirects", () => {
     vi.unstubAllGlobals();
   });
 
+  it("gives code that reads the detail itself the sentence for a bare code", async () => {
+    openPage("/recordings/42");
+    serverAnswers(409, "recording_not_shelved");
+
+    await expect(api.post("/recordings/42/restore-request")).rejects.toMatchObject({
+      response: { data: { detail: "This meeting is no longer archived or in the bin." } },
+    });
+  });
+
   it("sends a 401 on an app page to the sign-in page", async () => {
     openPage("/recordings/42");
     serverAnswers(401, "Not authenticated");

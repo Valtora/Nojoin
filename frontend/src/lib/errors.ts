@@ -1,6 +1,8 @@
 import axios from "axios";
 import type { AxiosError } from "axios";
 
+import { errorCodeMessage, isErrorCode } from "@/lib/errorCodes";
+
 /**
  * Reusable runtime type guards for error and unknown-data narrowing.
  *
@@ -70,13 +72,15 @@ function validationIssueText(issue: unknown): string | null {
 
 /**
  * The readable text of an API error's `detail`, whatever its shape: the text
- * itself, the `message` of a coded refusal (`{code, message}`), or the
- * messages of a request validation error's list, each after its field. Null
- * when the detail holds no text, so a caller falls back to its own message
- * instead of handing an object to something that renders it.
+ * itself, the sentence for a bare code (`errorCodes.ts`), the `message` of a
+ * coded refusal (`{code, message}`), or the messages of a request validation
+ * error's list, each after its field. Null when the detail holds no text, or
+ * a code with no sentence, so a caller falls back to its own message instead
+ * of showing a code or handing an object to something that renders it.
  */
 export function describeErrorDetail(detail: unknown): string | null {
   if (typeof detail === "string") {
+    if (isErrorCode(detail)) return errorCodeMessage(detail);
     return detail.trim().length > 0 ? detail : null;
   }
   if (Array.isArray(detail)) {

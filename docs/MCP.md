@@ -141,6 +141,8 @@ A create, update or cancel with `notify_attendees` true that would email at leas
 - `approval`: `id`, `status` ("pending_approval"), `expires_at` and `review_in`, where you approve it.
 - `message`: a line telling the assistant to ask you to approve it in Nojoin, and to read the outcome with `get_calendar_send_approval`.
 
+Every calendar write, one that emails nobody included, leaves out of its text the characters that show nothing or that change the order of the text around them. Emoji, and scripts that need joiners such as Persian and Hindi, keep theirs.
+
 An answer to an invitation waits in the same way when it carries a `note` and would email the organiser. The invitation keeps its present answer until you approve; then the answer and the note go together. Calling `respond_to_calendar_invitation` again with the same answer and note returns the request already waiting.
 
 You approve or decline it in the web app, under **Settings > Integrations > Pending approvals** ([USAGE.md](USAGE.md#approving-calendar-sends)). Approving makes exactly the change the assistant asked for, with its arguments as they were stored, as you. Nojoin first checks again that the calendar is still connected and writable, that you still organise the event (or, for an answer, that you are invited to it), that the app that asked still has write access, and that neither the event nor the people it would email have changed since the request; if any has, nothing is sent and the request ends failed with the reason. Only a signed-in browser session can approve or decline: no MCP tool, connector token or API token can. A request not approved within 24 hours expires and is never sent.

@@ -1,19 +1,32 @@
+import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { TRANSIENT_NOTIFICATION_MS, useNotificationStore } from "./notificationStore";
+import {
+  TRANSIENT_NOTIFICATION_MS,
+  useNotificationStore,
+  useOwnNotificationHistory,
+} from "./notificationStore";
+import { noteSignedIn, resetSessionForTests } from "./session";
 
 const active = () => useNotificationStore.getState().activeNotifications;
 const history = () => useNotificationStore.getState().history;
 const add = useNotificationStore.getState().addNotification;
 
+const STORAGE_KEY = "nojoin-notifications";
+const ALICE = { id: 1, username: "alice", force_password_change: false };
+const BOB = { id: 2, username: "bob", force_password_change: false };
+
 describe("notificationStore", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    resetSessionForTests();
+    noteSignedIn(ALICE);
     useNotificationStore.setState({ activeNotifications: [], history: [] });
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    resetSessionForTests();
   });
 
   it.each(["dismissToast", "removeActiveNotification"] as const)(
@@ -73,5 +86,57 @@ describe("notificationStore", () => {
 
     vi.advanceTimersByTime(TRANSIENT_NOTIFICATION_MS);
     expect(active()).toHaveLength(0);
+  });
+
+  describe("whose history it is", () => {
+    const shown = () =>
+      renderHook(() => useOwnNotificationHistory()).result.current.map(({ message }) => message);
+    // What a page load does: storage is read before anyone is known.
+    const reload = async () => {
+      resetSessionForTests();
+      useNotificationStore.setState({ activeNotifications: [] });
+      await useNotificationStore.persist.rehydrate();
+    };
+
+    it("keeps it for the account that signs in again", async () => {
+      add({ type: "success", message: "Processed “Weekly sync”" });
+      await reload();
+      expect(shown()).toEqual([]);
+
+      noteSignedIn(ALICE);
+      expect(shown()).toEqual(["Processed “Weekly sync”"]);
+    });
+
+    it("removes it, and what is on screen, once another account signs in", async () => {
+      add({ type: "success", message: "Processed “Weekly sync”", persistent: true });
+
+      noteSignedIn(BOB);
+
+      expect(shown()).toEqual([]);
+      expect(active()).toEqual([]);
+      expect(localStorage.getItem(STORAGE_KEY)).not.toContain("Weekly sync");
+    });
+
+    it("drops stored entries that do not say whose they are", async () => {
+      const entry = { id: "a", type: "info", message: "Processed “Weekly sync”", timestamp: 1 };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { history: [entry] }, version: 0 }));
+      await reload();
+
+      noteSignedIn(ALICE);
+      add({ type: "info", message: "Saved" });
+
+      expect(shown()).toEqual(["Saved"]);
+      expect(localStorage.getItem(STORAGE_KEY)).not.toContain("Weekly sync");
+    });
+
+    it("follows a sign-out in another tab", () => {
+      add({ type: "success", message: "Processed “Weekly sync”" });
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { history: [] }, version: 0 }));
+      window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
+
+      add({ type: "info", message: "Saved" });
+
+      expect(localStorage.getItem(STORAGE_KEY)).not.toContain("Weekly sync");
+    });
   });
 });

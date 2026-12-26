@@ -14,6 +14,7 @@ import {
   getSpeakerCandidates,
   updateSpeakerColor,
   updateNotes,
+  isNotesBusy,
   notesConflictOf,
   updateMeetingEdgeFocus,
   exportContent,
@@ -82,6 +83,7 @@ import { useLiveAiNotices } from "./useLiveAiNotices";
 import { useRecordingNotFound } from "./useRecordingNotFound";
 import { useRecordingPanel } from "./useRecordingPanel";
 import { useRecordingTranscript } from "./useRecordingTranscript";
+import { useWaitingNotesSave } from "./useWaitingNotesSave";
 import { createRecordingMetadataReader } from "./recordingMetadataReader";
 
 interface UseRecordingDetailParams {
@@ -204,6 +206,9 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   const audioUnavailableSinceRef = useRef<number | null>(null);
   const idleEtagRef = useRef<string | null>(null);
   const isInFlightRecording = isRecordingInFlight(recording);
+  const waitingNotesSave = useWaitingNotesSave(
+    isInFlightRecording || isGeneratingNotes || recording?.transcript?.notes_status === "generating",
+  );
   // Only this tab's runtime, a failed stop's included, keeps a recording in
   // flight here ahead of the server. A stored ID outlives a reload after which
   // another device may have finished the recording, and a recovery offer alone
@@ -955,15 +960,19 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
    *
    * On a real conflict nothing is saved, and the user chooses between the other
    * version and theirs. The outcome's ``resolution`` settles with that choice,
-   * so the editor can hold the refused text until then.
+   * so the editor can hold the refused text until then. A save refused because
+   * a run will still write the notes waits for the run's end instead
+   * (``useWaitingNotesSave``), and is then sent with ``afterRun``.
    */
   const saveNotes = (
     notes: string,
     failureMessage: string,
     baseRevision: () => string | undefined = () => notesRevisionRef.current,
+    afterRun = false,
   ): Promise<NotesSaveOutcome> => {
     const recordingId = recording?.id;
     if (!recordingId) return Promise.resolve({ status: "failed" });
+    waitingNotesSave.supersede();
     const followsOwnSave = notesSavesQueuedRef.current > 0;
     notesSavesQueuedRef.current += 1;
     const run = async (): Promise<NotesSaveOutcome> => {
@@ -972,6 +981,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       notesOwnRevisionRef.current = base;
       try {
         const saved = await updateNotes(recordingId, notes, base);
+        waitingNotesSave.settle();
         const revision = saved?.notes_revision;
         if (revision) {
           notesRevisionRef.current = revision;
@@ -984,6 +994,21 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
         if (updated) await storeRecordingRead(updated, false);
         return { status: "saved", revision };
       } catch (e: unknown) {
+        if (isNotesBusy(e)) {
+          // A save queued behind this one holds newer text, and waits itself.
+          if (notesSavesQueuedRef.current > 1) return { status: "failed" };
+          const resolution = waitingNotesSave.hold(() =>
+            saveNotes(notes, failureMessage, () => base, true),
+          );
+          // The run may have been started elsewhere: this page has to know of
+          // it to see it end.
+          void metadataReader
+            .read(recordingId)
+            .then((updated) => (updated ? storeRecordingRead(updated, false) : undefined))
+            .catch(() => undefined);
+          return { status: "waiting", resolution };
+        }
+        waitingNotesSave.settle();
         const conflict = notesConflictOf(e);
         if (conflict) {
           notesRevisionRef.current = conflict.notes_revision;
@@ -991,11 +1016,12 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
             addNotification({
               type: "warning",
               persistent: true,
-              message:
-                "Someone else changed these notes while you were editing, so your last change was not saved.",
+              message: afterRun
+                ? "The notes were written again while you were editing, so your last change was not saved."
+                : "Someone else changed these notes while you were editing, so your last change was not saved.",
               actions: [
                 {
-                  label: "Show their version",
+                  label: afterRun ? "Show the new notes" : "Show their version",
                   variant: "primary",
                   onClick: () => {
                     void metadataReader.read(recordingId).then(async (updated) => {

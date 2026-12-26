@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useNotificationStore } from "@/lib/notificationStore";
+import { useSessionStore } from "@/lib/session";
 import { ClientStatus, RecordingStatus, type LiveAiNotice, type Recording } from "@/types";
 import { liveAiNotification, useLiveAiNotices } from "./useLiveAiNotices";
 
@@ -32,6 +33,7 @@ const active = () => useNotificationStore.getState().activeNotifications;
 describe("live AI notices", () => {
   beforeEach(() => {
     window.sessionStorage.clear();
+    useSessionStore.setState({ userId: 1 });
     useNotificationStore.setState({ activeNotifications: [], history: [] });
     router.push.mockReset();
   });

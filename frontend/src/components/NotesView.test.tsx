@@ -270,6 +270,31 @@ describe("NotesView with someone else editing the same notes", () => {
     await act(async () => choose({ choice: "theirs" }));
     expect(editorContent).toBe(OTHERS);
   });
+
+  it("holds the text of a save that waits for a run to end, until it is saved", async () => {
+    let sentAgain: (outcome: NotesSaveOutcome) => void = () => undefined;
+    const onNotesChange = vi.fn(
+      async (): Promise<NotesSaveOutcome> => ({
+        status: "waiting",
+        resolution: new Promise<NotesSaveOutcome>((resolve) => {
+          sentAgain = resolve;
+        }),
+      }),
+    );
+    const view = renderNotes(onNotesChange, { notesRevision: "rev-a", isGenerating: true });
+
+    act(() => {
+      reportUpdate(MINE);
+      vi.advanceTimersByTime(1100);
+    });
+    await act(async () => {});
+    view.rerender(notesView(onNotesChange, { notes: OTHERS, notesRevision: "rev-new" }));
+    expect(editorContent).toBe(MINE);
+
+    await act(async () => sentAgain({ status: "saved", revision: "rev-mine" }));
+    view.rerender(notesView(onNotesChange, { notes: `${MINE}\n- More`, notesRevision: "rev-more" }));
+    expect(editorContent).toBe(`${MINE}\n- More`);
+  });
 });
 
 describe("NotesView on notes the caller can only read", () => {

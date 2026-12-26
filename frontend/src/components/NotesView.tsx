@@ -56,7 +56,8 @@ interface NotesViewProps {
   /**
    * Saves the edited notes. ``baseRevision`` is read when the save runs: the
    * revision this text was edited from. A conflict's outcome settles once the
-   * user has chosen between the other version and theirs.
+   * user has chosen between the other version and theirs, and a waiting save's
+   * once it has been sent again.
    */
   onNotesChange: (
     notes: string,
@@ -214,6 +215,8 @@ export default function NotesView({
           followOutcome(resolved.outcome);
         }
       });
+    } else if (outcome.status === "waiting") {
+      void outcome.resolution.then(followOutcome);
     }
     // A failed save keeps the text held; the next edit saves it again.
   };

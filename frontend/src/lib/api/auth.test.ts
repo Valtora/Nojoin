@@ -8,6 +8,7 @@ import {
   sharedNoteStore,
   type StoredOutbox,
 } from "@/lib/notes/noteStore";
+import { useNotificationStore } from "@/lib/notificationStore";
 import { noteSignedIn, resetSessionForTests, useSessionStore } from "@/lib/session";
 
 import { getCurrentUser, login, logout } from "./auth";
@@ -62,6 +63,8 @@ describe("logout", () => {
   });
 
   it("still leaves for the sign-in page when the server cannot be reached", async () => {
+    noteSignedIn({ username: "alice", id: 1, force_password_change: false });
+    useNotificationStore.getState().addNotification({ type: "info", message: "Saved" });
     serverAnswers(async () => {
       throw new TypeError("Failed to fetch");
     });
@@ -69,6 +72,8 @@ describe("logout", () => {
     await logout();
 
     expect(navigations).toEqual(["/login"]);
+    expect(useNotificationStore.getState().history).toEqual([]);
+    resetSessionForTests();
   });
 });
 

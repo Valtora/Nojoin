@@ -57,6 +57,7 @@ from .write_inputs import (
     PatchPlan,
     RespondRequest,
     UpdateRequest,
+    as_read,
     build_patch,
     first_day,
     naive_utc,
@@ -219,6 +220,7 @@ async def update_event(
 
     ``approved`` is the user's approval of a held update, which then runs.
     """
+    request = as_read(request)
     event, state = await user_event(db, actor.user, request.event_id)
     if _nothing_asked(request):
         raise CalendarToolError("invalid_argument", "Nothing to update.")
@@ -561,6 +563,7 @@ async def respond_to_invitation(
     A plain answer goes at once. ``approved`` is the user's approval of a held
     answer, which then runs with its note.
     """
+    request = as_read(request)
     event, state = await user_event(db, actor.user, request.event_id)
     if request.note is not None and not request.notify_organiser:
         raise CalendarToolError(

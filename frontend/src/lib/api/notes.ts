@@ -39,7 +39,8 @@ export interface NotesSaveResult {
 /**
  * Saves the notes. With `baseRevision`, the revision the edit started from,
  * the server refuses the save with 409 if someone else changed the notes
- * meanwhile; `notesConflictOf` reads what they hold now.
+ * meanwhile; `notesConflictOf` reads what they hold now. While a run under way
+ * will write the notes itself, no save is taken (`isNotesBusy`).
  */
 export const updateNotes = async (
   recordingId: RecordingId,
@@ -59,17 +60,27 @@ export interface NotesConflict {
   notes_revision: string;
 }
 
-export const notesConflictOf = (error: unknown): NotesConflict | null => {
+/** The coded reason a save of the notes was refused with 409, if it was. */
+const notesRefusalOf = (error: unknown): Record<string, unknown> | null => {
   const response = (error as { response?: { status?: number; data?: unknown } })?.response;
-  if (response?.status !== 409) return null;
-  const detail = (response.data as { detail?: unknown } | undefined)?.detail as
-    | { code?: string; notes?: string | null; notes_revision?: string }
-    | undefined;
+  const detail = response?.status === 409 && isRecord(response.data) ? response.data.detail : null;
+  return isRecord(detail) ? detail : null;
+};
+
+export const notesConflictOf = (error: unknown): NotesConflict | null => {
+  const detail = notesRefusalOf(error);
   if (detail?.code !== "notes_conflict" || typeof detail.notes_revision !== "string") {
     return null;
   }
-  return { notes: detail.notes ?? null, notes_revision: detail.notes_revision };
+  return {
+    notes: typeof detail.notes === "string" ? detail.notes : null,
+    notes_revision: detail.notes_revision,
+  };
 };
+
+/** Whether a save was refused because a run under way will write the notes. */
+export const isNotesBusy = (error: unknown): boolean =>
+  notesRefusalOf(error)?.code === "notes_busy";
 
 const timelineNotesPath = (recordingId: RecordingId) =>
   `/transcripts/${recordingId}/timeline-notes`;

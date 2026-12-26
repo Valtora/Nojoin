@@ -1,5 +1,9 @@
+import { useMemo } from 'react';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+
+import { isRecord } from '@/lib/errors';
+import { useSessionStore } from '@/lib/session';
 
 export type NotificationType = 'success' | 'error' | 'warning' | 'info';
 
@@ -30,6 +34,8 @@ export interface Notification {
   type: NotificationType;
   message: string;
   timestamp: number;
+  /** Who was signed in when it was made; null before the server has said. */
+  account: number | null;
   persistent?: boolean;
   actions?: NotificationAction[];
   /** Runs when the close button dismisses the notification, not when an action does. */
@@ -38,7 +44,7 @@ export interface Notification {
   durationMs?: number;
 }
 
-export type NewNotification = Omit<Notification, 'id' | 'timestamp'> & {
+export type NewNotification = Omit<Notification, 'id' | 'timestamp' | 'account'> & {
   /** A stable id. While a notification with this id is on screen, adding it again does nothing. */
   id?: string;
 };
@@ -50,8 +56,19 @@ const newId = () => Math.random().toString(36).substring(7);
 
 // History entries get their own id: a notification with a stable id can be
 // shown, and so recorded, more than once.
-function toRecord({ type, message, timestamp, persistent }: Notification): NotificationRecord {
-  return { id: newId(), type, message, timestamp, persistent };
+function toRecord({ type, message, timestamp, account, persistent }: Notification): NotificationRecord {
+  return { id: newId(), type, message, timestamp, account, persistent };
+}
+
+const STORAGE_KEY = 'nojoin-notifications';
+
+/**
+ * The stored entries that name their account. Those of releases before 4.3.0
+ * name none, so they are dropped.
+ */
+function ownedRecords(persisted: unknown): NotificationRecord[] {
+  const history = isRecord(persisted) && Array.isArray(persisted.history) ? persisted.history : [];
+  return history.filter((entry) => isRecord(entry) && typeof entry.account === 'number');
 }
 
 interface NotificationState {
@@ -80,11 +97,16 @@ export const useNotificationStore = create<NotificationState>()(
           ...notification,
           id,
           timestamp: Date.now(),
+          account: useSessionStore.getState().userId,
         };
 
         set((state) => ({
           activeNotifications: [...state.activeNotifications, newNotification],
-          history: [toRecord(newNotification), ...state.history].slice(0, 100), // Keep last 100
+          // The last 100. One made before the account is known is nobody's to keep.
+          history:
+            newNotification.account === null
+              ? state.history
+              : [toRecord(newNotification), ...state.history].slice(0, 100),
         }));
 
         if (!notification.persistent) {
@@ -121,10 +143,37 @@ export const useNotificationStore = create<NotificationState>()(
       },
     }),
     {
-      name: 'nojoin-notifications',
+      name: STORAGE_KEY,
       partialize: (state) => ({
         history: state.history,
       }),
+      merge: (persisted, current) => ({ ...current, history: ownedRecords(persisted) }),
     }
   )
 );
+
+/** The notification history of the account signed in, and of no other. */
+export const useOwnNotificationHistory = (): NotificationRecord[] => {
+  const account = useSessionStore((state) => state.userId);
+  const history = useNotificationStore((state) => state.history);
+  return useMemo(() => history.filter((entry) => entry.account === account), [history, account]);
+};
+
+// Once the server names who is signed in, what another account left goes.
+useSessionStore.subscribe(({ userId }, previous) => {
+  if (userId === null || userId === previous.userId) return;
+  useNotificationStore.setState((state) => ({
+    activeNotifications: state.activeNotifications.filter(
+      ({ account }) => account === null || account === userId,
+    ),
+    history: state.history.filter(({ account }) => account === userId),
+  }));
+});
+
+// Another tab signed out, or added to the history: this tab follows, or its
+// next write would put back what that one removed.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', ({ key }) => {
+    if (key === STORAGE_KEY) void useNotificationStore.persist.rehydrate();
+  });
+}

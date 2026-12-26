@@ -253,7 +253,11 @@ async def download_document(
         filename=_safe_download_name(document.title, document.file_path),
         media_type=served_media_type(document),
         content_disposition_type="attachment",
-        headers={"X-Content-Type-Options": "nosniff"},
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            # The browser keeps no copy of its own to hand to someone else.
+            "Cache-Control": "private, no-store",
+        },
     )
 
 

@@ -15,6 +15,7 @@ from backend.models.recording_share import RecordingShare
 from backend.models.transcript import Transcript
 from backend.tests.sso_sharing_support import build_harness
 from backend.utils.notes_proposal import notes_changes, propose_notes
+from backend.utils.notes_revision import notes_revision
 from backend.utils.reprocess_publication import REPROCESS_PENDING_KEY
 from backend.utils.time import utc_now
 
@@ -122,7 +123,7 @@ RUNS_UNDER_WAY = {
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("run", list(RUNS_UNDER_WAY))
-async def test_accepting_waits_for_a_run_that_will_write_the_notes(
+async def test_no_notes_are_saved_while_a_run_will_write_them(
     harness, run: str
 ) -> None:
     owner = await harness.add_user("owner")
@@ -140,8 +141,14 @@ async def test_accepting_waits_for_a_run_that_will_write_the_notes(
 
     response = await _decide(harness, owner, recording, message_id, "accept")
 
-    assert response.status_code == 409, response.text
-    assert response.json()["detail"]["code"] == "notes_busy"
+    async with harness.client(owner) as client:
+        typed = await client.put(
+            f"/api/v1/transcripts/{recording.public_id}/notes",
+            json={"notes": EDITED, "base_revision": notes_revision(BEFORE)},
+        )
+    for refused in (response, typed):
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["code"] == "notes_busy"
     assert await _notes(harness, recording) == BEFORE
     async with harness.client(owner) as client:
         history = await client.get(f"/api/v1/transcripts/{recording.public_id}/chat")

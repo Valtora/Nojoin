@@ -220,6 +220,8 @@ async def test_logout_allows_trusted_origin(client: AsyncClient) -> None:
 
     assert response.status_code == 200
     assert response.json() == {"message": "Logged out successfully"}
+    # The cache only: storage holds audio that waits to be uploaded.
+    assert response.headers["clear-site-data"] == '"cache"'
 
 
 @pytest.mark.anyio

@@ -155,11 +155,15 @@ async def _as(session_maker, user_id: int = ALICE) -> User:
     return user
 
 
-async def _grant(session_maker, *, scope: str = "mcp:read mcp:write") -> None:
+async def _grant(
+    session_maker, *, scope: str = "mcp:read mcp:write", client_name: str = "Claude"
+) -> None:
     """Alice's Claude connection, and its id on the calls that follow."""
     async with session_maker() as session:
         session.add(
-            OAuthClient(client_id="client-1", client_name="Claude", redirect_uris="[]")
+            OAuthClient(
+                client_id="client-1", client_name=client_name, redirect_uris="[]"
+            )
         )
         await session.flush()
         session.add(
@@ -464,6 +468,56 @@ async def test_approving_writes_the_event_and_sends_once(
     assert again.value.code == "already_decided"
     assert len(backend.called("create_event")) == 1
     assert len(backend.called("send_notifications")) == 1
+
+
+@pytest.mark.anyio
+async def test_the_user_reads_exactly_the_text_that_is_sent(
+    session_maker, backend
+) -> None:
+    """Characters that show nothing or reorder text go; those a script needs stay."""
+    event_id = await _seed_invitation(session_maker)
+    await _as(session_maker)
+    await _grant(session_maker, client_name="Codex\u202e")
+    tagged = "".join(chr(0xE0000 + ord(letter)) for letter in "see below")
+    # Persian, Hindi and Arabic, then an emoji built with joiners.
+    kept = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u0915\u094d\u200d\u0937 \u0645\u0631\u062d\u0628\u0627 \U0001f469\u200d\U0001f680"
+
+    invite = await _ask_to_invite(
+        title="Design\u200b review\u202e",
+        description=f"Agenda{tagged}\n{kept}",
+        location="Room\u2060 4",
+        meeting_url="https://meet.example.com/\u200babc",
+        attendees=[
+            AttendeeInput(email="bob\u200b@example.org", name="Bob\u202e Example")
+        ],
+    )
+    answer = await respond_to_calendar_invitation(
+        event_id, "tentative", note=f"I may be late.{tagged}"
+    )
+
+    shown = send_approvals.read_model(
+        await _approval(session_maker, invite["approval"]["id"])
+    )
+    assert shown.client_name == "Codex"
+    assert shown.title == shown.event["title"] == "Design review"
+    description = f"Agenda\n{kept}\nJoin: https://meet.example.com/abc"
+    assert shown.event["description"] == description
+    assert [(r.email, r.name) for r in shown.recipients] == [
+        ("bob@example.org", "Bob Example")
+    ]
+    note = send_approvals.read_model(
+        await _approval(session_maker, answer["approval"]["id"])
+    ).note
+    assert note == "I may be late."
+
+    assert (await _decide(session_maker, approve, shown.id)).row.status == "sent"
+    (created,) = backend.called("create_event")
+    draft = created["draft"]
+    assert (draft.title, draft.description) == ("Design review", description)
+    assert (draft.location, draft.meeting_url) == (
+        "Room 4",
+        "https://meet.example.com/abc",
+    )
 
 
 @pytest.mark.anyio
