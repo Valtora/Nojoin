@@ -18,6 +18,7 @@
 ## What Is Not Included
 
 - **Set again on the target:** LLM provider API keys and the Hugging Face token, which live in `.env`, and each person's own Claude or ChatGPT subscription, which they reconnect in **Settings > Your AI**.
+- **The encryption key:** the archive holds the calendar secrets decrypted, and a restore encrypts them again with the target's own key. Moving an install by copying `data/` and the database instead needs the old key as well ([DATA_ENCRYPTION_KEY Guidance](DEPLOYMENT.md#data_encryption_key-guidance)).
 - **Tied to the source installation:** MCP connector registrations and tokens (reconnect each assistant), calendar sends waiting for your approval, calendar push channels, outstanding invitations, and the session revocation list. Subscription usage figures and the day's AI analysis counts start again from zero.
 - **Which app made an assistant's change:** **Changes made by assistants** is restored, but not the connector registrations each app is checked against, so restored entries show the name each app gave itself as unverified. New entries in that log do not make the saved backup out of date, so it can be a few entries behind.
 - **Live capture data:** audio that paused or in-progress browser recordings have not yet finalised. Finish, resume or discard paused recordings before backing up.

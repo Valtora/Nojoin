@@ -310,3 +310,41 @@ def test_a_queued_restore_is_still_pending(harness: Harness) -> None:
     body = harness.client.get("/backup/import/queued").json()
 
     assert body["status"] == "pending"
+
+
+@pytest.mark.parametrize("folder", ["temp_restores", "recordings"])
+def test_the_restore_task_takes_only_an_uploaded_archive(
+    folder: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both upload routes write to data/temp_restores. The task deletes its
+    archive when it finishes, so a path anywhere else is refused and kept."""
+    import redis
+
+    from backend.core.backup import BackupManager
+    from backend.utils.path_manager import PathManager
+    from backend.worker.tasks.system import restore_backup_task
+
+    monkeypatch.setattr(PathManager(), "_user_data_directory", tmp_path)
+    archive = tmp_path / folder / "backup.zip"
+    archive.parent.mkdir()
+    archive.write_bytes(b"archive")
+    restored: list[str] = []
+    monkeypatch.setattr(
+        BackupManager,
+        "restore_backup_blocking",
+        lambda **kwargs: restored.append(kwargs["zip_path"]) or {},
+    )
+    monkeypatch.setattr(restore_backup_task, "update_state", lambda **_: None)
+    lock = MagicMock()
+    monkeypatch.setattr(redis, "from_url", lambda _: lock)
+
+    if folder == "temp_restores":
+        restore_backup_task.run(str(archive))
+        assert restored == [str(archive)]
+        assert not archive.exists()
+    else:
+        with pytest.raises(ValueError, match="folder for uploaded archives"):
+            restore_backup_task.run(str(archive))
+        assert restored == []
+        assert archive.exists()
+    lock.delete.assert_called_once_with(RESTORE_LOCK_KEY)

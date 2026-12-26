@@ -34,7 +34,7 @@ You need Docker with Compose. An NVIDIA GPU is strongly recommended (GTX 16 or R
    cp .env.example .env
    ```
 
-2. Set `FIRST_RUN_PASSWORD`, `DATA_ENCRYPTION_KEY`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD` in `.env`. Keep the encryption key stable once set, since it encrypts stored calendar and AI subscription credentials. No AI provider key is needed: the setup wizard can route AI through your own Claude or ChatGPT subscription, or leave it for later.
+2. Set `FIRST_RUN_PASSWORD`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD` in `.env`. Leave `DATA_ENCRYPTION_KEY` empty and Nojoin generates its own in `data/.data_encryption_key`. Keep that file, since it encrypts stored calendar and AI subscription credentials. No AI provider key is needed: the setup wizard can route AI through your own Claude or ChatGPT subscription, or leave it for later.
 
 3. Start Nojoin.
 

@@ -19,7 +19,7 @@ The shortest path from a fresh checkout to your first processed meeting. [DEPLOY
    cp .env.example .env
    ```
 
-2. In `.env`, replace the example values of `FIRST_RUN_PASSWORD`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD`, and set a long random `DATA_ENCRYPTION_KEY`. Setup refuses the example `FIRST_RUN_PASSWORD`. Set the database password now, because PostgreSQL keeps the one it first started with, and keep the encryption key unchanged from then on: it encrypts stored calendar and AI subscription credentials.
+2. In `.env`, replace the example values of `FIRST_RUN_PASSWORD`, `POSTGRES_PASSWORD` and `REDIS_PASSWORD`. Setup refuses the example `FIRST_RUN_PASSWORD`. Set the database password now, because PostgreSQL keeps the one it first started with. Leave `DATA_ENCRYPTION_KEY` empty: Nojoin generates the key that encrypts stored calendar and AI subscription credentials and keeps it in `data/.data_encryption_key`. Keep that file when you move or copy the install ([DATA_ENCRYPTION_KEY Guidance](DEPLOYMENT.md#data_encryption_key-guidance)).
 3. Without a compatible NVIDIA GPU, remove the `deploy` section under `worker-gpu` in `docker-compose.yml` ([CPU-Only Deployment](DEPLOYMENT.md#cpu-only-deployment)).
 4. Create the data directory and give it to uid 10001, the user the api and workers run as. Nothing in the stack runs as root, so no container can take ownership of it ([Data Directory Ownership](DEPLOYMENT.md#data-directory-ownership)).
 
