@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlmodel import Session, create_engine, select
 
 import backend.worker.tasks.documents as documents_task
+import backend.worker.tasks.parse_warnings as parse_warnings
 from backend.models.document import Document, DocumentStatus
 from backend.models.document_page import DocumentPage, PageParseMode
 from backend.processing.documents.types import DocumentSource, PageSource
@@ -61,7 +62,7 @@ def parse(monkeypatch: pytest.MonkeyPatch) -> Iterator[Parse]:
     session = Session(engine)
     monkeypatch.setattr(documents_task, "_index_page", lambda *_args: 0)
     monkeypatch.setattr(documents_task, "_flag_notes_stale", lambda *_args: None)
-    monkeypatch.setattr(documents_task, "ocr_is_available", lambda: True)
+    monkeypatch.setattr(parse_warnings, "ocr_is_available", lambda: True)
 
     def run(path: Path, backend=None, ocr: str | None = None):
         monkeypatch.setattr(

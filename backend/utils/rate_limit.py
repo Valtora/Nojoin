@@ -1,9 +1,11 @@
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
 import re
 import time
+import uuid
 from collections import defaultdict, deque
 from typing import Optional
 
@@ -439,52 +441,93 @@ async def enforce_rate_limit(
         )
 
 
-_fallback_concurrency: dict[str, int] = defaultdict(int)
+# How long a slot lasts unless it is renewed. An upload under way renews its own
+# every SLOT_RENEW_SECONDS, however slow it is, so only one whose process has
+# stopped runs out, and the user's next uploads are not held up for good.
+SLOT_SECONDS = 120
+SLOT_RENEW_SECONDS = 30
+
+# The slots taken, by key: each holder's token and when its slot runs out.
+_fallback_slots: dict[str, dict[str, float]] = {}
 
 
-async def acquire_concurrency_limit(key: str, limit: int) -> bool:
+async def acquire_concurrency_limit(key: str, limit: int) -> Optional[str]:
+    """Take one of ``limit`` slots for ``key``. Returns its token, or None.
+
+    The slot runs out after ``SLOT_SECONDS`` unless ``renew_concurrency_slot``
+    is called with the token.
+    """
+    token = uuid.uuid4().hex
+    now = time.time()
     client = await _get_redis()
     if client is not None:
         try:
-            val = await client.incr(key)
-            if val > limit:
-                await client.decr(key)
-                return False
-            return True
-        except Exception as exc:  # noqa: BLE001 -- boundary: Redis is optional for concurrency limits; the in-memory counter takes over
+            async with client.pipeline(transaction=True) as commands:
+                commands.zremrangebyscore(key, "-inf", now)
+                commands.zadd(key, {token: now + SLOT_SECONDS})
+                commands.zcard(key)
+                commands.expire(key, SLOT_SECONDS)
+                taken = (await commands.execute())[2]
+            if taken > limit:
+                await client.zrem(key, token)
+                return None
+            return token
+        except Exception as exc:  # noqa: BLE001 -- boundary: Redis is optional for concurrency limits; the in-memory slots take over
             logger.warning(f"Redis concurrency check failed: {exc}")
             # Fall through to in-memory fallback
 
     async with _fallback_lock:
-        val = _fallback_concurrency[key]
-        if val >= limit:
-            return False
-        _fallback_concurrency[key] = val + 1
-        return True
+        slots = {
+            holder: runs_out
+            for holder, runs_out in _fallback_slots.get(key, {}).items()
+            if runs_out > now
+        }
+        if len(slots) < limit:
+            slots[token] = now + SLOT_SECONDS
+        _fallback_slots[key] = slots
+        return token if token in slots else None
 
 
-async def release_concurrency_limit(key: str):
-    client = await _get_redis()
-    if client is not None:
-        try:
-            await client.decr(key)
-            # Clean up key if it drops to 0 or below to prevent memory leak
-            val = await client.get(key)
-            if val is not None and int(val) <= 0:
-                await client.delete(key)
-            return
-        except Exception as exc:  # noqa: BLE001 -- boundary: Redis is optional for concurrency limits; the in-memory counter takes over
-            logger.warning(f"Redis concurrency release failed: {exc}")
-            # Fall through to in-memory fallback
-
+async def renew_concurrency_slot(key: str, token: str) -> None:
+    """Let a slot last another ``SLOT_SECONDS``, unless it was given back."""
+    runs_out = time.time() + SLOT_SECONDS
     async with _fallback_lock:
-        if key in _fallback_concurrency:
-            _fallback_concurrency[key] -= 1
-            if _fallback_concurrency[key] <= 0:
-                _fallback_concurrency.pop(key, None)
+        if token in _fallback_slots.get(key, {}):
+            _fallback_slots[key][token] = runs_out
+            return
+    client = await _get_redis()
+    if client is None:
+        return
+    try:
+        async with client.pipeline(transaction=True) as commands:
+            commands.zadd(key, {token: runs_out}, xx=True)
+            commands.expire(key, SLOT_SECONDS)
+            await commands.execute()
+    except Exception as exc:  # noqa: BLE001 -- boundary: Redis is optional for concurrency limits; the next renewal tries again
+        logger.warning(f"Redis concurrency renewal failed: {exc}")
 
 
-import contextlib
+async def release_concurrency_limit(key: str, token: str) -> None:
+    async with _fallback_lock:
+        slots = _fallback_slots.get(key, {})
+        taken_here = slots.pop(token, None) is not None
+        if not slots:
+            _fallback_slots.pop(key, None)
+    if taken_here:
+        return
+    client = await _get_redis()
+    if client is None:
+        return
+    try:
+        await client.zrem(key, token)
+    except Exception as exc:  # noqa: BLE001 -- boundary: Redis is optional for concurrency limits; the slot runs out by itself
+        logger.warning(f"Redis concurrency release failed: {exc}")
+
+
+async def _keep_slot(key: str, token: str) -> None:
+    while True:
+        await asyncio.sleep(SLOT_RENEW_SECONDS)
+        await renew_concurrency_slot(key, token)
 
 
 @contextlib.asynccontextmanager
@@ -494,14 +537,17 @@ async def enforce_upload_concurrency(
     user_id: str,
     limit: int,
 ):
-    key = f"{RATE_LIMIT_KEY_PREFIX}:concurrency:{namespace}:{user_id}"
-    acquired = await acquire_concurrency_limit(key, limit)
-    if not acquired:
+    """Hold one of the user's ``limit`` slots for uploads of this kind, or 429."""
+    key = f"{RATE_LIMIT_KEY_PREFIX}:slots:{namespace}:{user_id}"
+    token = await acquire_concurrency_limit(key, limit)
+    if token is None:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many concurrent uploads. Please wait for active uploads to finish.",
         )
+    renewing = asyncio.create_task(_keep_slot(key, token))
     try:
         yield
     finally:
-        await release_concurrency_limit(key)
+        renewing.cancel()
+        await release_concurrency_limit(key, token)

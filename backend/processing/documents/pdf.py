@@ -9,13 +9,17 @@ still yields PDFium's text and images.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 from typing import Any, Iterator, List, Optional
 
+from celery.exceptions import SoftTimeLimitExceeded
+
 from backend.processing.engines.errors import is_task_interruption
 from backend.utils.vision import VisionImage
 
+from .limits import stopped_after
 from .markdown_tables import rows_to_markdown_table
 from .types import DocumentSource, PageSource
 from .vision_input import MAX_EDGE_PX
@@ -39,6 +43,12 @@ RENDER_MIN_ZOOM = 1.5
 # the largest long edge any supported provider uses (vision_input.MAX_EDGE_PX).
 # At most 2576 x 2576, the bitmap stays under 27 MB.
 RENDER_CEILING_PX = MAX_EDGE_PX
+
+# Longest pdfplumber may look for tables on one page. It compares every ruling
+# line with every other, in Python: a ruled page of 2,000 cells takes about a
+# second and one of 10,000 about eight. Eight pages are read at a time, so this
+# also keeps a run of such pages well inside limits.READING_SECONDS.
+TABLE_SECONDS = 20
 
 # Pillow's level 3 encodes a rendered page faster than its default 6 and, on
 # text pages, into a smaller file.
@@ -84,6 +94,27 @@ def _has_paths(page: Any) -> bool:
     return any(True for _ in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_PATH]))
 
 
+class _TablesTooSlow(SoftTimeLimitExceeded):
+    """Table finding ran out of time on one page.
+
+    Celery's time limit exception, as ``DocumentLimitError`` is, so that no
+    handler on the way out takes it for one unreadable table.
+    """
+
+
+@contextlib.contextmanager
+def _time_limits_unwrapped() -> Iterator[None]:
+    """Raise a time limit itself, which pdfplumber wraps like any other error."""
+    from pdfplumber.utils.exceptions import PdfminerException
+
+    try:
+        yield
+    except PdfminerException as exc:
+        if exc.args and is_task_interruption(exc.args[0]):
+            raise exc.args[0] from exc
+        raise
+
+
 class _TableReader:
     """pdfplumber over the same file, or nothing when it cannot read it."""
 
@@ -93,8 +124,9 @@ class _TableReader:
         try:
             import pdfplumber
 
-            self._pdf = pdfplumber.open(path)
-            self._pages = list(self._pdf.pages)
+            with _time_limits_unwrapped():
+                self._pdf = pdfplumber.open(path)
+                self._pages = list(self._pdf.pages)
         except Exception as e:  # noqa: BLE001 -- boundary: tables are best-effort, text and images still come from PDFium
             self.close()
             if is_task_interruption(e):
@@ -110,8 +142,10 @@ class _TableReader:
             )
             self.close()
 
-    def tables(self, index: int) -> List[str]:
+    def tables(self, index: int) -> Optional[List[str]]:
         """Tables on one page as Markdown, or nothing if none can be read.
+
+        None says that finding them took longer than ``TABLE_SECONDS``.
 
         Emitted alongside the text layer rather than instead of it. A table's
         cells also appear in the flowed text, so this duplicates a little
@@ -124,17 +158,24 @@ class _TableReader:
         page = self._pages[index]
         tables: List[str] = []
         try:
-            for table in page.find_tables():
-                try:
-                    rows = table.extract()
-                except Exception as e:  # noqa: BLE001 -- boundary: one unreadable table must not lose the page
-                    if is_task_interruption(e):
-                        raise
-                    logger.debug("Table extraction failed: %s", e)
-                    continue
-                markdown = rows_to_markdown_table(rows)
-                if markdown:
-                    tables.append(markdown)
+            with (
+                stopped_after(TABLE_SECONDS, _TablesTooSlow()),
+                _time_limits_unwrapped(),
+            ):
+                for table in page.find_tables():
+                    try:
+                        rows = table.extract()
+                    except Exception as e:  # noqa: BLE001 -- boundary: one unreadable table must not lose the page
+                        if is_task_interruption(e):
+                            raise
+                        logger.debug("Table extraction failed: %s", e)
+                        continue
+                    markdown = rows_to_markdown_table(rows)
+                    if markdown:
+                        tables.append(markdown)
+        except _TablesTooSlow:
+            logger.warning("Finding the tables of page %d took too long.", index + 1)
+            return None
         except Exception as e:  # noqa: BLE001 -- boundary: table finding is best-effort
             if is_task_interruption(e):
                 raise
@@ -176,6 +217,7 @@ def open_pdf(path: str, *, want_images: bool) -> DocumentSource:
                     title=None,
                     text=text.strip(),
                     images=images,
+                    tables_left_out=tables is None,
                 )
         finally:
             if reader is not None:

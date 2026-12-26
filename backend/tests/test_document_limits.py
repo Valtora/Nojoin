@@ -5,6 +5,7 @@ The limits are lowered here, so every file made is small.
 
 from __future__ import annotations
 
+import signal
 import struct
 import subprocess
 import sys
@@ -12,16 +13,22 @@ import textwrap
 import time
 import zipfile
 from pathlib import Path
+from typing import Callable
 
 import docx
 import pytest
 from billiard.exceptions import WorkerLostError
 from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import task_failure
+from docx.oxml import parse_xml
+from docx.oxml.ns import nsdecls, qn
 from docx.oxml.styles import CT_Styles
+from lxml import etree
+from pdfminer.pdfinterp import PDFPageInterpreter
 from sqlalchemy import create_engine, text
 from sqlmodel import Session
 
+import backend.worker.tasks.document_rebuild as document_rebuild
 import backend.worker.tasks.documents as documents_task
 import backend.worker.tasks.lost_parses as lost_parses
 from backend.models.document import Document, DocumentParseMode, DocumentStatus
@@ -32,12 +39,17 @@ from backend.processing.documents import (
     DocumentLimitError,
     DocumentLimits,
     limits,
+    ocr,
     office_package,
     open_document,
+    pdf,
 )
-from backend.processing.documents.office_package import check_office_package
+from backend.processing.documents.limits import stopped_after
+from backend.processing.documents.types import DocumentSource, PageSource
 from backend.tests.sqlite_schemas import DOCUMENT_PAGES_SCHEMA, DOCUMENTS_SCHEMA
+from backend.tests.test_document_parsing import _pdf_canvas
 from backend.tests.test_reprocess import CONTEXT_CHUNKS_SCHEMA
+from backend.utils.vision import VisionImage
 
 MB = 1024 * 1024
 
@@ -76,11 +88,13 @@ def test_an_office_file_that_unpacks_too_far_is_refused(tmp_path, extension, dec
 def test_pictures_count_towards_the_whole_and_not_the_xml(tmp_path, monkeypatch):
     drawing = b"BM" + b"\x00" * 20 * MB
     path = _package(tmp_path / "deck.pptx", {"a.xml": b"<a/>", "media/1.bmp": drawing})
-    check_office_package(str(path))
+    with office_package.office_package(str(path)):
+        pass
 
     monkeypatch.setattr(office_package, "MAX_UNPACKED_BYTES", 19 * MB)
     with pytest.raises(DocumentLimitError, match="Split it into smaller files"):
-        check_office_package(str(path))
+        with office_package.office_package(str(path)):
+            pytest.fail("opened")
 
 
 def test_a_file_that_is_no_office_file_gets_a_message_for_its_user(tmp_path):
@@ -91,23 +105,81 @@ def test_a_file_that_is_no_office_file_gets_a_message_for_its_user(tmp_path):
         open_document(str(path), want_images=False)
 
 
-def test_the_word_reader_reads_the_styles_once(tmp_path, monkeypatch):
-    """``paragraph.style`` searches them all again for every paragraph."""
+def test_a_damaged_part_the_readers_do_not_open_is_passed_over(tmp_path):
+    path = tmp_path / "report.docx"
     document = docx.Document()
-    for number in range(50):
-        document.add_paragraph(f"Paragraph {number}")
-    document.add_heading("Budget", level=1)
+    document.add_paragraph("Ship on Friday.")
+    document.save(path)
+    with zipfile.ZipFile(path, "a", zipfile.ZIP_STORED) as package:
+        package.writestr("extra/thumbnail.bin", b"a part no reader opens")
+    path.write_bytes(path.read_bytes().replace(b"no reader opens", b"no reader 0pens"))
+
+    source = open_document(str(path), want_images=False)
+
+    assert [page.text for page in source.pages()] == ["Ship on Friday."]
+
+
+_STYLES = """
+    <w:style w:styleId="Untyped"><w:name w:val="heading 1"/></w:style>
+    <w:style w:type="paragraph" w:styleId="Unnamed"/>
+    <w:style w:type="paragraph" w:styleId="Twice"><w:name w:val="heading 2"/></w:style>
+    <w:style w:type="paragraph" w:styleId="Twice"><w:name w:val="Quote"/></w:style>
+    <w:style w:type="character" w:styleId="Mixed"><w:name w:val="Strong"/></w:style>
+    <w:style w:type="paragraph" w:styleId="Mixed"><w:name w:val="heading 1"/></w:style>
+"""
+
+
+@pytest.mark.parametrize(
+    ("default", "sections"),
+    [
+        (
+            None,
+            [
+                ("Chapter", "Plain\n\nUntyped\n\nUnnamed"),
+                ("Twice", "Mixed\n\nMissing"),
+            ],
+        ),
+        (
+            "heading 1",
+            [
+                ("Chapter", ""),
+                ("Plain", ""),
+                ("Untyped", "Unnamed"),
+                ("Twice", ""),
+                ("Mixed", ""),
+                ("Missing", ""),
+            ],
+        ),
+    ],
+)
+def test_word_styles_are_read_as_python_docx_reads_them(
+    tmp_path, monkeypatch, default, sections
+):
+    """``sections`` is what ``paragraph.style.name`` makes of the document.
+
+    Each paragraph is named for its style. python-docx searches every style
+    again for every paragraph, so here they are read once.
+    """
+    document = docx.Document()
+    styles = document.styles.element
+    for style in styles.style_lst:
+        style.attrib.pop(qn("w:default"), None)
+    for style in list(parse_xml(f"<w:styles {nsdecls('w')}>{_STYLES}</w:styles>")):
+        styles.append(style)
+    if default:
+        last = f'<w:style {nsdecls("w")} w:type="paragraph" w:default="1">'
+        styles.append(parse_xml(f'{last}<w:name w:val="{default}"/></w:style>'))
+    document.add_heading("Chapter", level=1)
+    for name in ("Plain", "Untyped", "Unnamed", "Twice", "Mixed", "Missing"):
+        paragraph = document.add_paragraph(name)
+        if name != "Plain":
+            paragraph._p.style = name
     document.save(tmp_path / "report.docx")
-    searches = []
-    search = CT_Styles.default_for
-    monkeypatch.setattr(
-        CT_Styles, "default_for", lambda *args: searches.append(args) or search(*args)
-    )
+    monkeypatch.setattr(CT_Styles, "default_for", lambda *_: pytest.fail("searched"))
 
     source = open_document(str(tmp_path / "report.docx"), want_images=False)
 
-    assert [page.title for page in source.pages()] == [None, "Budget"]
-    assert len(searches) <= 1
+    assert [(page.title, page.text) for page in source.pages()] == sections
 
 
 # --- Time and memory --------------------------------------------------------------
@@ -128,6 +200,81 @@ def test_reading_stops_at_its_memory_limit(monkeypatch):
         with DocumentLimits().reading():
             bytearray(256 * MB)
     assert len(bytearray(256 * MB)) == 256 * MB
+
+
+def test_a_failed_allocation_in_lxml_gets_the_memory_message():
+    """lxml calls it a syntax error, which a broken file raises as well."""
+    out_of_memory = etree.XMLSyntaxError(
+        "unknown error", etree.ErrorTypes.ERR_NO_MEMORY, 0, 0
+    )
+    with pytest.raises(DocumentLimitError, match="too much memory"):
+        with DocumentLimits().reading():
+            raise out_of_memory
+
+    with pytest.raises(etree.XMLSyntaxError, match="mismatch"):
+        with DocumentLimits().reading():
+            etree.fromstring("<a><b></a>")
+
+
+def test_a_limit_within_another_leaves_the_outer_one_its_time():
+    class Inner(Exception):
+        pass
+
+    class Outer(Exception):
+        pass
+
+    with pytest.raises(Outer):
+        with stopped_after(0.3, Outer()):
+            with pytest.raises(Inner):
+                with stopped_after(0.05, Inner()):
+                    time.sleep(10)
+            with stopped_after(10, Inner()):
+                time.sleep(10)
+    assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
+
+
+@pytest.fixture
+def slow_first_page(tmp_path, monkeypatch) -> str:
+    """A PDF with a table on each of two pages, the first never laid out."""
+    path = tmp_path / "tables.pdf"
+    canvas = _pdf_canvas(path)
+    for words in ("Figures", "Total"):
+        canvas.drawString(60, 705, words)
+        canvas.grid([50, 200, 350], [700, 720, 740])
+        canvas.showPage()
+    canvas.save()
+
+    lay_out = PDFPageInterpreter.process_page
+
+    def never_the_first(self, page):
+        if self.device.pageno == 1:
+            time.sleep(30)
+        lay_out(self, page)
+
+    monkeypatch.setattr(PDFPageInterpreter, "process_page", never_the_first)
+    return str(path)
+
+
+def test_a_page_whose_tables_take_too_long_keeps_its_text(slow_first_page, monkeypatch):
+    monkeypatch.setattr(pdf, "TABLE_SECONDS", 0.2)
+
+    with DocumentLimits().reading():
+        pages = list(open_document(slow_first_page, want_images=True).pages())
+
+    assert [page.tables_left_out for page in pages] == [True, False]
+    assert pages[0].text == "Figures"
+    assert "| Total |" in pages[1].text
+    assert all(page.images for page in pages)
+
+
+def test_the_time_for_reading_can_end_while_tables_are_found(
+    slow_first_page, monkeypatch
+):
+    monkeypatch.setattr(limits, "READING_SECONDS", 0.5)
+
+    with pytest.raises(DocumentLimitError, match="takes too long to read"):
+        with DocumentLimits().reading():
+            list(open_document(slow_first_page, want_images=False).pages())
 
 
 def test_work_is_counted_across_the_document_even_when_it_fails(monkeypatch):
@@ -167,8 +314,10 @@ def test_a_native_call_that_does_not_return_ends_the_process():
 class _Embedder:
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
+        self.before_each: Callable[[], object] = lambda: None
 
     def embed(self, texts):
+        self.before_each()
         self.calls.append(list(texts))
         return [[0.0]] * len(texts)
 
@@ -218,20 +367,154 @@ def _parse(engine, *, again: bool = False) -> None:
         task._session = None
 
 
+def _set_status(engine, status: str) -> None:
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE documents SET status = :s"), {"s": status})
+
+
 def _state(engine) -> tuple:
     with engine.connect() as connection:
         query = "SELECT status, error_message, parse_stage FROM documents"
         return tuple(connection.execute(text(query)).one())
 
 
-def test_a_parse_past_a_limit_fails_and_parses_when_tried_again(engine):
+def _rows(engine, query: str) -> list[tuple]:
+    with engine.connect() as connection:
+        return [tuple(row) for row in connection.execute(text(query))]
+
+
+def _outcome(engine) -> tuple:
+    (row,) = _rows(engine, "SELECT status, parse_warning FROM documents")
+    return row
+
+
+def _scan(monkeypatch, page_count: int, *, stuck_on: int | None = None) -> None:
+    """Make the document one of ``page_count`` scanned pages."""
+
+    def pages():
+        for number in range(1, page_count + 1):
+            if number == stuck_on:
+                time.sleep(30)
+            image = VisionImage(data=b"scan", media_type="image/png")
+            yield PageSource(page_number=number, text=f"text {number}", images=[image])
+
+    source = DocumentSource(page_count=page_count, pages=pages)
+    monkeypatch.setattr(documents_task, "open_document", lambda *_, **__: source)
+
+
+def test_a_parse_with_no_page_read_fails_and_parses_when_tried_again(engine):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(limits, "DOCUMENT_SECONDS", 0)
         _parse(engine)
     assert _state(engine) == ("ERROR", limits.TOO_SLOW, None)
 
+    _set_status(engine, "PENDING")
     _parse(engine, again=True)
     assert _state(engine) == ("READY", None, None)
+
+
+def test_pages_read_before_a_limit_are_kept_and_indexed(engine, embedder, monkeypatch):
+    monkeypatch.setattr(limits, "READING_SECONDS", 0.3)
+    _scan(monkeypatch, 40, stuck_on=11)
+
+    _parse(engine)
+
+    assert _outcome(engine) == (
+        "READY",
+        "Nojoin read only 10 of 40 pages, because the rest would take too long. "
+        "Split the file into smaller ones, or export the part you need to PDF, to "
+        "have the rest read.",
+    )
+    assert _rows(engine, "SELECT count(*) FROM document_pages") == [(10,)]
+    assert len(embedder.calls) == 10
+
+
+def test_ocr_out_of_time_keeps_what_the_model_described(engine, monkeypatch):
+    """Page 1 falls back to OCR after the model has described page 2."""
+    limits_used: list[DocumentLimits] = []
+    start = DocumentLimits.__init__
+
+    def describe_page_2(*_, **__):
+        # The model's own time is not counted, so spend the document's here.
+        with limits_used[0].working():
+            time.sleep(0.5)
+        return {2: "A chart of sales."}
+
+    monkeypatch.setattr(
+        DocumentLimits, "__init__", lambda self: limits_used.append(self) or start(self)
+    )
+    monkeypatch.setattr(limits, "DOCUMENT_SECONDS", 0.4)
+    monkeypatch.setattr(ocr, "ocr_is_available", lambda: True)
+    monkeypatch.setattr(
+        documents_task, "_resolve_vision", lambda *_: (object(), True, None)
+    )
+    monkeypatch.setattr(documents_task, "_transcribe_batch", describe_page_2)
+    _scan(monkeypatch, 2)
+
+    _parse(engine)
+
+    pages = "SELECT parse_mode, content FROM document_pages ORDER BY page_number"
+    assert _rows(engine, pages) == [
+        ("STRUCTURAL", "text 1"),
+        ("VISUAL", "text 2\n\nA chart of sales."),
+    ]
+    assert _outcome(engine) == (
+        "READY",
+        "Local OCR ran out of time before 1 page, kept with only the text Nojoin "
+        "could read without it.",
+    )
+
+
+def test_a_file_that_takes_too_long_to_index_is_indexed_in_part(
+    engine, embedder, monkeypatch
+):
+    monkeypatch.setattr(limits, "INDEXING_SECONDS", 0.05)
+    monkeypatch.setattr(documents_task, "chunk_page_content", lambda _: ["a", "b", "c"])
+    embedder.before_each = lambda: time.sleep(0.03)
+
+    _parse(engine)
+
+    status, warning = _outcome(engine)
+    assert status == "READY"
+    assert warning.startswith("Search finds only part of this file")
+    assert _rows(engine, "SELECT content FROM context_chunks") == [("a",), ("b",)]
+
+
+def test_a_long_indexing_run_does_not_look_stalled(engine, embedder, monkeypatch):
+    monkeypatch.setattr(documents_task, "KEEP_ALIVE_SECONDS", 0)
+    monkeypatch.setattr(documents_task, "chunk_page_content", lambda _: ["a", "b"])
+    last_writes: list = []
+    embedder.before_each = lambda: last_writes.extend(
+        _rows(engine, "SELECT updated_at FROM documents")
+    )
+
+    _parse(engine)
+
+    first, second = last_writes
+    assert first < second
+
+
+@pytest.mark.parametrize(
+    ("status", "messages", "after"),
+    [("PROCESSING", 0, ("PROCESSING", None)), ("READY", 1, ("PENDING", "Queued"))],
+)
+def test_the_index_rebuild_queues_a_parse_as_the_api_does(
+    engine, stub_celery_dispatch, status, messages, after
+):
+    """The parse takes only a document that waits for it, and one being read is
+    indexed by its own parse."""
+    _set_status(engine, status)
+    task = document_rebuild.rebuild_recording_index_task
+    task._session = Session(engine)
+    try:
+        task.run(10)
+    finally:
+        task._session.close()
+        task._session = None
+
+    parses = [name for name, *_ in stub_celery_dispatch if "document" in name]
+    assert len(parses) == messages
+    assert _rows(engine, "SELECT status, parse_stage FROM documents") == [after]
 
 
 @pytest.mark.parametrize(

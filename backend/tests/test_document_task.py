@@ -451,6 +451,7 @@ def image_parse(monkeypatch, tmp_path):
     from sqlmodel import Session, create_engine
 
     import backend.worker.tasks.documents as documents_task
+    import backend.worker.tasks.parse_warnings as parse_warnings
     from backend.models.document import Document, DocumentStatus
     from backend.tests.sqlite_schemas import DOCUMENT_PAGES_SCHEMA, DOCUMENTS_SCHEMA
 
@@ -479,7 +480,7 @@ def image_parse(monkeypatch, tmp_path):
             documents_task, "_resolve_vision", lambda *_args: (backend, True, None)
         )
         monkeypatch.setattr(documents_task, "ocr_images", lambda *_: ocr)
-        monkeypatch.setattr(documents_task, "ocr_is_available", lambda: ocr_installed)
+        monkeypatch.setattr(parse_warnings, "ocr_is_available", lambda: ocr_installed)
         documents_task._parse_document(session, document, str(path))
         assert path.read_bytes() == original, "the stored file must never change"
         return document
@@ -758,6 +759,7 @@ def parse_file(monkeypatch):
     from sqlmodel import Session, create_engine, select
 
     import backend.worker.tasks.documents as documents_task
+    import backend.worker.tasks.parse_warnings as parse_warnings
     from backend.models.document import Document, DocumentStatus
     from backend.models.document_page import DocumentPage
     from backend.tests.sqlite_schemas import DOCUMENT_PAGES_SCHEMA, DOCUMENTS_SCHEMA
@@ -770,7 +772,7 @@ def parse_file(monkeypatch):
     monkeypatch.setattr(documents_task, "_index_page", lambda *_args: 0)
     monkeypatch.setattr(documents_task, "_flag_notes_stale", lambda *_args: None)
     monkeypatch.setattr(documents_task, "ocr_images", lambda *_: None)
-    monkeypatch.setattr(documents_task, "ocr_is_available", lambda: False)
+    monkeypatch.setattr(parse_warnings, "ocr_is_available", lambda: False)
 
     def run(path, backend):
         monkeypatch.setattr(

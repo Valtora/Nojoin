@@ -15,7 +15,7 @@ import signal
 import sys
 import threading
 import time
-from typing import Iterator
+from typing import ContextManager, Iterator
 
 from celery.exceptions import SoftTimeLimitExceeded
 
@@ -31,10 +31,18 @@ READING_SECONDS = 8 * 60
 # The pool replaces it, and no other document is in it.
 HARD_STOP_GRACE_SECONDS = 60
 
-# Everything the server does for one document: reading, local OCR and
-# indexing. Local OCR takes about three seconds a page, so this is a scan of
-# nearly 5,000 pages with no AI provider at all.
+# All the reading and local OCR for one document. Local OCR takes about three
+# seconds a page, so this is a scan of nearly 5,000 pages with no AI provider at
+# all.
 DOCUMENT_SECONDS = 4 * 60 * 60
+
+# Indexing for search, apart from the time above, so that a document which used
+# all of it can still be searched as far as it was read. A page takes a fraction
+# of a second.
+INDEXING_SECONDS = 60 * 60
+
+# A stopped block that swallows the exception is stopped again this much later.
+_STOP_AGAIN_SECONDS = 5
 
 # Memory one stretch of reading may add. A 230 MB deck of pictures and a sheet
 # of four million cells each add about 300 MB.
@@ -46,7 +54,8 @@ _SPLIT_IT = "Split it into smaller files, or export the part you need to PDF."
 class DocumentLimitError(SoftTimeLimitExceeded):
     """The document needs more than Nojoin spends on one file.
 
-    ``str()`` is the message shown on the document. It is Celery's time limit
+    ``str()`` is the message shown on a document none of which was read; one
+    read in part is kept, with a warning. It is Celery's time limit
     exception so that the readers' own error handling, which survives a broken
     picture or table, lets it through (``is_task_interruption``).
     """
@@ -65,58 +74,111 @@ WORKER_LOST = (
 
 
 class DocumentLimits:
-    """The local work spent on one document so far."""
+    """The time one document has left for the server's own work."""
 
     def __init__(self) -> None:
-        self._left = float(DOCUMENT_SECONDS)
+        self._left = {"reading": DOCUMENT_SECONDS, "indexing": INDEXING_SECONDS}
+
+    def working(self) -> ContextManager[None]:
+        """Count a piece of reading that ends by itself, as one picture's OCR does.
+
+        Refused once the document's time for reading is spent.
+        """
+        return self._counted("reading")
+
+    def indexing(self) -> ContextManager[None]:
+        """Count a piece of indexing, refused once the time for it is spent."""
+        return self._counted("indexing")
 
     @contextlib.contextmanager
-    def working(self) -> Iterator[None]:
-        """Count a piece of work that ends by itself, such as one picture's OCR.
-
-        Refused once the document's time is spent.
-        """
-        if self._left <= 0:
+    def _counted(self, work: str) -> Iterator[None]:
+        if self._left[work] <= 0:
             raise DocumentLimitError(TOO_SLOW)
         started = time.monotonic()
         try:
             yield
         finally:
-            self._left -= time.monotonic() - started
+            self._left[work] -= time.monotonic() - started
 
     @contextlib.contextmanager
     def reading(self) -> Iterator[None]:
         """Count and bound a stretch of reading the file itself."""
-        with self.working(), _bounded_time(READING_SECONDS), _bounded_memory():
+        with self.working(), _hard_stop(), _bounded_memory():
             try:
-                yield
-            except MemoryError as exc:
-                raise DocumentLimitError(TOO_MUCH_MEMORY) from exc
+                with stopped_after(READING_SECONDS, DocumentLimitError(TOO_SLOW)):
+                    yield
+            except Exception as exc:
+                if isinstance(exc, MemoryError) or _xml_out_of_memory(exc):
+                    raise DocumentLimitError(TOO_MUCH_MEMORY) from exc
+                raise
+
+
+def _in_main_thread() -> bool:
+    """Only the main thread takes signals. Celery's pool runs its tasks there."""
+    return threading.current_thread() is threading.main_thread()
+
+
+def _xml_out_of_memory(error: Exception) -> bool:
+    """Whether lxml gave up for want of memory, which it calls a syntax error."""
+    from lxml import etree
+
+    return (
+        isinstance(error, etree.XMLSyntaxError)
+        and error.code == etree.ErrorTypes.ERR_NO_MEMORY
+    )
 
 
 @contextlib.contextmanager
-def _bounded_time(seconds: float) -> Iterator[None]:
-    """Raise ``DocumentLimitError`` in the block once ``seconds`` have passed."""
-    if threading.current_thread() is not threading.main_thread():
-        # Only the main thread takes signals. Celery's pool runs tasks there.
+def stopped_after(seconds: float, error: Exception) -> Iterator[None]:
+    """Raise ``error`` in the block once ``seconds`` have passed.
+
+    Blocks may nest: the one whose time ends first is stopped, and an outer one
+    keeps the time it had left. The signal reaches Python code only, so a call
+    into native code is stopped once it returns.
+    """
+    outer_left = signal.getitimer(signal.ITIMER_REAL)[0]
+    if not _in_main_thread() or 0 < outer_left <= seconds:
         yield
         return
 
-    def stop(signum, frame):
-        raise DocumentLimitError(TOO_SLOW)
+    over = False
 
-    previous = signal.signal(signal.SIGALRM, stop)
+    def stop(signum, frame):
+        if not over:
+            raise error
+
+    started = time.monotonic()
+    outer_stop = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds, _STOP_AGAIN_SECONDS)
+    try:
+        # Two of them, so that a signal in the first still ends the timer.
+        try:
+            yield
+        finally:
+            over = True
+    finally:
+        over = True
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, outer_stop)
+        if outer_left:
+            left = outer_left - (time.monotonic() - started)
+            signal.setitimer(signal.ITIMER_REAL, max(left, 0.001), _STOP_AGAIN_SECONDS)
+
+
+@contextlib.contextmanager
+def _hard_stop() -> Iterator[None]:
+    """End the process if the block is far past its time and has not stopped."""
+    if not _in_main_thread():
+        yield
+        return
     # Celery replaces sys.stderr with a log that has no file behind it.
     faulthandler.dump_traceback_later(
-        seconds + HARD_STOP_GRACE_SECONDS, exit=True, file=sys.__stderr__
+        READING_SECONDS + HARD_STOP_GRACE_SECONDS, exit=True, file=sys.__stderr__
     )
-    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
         yield
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
         faulthandler.cancel_dump_traceback_later()
-        signal.signal(signal.SIGALRM, previous)
 
 
 @contextlib.contextmanager

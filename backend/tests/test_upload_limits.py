@@ -1,9 +1,11 @@
+import asyncio
 import io
 
 import anyio
 import pytest
 from fastapi import HTTPException, UploadFile
 
+from backend.utils import rate_limit
 from backend.utils.rate_limit import (
     acquire_concurrency_limit,
     enforce_upload_concurrency,
@@ -132,22 +134,39 @@ async def test_stream_and_validate_upload_replaces_existing_destination(tmp_path
 @pytest.mark.anyio
 async def test_concurrency_limiting_in_memory():
     key = "test_key_concurrency_limiting"
-    # Reset state to clean
-    await release_concurrency_limit(key)
-
-    assert await acquire_concurrency_limit(key, limit=2) is True
-    assert await acquire_concurrency_limit(key, limit=2) is True
+    first = await acquire_concurrency_limit(key, limit=2)
+    second = await acquire_concurrency_limit(key, limit=2)
+    assert first and second
     # Acquire 3 -> fails
-    assert await acquire_concurrency_limit(key, limit=2) is False
+    assert await acquire_concurrency_limit(key, limit=2) is None
 
     # Release one
-    await release_concurrency_limit(key)
+    await release_concurrency_limit(key, first)
     # Acquire again -> succeeds
-    assert await acquire_concurrency_limit(key, limit=2) is True
+    third = await acquire_concurrency_limit(key, limit=2)
+    assert third
 
     # Cleanup
-    await release_concurrency_limit(key)
-    await release_concurrency_limit(key)
+    await release_concurrency_limit(key, second)
+    await release_concurrency_limit(key, third)
+
+
+@pytest.mark.anyio
+async def test_only_a_slot_nobody_renews_runs_out(monkeypatch):
+    """An upload renews its slot while it runs; one whose process stopped does not."""
+    monkeypatch.setattr(rate_limit, "SLOT_SECONDS", 0.3)
+    monkeypatch.setattr(rate_limit, "SLOT_RENEW_SECONDS", 0.05)
+    key = f"{rate_limit.RATE_LIMIT_KEY_PREFIX}:slots:test_renewed:1"
+
+    assert await acquire_concurrency_limit(key, limit=2)
+    async with enforce_upload_concurrency(None, "test_renewed", "1", limit=2):
+        assert await acquire_concurrency_limit(key, limit=2) is None
+        await asyncio.sleep(0.6)
+
+        left = await acquire_concurrency_limit(key, limit=2)
+        assert left
+        assert await acquire_concurrency_limit(key, limit=2) is None
+    await release_concurrency_limit(key, left)
 
 
 @pytest.mark.anyio

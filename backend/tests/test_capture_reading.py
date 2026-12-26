@@ -23,7 +23,7 @@ from backend.tests.sqlite_schemas import (
 from backend.utils.note_attachments import awaits_stop
 from backend.utils.notes_cancellation import NotesRunCancelled
 from backend.utils.time import utc_now
-from backend.worker.tasks import capture_reading
+from backend.worker.tasks import capture_reading, document_rebuild
 from backend.worker.tasks import documents as document_tasks
 
 AUTHOR = 7
@@ -120,7 +120,9 @@ def test_files_the_broker_refused_are_queued_by_the_next_run(
         (DocumentStatus.PENDING, False, True),
         (DocumentStatus.PROCESSING, False, False),
         (DocumentStatus.READY, False, False),
-        (DocumentStatus.READY, True, True),
+        # Parse again queues its own message, which Redis can deliver twice.
+        (DocumentStatus.PENDING, True, True),
+        (DocumentStatus.READY, True, False),
     ],
 )
 def test_a_second_message_for_a_file_does_not_read_it_again(  # noqa: PLR0913 - fixtures and cases are parameters
@@ -273,7 +275,7 @@ def test_the_index_rebuild_leaves_a_waiting_image_to_its_vision_read(
 ) -> None:
     session.execute(text(DOCUMENT_PAGES_SCHEMA))
     _file(session, 1)
-    task = document_tasks.rebuild_recording_index_task
+    task = document_rebuild.rebuild_recording_index_task
     monkeypatch.setattr(task, "_session", session, raising=False)
 
     task.run(10)

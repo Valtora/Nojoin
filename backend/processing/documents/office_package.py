@@ -6,10 +6,11 @@ read them hold a part in memory, or parse all of it, whatever its size.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import zipfile
 import zlib
-from typing import IO
+from typing import Iterator
 
 from .limits import DocumentLimitError
 from .types import UnsupportedDocumentError
@@ -54,17 +55,19 @@ _NOT_READABLE = (
 )
 
 
-def check_office_package(path: str) -> None:
-    """Raise unless ``path`` is a readable Office file within the limits above.
+@contextlib.contextmanager
+def office_package(path: str) -> Iterator[None]:
+    """Open the Office file at ``path`` in the block, once it is within the limits.
 
-    Every part is unpacked and counted, since the size a ZIP's directory gives
-    can be wrong. Nothing is kept, and the check stops at the first limit
+    Every part is unpacked and counted first, since the size a ZIP's directory
+    gives can be wrong. Nothing is kept, and the count stops at the first limit
     passed.
     """
     try:
         with zipfile.ZipFile(path) as package:
             _check_parts(package)
-    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, ValueError) as exc:
+        yield
+    except (zipfile.BadZipFile, zlib.error, EOFError) as exc:
         raise UnsupportedDocumentError(_NOT_READABLE) from exc
 
 
@@ -76,22 +79,32 @@ def _check_parts(package: zipfile.ZipFile) -> None:
         if part.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise zipfile.BadZipFile(f"{part.filename}: not an Office part")
         is_xml = None
-        with _open_whole(package, part) as stream:
-            while chunk := stream.read(_READ_BYTES):
-                unpacked += len(chunk)
-                if is_xml is None:
-                    is_xml = chunk.lstrip(_BEFORE_XML)[:1] in (b"<", b"")
-                    xml_packed += part.compress_size if is_xml else 0
-                if is_xml:
-                    xml_unpacked += len(chunk)
-                _refuse_if_past_a_limit(unpacked, xml_unpacked, xml_packed)
+        for chunk in _unpack(package, part):
+            unpacked += len(chunk)
+            if is_xml is None:
+                is_xml = chunk.lstrip(_BEFORE_XML)[:1] in (b"<", b"")
+                xml_packed += part.compress_size if is_xml else 0
+            if is_xml:
+                xml_unpacked += len(chunk)
+            _refuse_if_past_a_limit(unpacked, xml_unpacked, xml_packed)
 
 
-def _open_whole(package: zipfile.ZipFile, part: zipfile.ZipInfo) -> IO[bytes]:
-    """``part`` opened so that reading does not stop at the size it declares."""
+def _unpack(package: zipfile.ZipFile, part: zipfile.ZipInfo) -> Iterator[bytes]:
+    """What ``part`` holds, past the size it declares if there is more.
+
+    A damaged part ends where it cannot be unpacked any further. That is for the
+    library to report, since it does not open every part.
+    """
     whole = copy.copy(part)
     whole.file_size = MAX_UNPACKED_BYTES + _READ_BYTES
-    return package.open(whole)
+    # Without a checksum here, zipfile does not compare one.
+    del whole.CRC
+    try:
+        with package.open(whole) as stream:
+            while chunk := stream.read(_READ_BYTES):
+                yield chunk
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, ValueError):
+        return
 
 
 def _refuse_if_past_a_limit(unpacked: int, xml_unpacked: int, xml_packed: int) -> None:

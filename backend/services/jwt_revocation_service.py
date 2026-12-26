@@ -13,10 +13,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import delete, exists, or_, update
+from sqlalchemy import delete, exists, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 from sqlmodel import col, select
 
 from backend.models.mcp_write_audit import McpWriteAudit
@@ -185,21 +184,25 @@ async def prune_expired_refresh_tokens(db: AsyncSession) -> int:
     grant. The last token of a grant stays longer while the assistants' change
     log names the grant: the app is looked up through it.
     """
-    later = aliased(OAuthRefreshToken)
+    tokens = select(
+        OAuthRefreshToken.token_hash,
+        OAuthRefreshToken.grant_id,
+        OAuthRefreshToken.expires_at,
+        # Worked out once for each grant: comparing every pair of a grant's
+        # tokens takes half a minute on one with 20,000.
+        func.max(OAuthRefreshToken.expires_at)
+        .over(partition_by=col(OAuthRefreshToken.grant_id))
+        .label("last_expiry"),
+    ).subquery()
+    logged = exists().where(col(McpWriteAudit.grant_id) == tokens.c.grant_id)
+    not_needed = (
+        select(tokens.c.token_hash)
+        .where(tokens.c.expires_at < utc_now())
+        .where(or_(tokens.c.expires_at < tokens.c.last_expiry, ~logged))
+    )
     result = await db.execute(
         delete(OAuthRefreshToken)
-        .where(col(OAuthRefreshToken.expires_at) < utc_now())
-        .where(
-            or_(
-                exists().where(
-                    col(later.grant_id) == col(OAuthRefreshToken.grant_id),
-                    col(later.expires_at) > col(OAuthRefreshToken.expires_at),
-                ),
-                ~exists().where(
-                    col(McpWriteAudit.grant_id) == col(OAuthRefreshToken.grant_id)
-                ),
-            )
-        )
+        .where(col(OAuthRefreshToken.token_hash).in_(not_needed))
         .execution_options(synchronize_session=False)
     )
     await db.commit()

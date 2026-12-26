@@ -14,7 +14,7 @@ import logging
 from typing import Iterator, List, Optional
 
 from .markdown_tables import rows_to_markdown_table
-from .office_package import check_office_package
+from .office_package import office_package
 from .text_encoding import open_text_file
 from .types import DocumentSource, PageSource
 
@@ -29,11 +29,11 @@ CSV_FIELD_SIZE_LIMIT = 10 * 1024 * 1024
 def open_xlsx(path: str, *, want_images: bool) -> DocumentSource:
     from openpyxl import load_workbook
 
-    check_office_package(path)
     # read_only streams rows instead of building a cell object graph, and
     # data_only takes cached formula results -- a formula string is noise to a
     # language model, its computed value is the answer.
-    workbook = load_workbook(path, read_only=True, data_only=True)
+    with office_package(path):
+        workbook = load_workbook(path, read_only=True, data_only=True)
     sheet_names = list(workbook.sheetnames)
 
     def pages() -> Iterator[PageSource]:

@@ -14,13 +14,13 @@ the whole page is rendered.
 from __future__ import annotations
 
 import logging
-from typing import Iterator, List, Optional
+from typing import Any, Iterator, List, Optional
 
 from backend.processing.engines.errors import is_task_interruption
 from backend.utils.vision import VisionImage
 
 from .markdown_tables import iter_non_empty, rows_to_markdown_table
-from .office_package import check_office_package
+from .office_package import office_package
 from .types import DocumentSource, PageSource
 
 logger = logging.getLogger(__name__)
@@ -187,8 +187,8 @@ def _shape_content(
 def open_pptx(path: str, *, want_images: bool) -> DocumentSource:
     from pptx import Presentation
 
-    check_office_package(path)
-    presentation = Presentation(path)
+    with office_package(path):
+        presentation = Presentation(path)
     slides = list(presentation.slides)
 
     def pages() -> Iterator[PageSource]:
@@ -244,24 +244,32 @@ def _docx_body_blocks(document):
             yield Table(child, document)
 
 
-def _paragraph_style_names(document) -> dict[Optional[str], str]:
-    """Each paragraph style's name in lower case, by the id a paragraph gives.
+class _ParagraphStyles:
+    """``paragraph.style.name`` in lower case, with the styles read once.
 
-    ``None`` holds the default style, which a paragraph without a known style
-    takes. Read once, because ``paragraph.style`` searches every style in the
-    document each time it is asked.
+    python-docx searches every style in the document each time it is asked.
+    What it answers is kept: the first style with the paragraph's id, or the last
+    default paragraph style when that one is missing or is not marked as a
+    paragraph style.
     """
-    from docx.enum.style import WD_STYLE_TYPE
 
-    names: dict[Optional[str], str] = {None: ""}
-    for style in document.styles:
-        if style.type != WD_STYLE_TYPE.PARAGRAPH:
-            continue
-        name = (style.name or "").lower()
-        names.setdefault(style.style_id, name)
-        if style.element.default:
-            names[None] = name
-    return names
+    def __init__(self, document) -> None:
+        from docx.enum.style import WD_STYLE_TYPE
+
+        self._by_id: dict[str, Any] = {}
+        self._default: Any = None
+        for style in document.styles.element.style_lst:
+            is_paragraph = style.type == WD_STYLE_TYPE.PARAGRAPH
+            if style.styleId:
+                self._by_id.setdefault(style.styleId, style if is_paragraph else None)
+            if is_paragraph and style.default:
+                self._default = style
+
+    def name_of(self, paragraph) -> str:
+        style = self._by_id.get(paragraph._p.style)
+        if style is None:
+            style = self._default
+        return ((style.name_val if style is not None else None) or "").lower()
 
 
 def _docx_images(document, *, want_images: bool) -> List[VisionImage]:
@@ -335,9 +343,9 @@ def open_docx(path: str, *, want_images: bool) -> DocumentSource:
     from docx import Document as DocxDocument
     from docx.table import Table
 
-    check_office_package(path)
-    document = DocxDocument(path)
-    style_names = _paragraph_style_names(document)
+    with office_package(path):
+        document = DocxDocument(path)
+    styles = _ParagraphStyles(document)
     builder = _DocxSectionBuilder()
 
     for block in _docx_body_blocks(document):
@@ -349,7 +357,7 @@ def open_docx(path: str, *, want_images: bool) -> DocumentSource:
         text = (block.text or "").strip()
         if not text:
             continue
-        style = style_names.get(block._p.style, style_names[None])
+        style = styles.name_of(block)
         if style.startswith("heading 1") or style.startswith("heading 2"):
             builder.start_section(text)
         else:

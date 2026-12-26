@@ -470,10 +470,11 @@ async def test_a_refused_part_leaves_the_copy_sent_before(
     for data in (b"first", b"again"):
         assert (await _send_part(env, recording_id, 1, data)).status_code == 200
 
-    in_flight = f"{rate_limit.RATE_LIMIT_KEY_PREFIX}:concurrency:import_part:1"
-    held = 5 if refusal == 429 else 0
-    for _ in range(held):
-        assert await rate_limit.acquire_concurrency_limit(in_flight, held)
+    in_flight = f"{rate_limit.RATE_LIMIT_KEY_PREFIX}:slots:import_part:1"
+    held = [
+        await rate_limit.acquire_concurrency_limit(in_flight, 5)
+        for _ in range(5 if refusal == 429 else 0)
+    ]
     if refusal == 507:
         usage = shutil.disk_usage(env.tmp)._replace(free=64 * 1024 * 1024)
         monkeypatch.setattr(shutil, "disk_usage", lambda path: usage)
@@ -481,8 +482,8 @@ async def test_a_refused_part_leaves_the_copy_sent_before(
     try:
         refused = await _send_part(env, recording_id, 1, b"x" * size)
     finally:
-        for _ in range(held):
-            await rate_limit.release_concurrency_limit(in_flight)
+        for token in held:
+            await rate_limit.release_concurrency_limit(in_flight, token)
 
     assert refused.status_code == refusal, refused.text
     assert _stored_parts(env) == {"1.part": b"again"}

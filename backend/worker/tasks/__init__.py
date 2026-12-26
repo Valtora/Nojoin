@@ -5,6 +5,7 @@ from .calendar import *
 from .chat import *
 from .cli_login import *
 from .constants import *
+from .document_rebuild import *
 from .documents import *
 from .embeddings import *
 from .glossary_suggestions import *
