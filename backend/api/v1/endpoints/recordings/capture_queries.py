@@ -3,7 +3,9 @@
 Each is bounded to the column it is checked against or stored in: a capture
 epoch to ``recordings.capture_epoch``, an INTEGER, and a sequence to the BIGINT
 ``recording_audio_chunks.sequence_no``. A larger value is none the server could
-have issued or stored, so validation refuses it with the usual 422 (#927).
+have issued or stored, so validation refuses it with the usual 422 (#927). The
+sequence of a segment or part being sent stays within ``MAX_SEGMENT_SEQUENCE``,
+which is far smaller.
 """
 
 from typing import Annotated, Optional
@@ -11,6 +13,12 @@ from typing import Annotated, Optional
 from fastapi import Query
 
 from backend.api.params import BIGINT_MAX, INTEGER_MAX
+from backend.utils.import_batch import MAX_IMPORT_BATCH_FILES, MAX_IMPORT_FILE_PARTS
+
+# The last part of the largest joined import there can be: two million, which is
+# also 46 days of a capture's two-second segments. Finalizing lists every number
+# missing below the highest one received, so the highest has to be bounded.
+MAX_SEGMENT_SEQUENCE = MAX_IMPORT_BATCH_FILES * MAX_IMPORT_FILE_PARTS
 
 
 def capture_epoch_query(action: str):
@@ -57,7 +65,11 @@ ReclaimEpoch = Annotated[
 
 SegmentSequence = Annotated[
     int,
-    Query(ge=0, le=BIGINT_MAX, description="Sequence number of the segment"),
+    Query(
+        ge=0,
+        le=MAX_SEGMENT_SEQUENCE,
+        description="Sequence number of the segment",
+    ),
 ]
 
 ResumeNextSequence = Annotated[

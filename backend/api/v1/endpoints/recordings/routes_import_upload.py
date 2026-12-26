@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Annotated, Optional
 from uuid import uuid4
 
-import aiofiles
 from fastapi import Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import AfterValidator
 from sqlalchemy import delete
@@ -33,7 +32,7 @@ from backend.processing.speaker_cap import (
 )
 from backend.utils.audio import concatenate_binary_files, get_audio_duration
 from backend.utils.import_audio import KEEPING_AUDIO_STEP, MEDIA_CONTAINER_SUFFIXES
-from backend.utils.import_batch import normalize_import_tags
+from backend.utils.import_batch import MAX_UPLOAD_PART_BYTES, normalize_import_tags
 from backend.utils.languages import validate_transcription_language
 from backend.utils.rate_limit import enforce_upload_concurrency
 from backend.utils.stored_paths import require_recording_path
@@ -58,7 +57,11 @@ from .helpers import (
     generate_default_meeting_name,
     get_initial_proxy_path,
 )
-from .import_batch_helpers import ensure_single_file_upload, link_import_tags
+from .import_batch_helpers import (
+    ensure_declared_part,
+    ensure_single_file_upload,
+    link_import_tags,
+)
 from .router import router
 
 logger = logging.getLogger(__name__)
@@ -350,7 +353,8 @@ async def init_chunked_import(
 
 
 @router.post("/import/chunked/segment")
-async def upload_chunked_segment(
+async def upload_chunked_segment(  # noqa: PLR0913 - FastAPI dependencies are parameters
+    request: Request,
     recording_id: str,
     sequence: SegmentSequence,
     file: UploadFile = File(...),
@@ -358,7 +362,8 @@ async def upload_chunked_segment(
     current_user: User = Depends(get_current_user),
 ):
     """
-    Upload a binary segment for a chunked import.
+    Upload one part of a chunked import, at most 15 MB. A part sent again
+    replaces the first.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
 
@@ -367,39 +372,49 @@ async def upload_chunked_segment(
             status_code=400, detail="Recording is not in uploading state"
         )
 
+    await ensure_declared_part(db, recording, sequence)
+
     recording_temp_dir = recordings_module.recording_upload_temp_dir(
         recording.id, create=True
+    )
+    ensure_disk_headroom(
+        str(recording_temp_dir), request_content_length(request), what="recording"
     )
 
     filename = os.path.basename(f"{int(sequence)}.part")
     segment_path = recording_temp_dir / filename
 
-    try:
-        async with aiofiles.open(segment_path, "wb") as out_file:
-            content = await file.read()
-            await out_file.write(content)
-        await _sync_recording_audio_chunks_from_directory(
-            db,
-            recording_id=recording.id,
-            source_kind="import_part",
-            suffix=".part",
-        )
-        recording.last_activity_at = utc_now()
-        db.add(recording)
-        await db.commit()
-    except Exception as e:  # noqa: BLE001 -- boundary: the partial segment is removed and the failure becomes one sanitised 500
+    # The web app sends one part at a time. A few at once lets another client,
+    # or a second tab importing another file, overlap.
+    async with enforce_upload_concurrency(
+        request, "import_part", str(current_user.id), 5
+    ):
         try:
-            if segment_path.exists():
-                segment_path.unlink()
-        except OSError:
-            pass
-        raise sanitized_http_exception(
-            logger=logger,
-            status_code=500,
-            client_message="Failed to save the uploaded segment.",
-            log_message=f"Failed to save chunked import segment {sequence} for recording {recording_id}.",
-            exc=e,
-        )
+            # A part that is refused or cut short leaves an earlier copy of it.
+            await stream_and_validate_upload(
+                file=file,
+                dest_path=str(segment_path),
+                max_size=MAX_UPLOAD_PART_BYTES,
+            )
+            await _sync_recording_audio_chunks_from_directory(
+                db,
+                recording_id=recording.id,
+                source_kind="import_part",
+                suffix=".part",
+            )
+            recording.last_activity_at = utc_now()
+            db.add(recording)
+            await db.commit()
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001 -- boundary: a part that did not arrive or was not recorded becomes one sanitised 500, and the client sends it again
+            raise sanitized_http_exception(
+                logger=logger,
+                status_code=500,
+                client_message="Failed to save the uploaded segment.",
+                log_message=f"Failed to save chunked import segment {sequence} for recording {recording_id}.",
+                exc=e,
+            )
 
     return {"status": "received", "segment": sequence}
 

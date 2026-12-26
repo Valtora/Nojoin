@@ -173,16 +173,24 @@ async def test_a_transcode_failing_under_a_discard_writes_no_marker(
     assert _loud(caplog) == []
 
 
+def _broken_container(input_path, output_path):
+    raise RuntimeError("broken container")
+
+
+def _eleven_minutes(input_path, output_path):
+    with open(output_path, "wb") as wav:
+        wav.truncate(11 * 60 * 16_000 * 2 * 2)
+
+
 @pytest.mark.anyio
+@pytest.mark.parametrize("ffmpeg", [_broken_container, _eleven_minutes])
 async def test_a_transcode_failing_while_the_capture_exists_still_marks_it(
     staged: Capture,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    ffmpeg,
 ) -> None:
     from backend.processing import segment_transcode
-
-    def ffmpeg(input_path, output_path):
-        raise RuntimeError("broken container")
 
     monkeypatch.setattr(segment_transcode, "_run_ffmpeg_transcode", ffmpeg)
     caplog.set_level(logging.INFO)
@@ -191,6 +199,7 @@ async def test_a_transcode_failing_while_the_capture_exists_still_marks_it(
 
     assert result == {"status": "failed", "segment": 0}
     assert (staged.upload_dir / "0.transcode_failed").exists()
+    assert not (staged.upload_dir / "0.wav").exists()
     assert [metric["stage"] for metric in staged.pipeline_metrics] == [
         "segment_transcode_failed"
     ]

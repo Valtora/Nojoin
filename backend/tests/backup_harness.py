@@ -615,6 +615,7 @@ class TestDocument(TestBase, table=True):
     file_type: str = "text/plain"
     status: str = "READY"
     error_message: Optional[str] = None
+    parse_stage: Optional[str] = None
     # A note's file: its note and its switch, as on documents.
     note_id: Optional[int] = None
     use_in_notes: bool = False

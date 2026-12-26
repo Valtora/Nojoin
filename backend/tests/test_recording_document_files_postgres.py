@@ -451,9 +451,8 @@ def test_a_parse_in_flight_stops_cleanly_when_its_recording_is_deleted(
 def test_a_parse_whose_page_insert_fails_ends_in_error(harness, monkeypatch, caplog):
     """A failed insert aborts the parse's transaction; the document still ends ERROR.
 
-    A second parse of the same document stores page 1 after this one has read
-    which pages exist, so this parse's insert of page 1 breaks the unique
-    constraint. The row is still there, so the failure must be recorded on it,
+    Another session stores page 1 after this parse has cleared the document's
+    pages, so its own insert of page 1 breaks the unique constraint. The row is still there, so the failure must be recorded on it,
     in words a user can read: the database's own text, SQL and all, goes only
     to the log.
     """
@@ -462,16 +461,17 @@ def test_a_parse_whose_page_insert_fails_ends_in_error(harness, monkeypatch, cap
     with Session(harness.engine) as session:
         document_id = session.exec(select(Document.id)).one()
 
-    real_existing = document_tasks._existing_page_numbers
+    real_clear = document_tasks._clear_previous_parse
 
-    def existing_then_race(session, doc_id):
-        found = real_existing(session, doc_id)
+    def clear_then_race(session, document):
+        real_clear(session, document)
         with Session(harness.engine) as other:
-            other.add(DocumentPage(document_id=doc_id, page_number=1, content="other"))
+            other.add(
+                DocumentPage(document_id=document_id, page_number=1, content="other")
+            )
             other.commit()
-        return found
 
-    monkeypatch.setattr(document_tasks, "_existing_page_numbers", existing_then_race)
+    monkeypatch.setattr(document_tasks, "_clear_previous_parse", clear_then_race)
     task = document_tasks.process_document_task
     task._session = Session(harness.engine)
     try:

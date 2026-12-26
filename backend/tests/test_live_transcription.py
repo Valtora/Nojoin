@@ -7,6 +7,7 @@ import io
 import json
 import wave
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from billiard.exceptions import Terminated
@@ -668,8 +669,14 @@ def test_detect_speech_segments_silence_returns_empty(monkeypatch):
 
 
 class _FakeAudioStore:
+    """Audio kept in memory, by a token written as the file's content.
+
+    The token follows the file when it is renamed, linked or copied, and no two
+    saves share one.
+    """
+
     def __init__(self):
-        self._audio_by_file: dict[int, object] = {}
+        self._audio_by_token: dict[bytes, object] = {}
 
     def save_audio(self, path: str, tensor, sampling_rate: int = 16000) -> None:
 
@@ -678,13 +685,14 @@ class _FakeAudioStore:
             normalized = normalized.squeeze(0)
         file_path = Path(path)
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_bytes(b"audio")
-        self._audio_by_file[file_path.stat().st_ino] = normalized
+        token = uuid4().bytes
+        file_path.write_bytes(token)
+        self._audio_by_token[token] = normalized
 
     def read_audio(
         self, path: str, sampling_rate: int = 16000, preserve_channels: bool = False
     ):
-        tensor = self._audio_by_file.get(Path(path).stat().st_ino)
+        tensor = self._audio_by_token.get(Path(path).read_bytes())
         if tensor is None:
             raise FileNotFoundError(path)
         cloned = tensor.detach().clone()

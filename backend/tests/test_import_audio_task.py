@@ -1609,16 +1609,16 @@ async def test_single_request_uploads_share_one_concurrency_limit(
         "enforce_upload_concurrency",
         rate_limit.enforce_upload_concurrency,
     )
-    key = f"{rate_limit.RATE_LIMIT_KEY_PREFIX}:concurrency:upload_recording:1"
-    assert await rate_limit.acquire_concurrency_limit(key, 2)
-    assert await rate_limit.acquire_concurrency_limit(key, 2)
+    key = f"{rate_limit.RATE_LIMIT_KEY_PREFIX}:slots:upload_recording:1"
+    held = [await rate_limit.acquire_concurrency_limit(key, 2) for _ in range(2)]
+    assert all(held)
     source = env.tmp / "meeting.wav"
     source.write_bytes(b"RIFF....fakewavdata")
     try:
         refused = await _post(env, route, source)
     finally:
-        await rate_limit.release_concurrency_limit(key)
-        await rate_limit.release_concurrency_limit(key)
+        for token in held:
+            await rate_limit.release_concurrency_limit(key, token)
 
     assert refused.status_code == 429, refused.text
     assert _recording_count(env) == 0

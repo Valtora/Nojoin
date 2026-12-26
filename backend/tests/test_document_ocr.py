@@ -11,7 +11,10 @@ behaves identically on a developer host without it and in the worker image.
 
 from __future__ import annotations
 
+import io
+
 import pytest
+from PIL import Image
 
 from backend.models.document_page import PageParseMode
 from backend.processing.documents import ocr as ocr_module
@@ -92,13 +95,64 @@ def test_one_unreadable_image_does_not_lose_the_others(monkeypatch):
     assert "Readable content" in result
 
 
+@pytest.fixture
+def ocr_sizes(monkeypatch) -> list:
+    """The size of each picture Tesseract is given, which reads nothing in it."""
+    sizes: list = []
+
+    def read(handle, *, config, timeout):
+        assert timeout == ocr_module.OCR_TIMEOUT_SECONDS
+        sizes.append((handle.mode, *handle.size))
+        return ""
+
+    monkeypatch.setattr(ocr_module, "ocr_is_available", lambda: True)
+    monkeypatch.setattr("pytesseract.image_to_string", read)
+    return sizes
+
+
+def _picture(mode: str, size: tuple[int, int], image_format: str) -> VisionImage:
+    buffer = io.BytesIO()
+    Image.new(mode, size, "white").save(buffer, format=image_format)
+    return VisionImage(data=buffer.getvalue(), media_type="image/x")
+
+
+def test_a_black_and_white_a3_scan_at_600_dpi_is_read(ocr_sizes):
+    ocr_module.ocr_images([_picture("1", (7016, 9921), "PNG")])
+
+    assert ocr_sizes == [("L", 7016, 9921)]
+
+
+@pytest.mark.parametrize(
+    ("mode", "image_format", "read_as"),
+    [
+        ("RGB", "PNG", []),
+        ("RGB", "JPEG", [("RGB", 60, 40)]),
+        ("L", "PNG", [("L", 120, 80)]),
+    ],
+)
+def test_a_picture_that_needs_too_much_memory_is_halved_or_passed_over(
+    monkeypatch, ocr_sizes, mode, image_format, read_as
+):
+    """Only a JPEG can be decoded at half its size."""
+    monkeypatch.setattr(ocr_module, "MAX_OCR_BYTES", 120 * 80 * 4 - 1)
+    passed_over: list = []
+
+    ocr_module.ocr_images(
+        [_picture(mode, (120, 80), image_format)], on_passed_over=passed_over.append
+    )
+
+    assert ocr_sizes == read_as
+    expected = [] if read_as else [ocr_module.PictureTooLarge]
+    assert [type(reason) for reason in passed_over] == expected
+
+
 # ---------------------------------------------------------------------------
 # When the tier runs
 # ---------------------------------------------------------------------------
 
 
 def _writer(monkeypatch, *, ocr_result):
-    monkeypatch.setattr(documents_task, "ocr_images", lambda _images: ocr_result)
+    monkeypatch.setattr(documents_task, "ocr_images", lambda *_: ocr_result)
 
     class _Session:
         def add(self, _obj):
@@ -116,7 +170,6 @@ def _writer(monkeypatch, *, ocr_result):
         backend=None,
         use_vision=False,
         is_rendered=True,
-        already_parsed=0,
     )
 
 

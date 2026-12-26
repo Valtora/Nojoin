@@ -581,6 +581,7 @@ def _restore_backup_sync(request: _RestoreRequest):
                 )
 
                 stages._normalise_restored_recording_state(session, state)
+                stages._settle_restored_documents(session, state)
                 stages._keep_document_files_still_named(session, state)
                 stages._keep_recording_files_still_named(session, state)
 

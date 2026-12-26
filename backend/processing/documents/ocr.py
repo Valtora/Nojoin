@@ -17,11 +17,12 @@ conflict that pin exists to prevent.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import io
 import logging
 import shutil
-from typing import List, Optional, Sequence
+from typing import Callable, ContextManager, List, Optional, Sequence
 
 from backend.processing.engines.errors import is_task_interruption
 from backend.utils.vision import VisionImage
@@ -36,6 +37,29 @@ _TESSERACT_CONFIG = "--psm 3"
 # than content. Tesseract emits stray punctuation for a blank or purely
 # decorative page, and indexing that is worse than indexing nothing.
 MIN_USEFUL_OCR_CHARS = 24
+
+# Longest Tesseract may spend on one picture before it is stopped and the
+# picture passed over. A page takes about three seconds, and a 64 megapixel one
+# full of text took 17.
+OCR_TIMEOUT_SECONDS = 120
+
+# Memory one picture may take, decoded and converted for Tesseract. Scans set it:
+# an A3 sheet at 600 dpi is 70 megapixels, which is 140 MB in black and white,
+# 280 MB in colour and 560 MB with transparency. Pillow opens nothing over 178
+# megapixels, and up to there black and white and greyscale always fit.
+MAX_OCR_BYTES = 600_000_000
+
+# Bytes a pixel by Pillow's mode, decoded and then converted by _ocr_one.
+_BYTES_A_PIXEL = {"1": 1 + 1, "L": 1, "P": 1 + 4, "RGB": 4}
+_BYTES_A_PIXEL_OTHERWISE = 4 + 4
+
+
+class PictureTooLarge(RuntimeError):
+    """The picture has more pixels than OCR reads."""
+
+
+class OcrTooSlow(RuntimeError):
+    """Tesseract did not finish the picture within ``OCR_TIMEOUT_SECONDS``."""
 
 
 @functools.lru_cache(maxsize=1)
@@ -61,20 +85,51 @@ def _ocr_one(image: VisionImage) -> str:
     import pytesseract
     from PIL import Image
 
-    with Image.open(io.BytesIO(image.data)) as handle:
+    try:
+        handle: Image.Image = Image.open(io.BytesIO(image.data))
+    except Image.DecompressionBombError as exc:
+        raise PictureTooLarge(str(exc)) from exc
+    with handle:
+        if _bytes_needed(handle) > MAX_OCR_BYTES:
+            # Decodes a large JPEG at half its size. Other formats ignore it.
+            handle.draft(None, (handle.width // 2, handle.height // 2))
+        if _bytes_needed(handle) > MAX_OCR_BYTES:
+            raise PictureTooLarge(f"{handle.width} x {handle.height} {handle.mode}")
         # Tesseract wants no alpha channel, and a page render may carry one.
-        if handle.mode not in ("L", "RGB"):
+        if handle.mode == "1":
+            handle = handle.convert("L")
+        elif handle.mode not in ("L", "RGB"):
             handle = handle.convert("RGB")
-        return pytesseract.image_to_string(handle, config=_TESSERACT_CONFIG)
+        try:
+            return pytesseract.image_to_string(
+                handle, config=_TESSERACT_CONFIG, timeout=OCR_TIMEOUT_SECONDS
+            )
+        except pytesseract.TesseractError:
+            raise
+        except RuntimeError as exc:
+            # How pytesseract reports its timeout.
+            raise OcrTooSlow(str(exc)) from exc
 
 
-def ocr_images(images: Sequence[VisionImage]) -> Optional[str]:
+def _bytes_needed(handle) -> int:
+    each = _BYTES_A_PIXEL.get(handle.mode, _BYTES_A_PIXEL_OTHERWISE)
+    return handle.width * handle.height * each
+
+
+def ocr_images(
+    images: Sequence[VisionImage],
+    working: Callable[[], ContextManager[None]] = contextlib.nullcontext,
+    on_passed_over: Callable[[Exception], None] = lambda reason: None,
+) -> Optional[str]:
     """Transcribe one page's images, or None when nothing useful came back.
 
     Returns None rather than an empty string so the caller can distinguish "OCR
     found nothing" from "OCR was never run", which decide different things: the
     first leaves the page on its structural text, the second may still be worth
-    warning about.
+    warning about. ``working`` is entered around each picture, to count the time
+    against the document's limit (``DocumentLimits.working``).
+    ``on_passed_over`` gets the ``PictureTooLarge`` or ``OcrTooSlow`` of each
+    picture left out for its size or its time.
     """
     if not images or not ocr_is_available():
         return None
@@ -82,11 +137,14 @@ def ocr_images(images: Sequence[VisionImage]) -> Optional[str]:
     fragments: List[str] = []
     for index, image in enumerate(images):
         try:
-            text = _ocr_one(image)
+            with working():
+                text = _ocr_one(image)
         except Exception as e:  # noqa: BLE001 -- boundary: one unreadable image is survivable
             if is_task_interruption(e):
                 raise
             logger.warning("OCR failed on image %s: %s", index, e)
+            if isinstance(e, (PictureTooLarge, OcrTooSlow)):
+                on_passed_over(e)
             continue
         cleaned = (text or "").strip()
         if cleaned:

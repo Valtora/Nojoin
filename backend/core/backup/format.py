@@ -287,6 +287,12 @@ RESTORED_RECORDING_INTERRUPTED_MESSAGE = (
 )
 
 
+RESTORED_DOCUMENT_INTERRUPTED_MESSAGE = (
+    "This file was still being read when the backup was taken, so it has to be read "
+    "again."
+)
+
+
 RESTORED_REPROCESS_INTERRUPTED_MESSAGE = (
     "This recording was being reprocessed when the backup was taken, so it was "
     "restored with its previous transcript. Reprocess it to finish."

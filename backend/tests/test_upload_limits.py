@@ -1,13 +1,16 @@
+import asyncio
 import io
 
 import anyio
 import pytest
 from fastapi import HTTPException, UploadFile
 
+from backend.utils import rate_limit
 from backend.utils.rate_limit import (
     acquire_concurrency_limit,
     enforce_upload_concurrency,
     release_concurrency_limit,
+    renew_concurrency_slot,
 )
 from backend.utils.upload_limit import (
     UPLOAD_LIMIT_BACKUP,
@@ -132,22 +135,99 @@ async def test_stream_and_validate_upload_replaces_existing_destination(tmp_path
 @pytest.mark.anyio
 async def test_concurrency_limiting_in_memory():
     key = "test_key_concurrency_limiting"
-    # Reset state to clean
-    await release_concurrency_limit(key)
-
-    assert await acquire_concurrency_limit(key, limit=2) is True
-    assert await acquire_concurrency_limit(key, limit=2) is True
+    first = await acquire_concurrency_limit(key, limit=2)
+    second = await acquire_concurrency_limit(key, limit=2)
+    assert first and second
     # Acquire 3 -> fails
-    assert await acquire_concurrency_limit(key, limit=2) is False
+    assert await acquire_concurrency_limit(key, limit=2) is None
 
     # Release one
-    await release_concurrency_limit(key)
+    await release_concurrency_limit(key, first)
     # Acquire again -> succeeds
-    assert await acquire_concurrency_limit(key, limit=2) is True
+    third = await acquire_concurrency_limit(key, limit=2)
+    assert third
 
     # Cleanup
-    await release_concurrency_limit(key)
-    await release_concurrency_limit(key)
+    await release_concurrency_limit(key, second)
+    await release_concurrency_limit(key, third)
+
+
+@pytest.mark.anyio
+async def test_only_a_slot_nobody_renews_runs_out(monkeypatch):
+    """An upload renews its slot while it runs; one whose process stopped does not."""
+    monkeypatch.setattr(rate_limit, "SLOT_SECONDS", 1)
+    monkeypatch.setattr(rate_limit, "SLOT_RENEW_SECONDS", 0.05)
+    key = f"{rate_limit.RATE_LIMIT_KEY_PREFIX}:slots:test_renewed:1"
+
+    assert await acquire_concurrency_limit(key, limit=2)
+    async with enforce_upload_concurrency(None, "test_renewed", "1", limit=2):
+        assert await acquire_concurrency_limit(key, limit=2) is None
+        await asyncio.sleep(1.2)
+
+        left = await acquire_concurrency_limit(key, limit=2)
+        assert left
+        assert await acquire_concurrency_limit(key, limit=2) is None
+    await release_concurrency_limit(key, left)
+
+
+class _SortedSets:
+    """Just enough Redis for the slots, in memory. It is its own pipeline."""
+
+    def __init__(self) -> None:
+        self.sets: dict[str, dict[str, float]] = {}
+        self.replies: list[int] = []
+
+    def pipeline(self, transaction: bool):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        self.replies = []
+
+    def zremrangebyscore(self, key, _lowest, highest):
+        kept = {k: v for k, v in self.sets.get(key, {}).items() if v > highest}
+        self.sets[key] = kept
+        self.replies.append(0)
+
+    def zadd(self, key, members, xx=False):
+        held = self.sets.setdefault(key, {})
+        held.update({k: v for k, v in members.items() if not xx or k in held})
+        self.replies.append(0)
+
+    def zcard(self, key):
+        self.replies.append(len(self.sets[key]))
+
+    def expire(self, _key, _seconds):
+        self.replies.append(1)
+
+    async def execute(self):
+        return self.replies
+
+    async def zrem(self, key, member):
+        self.sets[key].pop(member, None)
+
+
+@pytest.mark.anyio
+async def test_a_renewal_keeps_a_slot_on_redis_until_it_is_given_back(monkeypatch):
+    server = _SortedSets()
+
+    async def connect():
+        return server
+
+    monkeypatch.setattr(rate_limit, "_get_redis", connect)
+    token = await acquire_concurrency_limit("slots", limit=1)
+    assert token
+    server.sets["slots"][token] = 0
+
+    await renew_concurrency_slot("slots", token)
+    assert await acquire_concurrency_limit("slots", limit=1) is None
+
+    await release_concurrency_limit("slots", token)
+    # One already on its way when the upload ended.
+    await renew_concurrency_slot("slots", token)
+    assert await acquire_concurrency_limit("slots", limit=1)
 
 
 @pytest.mark.anyio
