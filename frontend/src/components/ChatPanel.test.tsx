@@ -40,6 +40,15 @@ vi.mock("@/lib/api", async () => ({
   getTags: () => Promise.resolve([]),
 }));
 
+const FIRST_CAPTURE = "00000000-0000-4000-8000-000000000001";
+const SECOND_CAPTURE = "00000000-0000-4000-8000-000000000002";
+vi.mock("@/components/notes/NoteFiles", async () => ({
+  ...(await vi.importActual<typeof import("@/components/notes/NoteFiles")>("@/components/notes/NoteFiles")),
+  // The page has the first capture's note; the second's is gone.
+  useCaptureNote: (noteId: string) =>
+    noteId === FIRST_CAPTURE ? { kind: "point", anchor_ms: 65_000, body: "Budget slide" } : null,
+}));
+
 vi.mock("@/lib/api/cliOauth", () => ({
   getCliOAuthStatus: () => getCliOAuthStatus(),
 }));
@@ -286,7 +295,7 @@ describe("ChatPanel notes proposals", () => {
     act(() => { request[2]("Proposed."); request[6]?.(7, proposal); request[3](); });
 
     expect(panel()).toHaveAccessibleName("Proposed notes, not saved");
-    expect(panel()).toHaveAccessibleDescription("Nothing is saved until you accept.");
+    expect(panel()).toHaveAccessibleDescription("4 more changed lines are not shown. Nothing is saved until you accept.");
     expect(panel()).toHaveTextContent("10 lines added, 1 removed");
     expect(screen.getByText("- Launch in April").textContent).toBe("Removed: - Launch in April");
     expect(notesUpdated).not.toHaveBeenCalled();
@@ -296,6 +305,7 @@ describe("ChatPanel notes proposals", () => {
     expect(screen.queryByText("- Step 9")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show all 12 lines" }));
     expect(screen.getByText("- Step 9")).toBeInTheDocument();
+    expect(panel()).toHaveAccessibleDescription("Nothing is saved until you accept.");
 
     decideNotesProposal.mockResolvedValue(answer({ status: "accepted" }));
     accept();
@@ -321,6 +331,62 @@ describe("ChatPanel notes proposals", () => {
     // Still there to read, and to put away.
     expect(screen.getByText("- Launch in May")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+  });
+
+  it("withholds Accept while the notes are being written, then judges it by the new notes", async () => {
+    const busy = { canEditNotes: true, notesBusy: "The meeting notes are being generated" };
+    const { rerender } = render(<ChatPanel {...busy} notesRevision="r1" />);
+    await screen.findByText("Proposed.");
+
+    expect(panel()).toHaveAccessibleDescription(/being generated, so these cannot be accepted yet\.$/);
+    expect(screen.queryByRole("button", { name: "Accept" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
+
+    rerender(<ChatPanel canEditNotes notesRevision="r1" />);
+    expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+    rerender(<ChatPanel canEditNotes notesRevision="r2" />);
+    expect(panel()).toHaveAccessibleName("Proposed notes, out of date");
+  });
+
+  it("reads a proposal again when the notes move, for one accepted in another tab", async () => {
+    const { rerender } = render(<ChatPanel canEditNotes notesRevision="r1" />);
+    await screen.findByText("Proposed.");
+    getChatHistory.mockResolvedValue([answer({ status: "accepted" })]);
+
+    rerender(<ChatPanel canEditNotes notesRevision="r2" />);
+
+    await waitFor(() => expect(panel()).toHaveAccessibleName("Proposed notes, accepted"));
+    expect(getChatHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it("names a capture by its time and caption, and shows a Markdown line break", async () => {
+    getChatHistory.mockResolvedValue([answer({
+      status: "pending",
+      base_revision: "r1",
+      changes: [[
+        { kind: "removed", text: `[[capture:${FIRST_CAPTURE}]]` },
+        { kind: "added", text: `[[capture:${SECOND_CAPTURE}]]` },
+        { kind: "removed", text: "- One" },
+        { kind: "added", text: "- One  " },
+      ]],
+    })]);
+    render(<ChatPanel canEditNotes notesRevision="r1" />);
+    await screen.findByText("Proposed.");
+
+    expect(screen.getAllByRole("listitem").map((line) => line.textContent)).toEqual([
+      "−Removed: Screen capture at 01:05: Budget slide",
+      "+Added: Screen capture",
+      "−Removed: - One",
+      "+Added: - One  ↵line break",
+    ]);
+  });
+
+  it("says an answer with nothing in it is over, rather than still thinking", async () => {
+    getChatHistory.mockResolvedValue([{ ...answer(proposal), content: "", notes_proposal: undefined }]);
+    render(<ChatPanel canEditNotes notesRevision="r1" />);
+
+    expect(await screen.findByText("No answer was written. Ask again.")).toBeInTheDocument();
+    expect(screen.queryByText("Thinking...")).not.toBeInTheDocument();
   });
 
   it.each([

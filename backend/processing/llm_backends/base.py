@@ -925,9 +925,13 @@ Preserve the same schema and do not invent facts not supported by the original t
             return render_transcript_for_llm(session, recording_id, live=live)
 
     def _propose_chat_notes(
-        self, recording_id: int, new_notes: str, meeting_notes: str
+        self, recording_id: int, written: list[str | None], meeting_notes: str
     ) -> Generator[Any, None, None]:
         """Yield what the notes tool wrote as a proposal, and what the chat says.
+
+        ``written`` is the notes from each call of the tool in one answer, None
+        for a call the output limit cut off. An answer makes one proposal, of
+        the last notes written in full.
 
         Nothing is saved here, whatever the model sent: the caller keeps the
         proposal on the answer, and ``PUT /notes``'s save runs only once the
@@ -937,9 +941,12 @@ Preserve the same schema and do not invent facts not supported by the original t
         from backend.utils.notes_proposal import (
             NOTES_PROPOSED,
             NOTES_UNCHANGED,
+            NOTES_UNFINISHED,
             propose_notes,
         )
 
+        if not written or not recording_id:
+            return
         if not self._notes_editor:
             logger.warning(
                 "Ignored a notes tool call on recording %s from a chat that may "
@@ -947,11 +954,15 @@ Preserve the same schema and do not invent facts not supported by the original t
                 recording_id,
             )
             return
-        proposal = propose_notes(new_notes, meeting_notes)
+        complete = [notes for notes in written if notes]
+        proposal = propose_notes(complete[-1], meeting_notes) if complete else None
         if proposal is not None:
             yield {"notes_proposal": proposal}
+            says = NOTES_PROPOSED
+        else:
+            says = NOTES_UNCHANGED if complete else NOTES_UNFINISHED
         # A paragraph of its own, after any text the model wrote.
-        yield f"\n\n{NOTES_PROPOSED if proposal else NOTES_UNCHANGED}"
+        yield f"\n\n{says}"
 
 
 def live_call_backend(backend: Any) -> Any:

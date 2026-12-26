@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, X } from "lucide-react";
 
 import Button from "@/components/ui/Button";
+import { noteFileTimeMs, noteFileWhere, useCaptureNote } from "@/components/notes/NoteFiles";
 import { SurfaceBase } from "@/components/ui/SurfaceBase";
 import { TOUCH_TARGET_HEIGHT } from "@/components/ui/touchTarget";
 import { decideNotesProposal, notesConflictOf } from "@/lib/api";
@@ -37,7 +38,7 @@ const counted = (count: number) => `${count} ${count === 1 ? "line" : "lines"}`;
 /** What the panel says about a proposal: its title, and a line by the choice. */
 function proposalWords(
   proposal: NotesProposal,
-  { outOfDate, canEdit }: { outOfDate: boolean; canEdit: boolean },
+  { outOfDate, canEdit, notesBusy }: { outOfDate: boolean; canEdit: boolean; notesBusy?: string | null },
 ): [title: string, detail: string] {
   if (proposal.status === "accepted") {
     return ["Proposed notes, accepted", "They are saved as the meeting notes."];
@@ -54,6 +55,7 @@ function proposalWords(
       "The meeting notes have changed since these were proposed, so these cannot be accepted. Ask again to change the current notes.",
     ];
   }
+  if (notesBusy) return ["Proposed notes, not saved", `${notesBusy}, so these cannot be accepted yet.`];
   return ["Proposed notes, not saved", "Nothing is saved until you accept."];
 }
 
@@ -67,6 +69,23 @@ function firstLines(changes: NotesProposalLine[][], limit: number): NotesProposa
     left -= lines.length;
   }
   return shown;
+}
+
+/** A capture's line, by its time and caption where the page has its note. */
+function CaptureName({ noteId }: { noteId: string }) {
+  const note = useCaptureNote(noteId);
+  if (!note) return "Screen capture";
+  return `Screen capture ${noteFileWhere(note, noteFileTimeMs(note)).place}: ${note.body}`;
+}
+
+/** What a line of the notes says, with what it would not show by itself put in words. */
+function LineText({ kind, text }: NotesProposalLine) {
+  const noteId = captureMarkerId(text);
+  if (noteId) return <CaptureName noteId={noteId} />;
+  if (!text) return <>{"\u00a0"}<span className="sr-only">empty line</span></>;
+  // Markdown breaks a line that ends with two spaces.
+  const breaks = kind !== "same" && text.endsWith("  ");
+  return <>{text}{breaks && <><span aria-hidden="true">↵</span><span className="sr-only">line break</span></>}</>;
 }
 
 /** Each place that changes, with a rule between one and the next. */
@@ -86,7 +105,7 @@ function ChangedLines({ id, changes, limit }: { id: string; changes: NotesPropos
                 <span aria-hidden="true" className="w-2 shrink-0 select-none">{sign}</span>
                 <span className="min-w-0 whitespace-pre-wrap break-words">
                   {spoken && <span className="sr-only">{spoken}</span>}
-                  {captureMarkerId(text) ? "Screen capture" : text || <>{"\u00a0"}<span className="sr-only">empty line</span></>}
+                  <LineText kind={kind} text={text} />
                 </span>
               </li>
             );
@@ -107,6 +126,7 @@ export default function ChatNotesProposal({
   messageId,
   proposal,
   canEdit,
+  notesBusy,
   notesRevision,
   onDecided,
   onNotesUpdate,
@@ -116,6 +136,8 @@ export default function ChatNotesProposal({
   messageId: number;
   proposal: NotesProposal;
   canEdit: boolean;
+  /** Why no notes can be saved for now, as the start of a sentence. */
+  notesBusy?: string | null;
   /** The revision of the notes the page shows. */
   notesRevision?: string;
   onDecided: (message: ChatMessage) => void;
@@ -139,7 +161,8 @@ export default function ChatNotesProposal({
   const changes = proposal.changes ?? [];
   const lines = changes.flat();
   const count = (kind: NotesProposalLine["kind"]) => lines.filter((line) => line.kind === kind).length;
-  const [title, detail] = proposalWords(proposal, { outOfDate, canEdit });
+  const unseen = expanded ? 0 : lines.slice(PREVIEW_LINES).filter((line) => line.kind !== "same").length;
+  const [title, detail] = proposalWords(proposal, { outOfDate, canEdit, notesBusy });
 
   // The button pressed can go with the choice, and focus with it.
   const chose = useRef(false);
@@ -215,10 +238,12 @@ export default function ChatNotesProposal({
         </>
       )}
       {/* By the buttons, where a long proposal's reader is when they choose. */}
-      <p id={`${ids}detail`} className={cn("px-3 pb-2 text-xs text-contrast-helper", pending && "pt-2")}>{detail}</p>
+      <p id={`${ids}detail`} className={cn("px-3 pb-2 text-xs text-contrast-helper", pending && "pt-2")}>
+        {pending && unseen > 0 && `${unseen} more changed ${unseen === 1 ? "line is" : "lines are"} not shown. `}{detail}
+      </p>
       {pending && (
         <div className="flex flex-wrap items-center gap-2 px-3 pb-3">
-          {canEdit && !outOfDate && (
+          {canEdit && !outOfDate && !notesBusy && (
             <Button
               variant="primary"
               size="sm"

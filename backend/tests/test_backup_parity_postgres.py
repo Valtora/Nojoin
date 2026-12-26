@@ -31,6 +31,7 @@ from backend.models.calendar import (
     CalendarEvent,
     CalendarSource,
 )
+from backend.models.chat import ChatMessage
 from backend.models.document import Document
 from backend.models.document_page import DocumentPage
 from backend.models.mcp_write_audit import McpWriteAudit
@@ -56,6 +57,7 @@ from backend.utils.canonical_pipeline import (
 from backend.utils.canonical_pipeline.queries import get_canonical_transcript_revision
 from backend.utils.canonical_pipeline.startup import process_startup_cutover_recording
 from backend.utils.config_manager import config_manager
+from backend.utils.notes_proposal import accept_proposal, propose_notes
 from backend.utils.speaker_names.sources import AUTHORITY, SOURCE_LLM, SOURCE_USER
 from backend.worker.tasks import finalize_restored_recording_task
 
@@ -105,6 +107,44 @@ def _counts(engine: Engine) -> dict[str, int]:
             table: session.exec(select(func.count()).select_from(model)).one()
             for table, model in runtime.MODELS
         }
+
+
+@pytest.mark.usefixtures("stub_celery_dispatch")
+def test_notes_chat_proposed_can_be_accepted_after_a_restore(engine: Engine) -> None:
+    with Session(engine) as session:
+        owner, recording = _owner_and_meeting(session)
+        _add(
+            session,
+            Transcript(
+                recording_id=recording.id,
+                text="Morning all.",
+                notes="# Notes",
+                transcript_status="completed",
+            ),
+            ChatMessage(
+                recording_id=recording.id,
+                user_id=owner.id,
+                role="assistant",
+                content="Proposed.",
+                notes_proposal=propose_notes("# Notes\n- Launch in May", "# Notes"),
+            ),
+        )
+        session.commit()
+
+    _restore(_back_up(), "clear")
+
+    with Session(engine) as session:
+        answer = session.exec(select(ChatMessage)).one()
+        # The finalising task a restore queues sets this, and is stubbed here.
+        recording = session.exec(select(Recording)).one()
+        recording.status = RecordingStatus.PROCESSED
+        accept_proposal(session, answer.recording_id, answer.id, answer.user_id)
+        session.commit()
+        notes = session.exec(select(Transcript.notes)).one()
+        assert (answer.notes_proposal, notes) == (
+            {"status": "accepted"},
+            "# Notes\n- Launch in May",
+        )
 
 
 @pytest.mark.usefixtures("stub_celery_dispatch")

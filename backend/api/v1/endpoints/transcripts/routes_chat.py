@@ -41,7 +41,12 @@ from backend.utils.live_speaker_labels import render_indexed_transcript_for_llm
 from backend.utils.llm_config import CLI_PROVIDER, resolve_llm_config_async
 from backend.utils.meeting_notes import escape_prompt_attribute, fenced_document_text
 from backend.utils.note_attachments import unread_attachment_ids
-from backend.utils.notes_proposal import accept_proposal, dismiss_proposal
+from backend.utils.notes_proposal import (
+    NOTES_BUSY_CODE,
+    NotesBusy,
+    accept_proposal,
+    dismiss_proposal,
+)
 from backend.utils.notes_revision import NOTES_CONFLICT_CODE, NotesConflict
 from backend.utils.nul_chars import strip_nul
 
@@ -154,8 +159,9 @@ async def accept_notes_proposal(
     Save the meeting notes one of the caller's chat answers proposed.
 
     Refused with 409 ``notes_conflict``, as ``PUT /notes`` is, when the notes
-    changed since the proposal was made. An answer already decided is returned
-    as it stands.
+    changed since the proposal was made, and with 409 ``notes_busy`` while the
+    notes are being generated or the meeting is being processed, since that run
+    would write over them. An answer already decided is returned as it stands.
     """
     grant = await resolve_grant(
         grant, db, recording_id, current_user, owned=_get_owned_recording
@@ -163,6 +169,15 @@ async def accept_notes_proposal(
     try:
         return await _decide_notes_proposal(
             accept_proposal, grant.recording, message_id, db, current_user
+        )
+    except NotesBusy:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": NOTES_BUSY_CODE,
+                "message": "The meeting is being processed or its notes are being "
+                "generated. Try again once that has finished.",
+            },
         )
     except NotesConflict as conflict:
         raise HTTPException(

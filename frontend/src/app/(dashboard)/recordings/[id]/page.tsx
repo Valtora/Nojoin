@@ -145,6 +145,13 @@ export default function RecordingPage({ params }: PageProps) {
   // Chat answers from the transcript so far only while it is still being
   // produced, not while a finished one's notes or speakers are regenerated.
   const transcriptInProgress = showCaptureSlot && recording.transcript?.transcript_status !== "completed";
+  const notesGenerating = isGeneratingNotes || recording.transcript?.notes_status === "generating";
+  // As the Meeting notes tab: read-only in flight, and while a run writes them.
+  const notesBusy = notesGenerating
+    ? "The meeting notes are being generated"
+    : showCaptureSlot
+      ? "The meeting is still being processed"
+      : null;
   const sideColumnCollapsed = isSpeakerPanelCollapsed && isChatPanelCollapsed;
   const sideColumnSize = sideColumnOpeningSize(columnsWidth ?? 0, isCompact);
 
@@ -259,9 +266,7 @@ export default function RecordingPage({ params }: PageProps) {
       onRedo={handleRedo}
       onActiveEditUtteranceChange={setActiveTranscriptEditId}
       onExport={() => { if (canExport) setShowExportModal(true); }}
-      isGeneratingNotes={
-        isGeneratingNotes || recording.transcript?.notes_status === "generating"
-      }
+      isGeneratingNotes={notesGenerating}
       notesCanUndo={notesHistory.length > 0}
       notesCanRedo={notesFuture.length > 0}
       onNotesChange={handleNotesChange}
@@ -336,6 +341,7 @@ export default function RecordingPage({ params }: PageProps) {
                   <ChatPanel
                     inFlight={transcriptInProgress}
                     canEditNotes={canEditRecording(recording)}
+                    notesBusy={notesBusy}
                     notesRevision={recording.transcript?.notes_revision}
                     onNotesUpdate={fetchRecording}
                   />
@@ -394,6 +400,7 @@ export default function RecordingPage({ params }: PageProps) {
                       chatPanelHeight={compactChatPanelHeight}
                       onChatPanelHeightChange={setChatPanelHeight}
                       canEditNotes={canEditRecording(recording)}
+                      notesBusy={notesBusy}
                       notesRevision={recording.transcript?.notes_revision}
                       onNotesUpdate={fetchRecording}
                       onResizeDragging={setIsPanelResizing}

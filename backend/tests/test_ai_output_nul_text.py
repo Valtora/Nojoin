@@ -69,6 +69,7 @@ from backend.utils.meeting_edge import (
 from backend.utils.meeting_intelligence import (
     parse_automatic_meeting_intelligence_response,
 )
+from backend.utils.notes_proposal import NOTES_PROPOSED, NOTES_UNFINISHED
 from backend.utils.notes_structure_generator import parse_generated_notes_structure
 from backend.utils.speaker_name_suggestions import parse_speaker_inference_response
 
@@ -366,7 +367,7 @@ def test_the_chat_notes_tool_proposes_notes_without_nul() -> None:
 
     replies = list(
         backend._propose_chat_notes(
-            1, "# Notes\x00\n- Launch moves to May", "# Notes\n"
+            1, ["# Notes\x00\n- Launch moves to May"], "# Notes\n"
         )
     )
 
@@ -383,7 +384,7 @@ def test_the_chat_notes_tool_proposes_only_the_captures_the_notes_had() -> None:
 
     replies = list(
         backend._propose_chat_notes(
-            1, f"# Notes\n\n- Launch\n\n{second}\n\n{unknown}", before
+            1, [f"# Notes\n\n- Launch\n\n{second}\n\n{unknown}"], before
         )
     )
 
@@ -391,23 +392,24 @@ def test_the_chat_notes_tool_proposes_only_the_captures_the_notes_had() -> None:
 
 
 class _AnthropicToolStream:
-    """An Anthropic chat stream whose one event is a notes tool call."""
+    """An Anthropic chat stream of nothing but notes tool calls."""
 
-    def __init__(self, arguments: str) -> None:
-        self.arguments = arguments
+    def __init__(self, *calls: str) -> None:
+        self.calls = calls
 
     def __iter__(self):
-        yield SimpleNamespace(
-            type="content_block_start",
-            content_block=SimpleNamespace(
-                type="tool_use", name="propose_meeting_notes"
-            ),
-        )
-        yield SimpleNamespace(
-            type="content_block_delta",
-            delta=SimpleNamespace(type="input_json_delta", partial_json=self.arguments),
-        )
-        yield SimpleNamespace(type="content_block_stop")
+        for arguments in self.calls:
+            yield SimpleNamespace(
+                type="content_block_start",
+                content_block=SimpleNamespace(
+                    type="tool_use", name="propose_meeting_notes"
+                ),
+            )
+            yield SimpleNamespace(
+                type="content_block_delta",
+                delta=SimpleNamespace(type="input_json_delta", partial_json=arguments),
+            )
+            yield SimpleNamespace(type="content_block_stop")
 
     def __enter__(self):
         return self
@@ -416,23 +418,22 @@ class _AnthropicToolStream:
         return False
 
 
-def _anthropic_client(arguments: str) -> SimpleNamespace:
+def _anthropic_client(*calls: str) -> SimpleNamespace:
     return SimpleNamespace(
-        messages=SimpleNamespace(
-            stream=lambda **_kwargs: _AnthropicToolStream(arguments)
+        messages=SimpleNamespace(stream=lambda **_kwargs: _AnthropicToolStream(*calls))
+    )
+
+
+def _openai_client(*calls: str) -> SimpleNamespace:
+    parts = [
+        SimpleNamespace(
+            index=index,
+            function=SimpleNamespace(name="propose_meeting_notes", arguments=arguments),
         )
-    )
-
-
-def _openai_client(arguments: str) -> SimpleNamespace:
-    call = SimpleNamespace(
-        index=0,
-        function=SimpleNamespace(name="propose_meeting_notes", arguments=arguments),
-    )
+        for index, arguments in enumerate(calls)
+    ]
     chunk = SimpleNamespace(
-        choices=[
-            SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=[call]))
-        ]
+        choices=[SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=parts))]
     )
     return SimpleNamespace(
         chat=SimpleNamespace(
@@ -441,26 +442,11 @@ def _openai_client(arguments: str) -> SimpleNamespace:
     )
 
 
-@pytest.mark.parametrize(
-    ("backend_class", "client"),
-    [
-        (AnthropicLLMBackend, _anthropic_client),
-        (OpenAILLMBackend, _openai_client),
-    ],
-    ids=["anthropic", "openai"],
-)
-def test_chat_notes_tool_arguments_are_decoded_without_nul(
-    mapped_transcript, written, backend_class, client
-) -> None:
-    """Anthropic and OpenAI stream the tool's arguments as JSON text. A raw NUL
-    in it failed the decode, so the edit was logged and lost."""
+def _chat_replies(backend_class, client: SimpleNamespace) -> list[Any]:
     backend = object.__new__(backend_class)
     backend.model = "test-model"
-    backend.client = client(
-        written(json.dumps({"content": "# Notes\x00\n- Launch moves to May"}))
-    )
-
-    replies = list(
+    backend.client = client
+    return list(
         backend.for_notes_editor().ask_question_streaming(
             user_question="Move the launch to May in the notes.",
             meeting_notes="# Notes\n",
@@ -469,4 +455,39 @@ def test_chat_notes_tool_arguments_are_decoded_without_nul(
         )
     )
 
+
+tool_streaming_backends = pytest.mark.parametrize(
+    ("backend_class", "client"),
+    [
+        (AnthropicLLMBackend, _anthropic_client),
+        (OpenAILLMBackend, _openai_client),
+    ],
+    ids=["anthropic", "openai"],
+)
+
+
+@tool_streaming_backends
+def test_chat_notes_tool_arguments_are_decoded_without_nul(
+    mapped_transcript, written, backend_class, client
+) -> None:
+    """Anthropic and OpenAI stream the tool's arguments as JSON text. A raw NUL
+    in it failed the decode, so the edit was logged and lost."""
+    arguments = written(json.dumps({"content": "# Notes\x00\n- Launch moves to May"}))
+
+    replies = _chat_replies(backend_class, client(arguments))
+
     assert _proposed(replies) == CHAT_NOTES
+
+
+@tool_streaming_backends
+def test_an_answer_makes_one_proposal_and_says_when_it_was_cut_off(
+    mapped_transcript, backend_class, client
+) -> None:
+    first, last = (json.dumps({"content": text}) for text in ("# First", CHAT_NOTES))
+    cut_off = last[:-8]
+
+    replies = _chat_replies(backend_class, client(first, last, cut_off))
+
+    assert _proposed(replies) == CHAT_NOTES
+    assert replies[1:] == [f"\n\n{NOTES_PROPOSED}"]
+    assert _chat_replies(backend_class, client(cut_off)) == [f"\n\n{NOTES_UNFINISHED}"]

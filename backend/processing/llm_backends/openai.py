@@ -570,20 +570,19 @@ class OpenAILLMBackend(LLMBackend):
                             )
 
             # Process accumulated tool calls
-            for idx, tool_data in tool_calls_accumulator.items():
+            written: list[str | None] = []
+            for tool_data in tool_calls_accumulator.values():
                 if tool_data["name"] == NOTES_TOOL:
                     try:
                         # A raw NUL would fail json.loads, losing the edit (#1142).
                         args = json_loads_without_nul(tool_data["arguments"])
-                        new_notes = args.get("content")
-                        if new_notes and recording_id:
-                            yield from self._propose_chat_notes(
-                                recording_id, new_notes, meeting_notes
-                            )
+                        written.append(args.get("content"))
                     except json.JSONDecodeError:
                         logger.error(
                             "Failed to parse tool arguments for %s", NOTES_TOOL
                         )
+                        written.append(None)
+            yield from self._propose_chat_notes(recording_id, written, meeting_notes)
 
         except NotesRunCancelled:
             raise

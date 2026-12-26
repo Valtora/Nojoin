@@ -69,6 +69,8 @@ interface RecordingSideColumnProps {
   onChatPanelHeightChange: (height: number) => void;
   /** Whether the reader may save the notes, for the ones Chat proposes. */
   canEditNotes?: boolean;
+  /** Why no notes can be saved for now, as Chat takes it. */
+  notesBusy?: string | null;
   /** The revision of the notes the page shows. */
   notesRevision?: string;
   onNotesUpdate: () => unknown;
@@ -209,6 +211,7 @@ export default function RecordingSideColumn({
   chatPanelHeight,
   onChatPanelHeightChange,
   canEditNotes,
+  notesBusy,
   notesRevision,
   onNotesUpdate,
   onResizeDragging,
@@ -253,6 +256,7 @@ export default function RecordingSideColumn({
           <ChatPanel
             inFlight={inFlight}
             canEditNotes={canEditNotes}
+            notesBusy={notesBusy}
             notesRevision={notesRevision}
             onNotesUpdate={onNotesUpdate}
             onCollapse={() => setChatPanelCollapsed(true)}
@@ -323,6 +327,7 @@ export default function RecordingSideColumn({
         <ChatPanel
           inFlight={inFlight}
           canEditNotes={canEditNotes}
+          notesBusy={notesBusy}
           notesRevision={notesRevision}
           onNotesUpdate={onNotesUpdate}
           onCollapse={() => setChatPanelCollapsed(true)}

@@ -343,7 +343,8 @@ def escape_prompt_attribute(value: str) -> str:
     return (value or "").replace('"', "'").replace("<", "").replace(">", "")
 
 
-_DOCUMENT_FENCE = re.compile(r"<(?=\s*/?\s*attached_document)", re.IGNORECASE)
+# Whatever stands between the bracket and the name, short of another bracket.
+_DOCUMENT_FENCE = re.compile(r"<(?=[^\w<]*attached_document)", re.IGNORECASE)
 
 
 def fenced_document_text(text: str) -> str:

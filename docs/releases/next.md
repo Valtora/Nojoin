@@ -25,7 +25,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - `GET /api/v1/settings` tells a caller who is not an administrator only that an API key is set, as `***`, and leaves out `worker_url`, `recordings_directory`, `ollama_api_url`, `secondary_ollama_api_url`, `transcription_endpoint_url` and `transcription_endpoint_cloudflare_account_id` (#1361).
 - Recordings no longer carry `audio_path`, and documents no longer carry `file_path`. Download the files through their own routes, as before (#1361).
 - Creating, updating and merging people under `/api/v1/speakers/` answers with the person as the list gives them, tags included, without `embedding`, `embedding_version` and `user_id` (#1361).
-- `POST /api/v1/transcripts/{id}/chat` no longer changes the meeting notes or sends `event: notes_update`. When the answer proposes notes it sends `event: notes_proposal` with the `message_id` and the `notes_proposal`, and `POST /api/v1/transcripts/{id}/chat/{message_id}/notes-proposal/accept` saves them (#1365).
+- `POST /api/v1/transcripts/{id}/chat` no longer changes the meeting notes or sends `event: notes_update`. When the answer proposes notes it sends `event: notes_proposal` with the `message_id` and the `notes_proposal`, and `POST /api/v1/transcripts/{id}/chat/{message_id}/notes-proposal/accept` saves them. That answers `409` with the code `notes_conflict` when the notes have changed since, and `notes_busy` while the notes are being generated or the meeting is processed (#1365).
 
 ## Changes
 
@@ -44,7 +44,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - With AI on a Claude subscription, the Claude CLI now offers the model no tools and gets only the environment variables it needs, and on a kernel with Landlock it can reach only its own folders and the network ports it needs, as the Codex CLI already did (#1360).
 - Connecting a ChatGPT subscription now runs one sign-in at a time: starting again replaces one you left unfinished. A user can start 10 subscription sign-ins in 10 minutes (#1360).
-- Meeting Chat now proposes changes to the meeting notes instead of saving them. The chat shows the lines it would add and remove, and nothing is saved until you choose **Accept**. If the notes change before that, the proposal is marked out of date and the notes stay as they are (#1365).
+- Meeting Chat now proposes changes to the meeting notes instead of saving them. The chat shows the lines it would add and remove, and nothing is saved until you choose **Accept**. If the notes change before that, the proposal is marked out of date and the notes stay as they are. **Accept** is withheld while the notes are being generated or the meeting is processed (#1365).
 
 ### People, tasks and calendar
 

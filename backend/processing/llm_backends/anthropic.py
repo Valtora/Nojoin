@@ -678,6 +678,7 @@ class AnthropicLLMBackend(LLMBackend):
             try:
                 current_tool_name = None
                 current_json_accum = ""
+                written: list[str | None] = []
 
                 for event in stream:
                     # Text Delta
@@ -702,24 +703,24 @@ class AnthropicLLMBackend(LLMBackend):
                     ):
                         current_json_accum += event.delta.partial_json
 
-                    # Tool Stop (Execute)
+                    # Tool Stop
                     elif event.type == "content_block_stop":
                         if current_tool_name == NOTES_TOOL:
                             try:
                                 # A raw NUL would fail json.loads, losing
                                 # the edit (#1142).
                                 args = json_loads_without_nul(current_json_accum)
-                                new_notes = args.get("content")
-                                if new_notes and recording_id:
-                                    yield from self._propose_chat_notes(
-                                        recording_id, new_notes, meeting_notes
-                                    )
+                                written.append(args.get("content"))
                             except json.JSONDecodeError:
                                 logger.error(
                                     "Failed to parse tool arguments for %s", NOTES_TOOL
                                 )
+                                written.append(None)
                             finally:
                                 current_tool_name = None
+                yield from self._propose_chat_notes(
+                    recording_id, written, meeting_notes
+                )
             finally:
                 stream_manager.__exit__(None, None, None)
 

@@ -41,6 +41,7 @@ import IconButton from "@/components/ui/IconButton";
 
 export default function ChatPanel({
   canEditNotes = false,
+  notesBusy,
   notesRevision,
   onNotesUpdate,
   onCollapse,
@@ -48,6 +49,8 @@ export default function ChatPanel({
 }: {
   /** Whether the reader may save the notes, and so accept notes proposed here. */
   canEditNotes?: boolean;
+  /** Why no notes can be saved for now, as the start of a sentence. */
+  notesBusy?: string | null;
   /** The revision of the notes the page shows. */
   notesRevision?: string;
   /** Reads the meeting again, for the notes as they are now. */
@@ -162,6 +165,27 @@ export default function ChatPanel({
       abortController.current = null;
     };
   }, [recordingId]);
+
+  // Another tab may have decided a proposal: its save shows here only as notes
+  // that moved on, which would read as out of date. Asked once for each.
+  const outrun = messages
+    .filter(({ notes_proposal: proposal }) =>
+      proposal?.status === "pending" && notesRevision !== undefined && proposal.base_revision !== notesRevision)
+    .map((msg) => msg.id)
+    .join();
+  useEffect(() => {
+    if (!recordingId || !outrun) return;
+    let current = true;
+    getChatHistory(recordingId).then((history) => {
+      if (!current) return;
+      const stored = new Map(history.map((msg) => [msg.id, msg.notes_proposal]));
+      setMessages((prev) => prev.map((msg) =>
+        msg.notes_proposal?.status === "pending" && stored.has(msg.id) ? { ...msg, notes_proposal: stored.get(msg.id) } : msg));
+    }).catch(console.error);
+    return () => {
+      current = false;
+    };
+  }, [recordingId, outrun]);
 
   const replaceMessage = (id: number, change: Partial<ChatMessage>) =>
     setMessages((prev) => prev.map((msg) => (msg.id === id ? { ...msg, ...change } : msg)));
@@ -422,11 +446,13 @@ export default function ChatPanel({
                               <span className="inline-block w-2 h-4 ml-1 bg-surface-card animate-pulse align-middle"></span>
                             )}
                           </>
-                        ) : (
+                        ) : isStreaming && index === messages.length - 1 ? (
                           <div className="flex items-center gap-2 text-contrast-helper py-1">
                             <Loader2 className="w-4 h-4 animate-spin" />
                             <span className="text-xs">Thinking...</span>
                           </div>
+                        ) : (
+                          <p className="py-1 text-xs text-contrast-helper">No answer was written. Ask again.</p>
                         )}
                       </div>
                     )}
@@ -438,6 +464,7 @@ export default function ChatPanel({
                     messageId={msg.id}
                     proposal={msg.notes_proposal}
                     canEdit={canEditNotes}
+                    notesBusy={notesBusy}
                     notesRevision={notesRevision}
                     onDecided={(decided) => replaceMessage(msg.id, decided)}
                     onNotesUpdate={onNotesUpdate}

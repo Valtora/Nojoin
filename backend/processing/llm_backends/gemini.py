@@ -524,6 +524,7 @@ class GeminiLLMBackend(LLMBackend):
 
         propose_meeting_notes.__doc__ = NOTES_TOOL_DESCRIPTION
         tools = [propose_meeting_notes] if notes_tool else None
+        written: list[str | None] = []
 
         try:
             # Automatic function calling is disabled to allow manual handling and event streaming.
@@ -542,11 +543,7 @@ class GeminiLLMBackend(LLMBackend):
                 if chunk.function_calls:
                     for fc in chunk.function_calls:
                         if fc.name == NOTES_TOOL:
-                            new_notes = fc.args.get("content")
-                            if new_notes and recording_id:
-                                yield from self._propose_chat_notes(
-                                    recording_id, new_notes, meeting_notes
-                                )
+                            written.append(fc.args.get("content"))
 
                 # Safely extract text to avoid warnings about non-text parts
                 try:
@@ -582,6 +579,7 @@ class GeminiLLMBackend(LLMBackend):
                 )
             else:
                 raise self._call_error("streaming chat", e) from e
+        yield from self._propose_chat_notes(recording_id, written, meeting_notes)
 
     def infer_meeting_title(
         self,
