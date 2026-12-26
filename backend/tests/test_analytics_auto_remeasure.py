@@ -58,7 +58,7 @@ def api(monkeypatch):
     monkeypatch.setattr(
         routes_analytics,
         "_backfill_and_compute",
-        lambda _session, _recording: (
+        lambda _session, _recording, _viewer: (
             5,
             {"speakers": [], "metrics": {}, "attribution_warning": None},
             {},
@@ -201,7 +201,7 @@ def test_stale_figures_leave_out_a_speaker_merged_away_since(api, monkeypatch):
     monkeypatch.setattr(
         routes_analytics,
         "_backfill_and_compute",
-        lambda _session, _recording: (
+        lambda _session, _recording, _viewer: (
             5,
             {
                 "speakers": [{"speaker_key": "rs:1"}],

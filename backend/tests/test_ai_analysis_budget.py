@@ -121,7 +121,7 @@ def api(monkeypatch):
     monkeypatch.setattr(
         routes_analytics,
         "_backfill_and_compute",
-        lambda _s, _r: (
+        lambda _s, _r, _viewer: (
             1,
             {"speakers": [], "metrics": {}, "attribution_warning": None},
             {},

@@ -68,7 +68,6 @@ const meeting = (id: string, name: string, tags: Tag[]): Recording => ({
   updated_at: "2026-10-27T09:15:00",
   name,
   meeting_uid: `meeting-${id}`,
-  audio_path: "/audio.wav",
   duration_seconds: 600,
   status: RecordingStatus.PROCESSED,
   is_archived: false,

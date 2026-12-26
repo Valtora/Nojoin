@@ -28,7 +28,7 @@ vi.mock("./DocumentUploadModal", () => ({ default: () => null }));
 import DocumentsView from "./DocumentsView";
 
 const failed: Document = {
-  id: 7, recording_id: "rec-1", title: "Agenda.pdf", file_path: "agenda.pdf",
+  id: 7, recording_id: "rec-1", title: "Agenda.pdf",
   file_type: "application/pdf", status: "ERROR", parse_mode: "STRUCTURAL",
   pages_parsed: 0, created_at: "2026-10-31T09:00:00", updated_at: "2026-10-31T09:00:00",
   error_message: "The file is damaged.",

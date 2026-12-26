@@ -78,7 +78,7 @@ describe.each([
     "shows the upload date of the UTC document instant %s in the setting's zone",
     async (createdAt) => {
       const document: Document = {
-        id: 1, recording_id: "rec-1", title: "Agenda.pdf", file_path: "agenda.pdf",
+        id: 1, recording_id: "rec-1", title: "Agenda.pdf",
         file_type: "application/pdf", status: "READY", parse_mode: "STRUCTURAL",
         pages_parsed: 1, created_at: createdAt, updated_at: createdAt,
       };
@@ -99,7 +99,7 @@ describe.each([
       link: "https://example.test/invite", users: [],
     } satisfies Invitation]);
     mocks.getDocuments.mockResolvedValue([{
-      id: 1, recording_id: "rec-1", title: "Agenda.pdf", file_path: "agenda.pdf",
+      id: 1, recording_id: "rec-1", title: "Agenda.pdf",
       file_type: "application/pdf", status: "READY", parse_mode: "STRUCTURAL",
       pages_parsed: 1, created_at: "not-a-timestamp", updated_at: "not-a-timestamp",
     } satisfies Document]);

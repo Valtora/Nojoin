@@ -56,7 +56,6 @@ const meeting = (index: number): Recording => ({
   updated_at: "2026-11-20T09:15:00",
   name: `Planning sync ${index}`,
   meeting_uid: `meeting-${index}`,
-  audio_path: "/audio.wav",
   duration_seconds: 600,
   status: RecordingStatus.PROCESSED,
   is_archived: false,

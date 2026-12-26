@@ -316,8 +316,9 @@ async def get_meeting_analytics(recording_id: str) -> dict[str, Any]:
     this meeting; say so rather than treating it as absent evidence.
     `delivery.baselines` carries, per named speaker with enough measured
     history, their usual pace, pitch movement, and pausing across this
-    user's other meetings, with the meeting count behind each figure; it
-    supports "faster than their usual" statements and nothing stronger.
+    user's own other meetings, with the meeting count behind each figure; it
+    supports "faster than their usual" statements and nothing stronger, and
+    is empty for a meeting someone shared with the user.
 
     Three things to respect when using this. Shares are reported against total
     speech rather than against the meeting's duration, so they sum to 1.0
@@ -394,7 +395,7 @@ async def get_meeting_analytics(recording_id: str) -> dict[str, Any]:
                 get_canonical_transcript_revision(sync_session, recording.id),
                 compute_delivery_baselines(
                     sync_session,
-                    user_id=recording.user_id,
+                    user_id=user.id,
                     recording_id=recording.id,
                     speakers=computed["speakers"],
                 ),

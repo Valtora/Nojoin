@@ -118,7 +118,7 @@ On pages everyone can open, a setting marked **Everyone** applies to the whole i
 
 ## Administrator Settings
 
-LLM provider API keys, the Hugging Face token and the transcription endpoint's keys are set only in `.env`, followed by a restart. No settings field accepts them.
+LLM provider API keys, the Hugging Face token and the transcription endpoint's keys are set only in `.env`, followed by a restart. No settings field accepts them. The settings page and API show administrators the first and last characters of each, and tell other users only that one is set. The addresses of the Ollama servers, the transcription endpoint and the queue, the endpoint's Cloudflare account ID and the recordings directory go to administrators alone.
 
 ### AI Providers
 

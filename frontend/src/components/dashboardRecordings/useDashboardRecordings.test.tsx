@@ -15,7 +15,6 @@ const recording = (over: Partial<Recording> & { id: string; created_at: string }
   ({
     name: `Recording ${over.id}`,
     meeting_uid: `uid-${over.id}`,
-    audio_path: "/tmp/audio.wav",
     status: RecordingStatus.PROCESSED,
     is_archived: false,
     is_deleted: false,

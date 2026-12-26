@@ -45,7 +45,6 @@ const live = (clientStatus: ClientStatus): Recording => ({
   created_at: "2026-10-29T09:00:00Z",
   updated_at: "2026-10-29T09:00:00Z",
   meeting_uid: "weekly",
-  audio_path: "/audio.wav",
   is_archived: false,
   is_deleted: false,
 });

@@ -249,9 +249,9 @@ export default function DeliveryPanel({
         <p>
           Neither has a yardstick to measure against &mdash; the same expressive
           range measures wider on a high voice than a low one &mdash; so those
-          two are compared with the other people in this meeting and, where
-          Nojoin has measured enough of a person&apos;s meetings, with their own
-          usual figures.
+          two are compared with the other people in this meeting. In a meeting
+          of your own, a person is also compared with their usual figures once
+          Nojoin has measured enough of their meetings.
         </p>
       </Note>
     </div>

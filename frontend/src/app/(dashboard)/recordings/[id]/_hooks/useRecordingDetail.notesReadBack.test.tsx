@@ -56,7 +56,7 @@ function deferred<T>() {
 
 const withNotes = (notes: string, revision: string, changeSequence: number): Recording => ({
   id: "rec-1", created_at: "2026-11-01T10:00:00Z", updated_at: "2026-11-01T10:00:00Z",
-  name: "Weekly sync", meeting_uid: "meeting-1", audio_path: "/audio.wav", status: RecordingStatus.PROCESSED,
+  name: "Weekly sync", meeting_uid: "meeting-1", status: RecordingStatus.PROCESSED,
   client_status: ClientStatus.IDLE, has_audio: true, has_proxy: true, speakers: [],
   upload_progress: 100, processing_progress: 100, is_archived: false, is_deleted: false,
   transcript: {

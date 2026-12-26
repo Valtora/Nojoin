@@ -229,7 +229,7 @@ async def list_recordings(
         query = query.where(has_any_speaker(speaker_ids))
 
     if tag_ids:
-        query = query.where(has_any_tag(tag_ids))
+        query = query.where(has_any_tag(tag_ids, current_user.id))
 
     # The list carries no transcript, and its notifications say when one is
     # ready and when notes are written or fail, so each row takes these two

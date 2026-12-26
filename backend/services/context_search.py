@@ -17,7 +17,7 @@ from sqlmodel import select
 
 from backend.models.context_chunk import ContextChunk
 from backend.models.recording import Recording
-from backend.models.tag import RecordingTag
+from backend.models.tag import RecordingTag, Tag
 from backend.models.user import User
 from backend.processing.text_embedding_version import TEXT_EMBEDDING_VERSION
 from backend.services.recording_access import accessible_recordings_filter
@@ -40,7 +40,8 @@ def searchable_recording_ids(  # noqa: PLR0913 - keyword-only search filters
 
     The access filter is the security boundary: the caller's own recordings
     and the ones shared with them, directly or through ``groups``, as in the
-    recordings list. Every other filter only narrows within those.
+    recordings list. Every other filter only narrows within those, and
+    ``tag_ids`` matches the caller's own tags alone.
     Soft-deleted recordings are excluded, matching what the rest of the
     product treats as gone.
     """
@@ -53,8 +54,11 @@ def searchable_recording_ids(  # noqa: PLR0913 - keyword-only search filters
     if tag_ids:
         statement = statement.where(
             Recording.id.in_(
-                select(RecordingTag.recording_id).where(
-                    RecordingTag.tag_id.in_(tag_ids)
+                select(RecordingTag.recording_id)
+                .join(Tag, Tag.id == RecordingTag.tag_id)
+                .where(
+                    RecordingTag.tag_id.in_(tag_ids),
+                    Tag.user_id == user.id,
                 )
             )
         )

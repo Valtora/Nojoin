@@ -52,7 +52,7 @@ vi.mock("./DocumentUploadModal", () => ({
 
 const recording = (overrides: Partial<Recording> = {}): Recording => ({
   id: "rec-1", created_at: "2026-10-27T10:00:00Z", updated_at: "2026-10-27T10:00:00Z",
-  name: "Weekly sync", meeting_uid: "meeting-1", audio_path: "/tmp/audio.wav",
+  name: "Weekly sync", meeting_uid: "meeting-1",
   status: RecordingStatus.PROCESSING, duration_seconds: 600, processing_progress: 40,
   discardable: true, is_archived: false, is_deleted: false, ...overrides,
 });

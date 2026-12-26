@@ -90,7 +90,6 @@ const buildLibrary = (): Recording[] =>
       updated_at: created,
       name: `Meeting ${index}`,
       meeting_uid: `meeting-${index}`,
-      audio_path: `/tmp/${index}.wav`,
       duration_seconds: 360,
       status: RecordingStatus.PROCESSED,
       is_archived: false,

@@ -200,7 +200,6 @@ const recording: Recording = {
   updated_at: "2026-05-25T11:54:00Z",
   name: "Latest meeting",
   meeting_uid: "meeting-1",
-  audio_path: "/tmp/latest.wav",
   duration_seconds: 360,
   status: RecordingStatus.PROCESSED,
   is_archived: false,

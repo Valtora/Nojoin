@@ -26,6 +26,22 @@ function providerGap(
 }
 
 /**
+ * An Ollama provider's gap. Ollama needs no key, but a bare address is not a
+ * usable configuration: the request still has to name a model, and neither
+ * model setting has a default.
+ *
+ * The server gives the address to administrators alone, so when it is left out
+ * the model alone decides. The address has a default, so there is always one.
+ */
+function ollamaGap(
+  address: string | null | undefined,
+  model: string | null | undefined,
+): ProviderConfigGap | null {
+  if (address === undefined) return model ? null : "model";
+  return providerGap(address, model);
+}
+
+/**
  * The install-wide (server default) provider's gap. No hosted provider has a
  * default model, so a credential alone is not a usable configuration.
  *
@@ -44,10 +60,8 @@ export function getServerProviderGap(
       return providerGap(settings.openai_api_key, settings.openai_model);
     case "anthropic":
       return providerGap(settings.anthropic_api_key, settings.anthropic_model);
-    // Ollama needs no key, but a bare URL is not a usable configuration: the
-    // request still has to name a model, and `ollama_model` has no default.
     case "ollama":
-      return providerGap(settings.ollama_api_url, settings.ollama_model);
+      return ollamaGap(settings.ollama_api_url, settings.ollama_model);
     default:
       return "credential";
   }
@@ -86,7 +100,7 @@ export function getSecondaryProviderGap(
         settings.secondary_anthropic_model,
       );
     case "ollama":
-      return providerGap(
+      return ollamaGap(
         settings.secondary_ollama_api_url,
         settings.secondary_ollama_model,
       );

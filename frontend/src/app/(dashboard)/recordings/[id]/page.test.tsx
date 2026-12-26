@@ -331,7 +331,6 @@ const buildRecording = (overrides: Partial<Recording> = {}): Recording => ({
   updated_at: "2026-06-01T10:00:00Z",
   name: "Quarterly sync",
   meeting_uid: "meeting-1",
-  audio_path: "/tmp/audio.wav",
   duration_seconds: 600,
   status: RecordingStatus.PROCESSED,
   has_proxy: true,
