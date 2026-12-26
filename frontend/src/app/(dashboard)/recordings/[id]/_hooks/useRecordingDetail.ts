@@ -115,13 +115,17 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   // last of them left (saveNotes).
   const notesSavesQueuedRef = useRef(0);
   const notesOwnRevisionRef = useRef<string | undefined>(undefined);
-  // What this tab has sent over one revision. An answer may be lost, so any of
-  // it can be on the server.
+  // What this tab has sent over one revision that is on the server, or may be:
+  // an answer can be lost.
   const notesSentRef = useRef<{ base?: string; texts: Set<string> }>({ texts: new Set() });
   const loadedNotesRevision = recording?.transcript?.notes_revision;
+  const loadedNotes = recording?.transcript?.notes ?? "";
   useEffect(() => {
     notesRevisionRef.current = loadedNotesRevision;
-  }, [loadedNotesRevision]);
+    // Somebody else's notes: they have replaced what this tab sent, so if it
+    // comes back, they have put it back.
+    if (!notesSentRef.current.texts.has(loadedNotes)) notesSentRef.current.texts.clear();
+  }, [loadedNotesRevision, loadedNotes]);
   useEffect(() => {
     recordingRef.current = recording;
   }, [recording]);
@@ -1005,7 +1009,13 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       // A save behind a refused one is refused too: it builds on the same text.
       notesOwnRevisionRef.current = base;
       if (notesSentRef.current.base !== base) notesSentRef.current = { base, texts: new Set() };
-      const sent = notesSentRef.current.texts.add(notes);
+      const { texts } = notesSentRef.current;
+      const sentBefore = texts.has(notes);
+      texts.add(notes);
+      /** This try is known not to have been saved. An earlier one may have been. */
+      const notSaved = () => {
+        if (!sentBefore) texts.delete(notes);
+      };
       const landed = async (shown: string, revision?: string): Promise<NotesPutResult> => {
         if (revision) notesOwnRevisionRef.current = revision;
         showNotes(recordingId, shown, revision);
@@ -1021,7 +1031,8 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
           // They hold this very text: an earlier try was saved, and only its
           // answer was lost.
           if (conflict.notes === notes) return landed(notes, conflict.notes_revision);
-          if (sent.has(conflict.notes ?? "")) return attempt(conflict.notes_revision);
+          if (texts.has(conflict.notes ?? "")) return attempt(conflict.notes_revision);
+          notSaved();
           return { status: "conflict", base, revision: conflict.notes_revision, notes: conflict.notes };
         }
         const busy = isNotesBusy(e);
@@ -1029,6 +1040,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
           console.error("Failed to save notes:", e);
           return { status: "failure", base };
         }
+        notSaved();
         // The page has to know of a run somebody else started to see it end,
         // and of what the caller may no longer do.
         void refreshAfterNotes(recordingId);

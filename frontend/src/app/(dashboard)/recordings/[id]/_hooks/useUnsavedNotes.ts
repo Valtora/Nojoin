@@ -234,7 +234,8 @@ export function useUnsavedNotes({ runUnderWay, put, showTheirs }: UnsavedNotesOp
     const edit: Edit = { notes, base, ended, step, underWay: true, release: holdPendingNoteWrite(), resolve };
     if (!step) {
       // Typed on from text that may have learnt since which notes it goes over.
-      if (replaced && !replaced.underWay) edit.base = replaced.base;
+      // An undo is not typed on unless the editor took it up, base included.
+      if (replaced && !replaced.underWay && !replaced.step) edit.base = replaced.base;
       // The page goes on holding: this text is not saved either.
       edit.obstacle = replaced?.obstacle;
       show(edit);

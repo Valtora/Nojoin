@@ -301,6 +301,61 @@ describe("saving notes someone else may also be editing", () => {
     expect(labels()).toEqual(["Show the new notes", "Keep mine"]);
   });
 
+  /** The next poll finds these notes, saved by somebody else. */
+  const poll = async (changeSequence: number, notes: string, revision: string) => {
+    mocks.getRecordingIfChanged.mockResolvedValueOnce({
+      recording: withNotes(changeSequence, notes, revision), etag: null,
+    });
+    await advance(IDLE_RECORDING_POLL_INTERVAL_MS);
+  };
+
+  it("asks when somebody else has undone this tab's save, then put it back", async () => {
+    const before = recording(0).transcript!.notes!;
+    mocks.updateNotes.mockResolvedValueOnce({ notes: "A one", notes_revision: "rev-b", status: "ok" })
+      .mockRejectedValueOnce(conflict("A one", "rev-b"));
+    const hook = await mount();
+    mocks.getRecording.mockResolvedValue(withNotes(1, "A one", "rev-b"));
+    await type(hook, "A one");
+    await poll(2, before, "rev-a");
+
+    await type(hook, "A mine");
+
+    expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", "A mine", "rev-a");
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(2);
+    expect(labels()).toEqual(["Show the new notes", "Keep mine"]);
+  });
+
+  it.each([
+    ["for good", () => refusedWith(422, "Too long")],
+    ["by a run", busy],
+    ["for newer notes", () => conflict("Bob's notes", "rev-bob")],
+  ])("does not take text that was refused %s for its own when somebody else saves the same", async (_, refusal) => {
+    mocks.updateNotes.mockRejectedValueOnce(refusal())
+      .mockRejectedValueOnce(conflict("The plan", "rev-bob-2"));
+    const hook = await mount();
+    const typed = () => "rev-a";
+    await act(async () => { void hook.result.current.handleNotesChange("The plan", typed); await vi.advanceTimersByTimeAsync(0); });
+
+    await act(async () => { void hook.result.current.handleNotesChange("The plan, mine", typed); await vi.advanceTimersByTimeAsync(0); });
+
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.unsavedNotes?.notes).toBe("The plan, mine");
+  });
+
+  it("sends text typed on somebody else's notes over those, though an undo was refused meanwhile", async () => {
+    mocks.updateNotes.mockResolvedValueOnce({ notes: "Mine", notes_revision: "rev-mine", status: "ok" })
+      .mockRejectedValueOnce(conflict("Bob's notes", "rev-bob"))
+      .mockResolvedValueOnce({ notes: "Bob's notes and mine", notes_revision: "rev-c", status: "ok" });
+    const hook = await mount();
+    await type(hook, "Mine");
+    await undo(hook);
+
+    await act(async () => { await hook.result.current.handleNotesChange("Bob's notes and mine", () => "rev-bob"); });
+
+    expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", "Bob's notes and mine", "rev-bob");
+    expect(hook.result.current.unsavedNotes).toBeNull();
+  });
+
   it("does not ask about text typed while its own undo was saved", async () => {
     mocks.updateNotes.mockResolvedValueOnce({ notes: "Mine", notes_revision: "rev-mine", status: "ok" })
       .mockResolvedValueOnce({ notes: "Before", notes_revision: "rev-undone", status: "ok" })
