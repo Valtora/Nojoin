@@ -167,6 +167,37 @@ describe("CalendarSendApprovalsSettings", () => {
     expect(messages()).toEqual(["Declined “Design review”. Nothing was sent."]);
   });
 
+  it("shows an answer to an invitation with its exact note, and can leave it unsent", async () => {
+    const note = "<i>Running late</i>\n\nPlease start without me.";
+    const answer: Partial<CalendarSendApproval> = {
+      tool: "respond_to_calendar_invitation",
+      action: "respond",
+      note,
+      recipients: [{ email: "bob@example.org", name: "Bob Example", kind: "reply" }],
+      changes: [{ field: "my_response", before: "needs_action", after: "tentative" }],
+    };
+    getCalendarSendApprovals.mockResolvedValue(page(request(5, answer)));
+    declineCalendarSendApproval.mockResolvedValue(request(5, { ...answer, status: "declined" }));
+    render(<CalendarSendApprovalsSettings />);
+
+    const card = within(await screen.findByRole("article", { name: "Design review" }));
+    expect(card.getByText("Answer to invitation")).toBeTruthy();
+    expect(card.getByText("Tentative")).toBeTruthy();
+    expect(card.getByText("The invitation stays “Not answered” until you approve.")).toBeTruthy();
+    expect(card.getByText(/Running late/).textContent).toBe(note);
+    expect(card.getByText("To (1)")).toBeTruthy();
+    expect(card.getByText("<bob@example.org>")).toBeTruthy();
+    // The organiser's own description is not part of what would be sent.
+    expect(card.queryByText("Description")).toBeNull();
+
+    fireEvent.click(card.getByRole("button", { name: "Don't send" }));
+
+    expect(await screen.findByText("Not approved")).toBeTruthy();
+    expect(screen.getByText("Answer to invitation: Design review")).toBeTruthy();
+    expect(declineCalendarSendApproval).toHaveBeenCalledWith(5);
+    expect(messages()).toEqual(["Not sent. The invitation to “Design review” keeps its present answer."]);
+  });
+
   it("keeps expired and failed requests as history, with the reason", async () => {
     getCalendarSendApprovals.mockResolvedValue(
       page(

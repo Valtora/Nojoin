@@ -4,6 +4,7 @@ import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -517,7 +518,7 @@ def test_status_reports_usage_per_provider():
     asyncio.run(_run())
 
 
-def test_codex_models_live_and_fallback():
+def test_codex_models_live_and_fallback(fake_single_flight):
     async def _run():
         engine, _maker, app = await _build_app()
         original_read = codex_oauth.read_model_catalog
@@ -552,6 +553,90 @@ def test_codex_models_live_and_fallback():
             celery_app.send_task = original_send
 
     asyncio.run(_run())
+
+
+def test_one_codex_model_fetch_serves_repeated_calls(fake_single_flight, monkeypatch):
+    from backend.processing.cli import codex_models
+    from backend.worker.tasks.cli_login import refresh_codex_models_task
+
+    queued: list[dict] = []
+    monkeypatch.setattr(
+        celery_app, "send_task", lambda name, **options: queued.append(options)
+    )
+    found: list[dict] = []
+    monkeypatch.setattr(codex_models, "fetch_model_catalog", lambda: found)
+    monkeypatch.setattr(codex_oauth, "publish_model_catalog", lambda models: None)
+
+    async def _nothing():
+        return None
+
+    monkeypatch.setattr(codex_oauth, "read_model_catalog", _nothing)
+    monkeypatch.setattr(codex_oauth, "clear_model_catalog", _nothing)
+
+    async def _ask(times: int) -> None:
+        engine, _maker, app = await _build_app()
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as ac:
+                for _ in range(times):
+                    read = await ac.get("/cli-oauth/codex/models")
+                    pressed = await ac.post("/cli-oauth/codex/models/refresh")
+                    assert read.json() == pressed.json()
+                    assert read.json()["source"] == "fallback"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_ask(3))
+    assert len(queued) == 1
+
+    # Codex answered nothing: no new fetch until the claim runs out.
+    refresh_codex_models_task.run(**queued[0]["kwargs"])
+    asyncio.run(_ask(1))
+    assert len(queued) == 1
+    fake_single_flight.advance(codex_oauth.CATALOG_REFRESH_TTL_SECONDS)
+    asyncio.run(_ask(1))
+    assert len(queued) == 2
+
+    # Once it has a catalogue, the next press fetches again.
+    found.append({"id": "gpt-5.6-sol", "label": "GPT-5.6-Sol"})
+    refresh_codex_models_task.run(**queued[1]["kwargs"])
+    asyncio.run(_ask(1))
+    assert len(queued) == 3
+
+
+def test_a_codex_model_fetch_that_could_not_be_queued_is_queued_by_the_next_call(
+    fake_single_flight, monkeypatch
+):
+    queued: list[str] = []
+
+    def _refuse(name, **options):
+        raise ConnectionError("broker unreachable")
+
+    async def _nothing():
+        return None
+
+    monkeypatch.setattr(codex_oauth, "read_model_catalog", _nothing)
+
+    async def _run():
+        engine, _maker, app = await _build_app()
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as ac:
+                monkeypatch.setattr(celery_app, "send_task", _refuse)
+                with pytest.raises(ConnectionError):
+                    await ac.get("/cli-oauth/codex/models")
+
+                monkeypatch.setattr(
+                    celery_app, "send_task", lambda name, **options: queued.append(name)
+                )
+                await ac.get("/cli-oauth/codex/models")
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+    assert queued == ["backend.worker.tasks.refresh_codex_models_task"]
 
 
 def test_status_and_disconnect():

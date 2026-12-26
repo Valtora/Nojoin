@@ -1364,7 +1364,7 @@ export type CalendarSendApprovalStatus =
 export interface CalendarSendApprovalRecipient {
   email: string;
   name?: string | null;
-  kind: "invitation" | "update" | "cancellation";
+  kind: "invitation" | "update" | "cancellation" | "reply";
 }
 
 /** A time in the calendar tools' event shape: a date-time with its zone, or a date. */
@@ -1374,7 +1374,7 @@ export interface CalendarSendApprovalTime {
   date?: string | null;
 }
 
-/** The event as the held write would leave it; a cancel's is its last state. */
+/** The event as the held write would leave it; a cancel's is its last state, an answer's as it stands. */
 export interface CalendarSendApprovalEvent {
   id?: number | null;
   title: string;
@@ -1405,7 +1405,7 @@ export interface CalendarSendApproval extends ConnectedAppIdentity {
   completed_at?: string | null;
   status: CalendarSendApprovalStatus;
   tool: string;
-  action: "create" | "update" | "cancel";
+  action: "create" | "update" | "cancel" | "respond";
   scope?: "single" | "occurrence" | "series" | null;
   provider?: CalendarProvider | null;
   calendar_name?: string | null;
@@ -1414,6 +1414,8 @@ export interface CalendarSendApproval extends ConnectedAppIdentity {
   event?: CalendarSendApprovalEvent | null;
   recipients: CalendarSendApprovalRecipient[];
   changes: CalendarSendApprovalChange[];
+  /** The note an answer to an invitation would email, exactly as it would go. */
+  note?: string | null;
   warnings: string[];
   error_code?: string | null;
   error_message?: string | null;
