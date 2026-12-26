@@ -3,10 +3,10 @@ import socket
 from unittest.mock import patch
 
 import pytest
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from backend.utils import rate_limit as _rate_limit_module
-from backend.utils.rate_limit import get_client_address
+from backend.utils.rate_limit import enforce_rate_limit, get_client_address
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +33,38 @@ def make_mock_request(client_ip: str | None, headers_dict: dict[str, str]) -> Re
         scope["client"] = None
 
     return Request(scope)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("second_address", "same_count"),
+    [
+        ("2001:db8:1:2:ffff::9", True),
+        ("2001:db8:1:3::1", False),
+        ("::ffff:203.0.113.5", True),
+        ("203.0.113.6", False),
+    ],
+)
+async def test_limits_count_an_ipv6_client_by_its_network(
+    monkeypatch, second_address: str, same_count: bool
+) -> None:
+    monkeypatch.setenv("NOJOIN_TRUSTED_PROXIES", "127.0.0.1,::1")
+
+    async def attempt(address: str) -> bool:
+        try:
+            await enforce_rate_limit(
+                make_mock_request(address, {}),
+                namespace="network",
+                limit=1,
+                window_seconds=60,
+            )
+        except HTTPException:
+            return False
+        return True
+
+    first_address = "2001:db8:1:2::1" if "db8" in second_address else "203.0.113.5"
+    assert await attempt(first_address)
+    assert await attempt(second_address) is not same_count
 
 
 def test_direct_access_untrusted_peer():

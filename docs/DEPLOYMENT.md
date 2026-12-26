@@ -724,7 +724,7 @@ The subnet form (`172.19.0.0/16`) survives a new gateway address if the network 
 docker compose logs --tail 20 nginx
 ```
 
-Leaving this unset is not a security problem. Per-IP limits then count every remote user as one client, which a small private tailnet may accept.
+If Nojoin sits behind an edge proxy, tunnel or other gateway, set this. Otherwise the limits on sign-in and the other limited requests count all your remote users as one client, so one person's failed sign-ins can hold up everyone's. List only your own proxies, because Nojoin believes the client address they pass on.
 
 ## Image Trust and Supply Chain
 

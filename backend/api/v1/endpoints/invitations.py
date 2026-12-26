@@ -12,6 +12,10 @@ from backend.api.deps import get_current_user, get_db
 from backend.api.params import INTEGER_MAX, PageLimit, PageOffset, RowId
 from backend.models.invitation import Invitation
 from backend.models.user import User, UserRole
+from backend.services.invitation_makers import (
+    INVITATION_REVOKED_DETAIL,
+    refuse_if_maker_cannot_invite,
+)
 from backend.utils.config_manager import get_trusted_web_origin
 from backend.utils.invitation_roles import resolve_invitation_role
 from backend.utils.rate_limit import enforce_rate_limit
@@ -42,7 +46,8 @@ class InvitationRead(BaseModel):
     max_uses: int | None
     used_count: int
     is_revoked: bool
-    created_by_id: int
+    # Null once the account that made it is deleted.
+    created_by_id: int | None
     link: str
     users: List[str] = []
 
@@ -218,7 +223,7 @@ async def validate_invitation(
         raise HTTPException(status_code=404, detail="Invalid invitation code")
 
     if invitation.is_revoked:
-        raise HTTPException(status_code=400, detail="Invitation has been revoked")
+        raise HTTPException(status_code=400, detail=INVITATION_REVOKED_DETAIL)
 
     if invitation.expires_at and invitation.expires_at < utc_now():
         raise HTTPException(status_code=400, detail="Invitation has expired")
@@ -231,5 +236,6 @@ async def validate_invitation(
         invalid_detail="Invitation is invalid",
         owner_detail="Invitation is invalid",
     )
+    await refuse_if_maker_cannot_invite(db, invitation)
 
     return {"valid": True}

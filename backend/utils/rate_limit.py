@@ -240,12 +240,36 @@ async def warn_unresolvable_trusted_proxies(
     )
 
 
+# The part of an IPv6 address a network is given; one home or device has every
+# address inside it to pick from.
+IPV6_CLIENT_PREFIX = 64
+
+
+def _counted_address(client_address: str) -> str:
+    """What the limits count ``client_address`` as.
+
+    An IPv6 client counts by its /64 network, so changing address inside it
+    starts no new count. An IPv4 address written as IPv6 counts as the IPv4
+    one. Text that is no address counts as it stands.
+    """
+    try:
+        address = ipaddress.ip_address(client_address)
+    except ValueError:
+        return client_address
+    if isinstance(address, ipaddress.IPv4Address):
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    # From the number, which leaves out a zone such as %eth0.
+    return str(ipaddress.IPv6Network((int(address), IPV6_CLIENT_PREFIX), strict=False))
+
+
 def _build_rate_limit_key(
     namespace: str,
     client_address: str,
     discriminator: Optional[str] = None,
 ) -> str:
-    key = f"{RATE_LIMIT_KEY_PREFIX}:{namespace}:{client_address}"
+    key = f"{RATE_LIMIT_KEY_PREFIX}:{namespace}:{_counted_address(client_address)}"
     if discriminator:
         digest = hashlib.sha256(
             discriminator.strip().lower().encode("utf-8")

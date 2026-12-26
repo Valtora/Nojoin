@@ -110,6 +110,18 @@ describe("UsersTab", () => {
     expect(updateUser.mock.calls[0][1]).not.toHaveProperty("role");
   });
 
+  it("sends a username only when it was edited", async () => {
+    // One older than the username rules would be refused, and the edit with it.
+    await renderAs({ isSuperuser: true, role: UserRole.OWNER });
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit bob.example" }));
+    await screen.findByLabelText("Username");
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(updateUser).toHaveBeenCalledTimes(1));
+    expect(updateUser.mock.calls[0][1]).not.toHaveProperty("username");
+  });
+
   it("offers any other administrator a role change and nothing else", async () => {
     await renderAs({ isSuperuser: false, role: UserRole.ADMIN });
 
@@ -240,6 +252,52 @@ describe("UsersTab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     fireEvent.click(screen.getByRole("button", { name: "Edit bob.example" }));
     expect(await screen.findByLabelText("Active account")).toBeEnabled();
+  });
+});
+
+describe("UsersTab on the invitations an account made", () => {
+  const ENDS = /Invitations they made will stop working\./;
+  const ADMIN = account(4, "carol.example", UserRole.ADMIN);
+  const onInvitationsRevoked = vi.fn();
+
+  beforeEach(async () => {
+    onInvitationsRevoked.mockReset();
+    updateUser.mockReset().mockResolvedValue(ADMIN);
+    deleteUser.mockReset().mockResolvedValue(undefined);
+    context.isSuperuser = true;
+    context.role = UserRole.OWNER;
+    getUsers.mockReset().mockResolvedValue({ items: [ADMIN, MEMBER], total: 2 });
+    render(<UsersTab onInvitationsRevoked={onInvitationsRevoked} />);
+    await screen.findByText("bob.example");
+  });
+
+  it("says so beside the edit that ends them, then reports it", async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Edit carol.example" }));
+    const role = await screen.findByLabelText("Role");
+    const active = screen.getByLabelText("Active account");
+    expect(screen.queryByText(ENDS)).not.toBeInTheDocument();
+
+    fireEvent.change(role, { target: { value: UserRole.USER } });
+    expect(role).toHaveAccessibleDescription(ENDS);
+    fireEvent.change(role, { target: { value: UserRole.ADMIN } });
+    fireEvent.click(active);
+    expect(active).toHaveAccessibleDescription(ENDS);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => expect(onInvitationsRevoked).toHaveBeenCalledTimes(1));
+  });
+
+  it("says so before deleting an administrator, and not for anyone else", async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Delete bob.example" }));
+    await screen.findByText(/Are you sure/);
+    expect(screen.queryByText(ENDS)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete carol.example" }));
+    expect(await screen.findByText(ENDS)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(onInvitationsRevoked).toHaveBeenCalledTimes(1));
   });
 });
 

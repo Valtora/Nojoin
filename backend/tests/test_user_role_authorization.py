@@ -71,6 +71,7 @@ def _user(user_id: int, role: str, *, is_superuser: bool = False):
         id=user_id,
         role=role,
         is_superuser=is_superuser,
+        is_active=True,
         username=f"user{user_id}",
     )
 

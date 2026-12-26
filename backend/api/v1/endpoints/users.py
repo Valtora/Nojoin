@@ -31,6 +31,12 @@ from backend.models.user import (
 )
 from backend.models.user_identity import UserIdentity
 from backend.seed_demo import seed_demo_data
+from backend.services.invitation_makers import (
+    INVITATION_REVOKED_DETAIL,
+    may_invite,
+    refuse_if_maker_cannot_invite,
+    revoke_open_invitations,
+)
 from backend.services.jwt_revocation_service import bump_user_token_version
 from backend.services.restore_requests import withdraw_every_ask_of
 from backend.services.user_identities import (
@@ -39,6 +45,7 @@ from backend.services.user_identities import (
     has_no_password,
     identity_of,
 )
+from backend.services.usernames import claim_username, lock_usernames
 from backend.utils.document_storage import (
     delete_document_files,
     recording_document_paths,
@@ -55,6 +62,10 @@ SSO_ACCOUNT_PASSWORD_DETAIL = "sso_account_has_no_password"
 
 REGISTER_RATE_LIMIT = 10
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 60 * 60
+
+# As many wrong current passwords as sign-in allows wrong passwords.
+PASSWORD_CHANGE_RATE_LIMIT = 10
+PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS = 10 * 60
 
 
 def resolve_created_user_privileges(
@@ -197,6 +208,8 @@ async def register_user(
     if not user_in.invite_code:
         raise HTTPException(status_code=400, detail="Invitation code required")
 
+    # Before the invitation's row, the order an administrator's edit takes them in.
+    await lock_usernames(db)
     query = (
         select(Invitation)
         .where(Invitation.code == user_in.invite_code)
@@ -208,7 +221,7 @@ async def register_user(
     if not invitation:
         raise HTTPException(status_code=404, detail="Invalid invitation code")
     if invitation.is_revoked:
-        raise HTTPException(status_code=400, detail="Invitation has been revoked")
+        raise HTTPException(status_code=400, detail=INVITATION_REVOKED_DETAIL)
     if invitation.expires_at and invitation.expires_at < utc_now():
         raise HTTPException(status_code=400, detail="Invitation has expired")
     if invitation.max_uses and invitation.used_count >= invitation.max_uses:
@@ -219,17 +232,12 @@ async def register_user(
         invalid_detail="Invitation is invalid",
         owner_detail="Invitation is invalid",
     )
+    await refuse_if_maker_cannot_invite(db, invitation)
 
-    query = select(User).where(User.username == user_in.username)
-    result = await db.execute(query)
-    if result.scalar_one_or_none():
-        raise HTTPException(
-            status_code=400,
-            detail="The user with this username already exists in the system.",
-        )
+    username = await claim_username(db, user_in.username)
 
     user = User(
-        username=user_in.username,
+        username=username,
         hashed_password=hash_user_password(user_in.password),
         role=invitation_role,
         invitation_id=invitation.id,
@@ -386,18 +394,12 @@ async def create_user(
     ):
         raise HTTPException(status_code=403, detail="Not authorized")
 
-    query = select(User).where(User.username == user_in.username)
-    result = await db.execute(query)
-    if result.scalar_one_or_none():
-        raise HTTPException(
-            status_code=400,
-            detail="The user with this username already exists in the system.",
-        )
+    username = await claim_username(db, user_in.username)
 
     role, is_superuser = resolve_created_user_privileges(current_user, user_in)
 
     user = User(
-        username=user_in.username,
+        username=username,
         hashed_password=hash_user_password(user_in.password),
         is_superuser=is_superuser,
         role=role,
@@ -479,6 +481,7 @@ async def delete_user(
         # Their shares go by cascade, so an ask they made to bring back a
         # meeting is withdrawn as when they lose access any other way (#1093).
         await withdraw_every_ask_of(db, user)
+        await revoke_open_invitations(db, user_id)
         await db.delete(user)
         await db.commit()
         logger.info(f"Successfully deleted user {user_id}")
@@ -533,8 +536,11 @@ async def update_user_role(
     if removes_owner:
         refuse_removing_last_owner(accounts.owner_ids, user.id)
 
+    could_invite = may_invite(user)
     user.role = role
     db.add(user)
+    if could_invite and not may_invite(user):
+        await revoke_open_invitations(db, user_id)
     await db.commit()
     await db.refresh(user)
     return user
@@ -580,22 +586,19 @@ async def _apply_username(
 ) -> bool:
     """Give ``user`` the username asked for, if any; True when it changed.
 
+    The name the account already has passes unchecked, so an account whose name
+    is older than the rules can still be edited.
+
     The caller bumps the account's ``token_version`` on a change. Tokens find
     their account by id and would outlive a rename, so the bump makes a new
     username a clean break: no session or connected app opened under the old
     name carries on under the new one.
     """
-    if not username:
+    if not username or username == user.username:
         return False
-    result = await db.execute(select(User).where(User.username == username))
-    existing_user = result.scalar_one_or_none()
-    if existing_user and existing_user.id != user.id:
-        raise HTTPException(
-            status_code=400,
-            detail="The user with this username already exists in the system.",
-        )
-    changed = username != user.username
-    user.username = username
+    claimed = await claim_username(db, username, user_id=user.id)
+    changed = claimed != user.username
+    user.username = claimed
     return changed
 
 
@@ -666,6 +669,7 @@ async def accept_legal_terms(
 @router.put("/me/password", response_model=Any)
 async def update_password_me(
     *,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     body: UserPasswordUpdate,
     current_user: User = Depends(get_current_user),
@@ -676,6 +680,14 @@ async def update_password_me(
     assert current_user.id is not None
     if await has_no_password(db, current_user.id):
         raise HTTPException(status_code=403, detail=SSO_ACCOUNT_PASSWORD_DETAIL)
+    await enforce_rate_limit(
+        request,
+        namespace="password-change",
+        limit=PASSWORD_CHANGE_RATE_LIMIT,
+        window_seconds=PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
+        discriminator=str(current_user.id),
+        detail="Too many password change attempts. Please try again later.",
+    )
     if not verify_password(body.current_password, current_user.hashed_password):
         raise HTTPException(status_code=400, detail="Incorrect password")
 
@@ -698,6 +710,8 @@ async def update_user(
     """
     Update a user. Only for superusers.
     """
+    if user_in.username:
+        await lock_usernames(db)
     accounts = (
         await lock_privileged_accounts(db)
         if _update_removes_access(user_in)
@@ -714,6 +728,7 @@ async def update_user(
     if user_in.role is not None:
         authorize_role_change(current_user, user, user_in.role)
     refuse_update_removing_access(accounts, current_user, user, user_in)
+    could_invite = may_invite(user)
 
     bump_required = await _apply_username(db, user, user_in.username)
 
@@ -737,6 +752,8 @@ async def update_user(
         user.role = user_in.role
 
     db.add(user)
+    if could_invite and not may_invite(user):
+        await revoke_open_invitations(db, user_id)
     if bump_required:
         await bump_user_token_version(db, user, commit=False)
     await db.commit()
