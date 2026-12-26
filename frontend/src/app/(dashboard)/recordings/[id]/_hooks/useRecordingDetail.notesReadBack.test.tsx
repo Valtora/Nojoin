@@ -27,7 +27,9 @@ vi.mock("@/lib/api/transcript", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/api/transcript")>(),
   getTranscriptUtterances: (...args: unknown[]) => mocks.getTranscript(...args),
 }));
-vi.mock("@/lib/notificationStore", () => ({ useNotificationStore: () => ({ addNotification: mocks.notify }) }));
+vi.mock("@/lib/notificationStore", () => ({
+  useNotificationStore: () => ({ addNotification: mocks.notify, dismissToast: vi.fn() }),
+}));
 vi.mock("@/lib/store", () => ({ useNavigationStore: () => mocks.navigation }));
 vi.mock("@/lib/notes/useNoteOutbox", () => ({ useRecordingNotes: () => [] }));
 vi.mock("@/lib/notes/useNoteEdits", () => ({ useNoteEdits: () => ({}) }));
@@ -149,5 +151,29 @@ describe("a notes save slower than the autosave debounce", () => {
       ["rec-1", THREE, "rev-b"],
     ]);
     expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
+  it("sends the last words typed before leaving, and gives all of the text back once", async () => {
+    const page = render(<NotesPage />);
+    await advance(0);
+    mocks.updateNotes.mockRejectedValue(new Error("offline"));
+    act(() => typeInEditor(TWO));
+    await advance(1000);
+    mocks.notify.mockReset();
+
+    act(() => typeInEditor(THREE));
+    page.unmount();
+    await advance(60_000);
+
+    expect(mocks.updateNotes.mock.calls).toEqual([
+      ["rec-1", TWO, "rev-a"],
+      ["rec-1", THREE, "rev-a"],
+    ]);
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    mocks.notify.mock.lastCall![0].actions[0].onClick();
+    vi.unstubAllGlobals();
+    expect(writeText).toHaveBeenCalledWith(THREE);
   });
 });

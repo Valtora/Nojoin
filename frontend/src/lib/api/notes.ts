@@ -12,7 +12,8 @@ import type {
   TimelineNoteUpdate,
 } from "@/types";
 import api, { API_BASE_URL } from "./client";
-import { isAxiosError, isRecord } from "@/lib/errors";
+import { getErrorStatus, isAxiosError, isRecord } from "@/lib/errors";
+import { isSessionEndedError, useSessionStore } from "@/lib/session";
 
 export const getNotes = async (
   recordingId: RecordingId,
@@ -81,6 +82,24 @@ export const notesConflictOf = (error: unknown): NotesConflict | null => {
 /** Whether a save was refused because a run under way will write the notes. */
 export const isNotesBusy = (error: unknown): boolean =>
   notesRefusalOf(error)?.code === "notes_busy";
+
+/**
+ * Whether sending the same save again would be refused again: the caller may
+ * no longer edit the notes, say, or the text is not accepted. An ended session
+ * is not final, nor is any refusal while the browser is signed in as somebody
+ * else, whose requests this recording refuses.
+ */
+export const isFinalNotesRefusal = (error: unknown): boolean => {
+  const status = getErrorStatus(error);
+  return (
+    status !== null &&
+    status >= 400 &&
+    status < 500 &&
+    ![408, 425, 429].includes(status) &&
+    !isSessionEndedError(error) &&
+    !useSessionStore.getState().signInRequired
+  );
+};
 
 const timelineNotesPath = (recordingId: RecordingId) =>
   `/transcripts/${recordingId}/timeline-notes`;

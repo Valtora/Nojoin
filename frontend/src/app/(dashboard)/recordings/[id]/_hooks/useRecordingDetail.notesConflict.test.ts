@@ -2,11 +2,12 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { NotificationAction } from "@/lib/notificationStore";
+import { noteSessionRefusal, noteSignedIn, resetSessionForTests } from "@/lib/session";
 import {
   ClientStatus, RecordingStatus, type Recording, type TimelineNote, type TranscriptUtteranceList,
 } from "@/types";
 import { IDLE_RECORDING_POLL_INTERVAL_MS, useRecordingDetail } from "./useRecordingDetail";
-import { NOTES_RETRY_MS } from "./useWaitingNotesSave";
+import { NOTES_RETRY_MS } from "./useUnsavedNotes";
 
 // A shared meeting's notes can be edited by several people. Each save sends
 // the revision it started from; a save refused as a conflict is not lost
@@ -65,8 +66,8 @@ const utterances = (text: string, revision: number): TranscriptUtteranceList => 
 
 const params = Promise.resolve({ id: "rec-1" });
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-const mount = async () => {
-  const hook = renderHook(() => useRecordingDetail({ params }));
+const mount = async (options?: { reactStrictMode: boolean }) => {
+  const hook = renderHook(() => useRecordingDetail({ params }), options);
   await advance(0);
   return hook;
 };
@@ -79,6 +80,9 @@ const withNotes = (changeSequence: number, notes: string, revision: string): Rec
 const conflict = (notes: string, revision: string) => Object.assign(new Error("conflict"), {
   response: { status: 409, data: { detail: { code: "notes_conflict", notes, notes_revision: revision } } },
 });
+const refusedWith = (status: number, detail?: string) => Object.assign(new Error(`status ${status}`), {
+  response: { status, data: { detail } },
+});
 const busy = () => Object.assign(new Error("busy"), {
   response: { status: 409, data: { detail: { code: "notes_busy", message: "Notes are being generated." } } },
 });
@@ -87,14 +91,31 @@ const generating = () => {
   running.transcript!.notes_status = "generating";
   return running;
 };
+type Page = Awaited<ReturnType<typeof mount>>;
+/** Sends typed notes, and gives how the save ended once it has. */
+const type = async ({ result }: Page, notes: string) => {
+  const ended = vi.fn();
+  await act(async () => {
+    void result.current.handleNotesChange(notes).then(ended);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  return ended;
+};
+const undo = ({ result }: Page) => act(async () => {
+  void result.current.handleNotesUndo();
+  await vi.advanceTimersByTimeAsync(0);
+});
+const press = (label: string) => act(async () => {
+  const shown = mocks.notify.mock.calls.map(([payload]) => payload.actions ?? []).flat();
+  shown.findLast((action: NotificationAction) => action.label === label).onClick();
+  await vi.advanceTimersByTimeAsync(0);
+});
+const labels = () => lastNotice().actions.map(({ label }: NotificationAction) => label);
 /** Whether the page asks before it is closed. */
 const asksBeforeLeaving = () =>
   !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
 const lastNotice = () => mocks.notify.mock.lastCall?.[0];
-const conflictActions = (): NotificationAction[] => {
-  const call = mocks.notify.mock.calls.find(([payload]) => payload.persistent);
-  return call?.[0].actions ?? [];
-};
+const NOTICE_ID = "notes-not-saved";
 
 describe("saving notes someone else may also be editing", () => {
   beforeEach(() => {
@@ -112,6 +133,7 @@ describe("saving notes someone else may also be editing", () => {
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    resetSessionForTests();
   });
 
   it("sends each save from the revision the last one left", async () => {
@@ -154,54 +176,67 @@ describe("saving notes someone else may also be editing", () => {
       .mockResolvedValueOnce({ notes: "Mine", notes_revision: "rev-mine", status: "ok" });
     const hook = await mount();
 
-    await act(async () => { await hook.result.current.handleNotesChange("Mine"); });
+    const ended = await type(hook, "Mine");
 
-    const actions = conflictActions();
-    expect(actions.map((action) => action.label)).toEqual(["Show their version", "Keep mine"]);
+    expect(labels()).toEqual(["Show their version", "Keep mine"]);
     expect(mocks.notify).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      actions[1].onClick();
-      await vi.advanceTimersByTimeAsync(0);
-    });
+    await press("Keep mine");
     // Keeping mine saves it again, now over the version it was shown.
     expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", "Mine", "rev-bob");
+    expect(ended).toHaveBeenCalledWith({ status: "saved", revision: "rev-mine" });
   });
 
-  it.each([
-    ["what was typed on since, in the same text", "rev-a", "Mine and more"],
-    ["the refused text, not what was typed into the other version", "rev-bob", "Mine"],
-  ])("keeps as mine %s", async (_, base, mine) => {
+  it("holds the text until a choice is made, without sending it, and until Keep mine has saved it", async () => {
     mocks.updateNotes.mockRejectedValue(conflict("Bob's notes", "rev-bob"));
     const hook = await mount();
-    await act(async () => { await hook.result.current.handleNotesChange("Mine", () => "rev-a"); });
-    const [, keepMine] = conflictActions();
-    await act(async () => { await hook.result.current.handleNotesChange("Mine and more", () => base); });
+    await type(hook, "Mine");
 
-    await act(async () => {
-      keepMine.onClick();
-      await vi.advanceTimersByTimeAsync(0);
-    });
+    await advance(100 * NOTES_RETRY_MS);
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.waitingNotes).toBe("Mine");
+    expect(asksBeforeLeaving()).toBe(true);
+    // Without a choice the notice cannot be closed.
+    expect(lastNotice()).toMatchObject({ persistent: true, mustChoose: true });
 
-    expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", mine, "rev-bob");
+    mocks.updateNotes.mockRejectedValue(refusedWith(502));
+    await press("Keep mine");
+    expect(lastNotice().message).toMatch(/server could not save it/);
+    expect(hook.result.current.waitingNotes).toBe("Mine");
+    expect(asksBeforeLeaving()).toBe(true);
+
+    mocks.updateNotes.mockReset().mockResolvedValue({ notes: "Mine", notes_revision: "rev-c", status: "ok" });
+    await advance(NOTES_RETRY_MS);
+    expect(mocks.updateNotes.mock.calls).toEqual([["rec-1", "Mine", "rev-bob"]]);
+    expect(hook.result.current.waitingNotes).toBeNull();
+    expect(asksBeforeLeaving()).toBe(false);
+  });
+
+  it("keeps as mine what was typed on since", async () => {
+    mocks.updateNotes.mockRejectedValue(conflict("Bob's notes", "rev-bob"));
+    const hook = await mount();
+    const replaced = await type(hook, "Mine");
+    await type(hook, "Mine and more");
+    expect(replaced).toHaveBeenCalledWith({ status: "superseded" });
+
+    await press("Keep mine");
+
+    expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", "Mine and more", "rev-bob");
   });
 
   it("loads the other version when the user chooses it", async () => {
     mocks.updateNotes.mockRejectedValueOnce(conflict("Bob's notes", "rev-bob"));
     const hook = await mount();
-    await act(async () => { await hook.result.current.handleNotesChange("Mine"); });
-    mocks.getRecording.mockResolvedValue({
-      ...recording(1),
-      transcript: { ...recording(1).transcript!, notes: "Bob's notes", notes_revision: "rev-bob" },
-    });
+    const ended = await type(hook, "Mine");
+    // The answer to the save had their notes, so a failed read does not matter.
+    mocks.getRecording.mockRejectedValue(new Error("offline"));
 
-    await act(async () => {
-      conflictActions()[0].onClick();
-      await vi.advanceTimersByTimeAsync(0);
-    });
+    await press("Show their version");
 
     expect(hook.result.current.recording?.transcript?.notes).toBe("Bob's notes");
+    expect(ended).toHaveBeenCalledWith({ status: "theirs" });
     expect(mocks.updateNotes).toHaveBeenCalledTimes(1);
+    expect(asksBeforeLeaving()).toBe(false);
   });
 
   it("checks an undo against this tab's own last save, not a later poll", async () => {
@@ -217,14 +252,14 @@ describe("saving notes someone else may also be editing", () => {
     await advance(IDLE_RECORDING_POLL_INTERVAL_MS);
     expect(hook.result.current.recording?.transcript?.notes_revision).toBe("rev-bob");
 
-    await act(async () => { await hook.result.current.handleNotesUndo(); });
+    await undo(hook);
 
     // Putting back the text from before "Mine" would drop Bob's edit, so the
     // undo is checked against rev-mine and refused, with the usual choices.
     expect(mocks.updateNotes).toHaveBeenLastCalledWith(
       "rec-1", "Alice Example will send the plan.", "rev-mine",
     );
-    expect(conflictActions().map((action) => action.label)).toEqual(["Show their version", "Keep mine"]);
+    expect(labels()).toEqual(["Show their version", "Keep mine"]);
   });
 
   it("checks a redo against the revision its undo left", async () => {
@@ -240,10 +275,13 @@ describe("saving notes someone else may also be editing", () => {
     mocks.getRecordingIfChanged.mockResolvedValue({ recording: withNotes(3, "Bob's notes", "rev-bob"), etag: null });
     await advance(IDLE_RECORDING_POLL_INTERVAL_MS);
     expect(hook.result.current.recording?.transcript?.notes_revision).toBe("rev-bob");
-    await act(async () => { await hook.result.current.handleNotesRedo(); });
+    await act(async () => {
+      void hook.result.current.handleNotesRedo();
+      await vi.advanceTimersByTimeAsync(0);
+    });
 
     expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", "Mine", "rev-undone");
-    expect(conflictActions().map((action) => action.label)).toEqual(["Show their version", "Keep mine"]);
+    expect(labels()).toEqual(["Show their version", "Keep mine"]);
   });
 
   it("keeps a save made while the notes are being generated, and sends it once they are", async () => {
@@ -252,31 +290,30 @@ describe("saving notes someone else may also be editing", () => {
     const hook = await mount();
     mocks.getRecording.mockResolvedValue(generating());
 
-    await act(async () => { await hook.result.current.handleNotesChange("One"); });
-    await act(async () => { await hook.result.current.handleNotesChange("One and two"); });
+    const replaced = await type(hook, "One");
+    await type(hook, "One and two");
 
-    expect(conflictActions().map((action) => action.label)).toEqual(["Try again"]);
+    expect(replaced).toHaveBeenCalledWith({ status: "superseded" });
+    expect(labels()).toEqual(["Try again"]);
     expect(mocks.updateNotes).toHaveBeenCalledTimes(2);
 
     mocks.updateNotes.mockReset().mockRejectedValue(conflict("Generated notes", "rev-new"));
-    mocks.notify.mockReset();
     mocks.getRecording.mockResolvedValue(withNotes(2, "Generated notes", "rev-new"));
     await advance(IDLE_RECORDING_POLL_INTERVAL_MS);
 
     // The latest text only, from the notes it was typed into. The run wrote
     // new ones, so the user picks between the two.
     expect(mocks.updateNotes.mock.calls).toEqual([["rec-1", "One and two", "rev-a"]]);
-    expect(mocks.dismissToast).toHaveBeenCalledWith("notes-save-waiting");
-    expect(conflictActions().map((action) => action.label)).toEqual(["Show the new notes", "Keep mine"]);
+    expect(labels()).toEqual(["Show the new notes", "Keep mine"]);
   });
 
   it("keeps the text that waits when Undo is asked for, and says when a run refuses one", async () => {
     mocks.updateNotes.mockRejectedValue(busy());
     const hook = await mount();
     mocks.getRecording.mockResolvedValue(generating());
-    await act(async () => { await hook.result.current.handleNotesChange("Mine"); });
+    await type(hook, "Mine");
 
-    await act(async () => { await hook.result.current.handleNotesUndo(); });
+    await undo(hook);
 
     // Nothing older was sent in its place, and the button is off.
     expect(mocks.updateNotes.mock.calls).toEqual([["rec-1", "Mine", "rev-a"]]);
@@ -290,24 +327,11 @@ describe("saving notes someone else may also be editing", () => {
 
     // A run this page has not heard of: the undo is not kept for later.
     mocks.updateNotes.mockReset().mockRejectedValue(busy());
-    await act(async () => { await hook.result.current.handleNotesUndo(); });
+    await undo(hook);
     expect(lastNotice()).toEqual({ type: "error", message: "Notes are being generated." });
     await advance(NOTES_RETRY_MS);
     expect(mocks.updateNotes).toHaveBeenCalledTimes(1);
     expect(hook.result.current.canUndoNotes).toBe(true);
-  });
-
-  it("tells the editor when a newer save takes the place of one that waits", async () => {
-    mocks.updateNotes.mockRejectedValue(busy());
-    const hook = await mount();
-    const replaced = vi.fn();
-    await act(async () => {
-      const outcome = await hook.result.current.handleNotesChange("One");
-      if (outcome.status === "waiting") void outcome.resolution.then(replaced);
-    });
-    await act(async () => { await hook.result.current.handleNotesChange("One and two"); });
-
-    expect(replaced).toHaveBeenCalledWith({ status: "superseded" });
   });
 
   it.each([
@@ -317,30 +341,30 @@ describe("saving notes someone else may also be editing", () => {
     mocks.updateNotes.mockRejectedValueOnce(busy());
     const hook = await mount();
     mocks.getRecording.mockImplementation(read);
-    await act(async () => { await hook.result.current.handleNotesChange("Mine"); });
+    await type(hook, "Mine");
     mocks.updateNotes.mockResolvedValue({ notes: "Mine", notes_revision: "rev-b", status: "ok" });
 
     await advance(NOTES_RETRY_MS);
 
     expect(mocks.updateNotes).toHaveBeenCalledTimes(2);
-    expect(mocks.dismissToast).toHaveBeenCalledWith("notes-save-waiting");
+    expect(mocks.dismissToast).toHaveBeenCalledWith(NOTICE_ID);
     expect(asksBeforeLeaving()).toBe(false);
   });
 
   it("goes on waiting when the server fails, until the text is saved", async () => {
     mocks.updateNotes.mockRejectedValueOnce(busy());
     const hook = await mount();
-    await act(async () => { await hook.result.current.handleNotesChange("Mine"); });
-    mocks.updateNotes.mockRejectedValue(new Error("Request failed with status code 500"));
+    await type(hook, "Mine");
+    mocks.updateNotes.mockRejectedValue(refusedWith(500));
 
     await advance(NOTES_RETRY_MS);
     expect(mocks.updateNotes).toHaveBeenCalledTimes(2);
-    expect(lastNotice()).toMatchObject({ id: "notes-save-waiting", persistent: true });
+    expect(lastNotice()).toMatchObject({ id: NOTICE_ID, persistent: true });
     expect(lastNotice().message).toMatch(/server could not save it/);
     expect(asksBeforeLeaving()).toBe(true);
 
     // What was typed since goes with it.
-    await act(async () => { await hook.result.current.handleNotesChange("Mine and more"); });
+    await type(hook, "Mine and more");
     expect(asksBeforeLeaving()).toBe(true);
     mocks.updateNotes.mockReset().mockResolvedValue({ notes: "", notes_revision: "rev-b", status: "ok" });
     await advance(4 * NOTES_RETRY_MS);
@@ -348,20 +372,127 @@ describe("saving notes someone else may also be editing", () => {
     expect(asksBeforeLeaving()).toBe(false);
   });
 
-  it("says the text was not saved when the user had left before the refusal", async () => {
+  it.each([
+    [403, "You can only view this meeting."],
+    [404, "Recording not found"],
+    [422, "The notes are too long."],
+  ])("gives the text back once when %i refuses it for good", async (status, reason) => {
+    mocks.updateNotes.mockRejectedValueOnce(busy()).mockRejectedValue(refusedWith(status, reason));
     const hook = await mount();
-    let refuse: (error: Error) => void = () => undefined;
-    mocks.updateNotes.mockImplementation(() => new Promise((_, reject) => { refuse = reject; }));
-    void hook.result.current.handleNotesChange("Mine");
-    await advance(0);
-    hook.unmount();
+    const ended = await type(hook, "Mine");
 
-    refuse(busy());
+    await advance(100 * NOTES_RETRY_MS);
+
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(2);
+    expect(ended).toHaveBeenCalledWith({ status: "failed" });
+    expect(lastNotice()).toMatchObject({ type: "warning", persistent: true });
+    expect(lastNotice().message).toContain(`was not saved. ${reason}`);
+    expect(labels()).toEqual(["Copy the notes"]);
+    // The page works again.
+    expect(hook.result.current.waitingNotes).toBeNull();
+    expect(hook.result.current.canUndoNotes).toBe(true);
+    expect(asksBeforeLeaving()).toBe(false);
+  });
+
+  it("keeps the page through an ended session, and sends the text once the user is back", async () => {
+    const hook = await mount();
+    act(() => noteSignedIn({ id: 1, username: "alice", force_password_change: false }));
+    let heldInPlace = false;
+    mocks.updateNotes.mockImplementation(async () => {
+      // As the API client does: the page would load the sign-in page otherwise.
+      heldInPlace = noteSessionRefusal(refusedWith(401));
+      throw refusedWith(401);
+    });
+    await type(hook, "Mine");
+    expect(heldInPlace).toBe(true);
+
     await advance(10 * NOTES_RETRY_MS);
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(1);
+
+    mocks.updateNotes.mockReset().mockResolvedValue({ notes: "Mine", notes_revision: "rev-b", status: "ok" });
+    await act(async () => {
+      noteSignedIn({ id: 1, username: "alice", force_password_change: false });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(1);
+    expect(asksBeforeLeaving()).toBe(false);
+  });
+
+  it.each([
+    ["a run", busy(), "generated when you left its page"],
+    ["the server", refusedWith(503), "server could not save it"],
+    ["newer notes", conflict("Bob's notes", "rev-bob"), "before you chose which to keep"],
+  ])("gives the text back when the user leaves while %s keeps it", async (_, refusal, reason) => {
+    mocks.updateNotes.mockRejectedValue(refusal);
+    const hook = await mount({ reactStrictMode: true });
+    await type(hook, "Mine");
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
+
+    hook.unmount();
+    await advance(100 * NOTES_RETRY_MS);
 
     expect(mocks.updateNotes).toHaveBeenCalledTimes(1);
+    expect(mocks.dismissToast).toHaveBeenCalledWith(NOTICE_ID);
+    expect(mocks.notify).toHaveBeenCalledTimes(2);
+    expect(lastNotice().message).toContain(reason);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await press("Copy the notes");
+    expect(writeText).toHaveBeenCalledWith("Mine");
+    vi.unstubAllGlobals();
+    expect(asksBeforeLeaving()).toBe(false);
+  });
+
+  it.each([
+    ["gives the text back", () => Promise.reject(refusedWith(500)), ["Copy the notes"]],
+    ["says nothing", () => Promise.resolve({ notes: "Mine", notes_revision: "rev-b", status: "ok" }), null],
+  ])("%s when the answer to a retry arrives after the user left", async (_, answer, offered) => {
+    mocks.updateNotes.mockRejectedValueOnce(busy());
+    const hook = await mount();
+    await type(hook, "Mine");
+    mocks.notify.mockReset();
+    let arrive: () => void = () => undefined;
+    mocks.updateNotes.mockImplementation(() => new Promise<void>((resolve) => { arrive = resolve; }).then(answer));
+    await advance(NOTES_RETRY_MS);
+    hook.unmount();
+
+    arrive();
+    await advance(100 * NOTES_RETRY_MS);
+
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(2);
+    expect(mocks.notify.mock.calls.map(([{ actions }]) => actions.map(({ label }: NotificationAction) => label)))
+      .toEqual(offered ? [offered] : []);
+  });
+
+  it("counts a save as one when only its answer was lost", async () => {
+    mocks.updateNotes.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(conflict("Mine", "rev-b"));
+    const hook = await mount();
+    const ended = await type(hook, "Mine");
+
+    await advance(NOTES_RETRY_MS);
+
+    expect(ended).toHaveBeenCalledWith({ status: "saved", revision: "rev-b" });
     expect(mocks.notify).toHaveBeenCalledTimes(1);
-    expect(lastNotice().message).toMatch(/was not saved/);
-    expect(lastNotice().actions.map(({ label }: NotificationAction) => label)).toEqual(["Copy the notes"]);
+  });
+
+  it("counts a save as one when the notes cannot be read back", async () => {
+    mocks.updateNotes.mockRejectedValueOnce(busy())
+      .mockResolvedValueOnce({ notes: "Mine", notes_revision: "rev-b", status: "ok" })
+      .mockResolvedValueOnce({ notes: "Before", notes_revision: "rev-c", status: "ok" });
+    const hook = await mount();
+    mocks.getRecording.mockRejectedValue(new Error("offline"));
+    const ended = await type(hook, "Mine");
+    mocks.notify.mockReset();
+
+    await advance(NOTES_RETRY_MS);
+    // An editor that opens now opens on the saved notes.
+    expect(ended).toHaveBeenCalledWith({ status: "saved", revision: "rev-b" });
+    expect(hook.result.current.waitingNotes).toBeNull();
+    expect(hook.result.current.recording?.transcript?.notes).toBe("Mine");
+
+    await undo(hook);
+    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(hook.result.current.canUndoNotes).toBe(false);
+    expect(hook.result.current.canRedoNotes).toBe(true);
   });
 });

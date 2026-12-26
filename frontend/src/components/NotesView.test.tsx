@@ -4,7 +4,7 @@ import type { ComponentProps } from "react";
 
 import NotesView from "./NotesView";
 import { renderCounter } from "@/test/renderCounts";
-import type { NotesConflictChoice, NotesSaveOutcome } from "@/lib/notesSave";
+import type { NotesSaveOutcome } from "@/lib/notesSave";
 
 vi.mock("@/lib/api", () => ({
   getSettings: vi.fn().mockResolvedValue({}),
@@ -247,53 +247,31 @@ describe("NotesView with someone else editing the same notes", () => {
     await act(async () => finishSave({ status: "saved", revision: "rev-mine" }));
   });
 
-  it("holds the refused text until the user picks their version or the other one", async () => {
-    let choose: (choice: NotesConflictChoice) => void = () => undefined;
+  it("holds the text until its save has ended, and drops it if the user takes their version", async () => {
+    const ends: ((outcome: NotesSaveOutcome) => void)[] = [];
     const onNotesChange = vi.fn(
-      async (): Promise<NotesSaveOutcome> => ({
-        status: "conflict",
-        resolution: new Promise<NotesConflictChoice>((resolve) => {
-          choose = resolve;
-        }),
-      }),
+      () => new Promise<NotesSaveOutcome>((resolve) => { ends.push(resolve); }),
     );
     const view = renderNotes(onNotesChange, { notesRevision: "rev-a" });
-
-    act(() => {
-      reportUpdate(MINE);
+    const type = (text: string) => act(() => {
+      reportUpdate(text);
       vi.advanceTimersByTime(1100);
     });
-    await act(async () => {});
+
+    type(MINE);
     view.rerender(notesView(onNotesChange, { notes: OTHERS, notesRevision: "rev-bob" }));
     expect(editorContent).toBe(MINE);
+    await act(async () => ends[0]({ status: "saved", revision: "rev-mine" }));
 
-    await act(async () => choose({ choice: "theirs" }));
+    type(`${MINE}, longer`);
+    // Typed while the choice is open, and not sent yet when it is made.
+    act(() => reportUpdate(`${MINE}, longer still`));
+    view.rerender(notesView(onNotesChange, { notes: OTHERS, notesRevision: "rev-bob-2" }));
+    await act(async () => ends[1]({ status: "theirs" }));
+    act(() => { vi.advanceTimersByTime(1100); });
+
     expect(editorContent).toBe(OTHERS);
-  });
-
-  it("holds the text of a save that waits for a run to end, until it is saved", async () => {
-    let sentAgain: (outcome: NotesSaveOutcome) => void = () => undefined;
-    const onNotesChange = vi.fn(
-      async (): Promise<NotesSaveOutcome> => ({
-        status: "waiting",
-        resolution: new Promise<NotesSaveOutcome>((resolve) => {
-          sentAgain = resolve;
-        }),
-      }),
-    );
-    const view = renderNotes(onNotesChange, { notesRevision: "rev-a", isGenerating: true });
-
-    act(() => {
-      reportUpdate(MINE);
-      vi.advanceTimersByTime(1100);
-    });
-    await act(async () => {});
-    view.rerender(notesView(onNotesChange, { notes: OTHERS, notesRevision: "rev-new" }));
-    expect(editorContent).toBe(MINE);
-
-    await act(async () => sentAgain({ status: "saved", revision: "rev-mine" }));
-    view.rerender(notesView(onNotesChange, { notes: `${MINE}\n- More`, notesRevision: "rev-more" }));
-    expect(editorContent).toBe(`${MINE}\n- More`);
+    expect(onNotesChange).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -311,6 +289,20 @@ describe("NotesView when something is refused", () => {
     await settle(1100);
 
     expect(onNotesChange).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it("shows the saved notes once the user may only read them", async () => {
+    vi.useFakeTimers();
+    const onNotesChange = vi.fn(async (): Promise<NotesSaveOutcome> => ({ status: "failed" }));
+    const view = renderNotes(onNotesChange);
+    act(() => reportUpdate("Mine"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(editorContent).toBe("Mine");
+
+    view.rerender(notesView(onNotesChange, { readOnly: true }));
+
+    expect(editorContent).toBe(NOTES);
     vi.useRealTimers();
   });
 

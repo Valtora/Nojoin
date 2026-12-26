@@ -6,7 +6,7 @@ import {
   resetLegalAcceptanceForTests,
   useLegalAcceptanceStore,
 } from "@/lib/legalAcceptance";
-import { fireEvent, renderWithProviders, waitFor } from "@/test/renderWithProviders";
+import { act, fireEvent, renderWithProviders, waitFor } from "@/test/renderWithProviders";
 
 import LegalAcceptanceNotice from "./LegalAcceptanceNotice";
 
@@ -108,5 +108,16 @@ describe("LegalAcceptanceNotice (#1004)", () => {
 
     expect(logout).toHaveBeenCalledTimes(1);
     expect(acceptLegalTerms).not.toHaveBeenCalled();
+  });
+
+  it("offers to sign out again when the server did not confirm it", async () => {
+    logout.mockReset().mockResolvedValue(false);
+    const { getByRole } = renderWithProviders(<LegalAcceptanceNotice />);
+    const signOut = getByRole("button", { name: "Sign out" });
+
+    await act(async () => { fireEvent.click(signOut); });
+
+    expect(signOut).not.toHaveAttribute("aria-busy", "true");
+    expect(signOut).toBeEnabled();
   });
 });

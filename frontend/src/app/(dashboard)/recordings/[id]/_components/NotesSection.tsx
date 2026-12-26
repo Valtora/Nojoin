@@ -20,7 +20,7 @@ interface NotesSectionProps {
   recording: Recording;
   canExport?: boolean;
   inFlight?: boolean;
-  /** Notes typed here that are not saved yet, or null (`useWaitingNotesSave`). */
+  /** Notes typed here that are not saved yet, or null (`useUnsavedNotes`). */
   waitingNotes?: string | null;
   isGenerating: boolean;
   canUndo: boolean;

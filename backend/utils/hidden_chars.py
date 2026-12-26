@@ -40,6 +40,15 @@ def without_hidden(text: str) -> str:
     return _HIDDEN.sub(r"\1", text)
 
 
+def app_name(stored: str | None) -> str | None:
+    """A connected app's name as it reads, or None if it has none.
+
+    An app chooses the name itself. Before 4.3.0 it was stored as sent, and
+    copied like that into the calendar writes and the requests that wait.
+    """
+    return without_hidden(stored or "").strip() or None
+
+
 def without_unseen(text: str) -> str:
     """An address or a link, where no such character has a place at all."""
     return _ANY_UNSEEN.sub("", text)

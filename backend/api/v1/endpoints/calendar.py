@@ -56,6 +56,7 @@ from backend.services.calendar_service.persistence import (
 )
 from backend.services.calendar_service.write_audit import list_changes
 from backend.services.oauth_client_identity import identities_for_grants, identity_for
+from backend.utils.hidden_chars import app_name
 from backend.utils.rate_limit import enforce_rate_limit
 from backend.utils.timezones import utc_naive_to_aware
 
@@ -282,7 +283,7 @@ async def read_assistant_changes(
                 id=row.id,
                 created_at=utc_naive_to_aware(row.created_at),
                 completed_at=utc_naive_to_aware(row.completed_at),
-                client_name=row.client_name,
+                client_name=app_name(row.client_name),
                 redirect_kind=client.kind,
                 verified_app=client.verified_app,
                 redirect_host=client.host,

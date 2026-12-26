@@ -38,8 +38,9 @@ interface BackupState {
  * Progress is not persisted. It is re-reported within one poll interval of a reload,
  * and a stale figure restored from storage would be worse than none.
  *
- * All of it belongs to the account that asked for the backup: it waits through that
- * account's own sign-out, and goes when another account signs in.
+ * All of it belongs to the account that follows the backup here, by asking for it or by
+ * opening the backup settings while it is made: it waits through that account's own
+ * sign-out, and goes when another account signs in.
  */
 export const useBackupStore = create<BackupState>()(
     persist(
@@ -77,7 +78,7 @@ const dropAnotherAccounts = ({ userId }: { userId: number | null }) => {
 dropAnotherAccounts(useSessionStore.getState());
 useSessionStore.subscribe(dropAnotherAccounts);
 
-/** Whether the backup this browser knows of was made by the account signed in. */
+/** Whether the account signed in is the one that follows the backup here. */
 export const useOwnsBackup = (): boolean => {
     const userId = useSessionStore((state) => state.userId);
     const account = useBackupStore((state) => state.account);

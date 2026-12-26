@@ -122,7 +122,8 @@ export default function NotesView({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null);
   const lastSavedNotes = useRef(displayNotes || "");
-  const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // The save the debounce holds back.
+  const pendingSaveRef = useRef<{ timer: NodeJS.Timeout; send: () => void } | null>(null);
 
   // Find & Replace State
   const [showSearch, setShowSearch] = useState(false);
@@ -186,8 +187,21 @@ export default function NotesView({
     }
   }, [displayNotes]);
 
+  const dropPendingSave = () => {
+    clearTimeout(pendingSaveRef.current?.timer);
+    pendingSaveRef.current = null;
+  };
+
+  // What was typed just before the editor goes is sent as it goes, so that the
+  // page still knows of it if it is refused.
+  useEffect(() => () => {
+    clearTimeout(pendingSaveRef.current?.timer);
+    pendingSaveRef.current?.send();
+  }, []);
+
   /** Let go of the held text and show the notes as they are now. */
   const adoptIncoming = () => {
+    dropPendingSave();
     holdRef.current = false;
     unsavedRef.current = false;
     const { displayNotes: incoming, notesRevision: revision } = incomingRef.current;
@@ -197,7 +211,7 @@ export default function NotesView({
   };
 
   const releaseIfSettled = () => {
-    if (savesInFlightRef.current === 0 && !saveTimeoutRef.current && !unsavedRef.current) {
+    if (savesInFlightRef.current === 0 && !pendingSaveRef.current && !unsavedRef.current) {
       holdRef.current = false;
     }
   };
@@ -215,29 +229,27 @@ export default function NotesView({
     }
     // The save that took this one's place has an outcome of its own.
     if (outcome.status === "superseded") return;
-    unsavedRef.current = true;
-    if (outcome.status === "conflict") {
-      // Keep holding the refused text until the user chooses.
-      void outcome.resolution.then((resolved) => {
-        if (resolved.choice === "theirs") {
-          adoptIncoming();
-        } else {
-          followOutcome(resolved.outcome);
-        }
-      });
-    } else if (outcome.status === "waiting") {
-      void outcome.resolution.then(followOutcome);
+    if (outcome.status === "theirs" || readOnly) {
+      adoptIncoming();
+      return;
     }
     // A failed save keeps the text held; the next edit saves it again.
+    unsavedRef.current = true;
   };
+  const onOutcome = useStableCallback(followOutcome);
+
+  // Text refused for good is not the notes, and can no longer be edited here.
+  const onReadOnly = useStableCallback(() => {
+    if (unsavedRef.current) adoptIncoming();
+  });
+  useEffect(() => {
+    if (readOnly) onReadOnly();
+  }, [readOnly, onReadOnly]);
 
   const handleEditorChange = (newContent: string) => {
     setLocalNotes(newContent);
 
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-      saveTimeoutRef.current = null;
-    }
+    dropPendingSave();
 
     // The editor can report the notes exactly as they were saved: on load, or
     // after an edit is undone. Saving that would rewrite them for nothing.
@@ -247,16 +259,17 @@ export default function NotesView({
     }
 
     holdRef.current = true;
-    saveTimeoutRef.current = setTimeout(() => {
-      saveTimeoutRef.current = null;
+    const send = () => {
+      pendingSaveRef.current = null;
       lastSavedNotes.current = newContent;
       savesInFlightRef.current += 1;
       void Promise.resolve(onNotesChange(newContent, () => baseRevisionRef.current))
         .finally(() => {
           savesInFlightRef.current -= 1;
         })
-        .then(followOutcome, () => releaseIfSettled());
-    }, 1000); // 1 second debounce
+        .then(onOutcome, () => releaseIfSettled());
+    };
+    pendingSaveRef.current = { timer: setTimeout(send, 1000), send }; // 1 second debounce
   };
   const onEditorChange = useStableCallback(handleEditorChange);
 

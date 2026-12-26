@@ -188,6 +188,7 @@ describe("api public surface", () => {
         "isCaptureEndedError",
         "isCaptureSupersededDetail",
         "isCaptureSupersededError",
+        "isFinalNotesRefusal",
         "isNotesBusy",
         "leaveShare",
         "linkRecordingCalendarEvent",

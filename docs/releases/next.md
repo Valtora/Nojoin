@@ -47,7 +47,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - With AI on a Claude subscription, the Claude CLI now offers the model no tools and gets only the environment variables it needs, and on a kernel with Landlock it can reach only its own folders and the network ports it needs, as the Codex CLI already did (#1360).
 - Connecting a ChatGPT subscription now runs one sign-in at a time: starting again replaces one you left unfinished. A user can start 10 subscription sign-ins in 10 minutes (#1360).
 - Meeting Chat now proposes changes to the meeting notes instead of saving them. The chat shows the lines it would add and remove, and nothing is saved until you choose **Accept**. If the notes change before that, the proposal is marked out of date and the notes stay as they are. **Accept** is withheld while the notes are being generated or the meeting is processed (#1365).
-- Notes you edit while the meeting is processed or its notes are being generated are no longer lost. The page keeps your text, says that it is not saved yet and saves it once the run has ended, so keep it open until then. If new notes were written meanwhile, you choose which to keep (#1372).
+- Notes you edit while the meeting is processed or its notes are being generated are no longer lost. The page keeps your text, says that it is not saved yet and saves it once the run has ended, so keep it open until then. If someone else or a run changed the notes meanwhile, your text stays until you have chosen which to keep. An edit that cannot be saved, or that you leave behind, comes with the reason and **Copy the notes** (#1372).
 - A find and replace that would change the notes is refused during that time, and what you typed stays in the find and replace fields (#1372).
 
 ### People, tasks and calendar
@@ -63,9 +63,9 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The live log view closes within about a minute once its user can no longer open it, for example after they sign out in another tab or are deactivated (#1364).
 - The live log no longer skips a line written while it opens (#1366).
 - **Notifications** lists only what was shown to the account signed in, and signing out clears the list. Entries from before the upgrade are removed (#1372).
-- Signing out also empties the browser's cache of recordings, images and documents, without making you wait, and so does the sign-in page after a session has ended by itself. Audio still waiting to upload stays (#1372).
+- Signing out also empties the browser's cache of recordings, images and documents, without making you wait, and so does the sign-in page after a session has ended by itself. Audio still waiting to upload stays. If the server does not confirm the sign-out, the page says so instead of showing the sign-in page (#1372).
 - The security warning about example secrets says what to do about each one, and to leave `DATA_ENCRYPTION_KEY` as it is while calendars or AI subscriptions are connected. Only administrators see it (#1372).
-- The notice that a backup is ready appears only for the account that made it (#1372).
+- The notice that a backup is ready appears only for the account that asked for the backup, or that opened **Settings > Backup and restore** while it was being made (#1372).
 - An error that the API gives as a code, such as `insufficient_access`, is shown as a sentence (#1372).
 - Cloudflare's request log is now switched off for the service that receives Nojoin's telemetry. Since telemetry began on 25 July 2026 that log held each request's IP address, approximate location and User-Agent for up to seven days, although [TELEMETRY.md](../TELEMETRY.md) said they were not recorded. They were never stored in the telemetry database (#1367).
 

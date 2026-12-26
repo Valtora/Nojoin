@@ -14,6 +14,7 @@ import {
   getSpeakerCandidates,
   updateSpeakerColor,
   updateNotes,
+  isFinalNotesRefusal,
   isNotesBusy,
   notesConflictOf,
   updateMeetingEdgeFocus,
@@ -37,12 +38,13 @@ import {
   Recording,
   TranscriptSegment,
   GlobalSpeaker,
+  RecordingId,
   RecordingSpeaker,
   TranscriptSpeakerAssignment,
   NotesLifecycle,
 } from "@/types";
 import { useNotificationStore } from "@/lib/notificationStore";
-import type { NotesConflictChoice, NotesSaveOutcome } from "@/lib/notesSave";
+import type { NotesPutResult, NotesSaveOutcome } from "@/lib/notesSave";
 import { useSessionStore } from "@/lib/session";
 import { libraryVoiceprintNotices } from "@/lib/libraryVoiceprint";
 import { useNavigationStore } from "@/lib/store";
@@ -83,7 +85,7 @@ import { useLiveAiNotices } from "./useLiveAiNotices";
 import { useRecordingNotFound } from "./useRecordingNotFound";
 import { useRecordingPanel } from "./useRecordingPanel";
 import { useRecordingTranscript } from "./useRecordingTranscript";
-import { useWaitingNotesSave } from "./useWaitingNotesSave";
+import { useUnsavedNotes } from "./useUnsavedNotes";
 import { createRecordingMetadataReader } from "./recordingMetadataReader";
 
 interface UseRecordingDetailParams {
@@ -208,12 +210,6 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   const isInFlightRecording = isRecordingInFlight(recording);
   const notesRunUnderWay =
     isInFlightRecording || isGeneratingNotes || recording?.transcript?.notes_status === "generating";
-  const waitingNotesSave = useWaitingNotesSave(notesRunUnderWay);
-  const { waitingNotes } = waitingNotesSave;
-  // The newest text typed in the notes editor and sent, with the revision it
-  // was typed into, and how many were sent.
-  const typedNotesRef = useRef({ notes: "", base: (): string | undefined => undefined });
-  const typedSavesRef = useRef(0);
   // Only this tab's runtime, a failed stop's included, keeps a recording in
   // flight here ahead of the server. A stored ID outlives a reload after which
   // another device may have finished the recording, and a recovery offer alone
@@ -959,121 +955,78 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     }
   }, [cancelNotesAction, metadataReader, applyNotesLifecycle]);
 
+  /** Shows notes the server has answered with, before the page next reads them. */
+  const showNotes = (recordingId: RecordingId, notes: string | null, revision: string | undefined) => {
+    metadataReader.invalidate();
+    notesRevisionRef.current = revision ?? notesRevisionRef.current;
+    setRecording((current) => current?.transcript && current.id === recordingId
+      ? { ...current, transcript: { ...current.transcript, notes: notes ?? undefined,
+          notes_revision: revision ?? current.transcript.notes_revision } }
+      : current);
+  };
+
+  /** Reads the recording after an answer about its notes. The next poll makes up for a failure. */
+  const refreshAfterNotes = async (recordingId: RecordingId) => {
+    try {
+      // A notes save moves the transcript change counter itself, so the read
+      // keeps the page's and the next poll loads the transcript once, rather
+      // than after every save.
+      const updated = await metadataReader.read(recordingId);
+      if (updated) await storeRecordingRead(updated, false);
+    } catch (e: unknown) {
+      console.error("Failed to refresh recording after its notes:", e);
+    }
+  };
+
   /**
-   * Saves notes one at a time, each from the revision it was edited from.
+   * Sends notes to the server, one save at a time.
    *
    * A shared meeting's notes can be edited by several people. Every save sends
    * the revision its text was based on (``baseRevision``, read when the save
    * runs), and the server refuses it with 409 if someone else saved since. A
    * save queued behind this tab's own earlier save builds on that save's
    * result instead, so quick successive saves are not each other's conflicts.
-   *
-   * On a real conflict nothing is saved, and the user chooses between the other
-   * version and theirs. The outcome's ``resolution`` settles with that choice,
-   * so the editor can hold the refused text until then. Typed text refused
-   * because a run will still write the notes waits for the run's end instead
-   * (``useWaitingNotesSave``), and is then sent with ``afterRun``. Undo and redo
-   * put back text the page already has, so they are refused with a message.
+   * What an unsaved edit does next is for ``useUnsavedNotes``.
    */
-  const saveNotes = (
+  const putNotes = (
     notes: string,
-    failureMessage: string,
-    baseRevision: () => string | undefined = () => notesRevisionRef.current,
-    { typed = true, afterRun = false } = {},
-  ): Promise<NotesSaveOutcome> => {
+    baseRevision: () => string | undefined,
+  ): Promise<NotesPutResult> => {
     const recordingId = recording?.id;
-    if (!recordingId) return Promise.resolve({ status: "failed" });
-    if (typed) {
-      typedNotesRef.current = { notes, base: baseRevision };
-      typedSavesRef.current += 1;
-      waitingNotesSave.supersede();
-    }
-    const typedSave = typedSavesRef.current;
+    if (!recordingId) return Promise.resolve({ status: "refused", message: null });
     const followsOwnSave = notesSavesQueuedRef.current > 0;
     notesSavesQueuedRef.current += 1;
-    const run = async (): Promise<NotesSaveOutcome> => {
+    const run = async (): Promise<NotesPutResult> => {
       const base = followsOwnSave ? notesOwnRevisionRef.current : baseRevision();
       // A save behind a refused one is refused too: it builds on the same text.
       notesOwnRevisionRef.current = base;
+      const landed = async (shown: string, revision?: string): Promise<NotesPutResult> => {
+        if (revision) notesOwnRevisionRef.current = revision;
+        showNotes(recordingId, shown, revision);
+        await refreshAfterNotes(recordingId);
+        return { status: "saved", revision };
+      };
       try {
         const saved = await updateNotes(recordingId, notes, base);
-        if (typed) waitingNotesSave.settle();
-        const revision = saved?.notes_revision;
-        if (revision) {
-          notesRevisionRef.current = revision;
-          notesOwnRevisionRef.current = revision;
-        }
-        // A notes save moves the transcript change counter itself, so the read
-        // keeps the page's and the next poll loads the transcript once, rather
-        // than after every save.
-        const updated = await metadataReader.read(recordingId);
-        if (updated) await storeRecordingRead(updated, false);
-        return { status: "saved", revision };
+        return await landed(saved?.notes ?? notes, saved?.notes_revision);
       } catch (e: unknown) {
         const conflict = notesConflictOf(e);
-        const busy = isNotesBusy(e);
-        if (busy) {
-          // The run may have been started elsewhere: this page has to know of
-          // it to see it end.
-          void metadataReader
-            .read(recordingId)
-            .then((updated) => (updated ? storeRecordingRead(updated, false) : undefined))
-            .catch(() => undefined);
-        }
-        // Text that waited goes on waiting whatever stopped it this time.
-        if (typed && !conflict && (busy || waitingNotesSave.isWaiting())) {
-          if (typedSave !== typedSavesRef.current) return { status: "superseded" };
-          const resolution = waitingNotesSave.hold(notes, busy ? "run" : "failure", () =>
-            saveNotes(notes, failureMessage, () => base, { afterRun: true }),
-          );
-          return { status: "waiting", resolution };
-        }
         if (conflict) {
-          if (typed) waitingNotesSave.settle();
-          notesRevisionRef.current = conflict.notes_revision;
-          const resolution = new Promise<NotesConflictChoice>((resolve) => {
-            addNotification({
-              type: "warning",
-              persistent: true,
-              message: afterRun
-                ? "The notes were written again while you were editing, so your last change was not saved."
-                : "Someone else changed these notes while you were editing, so your last change was not saved.",
-              actions: [
-                {
-                  label: afterRun ? "Show the new notes" : "Show their version",
-                  variant: "primary",
-                  onClick: () => {
-                    void metadataReader.read(recordingId).then(async (updated) => {
-                      if (updated) await storeRecordingRead(updated, false);
-                      resolve({ choice: "theirs" });
-                    });
-                  },
-                },
-                {
-                  label: "Keep mine",
-                  onClick: () => {
-                    // Mine is what the editor holds, which may have moved on.
-                    // Text typed into the other version since is another edit.
-                    const newest = typedNotesRef.current;
-                    void saveNotes(
-                      typed && newest.base() === base ? newest.notes : notes,
-                      failureMessage,
-                      () => conflict.notes_revision,
-                      { typed },
-                    ).then((outcome) => resolve({ choice: "mine", outcome }));
-                  },
-                },
-              ],
-            });
-          });
-          return { status: "conflict", resolution };
+          // They hold this very text: an earlier try was saved, and only its
+          // answer was lost.
+          if (conflict.notes === notes) return landed(notes, conflict.notes_revision);
+          return { status: "conflict", base, revision: conflict.notes_revision, notes: conflict.notes };
         }
-        console.error(failureMessage, e);
-        addNotification({
-          type: "error",
-          message: (busy && getErrorDetail(e)) || failureMessage,
-        });
-        return { status: "failed" };
+        const busy = isNotesBusy(e);
+        if (!busy && !isFinalNotesRefusal(e)) {
+          console.error("Failed to save notes:", e);
+          return { status: "failure", base };
+        }
+        // The page has to know of a run somebody else started to see it end,
+        // and of what the caller may no longer do.
+        void refreshAfterNotes(recordingId);
+        const message = getErrorDetail(e);
+        return busy ? { status: "run", base, message } : { status: "refused", message };
       } finally {
         notesSavesQueuedRef.current -= 1;
       }
@@ -1083,9 +1036,20 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     return next;
   };
 
+  const { waitingNotes, save: saveNotes } = useUnsavedNotes({
+    runUnderWay: notesRunUnderWay,
+    put: putNotes,
+    showTheirs: ({ notes, revision }) => {
+      const shown = recordingRef.current;
+      if (!shown) return;
+      showNotes(shown.id, notes, revision);
+      void refreshAfterNotes(shown.id);
+    },
+  });
+
   const handleNotesChange = async (
     notes: string,
-    baseRevision?: () => string | undefined,
+    baseRevision: () => string | undefined = () => notesRevisionRef.current,
   ): Promise<NotesSaveOutcome> => {
     if (!recording) return { status: "failed" };
 
@@ -1096,7 +1060,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     }
     setNotesFuture([]); // Clear redo stack
 
-    return saveNotes(notes, "Failed to update notes.", baseRevision);
+    return saveNotes(notes, baseRevision);
   };
 
   // Undo and redo wait for typed text that is not saved yet: it is in neither
@@ -1116,11 +1080,10 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     // poll's: restoring older text over someone else's edit is a conflict.
     const { status } = await saveNotes(
       previousNotes || "",
-      "Failed to undo notes changes.",
       () => notesOwnRevisionRef.current,
-      { typed: false },
+      "Failed to undo notes changes.",
     );
-    if (status === "failed") {
+    if (status === "failed" || status === "theirs") {
       setNotesHistory((prev) => [...prev, previousNotes]);
       setNotesFuture((prev) => prev.slice(1));
     }
@@ -1137,11 +1100,10 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
 
     const { status } = await saveNotes(
       nextNotes || "",
-      "Failed to redo notes changes.",
       () => notesOwnRevisionRef.current,
-      { typed: false },
+      "Failed to redo notes changes.",
     );
-    if (status === "failed") {
+    if (status === "failed" || status === "theirs") {
       setNotesHistory((prev) => prev.slice(0, -1));
       setNotesFuture((prev) => [nextNotes, ...prev]);
     }

@@ -152,13 +152,15 @@ export default function NotificationToast() {
                 </div>
               )}
             </div>
-            <IconButton
-              aria-label="Dismiss notification"
-              size="sm"
-              icon={<X />}
-              onClick={() => close(notification)}
-              className="-mr-2 -mt-2 flex-shrink-0"
-            />
+            {!notification.mustChoose && (
+              <IconButton
+                aria-label="Dismiss notification"
+                size="sm"
+                icon={<X />}
+                onClick={() => close(notification)}
+                className="-mr-2 -mt-2 flex-shrink-0"
+              />
+            )}
           </div>
         </SurfaceBase>
       ))}

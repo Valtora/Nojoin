@@ -3,7 +3,7 @@ import { errorCodeMessage } from "@/lib/errorCodes";
 import { noteLegalAcceptance } from "@/lib/legalAcceptance";
 import { clearStoredNotes, storedNotesSignedIn } from "@/lib/notes/noteStore";
 import { useNotificationStore } from "@/lib/notificationStore";
-import { noteSignedIn } from "@/lib/session";
+import { noteSignedIn, useSessionStore } from "@/lib/session";
 import type { User } from "@/types";
 import api, { API_BASE_URL } from "./client";
 
@@ -85,29 +85,59 @@ export const login = async (
   return response.data;
 };
 
-/** Removes what this page keeps for the account: its notification history and its notes not saved yet. */
+/**
+ * Removes what this page keeps for the account: its notification history and
+ * its notes not saved yet. It never throws, so nothing here stops a sign-out.
+ */
 const clearKeptByPage = async (): Promise<void> => {
-  useNotificationStore.getState().clearHistory();
-  await clearStoredNotes();
+  try {
+    useNotificationStore.getState().clearHistory();
+  } catch (error: unknown) {
+    console.error("Failed to clear the notification history:", error);
+  }
+  try {
+    await clearStoredNotes();
+  } catch (error: unknown) {
+    console.error("Failed to clear the notes kept in the browser:", error);
+  }
 };
 
-export const logout = async (): Promise<void> => {
+/** How long a sign-out waits for the server. */
+const LOGOUT_TIMEOUT_MS = 10_000;
+
+/**
+ * Signs out and leaves for the sign-in page. Resolves to false, with a notice,
+ * if the server did not confirm it. The session may then still work, and only
+ * the server can end it, so the page stays: the sign-in page would either look
+ * like a finished sign-out or lead straight back here.
+ */
+export const logout = async (): Promise<boolean> => {
   // Before the session ends: from then on, any other request of this page may
   // be refused and send it to the sign-in page.
   await clearKeptByPage();
   try {
-    await api.post("/login/logout");
+    await api.post("/login/logout", undefined, { timeout: LOGOUT_TIMEOUT_MS });
   } catch (error: unknown) {
     console.error("Logout failed:", error);
-  } finally {
-    // Again, for anything kept while the server answered.
-    await clearKeptByPage();
-    void clearBrowserCache();
-    if (typeof window !== "undefined") {
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full reload is required: this runs outside React (no router), and the reload clears the signed-in session's in-memory client state
-      window.location.href = "/login";
-    }
+    // The page goes on, so it keeps unsaved notes in the browser again.
+    void storedNotesSignedIn(useSessionStore.getState().userId ?? undefined);
+    useNotificationStore.getState().addNotification({
+      id: "sign-out-not-confirmed",
+      type: "error",
+      persistent: true,
+      message:
+        "The server did not confirm that you are signed out, so this browser may still be signed in. Try again.",
+    });
+    return false;
   }
+  // Again, for anything kept while the server answered.
+  await clearKeptByPage();
+  void clearBrowserCache();
+  if (typeof window !== "undefined") {
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full reload is required: this runs outside React (no router), and the reload clears the signed-in session's in-memory client state
+    window.location.href = "/login";
+  }
+  return true;
 };
 
 export const getCurrentUser = async (): Promise<User> => {

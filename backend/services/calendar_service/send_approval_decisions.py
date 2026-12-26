@@ -36,6 +36,7 @@ from backend.models.calendar_send_approval import (
 )
 from backend.models.oauth import OAuthRefreshToken
 from backend.models.user import User
+from backend.utils.hidden_chars import app_name
 
 from . import writes
 from .send_approvals import approved_send, effective_status, user_approval
@@ -202,7 +203,7 @@ async def _run(
         user_zone=row.user_zone,
         tool=row.tool,
         grant_id=row.grant_id,
-        client_name=row.client_name,
+        client_name=app_name(row.client_name),
     )
     approved = approved_send(row)
     arguments = dict(row.arguments or {})

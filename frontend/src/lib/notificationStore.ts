@@ -39,6 +39,11 @@ export interface Notification {
   account: number | null;
   persistent?: boolean;
   actions?: NotificationAction[];
+  /**
+   * Has no close button: one of its actions has to be chosen, because closing
+   * it would lose something of the user's.
+   */
+  mustChoose?: boolean;
   /** Runs when the close button dismisses the notification, not when an action does. */
   onClose?: () => void;
   /** How long a transient notification stays, if not TRANSIENT_NOTIFICATION_MS. */

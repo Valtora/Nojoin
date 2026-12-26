@@ -39,7 +39,7 @@ from backend.models.oauth import (
 )
 from backend.models.user import User
 from backend.utils.config_manager import get_trusted_web_origin
-from backend.utils.hidden_chars import without_hidden
+from backend.utils.hidden_chars import app_name
 from backend.utils.time import utc_now
 
 logger = logging.getLogger(__name__)
@@ -208,7 +208,7 @@ async def register_client(db: AsyncSession, metadata: dict[str, Any]) -> dict[st
         if not isinstance(client_name, str):
             raise OAuthError("invalid_client_metadata", "client_name must be a string.")
         # The user reads it before they allow what the app asks for.
-        client_name = without_hidden(client_name).strip()[:256] or None
+        client_name = (app_name(client_name) or "")[:256] or None
 
     client = OAuthClient(
         client_id=uuid.uuid4().hex,
@@ -237,8 +237,8 @@ async def register_client(db: AsyncSession, metadata: dict[str, Any]) -> dict[st
 
 
 def shown_client_name(client: OAuthClient) -> str:
-    """The app's name as the user reads it. Before 4.3.0 it was stored as sent."""
-    return without_hidden(client.client_name or "").strip() or "Unnamed client"
+    """The app's name as the user reads it."""
+    return app_name(client.client_name) or "Unnamed client"
 
 
 async def get_client(db: AsyncSession, client_id: str) -> Optional[OAuthClient]:

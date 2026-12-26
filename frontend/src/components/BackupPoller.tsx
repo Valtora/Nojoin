@@ -9,11 +9,11 @@ import { useNotificationStore } from "@/lib/notificationStore";
 const POLL_INTERVAL_MS = 2000;
 
 /**
- * Follows the backup this browser asked for, wherever in the app the person is, and
+ * Follows the backup this browser knows of, wherever in the app the person is, and
  * tells them when it is ready. Nothing downloads on its own: a download that starts from
  * a timer hours after the request is easy to miss and some browsers block it, so the
  * notification carries a Download Now button instead. It stays until used or closed,
- * and comes back after a reload, to the account that asked for the backup only.
+ * and comes back after a reload, to the account that followed the backup only.
  */
 export default function BackupPoller() {
   // Not before the server has said who is signed in: storage outlives a sign-out.

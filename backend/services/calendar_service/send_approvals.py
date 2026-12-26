@@ -43,6 +43,7 @@ from backend.models.calendar_send_approval import (
     CalendarSendApprovalRead,
     CalendarSendApprovalRecipient,
 )
+from backend.utils.hidden_chars import app_name
 from backend.utils.timezones import utc_naive_to_aware
 
 from .event_view import CalendarState, sends_from
@@ -380,7 +381,7 @@ def read_model(
         decided_at=utc_naive_to_aware(row.decided_at),
         completed_at=utc_naive_to_aware(row.completed_at),
         status=effective_status(row),
-        client_name=row.client_name,
+        client_name=app_name(row.client_name),
         redirect_kind=client.kind if client else "unverified",
         verified_app=client.verified_app if client else None,
         redirect_host=client.host if client else None,

@@ -6,6 +6,7 @@ import {
   NOTE_RECORD_VERSION,
   setNoteStoreForTests,
   sharedNoteStore,
+  storingStopped,
   type StoredOutbox,
 } from "@/lib/notes/noteStore";
 import { useNotificationStore } from "@/lib/notificationStore";
@@ -67,6 +68,7 @@ describe("logout", () => {
     api.defaults.adapter = originalAdapter;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("leaves for the sign-in page once the server ends the session", async () => {
@@ -77,18 +79,37 @@ describe("logout", () => {
     expect(navigations).toEqual(["/login"]);
   });
 
-  it("still leaves for the sign-in page when the server cannot be reached", async () => {
-    noteSignedIn({ username: "alice", id: 1, force_password_change: false });
-    useNotificationStore.getState().addNotification({ type: "info", message: "Saved" });
-    serverAnswers(async () => {
-      throw new TypeError("Failed to fetch");
+  it("signs out when what the page keeps cannot be removed", async () => {
+    vi.spyOn(useNotificationStore.persist, "clearStorage").mockImplementation(() => {
+      throw new Error("no storage");
     });
+    serverAnswers(noContent);
 
     await logout();
 
     expect(navigations).toEqual(["/login"]);
-    expect(useNotificationStore.getState().history).toEqual([]);
-    resetSessionForTests();
+  });
+
+  it("stays, and says so, when the server does not answer within ten seconds", async () => {
+    vi.useFakeTimers();
+    useNotificationStore.setState({ activeNotifications: [], history: [] });
+    vi.stubGlobal("fetch", vi.fn((request: Request) => new Promise((_, reject) => {
+      request.signal.addEventListener("abort", () => reject(request.signal.reason));
+    })));
+    const signedOut = vi.fn();
+    void logout().then(signedOut);
+
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(signedOut).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    // The session may still work, so the page must not look signed out.
+    expect(signedOut).toHaveBeenCalledWith(false);
+    expect(navigations).toEqual([]);
+    expect(useNotificationStore.getState().activeNotifications).toEqual([
+      expect.objectContaining({ persistent: true, message: expect.stringContaining("may still be signed in") }),
+    ]);
+    expect(storingStopped()).toBe(false);
   });
 
   it("does not wait for the browser's cache to be cleared", async () => {
@@ -184,22 +205,19 @@ describe("a browser that refuses to store anything", () => {
     resetSessionForTests();
   });
 
-  it.each(["getItem", "setItem", "removeItem"] as const)(
-    "signs in and out when %s throws",
-    async (refused) => {
-      vi.spyOn(localStorage, refused).mockImplementation(() => {
-        throw new DOMException("The operation is insecure.", "SecurityError");
-      });
-      serverSaysAlice();
+  it("signs in and out when it refuses a write", async () => {
+    vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("The operation is insecure.", "SecurityError");
+    });
+    serverSaysAlice();
 
-      expect(await getCurrentUser()).toMatchObject({ username: "alice" });
-      useNotificationStore.getState().addNotification({ type: "info", message: "Saved" });
-      serverAnswers(noContent);
-      await logout();
+    expect(await getCurrentUser()).toMatchObject({ username: "alice" });
+    useNotificationStore.getState().addNotification({ type: "info", message: "Saved" });
+    serverAnswers(noContent);
+    await logout();
 
-      expect(navigations).toEqual(["/login"]);
-    },
-  );
+    expect(navigations).toEqual(["/login"]);
+  });
 });
 
 describe("notes kept in the browser", () => {

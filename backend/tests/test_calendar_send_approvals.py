@@ -435,6 +435,11 @@ async def test_approving_writes_the_event_and_sends_once(
     await _as(session_maker)
     await _grant(session_maker)
     held = await _ask_to_invite(time_zone="Europe/London")
+    async with session_maker() as session:
+        # As a request made before 4.3.0 has it.
+        stored = await session.get(CalendarSendApproval, held["approval"]["id"])
+        stored.client_name = "Claude\u202e"
+        await session.commit()
 
     decision = await _decide(session_maker, approve, held["approval"]["id"])
 

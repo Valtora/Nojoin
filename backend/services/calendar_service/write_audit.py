@@ -36,7 +36,7 @@ from backend.models.calendar import CalendarConnection, CalendarEvent
 from backend.models.mcp_write_audit import McpWriteAudit
 from backend.models.oauth import OAuthClient, OAuthRefreshToken
 from backend.models.user import User
-from backend.utils.hidden_chars import without_hidden
+from backend.utils.hidden_chars import app_name
 
 from .event_view import CalendarState
 from .text_utils import _add_months, _utc_now
@@ -85,7 +85,7 @@ async def client_name_for_grant(db: AsyncSession, grant_id: str | None) -> str |
             .limit(1)
         )
     ).scalar_one_or_none()
-    return without_hidden(name) if name else name
+    return app_name(name)
 
 
 def _session_maker() -> Any:
