@@ -4,6 +4,7 @@ import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -602,6 +603,40 @@ def test_one_codex_model_fetch_serves_repeated_calls(fake_single_flight, monkeyp
     refresh_codex_models_task.run(**queued[1]["kwargs"])
     asyncio.run(_ask(1))
     assert len(queued) == 3
+
+
+def test_a_codex_model_fetch_that_could_not_be_queued_is_queued_by_the_next_call(
+    fake_single_flight, monkeypatch
+):
+    queued: list[str] = []
+
+    def _refuse(name, **options):
+        raise ConnectionError("broker unreachable")
+
+    async def _nothing():
+        return None
+
+    monkeypatch.setattr(codex_oauth, "read_model_catalog", _nothing)
+
+    async def _run():
+        engine, _maker, app = await _build_app()
+        try:
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://testserver"
+            ) as ac:
+                monkeypatch.setattr(celery_app, "send_task", _refuse)
+                with pytest.raises(ConnectionError):
+                    await ac.get("/cli-oauth/codex/models")
+
+                monkeypatch.setattr(
+                    celery_app, "send_task", lambda name, **options: queued.append(name)
+                )
+                await ac.get("/cli-oauth/codex/models")
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+    assert queued == ["backend.worker.tasks.refresh_codex_models_task"]
 
 
 def test_status_and_disconnect():

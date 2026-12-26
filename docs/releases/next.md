@@ -53,6 +53,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - In the tasks API, a linked meeting that is no longer shared with the caller has a null `status` and `duration_seconds` (#1361).
 - Disconnecting an app under **Settings > Integrations > Connected apps** ends its access at its next request, not when its access token expires within the hour (#1363).
+- A connected app that exchanges its sign-in code twice, or uses a refresh token that has already been replaced, loses access at once and must be connected again (#1363).
 - `GET /api/v1/calendar/send-approvals` lists an answer to an invitation with `action` "respond", its `note`, and the organiser as a recipient of `kind` "reply" (#1363).
 
 ### Deployment and dependencies

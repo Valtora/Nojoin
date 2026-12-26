@@ -25,7 +25,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.api.deps import get_current_admin_user, get_current_user, get_db
 from backend.api.params import PageLimit, PageOffset
-from backend.core.single_flight import claim
+from backend.core.single_flight import claim, release_claim
 from backend.core.task_dispatch import dispatch_task
 from backend.models.cli_oauth import (
     CliOAuthCredential,
@@ -367,11 +367,15 @@ async def _queue_codex_models_refresh() -> None:
     )
     if token is None:
         return
-    await dispatch_task(
-        "backend.worker.tasks.refresh_codex_models_task",
-        kwargs={"claim_token": token},
-        expires=ttl,
-    )
+    try:
+        await dispatch_task(
+            "backend.worker.tasks.refresh_codex_models_task",
+            kwargs={"claim_token": token},
+            expires=ttl,
+        )
+    except Exception:
+        await run_in_threadpool(release_claim, codex_oauth.CATALOG_REFRESH_CLAIM, token)
+        raise
 
 
 @router.get("/codex/models", response_model=CliCodexModelsRead)
