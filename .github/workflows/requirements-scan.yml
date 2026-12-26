@@ -1,0 +1,154 @@
+name: Requirements Scan
+
+# Scans the Python packages requirements/ pins, the API image's lock included,
+# against Trivy's advisory database every week, and opens an issue when a fixed
+# release is out for a CRITICAL or HIGH advisory. CI's scan of the same files
+# runs only when something is pushed and never fails, and the images are scanned
+# only at a release, so without this an advisory published in between is noticed
+# late.
+#
+# The severity policy and the exceptions in .github/trivyignore are the release
+# gate's. The issue is public: it carries advisory ids, package names and
+# versions, all of them published already, and no text from the advisories.
+#
+# Like held-pin-watch.yml, it uses the runner's gh CLI and keeps at most one
+# issue open, which it updates while the scan's findings change.
+
+on:
+  schedule:
+    # Tuesday 07:23 UTC, the day after Dependabot's weekly pull requests. Off the
+    # hour to avoid the GitHub scheduled-job rush.
+    - cron: "23 7 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+# A dispatch during the scheduled run could otherwise find no open issue at the
+# same moment and open a second one.
+concurrency:
+  group: requirements-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    name: Scan requirements/
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    outputs:
+      findings: ${{ steps.findings.outputs.findings }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Scan the pinned Python packages
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Trivy's pip analyzer otherwise reads only files named requirements.txt.
+          TRIVY_FILE_PATTERNS: 'pip:\.(txt|lock)$'
+        with:
+          scan-type: fs
+          scan-ref: requirements
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          trivyignores: .github/trivyignore
+          # Names every file Trivy read, for the check below.
+          list-all-pkgs: true
+          format: json
+          output: trivy.json
+          exit-code: "0"
+
+      - name: Collect the findings
+        id: findings
+        run: |
+          set -euo pipefail
+
+          # A scan that read nothing also finds nothing, and no one would notice.
+          for file in backend.lock worker.txt; do
+            if ! jq -e --arg file "${file}" \
+              'any(.Results[]?; .Target == $file and (.Packages | length) > 0)' \
+              trivy.json > /dev/null; then
+              echo "::error::Trivy read no packages from requirements/${file}." >&2
+              exit 1
+            fi
+          done
+
+          findings="$(jq -c '
+            [.Results[] | .Target as $file | .Vulnerabilities[]?
+             | {id: .VulnerabilityID, severity: .Severity, package: .PkgName,
+                version: .InstalledVersion, fixed: .FixedVersion, file: $file}]
+            | group_by([.id, .package, .version])
+            | map(.[0] + {file: (map(.file) | unique | join(", "))})
+          ' trivy.json)"
+          jq . <<< "${findings}"
+          echo "findings=${findings}" >> "${GITHUB_OUTPUT}"
+
+  report:
+    name: Open or update the issue
+    needs: scan
+    if: needs.scan.outputs.findings != '[]'
+    runs-on: ubuntu-latest
+
+    permissions:
+      issues: write
+
+    steps:
+      - name: Open or update the requirements-advisory issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          FINDINGS: ${{ needs.scan.outputs.findings }}
+        run: |
+          set -euo pipefail
+
+          title="Python requirements have advisories with a fix"
+          body_file="$(mktemp)"
+          {
+            cat <<'EOF'
+          The weekly Trivy scan of `requirements/` found CRITICAL or HIGH advisories that a newer release fixes.
+
+          | Advisory | Severity | Package | Version | Fixed in | File |
+          | --- | --- | --- | --- | --- | --- |
+          EOF
+            jq -r '.[] | "| [\(.id)](https://github.com/advisories?query=\(.id)) | \(.severity) | `\(.package)` | `\(.version)` | `\(.fixed)` | \(.file) |"' <<< "${FINDINGS}"
+            cat <<EOF
+
+          - [ ] Raise each package pinned in a \`.txt\` file there.
+          - [ ] Refresh \`requirements/backend.lock\`, as [The API Image Lock](${REPO_URL}/blob/main/docs/DEVELOPMENT.md#the-api-image-lock) describes.
+
+          Opened by \`.github/workflows/requirements-scan.yml\`, which updates this issue while it is open. Close it once the fixes are merged.
+          EOF
+          } > "${body_file}"
+
+          gh label create requirements-advisory \
+            --color b60205 \
+            --description "A pinned Python package has a published advisory with a fix" \
+            --force
+
+          number="$(gh issue list --label requirements-advisory --state open --limit 1 \
+            --json number --jq '.[0].number // empty')"
+          if [[ -z "${number}" ]]; then
+            gh issue create --title "${title}" --label requirements-advisory \
+              --body-file "${body_file}"
+            exit 0
+          fi
+
+          # The REST API rather than gh issue edit and gh issue comment, which
+          # some gh releases break on the retired Projects (classic) fields.
+          previous="$(gh api "repos/${GH_REPO}/issues/${number}" --jq '.body' | tr -d '\r')"
+          if [[ "${previous}" == "$(< "${body_file}")" ]]; then
+            echo "Issue #${number} already lists these findings."
+            exit 0
+          fi
+          gh api --method PATCH "repos/${GH_REPO}/issues/${number}" \
+            -F body=@"${body_file}" > /dev/null
+          gh api "repos/${GH_REPO}/issues/${number}/comments" \
+            -f body="The scan's findings changed. The table above is this week's." > /dev/null
+          echo "Updated issue #${number}."

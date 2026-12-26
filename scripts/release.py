@@ -16,11 +16,14 @@ the registry until every gate has passed:
    in api and worker-io, and every service's log file there), the Claude and
    Codex CLIs in worker-io run against a fake endpoint to check they offer no
    tools (scripts/check_cli_tools.py), and an advisory lookup for the two CLIs,
-   since Trivy cannot see into the Codex CLI's native binary.
+   since Trivy cannot see into the Codex CLI's native binary. Trivy also scans
+   the images the compose file pulls from others (nginx, PostgreSQL, Redis);
+   what it finds there is listed at the end and stops nothing.
 4. Push: the same build again, from cache, with provenance and SBOM
    attestations. Each pushed image config must match the one that was scanned.
-5. Tag: push vX.Y.Z. release.yml then checks the images came from the tag's
-   commit, signs them, moves the rolling tags and writes the GitHub Release.
+5. Tag: push vX.Y.Z. release.yml then checks that the tag's commit is on main
+   with a green ``CI gate`` and that the images came from it, signs them, moves
+   the rolling tags and writes the GitHub Release.
 
     python3 scripts/release.py 2.9.0             # release
     python3 scripts/release.py 2.9.0 --dry-run   # steps 1 to 3, nothing pushed
@@ -70,7 +73,12 @@ CI_START_GRACE_SECONDS = 2 * 60
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+$")
 
 # Same severity policy the release gate has always applied; see SECURITY.md.
-TRIVY_GATE = ["--severity", "CRITICAL,HIGH", "--ignore-unfixed", "--exit-code", "1"]
+TRIVY_POLICY = ["--severity", "CRITICAL,HIGH", "--ignore-unfixed"]
+TRIVY_GATE = [*TRIVY_POLICY, "--exit-code", "1"]
+TRIVY_SCAN = [
+    "--skip-db-update", "--skip-java-db-update", "--cache-backend", "memory",
+    "--skip-version-check",
+]  # fmt: skip
 
 # The smoke runs docker-compose.example.yml under its own project name, so its
 # containers, network and volumes cannot collide with a stack on this host. Its
@@ -199,6 +207,8 @@ class Release:
     configs: dict[str, str] = field(default_factory=dict)
     # Whether this run's builder may still exist, from create until remove_builder.
     builder: bool = False
+    # What the scan of the third-party images found, for the end of the run.
+    third_party: list[str] = field(default_factory=list)
 
     @property
     def tag(self) -> str:
@@ -404,7 +414,8 @@ def check_ci(release: Release, accept_red: Sequence[str] = ()) -> None:
     each by its SHA or a prefix of at least seven characters: one whose CI
     cannot go green again, such as a test that fails on a dependency released
     after it and fixed in a later commit. Each one must be in the range and
-    must be red, and the log names it.
+    must be red, and the log names it. The release commit itself cannot be one:
+    release.yml requires its gate to be green before it signs anything.
     """
     span = (
         f"{release.previous_tag}..{release.sha}"
@@ -434,6 +445,12 @@ def check_ci(release: Release, accept_red: Sequence[str] = ()) -> None:
                     f"--accept-red {waived[commit]} is green: drop the waiver"
                 )
             state = conclusion or status
+            if commit == release.sha:
+                raise ReleaseError(
+                    f"--accept-red {waived[commit]} is the release commit ({state}), "
+                    "and release.yml signs only a commit whose own CI gate is green. "
+                    "Re-run its failed jobs, or merge a fix and release that."
+                )
             print(f"   accepted red by --accept-red: {commit[:7]} ({state})")
         elif not green:
             failures.append(f"{commit[:7]}: {conclusion or status}")
@@ -578,8 +595,7 @@ def scan_images(release: Release) -> None:
         log = (release.logs / f"trivy-{target}.log").open("w")
         command = [
             "trivy", "image", "--input", str(release.work / "oci" / target),
-            "--skip-db-update", "--skip-java-db-update", "--cache-backend", "memory",
-            "--skip-version-check", "--table-mode", "detailed",
+            *TRIVY_SCAN, "--table-mode", "detailed",
             *TRIVY_GATE,
             "--ignorefile", str(release.src / ".github" / "trivyignore"),
             "--secret-config", str(release.src / ".github" / "trivy-secret.yaml"),
@@ -588,6 +604,7 @@ def scan_images(release: Release) -> None:
             subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT),
             log,
         )
+    scan_third_party(release, env)
     failed = []
     for target, (process, log) in processes.items():
         if process.wait() != 0:
@@ -599,6 +616,45 @@ def scan_images(release: Release) -> None:
         )
         raise ReleaseError(f"Trivy gate failed for {', '.join(failed)}:\n{reports}")
     print("   Trivy: no fixable CRITICAL or HIGH findings")
+
+
+def third_party_images(compose: str) -> list[str]:
+    """The images a compose file pulls that Nojoin does not build."""
+    images = set(re.findall(r"^ +image: *(\S+)", compose, re.MULTILINE))
+    return sorted(image for image in images if not image.startswith(IMAGE_BASE))
+
+
+def scan_third_party(release: Release, env: dict[str, str]) -> None:
+    """Record what Trivy finds in nginx, PostgreSQL and Redis, and stop nothing.
+
+    A fix there comes from the image's publisher, sometimes long after Trivy
+    calls it available, so a gate would hold back Nojoin's own fixes for as
+    long as the publisher takes. A scan that fails is recorded the same way.
+    """
+    compose = (release.src / "docker-compose.example.yml").read_text(encoding="utf-8")
+    for image in third_party_images(compose):
+        # From the registry, because that is the image an operator pulls today;
+        # Docker here may hold an older one under the same tag.
+        scan = subprocess.run(
+            [
+                "trivy", "image", image, "--image-src", "remote", "--quiet",
+                "--scanners", "vuln", "--format", "json", *TRIVY_SCAN, *TRIVY_POLICY,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )  # fmt: skip
+        if scan.returncode != 0:
+            reason = (scan.stderr.strip().splitlines() or ["no output"])[-1]
+            release.third_party.append(f"{image} could not be scanned: {reason}")
+            continue
+        findings = {
+            f"{found['Severity']} {found['VulnerabilityID']} in {found['PkgName']} "
+            f"{found['InstalledVersion']}, fixed in {found['FixedVersion']}"
+            for result in json.loads(scan.stdout).get("Results") or []
+            for found in result.get("Vulnerabilities") or []
+        }
+        release.third_party += [f"{image}: {finding}" for finding in sorted(findings)]
 
 
 def wait_healthy(container: str, timeout: int) -> None:
@@ -1209,7 +1265,7 @@ def main() -> int:
         action="append",
         default=[],
         metavar="SHA",
-        help="release past this commit's red CI gate; repeat for each commit",
+        help="release past this earlier commit's red CI gate; repeat for each commit",
     )
     parser.add_argument(
         "--ref",
@@ -1242,6 +1298,10 @@ def main() -> int:
     )
     for title, seconds in timings:
         print(f"  {seconds:5.0f}s  {title}")
+    if release.third_party:
+        print("\nThird-party images, for information (Release Gates, DEVELOPMENT.md):")
+        for finding in release.third_party:
+            print(f"  {finding}")
     return 0
 
 

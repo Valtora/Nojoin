@@ -3,9 +3,16 @@
   "name": "nojoin-telemetry",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-25",
+  // Keep the error lines src/index.ts writes, and nothing about the requests.
+  // Cloudflare's invocation logs would record every request's headers, the
+  // sender's IP address among them, which docs/TELEMETRY.md says is not kept.
   "observability": {
     "enabled": true,
-    "head_sampling_rate": 1
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    }
   },
   // The ingest is reached only at this hostname. Keeping it on its own
   // subdomain means telemetry can be blocked at DNS by an operator who wants

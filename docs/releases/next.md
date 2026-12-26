@@ -69,6 +69,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - `.env.example` leaves `DATA_ENCRYPTION_KEY` empty, so that a new install generates its own key and keeps it in `data/.data_encryption_key` (#1362).
 - A restore reads its archive only from `data/temp_restores`, where Nojoin puts uploaded archives (#1362).
 - Rate limits count an IPv6 client by its /64 network, or by its own address when that is a private one, such as a Tailscale device's. If Nojoin sits behind an edge proxy, tunnel or other gateway, list it in `NOJOIN_TRUSTED_PROXIES`, or all your remote users share one limit ([DEPLOYMENT.md](../DEPLOYMENT.md#trusted-proxy-ips-for-rate-limiting)) (#1364).
+- The API image installs its Python packages from a lock with fixed versions and hashes, so rebuilding a release from source gives the same packages. The worker images still take the newest versions their requirements allow (#1367).
+- A release's images are signed only when its commit is on `main` and passed CI (#1367).
 
 ## Upgrade
 

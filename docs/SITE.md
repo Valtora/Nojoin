@@ -346,8 +346,9 @@ off), so after changing the Worker or `wrangler.jsonc`, check
 push to `main` touching `site/**`, a release, a weekly schedule (Monday 06:12 UTC) and manual
 dispatch. A release starts it as a dispatch from the last step of `release.yml`, because a release
 published with `GITHUB_TOKEN` starts no other workflow; before that step existed the site kept the
-previous version until the weekly deploy. It runs `wrangler deploy` with the `CLOUDFLARE_API_TOKEN` secret, one deploy at
-a time.
+previous version until the weekly deploy. One job installs the packages and builds the site; a second
+takes the built files and runs `wrangler deploy`, one deploy at a time. Only the second has the
+`CLOUDFLARE_API_TOKEN` secret, and it installs its packages without their install scripts.
 
 `site/wrangler.jsonc` defines the `nojoin-site` Worker:
 

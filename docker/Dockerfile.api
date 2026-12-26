@@ -36,9 +36,11 @@ ENV PATH="/opt/venv/bin:$PATH"
 # in requirements/pip.txt before it downloads anything, then remove it: the
 # runtime never runs pip, and from 26.2 pip ships an SBOM of its vendored
 # urllib3, msgpack and setuptools, whose fixable CVEs the image scan reports
-# like installed packages.
+# like installed packages. requirements/backend.lock names every package
+# backend.txt resolves to, with its hashes, and only wheels are accepted, so no
+# package runs its own build here.
 RUN pip install --no-cache-dir --require-hashes -r requirements/pip.txt && \
-    pip install --no-cache-dir -r requirements/backend.txt && \
+    pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements/backend.lock && \
     python -m pip uninstall -y pip && \
     ! test -e /opt/venv/bin/pip
 

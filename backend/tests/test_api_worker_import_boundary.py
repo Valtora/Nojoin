@@ -1,6 +1,7 @@
 """The API must run without the packages only the worker images install.
 
-The API image installs ``requirements/backend.txt`` and nothing else, while CI
+The API image installs ``requirements/backend.lock``, the packages
+``requirements/backend.txt`` resolves to, and nothing else, while CI
 installs the worker set as well, so a request that reaches SciPy, torch or any
 other worker-only package passes every test and fails in production. The first
 cut of live settling had two such paths. Pause and Finalize closed a settling

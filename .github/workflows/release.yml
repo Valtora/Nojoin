@@ -2,8 +2,9 @@ name: Release & Publish
 
 # The images are built, scanned and smoke tested on the release host by
 # scripts/release.py, which pushes them and then this tag. This workflow
-# checks each image was built from the tag's commit, signs it with the
-# workflow's OIDC identity, moves the rolling tags and writes the release.
+# checks the tag's commit is on main with a green CI gate and each image was
+# built from it, signs the images with the workflow's OIDC identity, moves the
+# rolling tags and writes the release.
 # See "Release Workflow" in docs/DEVELOPMENT.md.
 #
 # A tag push is the only trigger, and every job also checks it runs for one.
@@ -30,6 +31,12 @@ jobs:
     name: Validate release ref
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      # To read the CI gate's result.
+      checks: read
+
     outputs:
       commit: ${{ steps.release.outputs.commit }}
       image_base: ${{ steps.release.outputs.image_base }}
@@ -83,6 +90,29 @@ jobs:
           echo "major_minor=${version%.*}" >> "${GITHUB_OUTPUT}"
           echo "publish_latest=${publish_latest}" >> "${GITHUB_OUTPUT}"
           echo "image_base=${image_base}" >> "${GITHUB_OUTPUT}"
+
+      # The two rules scripts/release.py applies before it tags: the commit is
+      # on main, and its CI gate passed. A gate that was re-run counts by its
+      # latest result. Every later job needs this one, so a tag on any other
+      # commit gets no signature, no rolling tag and no release.
+      - name: Require a commit on main with a green CI gate
+        env:
+          COMMIT: ${{ steps.release.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "${COMMIT}" refs/remotes/origin/main; then
+            echo "::error::${COMMIT} is not on main. Tag a commit that main holds." >&2
+            exit 1
+          fi
+          gate="$(gh api "repos/${GH_REPO}/commits/${COMMIT}/check-runs?check_name=CI%20gate" \
+            --jq '.check_runs | sort_by(.started_at) | last | "\(.status) \(.conclusion)"')"
+          if [[ "${gate}" != "completed success" ]]; then
+            echo "::error::The latest CI gate on ${COMMIT} is '${gate}', not 'completed success'. Re-run its failed jobs, then the failed jobs of this run." >&2
+            exit 1
+          fi
 
   sign-images:
     name: Verify & sign images
