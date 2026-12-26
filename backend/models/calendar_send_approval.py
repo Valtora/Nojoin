@@ -1,9 +1,9 @@
 """Calendar sends that wait for the user's approval in the web app.
 
-An assistant's create, update or cancel that would email attendees is not
-written when it is called. The call is stored here, with the event, the
-recipients and the changes it would make as the user reviews them, and the
-tool answers with the request's id. Nothing reaches the provider, and no mail
+An assistant's create, update or cancel that would email attendees, or answer
+to an invitation that carries a note, is not written when it is called. The
+call is stored here, with the event, the recipients and the changes it would
+make as the user reviews them, and the tool answers with the request's id. Nothing reaches the provider, and no mail
 goes out, until the user approves it from a browser session; the server then
 runs the stored call as that user. A request the user has not decided within
 24 hours expires and is never sent.
@@ -66,7 +66,7 @@ class CalendarSendApproval(BaseDBModel, table=True):
         default=None, sa_column=Column(String(256), nullable=True)
     )
     tool: str = Field(sa_column=Column(String(64), nullable=False))
-    # create, update or cancel.
+    # create, update, cancel or respond.
     action: str = Field(sa_column=Column(String(16), nullable=False))
     scope: Optional[str] = Field(
         default=None, sa_column=Column(String(16), nullable=True)
@@ -87,7 +87,7 @@ class CalendarSendApproval(BaseDBModel, table=True):
             nullable=True,
         ),
     )
-    # The event an update or cancel names, or the one an approved create made.
+    # The event an update, cancel or answer names, or the one an approved create made.
     calendar_event_id: Optional[int] = Field(
         default=None,
         sa_column=Column(
@@ -164,7 +164,7 @@ class CalendarSendApproval(BaseDBModel, table=True):
 class CalendarSendApprovalRecipient(SQLModel):
     email: str
     name: Optional[str] = None
-    # invitation, update or cancellation.
+    # invitation, update, cancellation or reply.
     kind: str
 
 
@@ -190,11 +190,13 @@ class CalendarSendApprovalRead(SQLModel):
     calendar_name: Optional[str] = None
     sends_from: Optional[str] = None
     title: Optional[str] = None
-    # The event as the write would leave it (a cancel's last state), in the
-    # calendar tools' event shape.
+    # The event as the write would leave it (a cancel's last state, or an
+    # invitation as it stands), in the calendar tools' event shape.
     event: Optional[dict[str, Any]] = None
     recipients: List[CalendarSendApprovalRecipient] = Field(default_factory=list)
     changes: List[dict[str, Any]] = Field(default_factory=list)
+    # The note an answer to an invitation would email, exactly as it would go.
+    note: Optional[str] = None
     warnings: List[str] = Field(default_factory=list)
     error_code: Optional[str] = None
     error_message: Optional[str] = None

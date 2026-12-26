@@ -102,16 +102,18 @@ describe("CalendarSendApprovalNotice", () => {
           redirect_host: "127.0.0.1",
           recipients: [{ email: "bob@example.org", kind: "cancellation" }],
         }),
+        request(7, { action: "respond", recipients: [{ email: "bob@example.org", name: "Bob Example", kind: "reply" }] }),
       ),
     );
     renderWithProviders(<CalendarSendApprovalNotice />);
 
-    waiting(6, 5);
+    waiting(7, 6, 5);
 
-    await waitFor(() => expect(active()).toHaveLength(2));
+    await waitFor(() => expect(active()).toHaveLength(3));
     expect(active().map((notification) => notification.message)).toEqual([
       "Claude wants to email 2 people an invitation to “Design review”. Nothing is sent until you approve it.",
       "An app on this computer wants to email bob@example.org a cancellation of “Design review”. Nothing is sent until you approve it.",
+      "Claude wants to email Bob Example your answer and a note about “Design review”. Nothing is sent until you approve it.",
     ]);
     expect(active().every((notification) => notification.persistent)).toBe(true);
   });

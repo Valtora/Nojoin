@@ -8,9 +8,10 @@ write runs at most once. An expired request cannot be decided.
 
 Approving runs the stored call as the user through the same write path the
 tool uses, which checks again that the calendar is connected and writable, that
-the user still organises the event, and that neither the event nor whom it
-would email changed. The app that asked must still hold write access. Any
-refusal ends the request ``failed`` with its reason; nothing is sent.
+the user still organises the event, or for an answer was invited to it, and
+that neither the event nor whom it would email changed. The app that asked must
+still hold write access. Any refusal ends the request ``failed`` with its
+reason; nothing is sent.
 """
 
 from __future__ import annotations
@@ -42,7 +43,12 @@ from .text_utils import _utc_now
 from .tool_errors import CalendarToolError
 from .write_audit import Actor
 from .write_backend import AttendeeDraft
-from .write_inputs import CancelRequest, CreateRequest, UpdateRequest
+from .write_inputs import (
+    CancelRequest,
+    CreateRequest,
+    RespondRequest,
+    UpdateRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +216,10 @@ async def _run(
         arguments["add_attendees"] = _attendees(arguments.get("add_attendees"))
         return await writes.update_event(
             db, actor, UpdateRequest(**arguments), approved=approved
+        )
+    if row.action == "respond":
+        return await writes.respond_to_invitation(
+            db, actor, RespondRequest(**arguments), approved=approved
         )
     return await writes.cancel_event(
         db, actor, CancelRequest(**arguments), approved=approved

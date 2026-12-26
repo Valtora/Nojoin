@@ -13,11 +13,13 @@ import {
   RECIPIENT_KINDS,
   SEND_APPROVALS_CARD_ID,
   SEND_APPROVAL_KINDS,
+  answerChange,
   approvalTitle,
   changedFields,
   eventWhen,
   sendApprovalToastId,
 } from "@/lib/calendarSendApprovals";
+import { cn } from "@/lib/cn";
 import { chosenName, connectedAppInline, connectedAppSubject } from "@/lib/connectedAppIdentity";
 import { getErrorMessage } from "@/lib/errors";
 import { useNotificationStore } from "@/lib/notificationStore";
@@ -48,6 +50,45 @@ function when(value: string | null | undefined, timeZone: string): string {
   return value ? formatTimeZoneDayTime(new Date(value), timeZone) : "";
 }
 
+// Beside an invitation "Decline" would read as turning the meeting down.
+function statusOf(approval: CalendarSendApproval) {
+  const status = STATUSES[approval.status] ?? STATUSES.expired;
+  return approval.status === "declined" && approval.action === "respond"
+    ? { ...status, label: "Not approved" }
+    : status;
+}
+
+/** Text an assistant wrote. React escapes it, so its markup shows as written. */
+function WrittenText({ children, scrolls }: { children: string; scrolls?: boolean }) {
+  return (
+    <p
+      className={cn(
+        "whitespace-pre-wrap break-words rounded-surface-subtle bg-surface-inset px-3 py-2 text-sm text-foreground",
+        scrolls && "relative max-h-48 overflow-auto",
+      )}
+    >
+      {children}
+    </p>
+  );
+}
+
+function AnswerFields({ approval }: { approval: CalendarSendApproval }) {
+  const { answer, current } = answerChange(approval);
+  return (
+    <>
+      <Field label="Your answer">
+        {answer}
+        <span className="block text-xs contrast-helper">
+          The invitation stays &ldquo;{current}&rdquo; until you approve.
+        </span>
+      </Field>
+      <Field label="Note">
+        <WrittenText>{approval.note ?? ""}</WrittenText>
+      </Field>
+    </>
+  );
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <>
@@ -73,6 +114,7 @@ function PendingRequest({
   const description = event?.description?.trim();
   const chosen = chosenName(approval);
   const headingId = `send-approval-${approval.id}-title`;
+  const isAnswer = approval.action === "respond";
 
   return (
     <SettingsBlock className="space-y-3">
@@ -106,16 +148,17 @@ function PendingRequest({
           </Field>
           {changes.length > 0 && <Field label="Changes">{changes.join(", ")}</Field>}
           {event?.location && <Field label="Location">{event.location}</Field>}
-          <Field label="Description">
-            {description ? (
-              // Plain text: React escapes it, so markup an assistant wrote shows as written.
-              <p className="relative max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-surface-subtle bg-surface-inset px-3 py-2 text-sm text-foreground">
-                {description}
-              </p>
-            ) : (
-              <span className="contrast-helper">None</span>
-            )}
-          </Field>
+          {isAnswer ? (
+            <AnswerFields approval={approval} />
+          ) : (
+            <Field label="Description">
+              {description ? (
+                <WrittenText scrolls>{description}</WrittenText>
+              ) : (
+                <span className="contrast-helper">None</span>
+              )}
+            </Field>
+          )}
           <Field label="Asked by">
             {connectedAppSubject(approval)}, {when(approval.created_at, timeZone)}
             {chosen && (
@@ -152,7 +195,7 @@ function PendingRequest({
             onClick={() => onDecide(approval, "decline")}
             aria-describedby={headingId}
           >
-            Decline
+            {isAnswer ? "Don't send" : "Decline"}
           </Button>
         </div>
       </article>
@@ -161,7 +204,7 @@ function PendingRequest({
 }
 
 function HistoryRow({ approval, timeZone }: { approval: CalendarSendApproval; timeZone: string }) {
-  const status = STATUSES[approval.status] ?? STATUSES.expired;
+  const status = statusOf(approval);
   const decided = approval.completed_at || approval.decided_at || approval.expires_at;
   return (
     <li className="flex flex-col gap-1 py-3 text-sm">
@@ -239,7 +282,11 @@ export default function CalendarSendApprovalsSettings() {
       if (decided.status === "sent") {
         addNotification({ type: "success", message: `Sent: “${title}”.` });
       } else if (decided.status === "declined") {
-        addNotification({ type: "info", message: `Declined “${title}”. Nothing was sent.` });
+        const message =
+          decided.action === "respond"
+            ? `Not sent. The invitation to “${title}” keeps its present answer.`
+            : `Declined “${title}”. Nothing was sent.`;
+        addNotification({ type: "info", message });
       } else {
         addNotification({
           type: "error",

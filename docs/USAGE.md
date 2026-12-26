@@ -591,11 +591,11 @@ Any app can register under any name, so Nojoin names a connected app by where it
 
 ### Approving Calendar Sends
 
-An assistant can change a calendar Nojoin writes to, such as a Proton one, but anything that would email people waits for you: an invitation, an update mailed to an event's attendees, or a cancellation. The assistant gets a pending request and tells you to approve it, and nothing is written to the calendar or sent until you do.
+An assistant can change a calendar Nojoin writes to, such as a Proton one, but anything that would email people waits for you: an invitation, an update mailed to an event's attendees, a cancellation, or an answer to an invitation that carries a note. An answer without a note goes at once. The assistant gets a pending request and tells you to approve it, and nothing is written to the calendar or sent until you do.
 
 1. When a request arrives, a notification says which app asked, named as above, whom it would email and about which event. It stays until you close it. Select **Review**.
-2. **Settings > Integrations > Pending approvals** shows each waiting request in full: what kind it is (**New invitation**, **Update** or **Cancellation**), the title, when the event is, the calendar and the address it sends from, every recipient, what an update changes, the description as plain text, and which app asked and when.
-3. Select **Approve** to make the change and send its mail, or **Decline** to drop it. Nothing is sent on a decline.
+2. **Settings > Integrations > Pending approvals** shows each waiting request in full: what kind it is (**New invitation**, **Update**, **Cancellation** or **Answer to invitation**), the title, when the event is, the calendar and the address it sends from, every recipient, what an update changes, the description as plain text, and which app asked and when. An answer to an invitation shows your answer and the whole note in place of the description.
+3. Select **Approve** to make the change and send its mail, or **Decline** to drop it. Nothing is sent on a decline. For an answer to an invitation the second button is **Don't send**, which leaves the invitation as it is.
 
 A request you leave expires after 24 hours and is never sent. If the event, its attendees or the calendar changed after the assistant asked, or you disconnected the app, approving does not send it and the request says why; ask the assistant again. Decided and expired requests stay listed under **Earlier requests** for 30 days, and every change that went through is in **Changes made by assistants**. Only you can approve your requests, from the web app; an assistant cannot approve its own.
 

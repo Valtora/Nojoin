@@ -188,7 +188,7 @@ Choose **OpenAI-compatible service** for any other service that follows OpenAI's
 
 - **Address** is the API's base address, such as `https://api.openai.com/v1`, or `http://whisper.lan:8000/v1` for a Whisper server on your network. It must start with `http://` or `https://` and hold no user name, password or query string. A new address passes the same outbound check as an Ollama address: one that does not resolve, or that points at a loopback address or a Nojoin service, is refused with the reason. Private network addresses and `host.docker.internal` are allowed. An address already saved is not checked again.
 - **Model** is the model name the service expects, such as `whisper-1`. It must answer with timestamps (`response_format=verbose_json`). A model that returns plain text fails each recording with that reason.
-- **API key** comes from `TRANSCRIPTION_ENDPOINT_API_KEY`. Leave it empty for a server that needs no key.
+- **API key** comes from `TRANSCRIPTION_ENDPOINT_API_KEY`. Leave it empty for a server that needs no key. Nojoin sends the key to whatever **Address** is saved, and any administrator can change the address, so an administrator chooses where the key goes even without access to `.env`. Give the role only to people you trust with the key, or use a key that works for this service alone.
 
 To set it up, put the key in `.env` and run `docker compose up -d`, enter the **Address** and **Model** and save, press **Test connection**, then turn the endpoint on and save.
 
