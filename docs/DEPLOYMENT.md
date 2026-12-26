@@ -437,7 +437,8 @@ Not in `.env.example` and not passed by the shipped compose file. Set them in th
 
 ### DATA_ENCRYPTION_KEY Guidance
 
-- **Leave it empty on a new install.** The first time Nojoin encrypts a secret it generates a key, writes it to `data/.data_encryption_key` and uses it from then on. The api and every worker read that file, and it survives restarts and upgrades.
+- **Leave it empty on a new install.** The first time Nojoin encrypts a secret it generates a key, writes it to `data/.data_encryption_key` and uses it from then on. The api and every worker read that file, and it survives restarts and upgrades. Nojoin never replaces the file.
+- **If the file is empty or damaged,** for example after a disk filled up, calendars and subscriptions stop working, a backup of an install with a connected Google or Microsoft calendar fails, and the log of the api or the worker names the file. Meetings and the calendar events already synced stay available, and Nojoin removes nothing it has stored. Put the key back from your copy. If you have none, delete the file and restart: Nojoin makes a new key and removes the calendar credentials it can no longer read. An administrator then enters the Google and Microsoft client IDs and secrets again, unless they are set in `.env`, and people connect their calendars and subscriptions again. Meetings lose their links to the events of a calendar removed this way.
 - **Leave it alone on an existing install.** If `.env` already holds a value, keep that value, even if it is the `change_this_to_a_long_random_secret` of earlier `.env.example` files. Clearing or changing it makes the stored calendar credentials and subscription sign-ins unreadable, and people have to connect them again.
 - **To keep the key in `.env` instead,** set a long random value before anyone connects a calendar or a subscription, or an admin stores calendar provider secrets. If `data/.data_encryption_key` already exists, copy its value into `DATA_ENCRYPTION_KEY` rather than choosing a new one: the variable wins over the file.
 - **Keep a copy with your other secrets.** A backup archive does not contain the key and does not need it, because a restore encrypts the secrets again with the target's own key. Moving an install by copying `data/` and the database does need it: take `data/.data_encryption_key`, a dotfile that a copy of `data/*` misses, or the value in `.env`.
@@ -600,11 +601,14 @@ The bundled proxy sets its own limit for each route, in `nginx/nginx.conf`:
 | --- | --- |
 | A recording or a backup sent in one request | 500 MB |
 | Documents, and files on notes | 255 MB (the API accepts 250 MB) |
+| A whole transcript, saved with `PUT /api/v1/transcripts/{id}/segments` | 40 MB |
 | Capture segments, and the 10 MB parts in which the web app sends imports and backups | 16 MB (the API accepts 15 MB for a segment) |
 | The MCP connector, `/mcp` | 4 MB |
 | Everything else | 2 MB |
 
-It checks the sign-in of an upload before it accepts the body, then passes the body to the API as it arrives. Other request bodies wait in its `/tmp`, 256 MB of memory shared by all requests. While that is full, a request too large for nginx's own buffers gets a `500` and the rest carry on.
+The API's own limits for a segment and for a document are `UPLOAD_LIMIT_SEGMENT` and `UPLOAD_LIMIT_DOCUMENT`, in bytes. The proxy does not read them. If you raise one, also raise the `client_max_body_size` of the same route in `nginx/nginx.conf` above it, and the limit of any edge proxy, or the proxy refuses the upload with `413`. `docker-compose.example.yml` does not pass either variable through from `.env`, so add it under the `api` service's `environment:`.
+
+The bundled proxy checks the sign-in of an upload or a whole transcript before it accepts the body, then passes the body to the API as it arrives. Other request bodies wait in its `/tmp`, 256 MB of memory shared by all requests. While that is full, a request too large for nginx's own buffers gets a `500` and the rest carry on.
 
 Caddy streams responses, forwards upgrades and has no body limit by default. Nginx needs all three configured.
 

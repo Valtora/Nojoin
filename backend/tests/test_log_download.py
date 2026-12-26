@@ -9,8 +9,7 @@ newest lines of every service merged by time; and a followed file that rotates.
 
 from __future__ import annotations
 
-import threading
-import time
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -191,37 +190,33 @@ def test_tail_lines_reads_back_across_the_rotated_copies(logs: Path) -> None:
     ]
 
 
+def _follow(logs: Path, tail: int) -> Iterator[bytes]:
+    """``follow`` without waits, ending once it has found nothing for a while."""
+    polls = iter(range(100))
+    return follow(
+        "worker-io",
+        lambda: next(polls, None) is None,
+        directory=logs,
+        tail=tail,
+        interval=0,
+    )
+
+
 def test_follow_streams_new_lines_and_carries_on_after_a_rotation(logs: Path) -> None:
     log = logs / "worker-io.log"
     _write(log, "old 1", "old 2")
-    received: list[bytes] = []
-    stop = threading.Event()
+    lines = _follow(logs, tail=1)
 
-    def read() -> None:
-        for line in follow(
-            "worker-io", stop.is_set, directory=logs, tail=1, interval=0.01
-        ):
-            received.append(line)
-
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-
-    def wait_for(count: int) -> None:
-        deadline = time.monotonic() + 5
-        while len(received) < count and time.monotonic() < deadline:
-            time.sleep(0.01)
-
-    wait_for(1)
+    # Each line is written while the viewer still holds the one before it.
+    received = [next(lines)]
     with log.open("a") as handle:
         handle.write("new 1\n")
-    wait_for(2)
+    received.append(next(lines, b"missed"))
     with log.open("a") as handle:
         handle.write("before the rotation\n")
     log.rename(logs / "worker-io.log.1")
     _write(log, "after the rotation")
-    wait_for(4)
-    stop.set()
-    reader.join(timeout=5)
+    received.extend(lines)
 
     assert received == [
         b"old 2\n",
@@ -229,4 +224,27 @@ def test_follow_streams_new_lines_and_carries_on_after_a_rotation(logs: Path) ->
         b"before the rotation\n",
         b"after the rotation\n",
     ]
-    assert not reader.is_alive()
+
+
+def test_a_rotation_while_follow_starts_neither_drops_nor_repeats_a_line(
+    logs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = logs / "worker-io.log"
+    rotated = logs / "worker-io.log.1"
+    _write(log, "old 1", "old 2")
+    open_file = Path.open
+
+    def open_then_rotate(path: Path, *args, **kwargs):
+        handle = open_file(path, *args, **kwargs)
+        if path == log and not rotated.exists():
+            log.rename(rotated)
+            _write(log, "after the rotation")
+        return handle
+
+    monkeypatch.setattr(Path, "open", open_then_rotate)
+
+    assert list(_follow(logs, tail=10)) == [
+        b"old 1\n",
+        b"old 2\n",
+        b"after the rotation\n",
+    ]

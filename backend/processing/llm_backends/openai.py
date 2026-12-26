@@ -4,6 +4,9 @@ import logging
 from typing import Any, Dict, Generator, List, Optional, Sequence
 
 from backend.utils.chat_prompt import (
+    NOTES_TOOL,
+    NOTES_TOOL_CONTENT_DESCRIPTION,
+    NOTES_TOOL_DESCRIPTION,
     build_chat_context,
     build_chat_messages,
 )
@@ -506,14 +509,14 @@ class OpenAILLMBackend(LLMBackend):
             {
                 "type": "function",
                 "function": {
-                    "name": "update_meeting_notes",
-                    "description": "Overwrites the current meeting notes with new content. Use this whenever the user asks to modify, edit, add to, or delete parts of the meeting notes. The input should be the fully updated Markdown content of the notes.",
+                    "name": NOTES_TOOL,
+                    "description": NOTES_TOOL_DESCRIPTION,
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "content": {
                                 "type": "string",
-                                "description": "The full, updated Markdown text of the meeting notes.",
+                                "description": NOTES_TOOL_CONTENT_DESCRIPTION,
                             }
                         },
                         "required": ["content"],
@@ -567,20 +570,19 @@ class OpenAILLMBackend(LLMBackend):
                             )
 
             # Process accumulated tool calls
-            for idx, tool_data in tool_calls_accumulator.items():
-                if tool_data["name"] == "update_meeting_notes":
+            written: list[str | None] = []
+            for tool_data in tool_calls_accumulator.values():
+                if tool_data["name"] == NOTES_TOOL:
                     try:
                         # A raw NUL would fail json.loads, losing the edit (#1142).
                         args = json_loads_without_nul(tool_data["arguments"])
-                        new_notes = args.get("content")
-                        if new_notes and recording_id:
-                            yield from self._save_chat_notes(
-                                recording_id, new_notes, meeting_notes
-                            )
+                        written.append(args.get("content"))
                     except json.JSONDecodeError:
                         logger.error(
-                            "Failed to parse tool arguments for update_meeting_notes"
+                            "Failed to parse tool arguments for %s", NOTES_TOOL
                         )
+                        written.append(None)
+            yield from self._propose_chat_notes(recording_id, written, meeting_notes)
 
         except NotesRunCancelled:
             raise

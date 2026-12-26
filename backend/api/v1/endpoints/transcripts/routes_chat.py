@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import List
+from typing import Any, Callable, List
 
 from fastapi import Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -12,6 +12,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 from backend.api.deps import get_current_user, get_db
 from backend.api.error_handling import sanitized_http_exception
+from backend.api.params import RowId
 from backend.core.db import async_session_maker
 from backend.core.task_dispatch import dispatch_task
 from backend.models.chat import ChatMessage
@@ -38,8 +39,15 @@ from backend.utils.chat_prompt import ChatTranscript, TranscriptExcerpts
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.live_speaker_labels import render_indexed_transcript_for_llm
 from backend.utils.llm_config import CLI_PROVIDER, resolve_llm_config_async
-from backend.utils.meeting_notes import escape_prompt_attribute
+from backend.utils.meeting_notes import escape_prompt_attribute, fenced_document_text
 from backend.utils.note_attachments import unread_attachment_ids
+from backend.utils.notes_proposal import (
+    NOTES_BUSY_CODE,
+    NotesBusy,
+    accept_proposal,
+    dismiss_proposal,
+)
+from backend.utils.notes_revision import NOTES_CONFLICT_CODE, NotesConflict
 from backend.utils.nul_chars import strip_nul
 
 from .helpers import ChatRequest, _build_speaker_map, _get_owned_recording
@@ -118,6 +126,93 @@ async def clear_chat_history(
     return {"status": "success"}
 
 
+async def _decide_notes_proposal(
+    decide: Callable[..., ChatMessage | None],
+    recording: Recording,
+    message_id: int,
+    db: AsyncSession,
+    user: User,
+) -> ChatMessagePublicRead:
+    """Run ``decide`` on the caller's own answer and hand the answer back."""
+    message = await db.run_sync(decide, recording.id, message_id, user.id)
+    if message is None:
+        raise HTTPException(
+            status_code=404, detail="These proposed notes are no longer in the chat."
+        )
+    await db.commit()
+    await db.refresh(message)
+    return serialize_chat_message(message, recording_public_id=recording.public_id)
+
+
+@router.post(
+    "/{recording_id}/chat/{message_id}/notes-proposal/accept",
+    response_model=ChatMessagePublicRead,
+)
+async def accept_notes_proposal(
+    recording_id: str,
+    message_id: RowId,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
+):
+    """
+    Save the meeting notes one of the caller's chat answers proposed.
+
+    Refused with 409 ``notes_conflict``, as ``PUT /notes`` is, when the notes
+    changed since the proposal was made, and with 409 ``notes_busy`` while the
+    notes are being generated or the meeting is being processed, since that run
+    would write over them. An answer already decided is returned as it stands.
+    """
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    try:
+        return await _decide_notes_proposal(
+            accept_proposal, grant.recording, message_id, db, current_user
+        )
+    except NotesBusy:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": NOTES_BUSY_CODE,
+                "message": "The meeting is being processed or its notes are being "
+                "generated. Try again once that has finished.",
+            },
+        )
+    except NotesConflict as conflict:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": NOTES_CONFLICT_CODE,
+                "message": "The notes changed since this was proposed.",
+                "notes": conflict.notes,
+                "notes_revision": conflict.revision,
+            },
+        )
+
+
+@router.post(
+    "/{recording_id}/chat/{message_id}/notes-proposal/dismiss",
+    response_model=ChatMessagePublicRead,
+)
+async def dismiss_notes_proposal(
+    recording_id: str,
+    message_id: RowId,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    grant: RecordingGrant = Depends(require_recording(Access.VIEW)),
+):
+    """
+    Drop the meeting notes one of the caller's chat answers proposed.
+    """
+    grant = await resolve_grant(
+        grant, db, recording_id, current_user, owned=_get_owned_recording
+    )
+    return await _decide_notes_proposal(
+        dismiss_proposal, grant.recording, message_id, db, current_user
+    )
+
+
 def _tag_context_recording_ids(tag_ids: list[int], user_id: int):
     """Recording ids allowed to widen chat retrieval by tag.
 
@@ -170,6 +265,37 @@ def _chat_retrieval_filters(recording_id: int, tag_ids: list[int], user_id: int)
         is_document,
     )
     return transcript_filter, document_filter
+
+
+def _document_passage(meeting: str, content: str, meta: dict[str, Any]) -> str:
+    """A passage of an attached document, as the chat prompt gives it.
+
+    Document text is authored outside the meeting, so it is untrusted input and
+    is fenced accordingly. The instruction to treat it as data rides with the
+    augmented message.
+    """
+    label = meta.get("document_title") or "Attached document"
+    page = meta.get("page_number")
+    page_title = meta.get("page_title")
+    if page and page_title:
+        label = f"{label}, page {page}: {page_title}"
+    elif page:
+        label = f"{label}, page {page}"
+    # State how the text was produced. Without this a model reading a vision
+    # transcription reports the document as "text extraction only" -- true of
+    # what it received, but wrong about the document, and misleading to the user.
+    origin = {
+        "VISUAL": "a vision model reading the rendered page, so "
+        "descriptions of charts, diagrams and images are included",
+        "OCR": "local OCR of the page image, so wording is present "
+        "but charts and diagrams are not described",
+    }.get(meta.get("parse_mode"), "the file's own text layer")
+    return (
+        f'<attached_document source="{escape_prompt_attribute(meeting)}" '
+        f'location="{escape_prompt_attribute(label)}" '
+        f'extracted_by="{origin}">\n'
+        f"{fenced_document_text(content)}\n</attached_document>"
+    )
 
 
 def _excerpt_ranges(metas) -> tuple[tuple[float, float], ...]:
@@ -351,32 +477,8 @@ async def chat_with_meeting(
                     content = render_indexed_transcript_for_llm(content, speaker_map)
 
                 if is_document_chunk:
-                    # Document text is authored outside the meeting, so it is
-                    # untrusted input and is fenced accordingly. The instruction
-                    # to treat it as data rides with the augmented message.
-                    meta = chunk.meta or {}
-                    label = meta.get("document_title") or "Attached document"
-                    page = meta.get("page_number")
-                    page_title = meta.get("page_title")
-                    if page and page_title:
-                        label = f"{label}, page {page}: {page_title}"
-                    elif page:
-                        label = f"{label}, page {page}"
-                    # State how the text was produced. Without this a model
-                    # reading a vision transcription reports the document as
-                    # "text extraction only" -- true of what it received, but
-                    # wrong about the document, and misleading to the user.
-                    origin = {
-                        "VISUAL": "a vision model reading the rendered page, so "
-                        "descriptions of charts, diagrams and images are included",
-                        "OCR": "local OCR of the page image, so wording is present "
-                        "but charts and diagrams are not described",
-                    }.get(meta.get("parse_mode"), "the file's own text layer")
                     context_sections.append(
-                        f'<attached_document source="{rec_name}" '
-                        f'location="{escape_prompt_attribute(label)}" '
-                        f'extracted_by="{origin}">\n'
-                        f"{content}\n</attached_document>"
+                        _document_passage(rec_name, content, chunk.meta or {})
                     )
                 else:
                     # A passage of notes reads as prose, so the model is told it
@@ -422,8 +524,8 @@ async def chat_with_meeting(
             detail=f"No API key configured for {llm_config.provider}. Please configure it in settings.",
         )
 
-    # Chat's notes tool is only for someone who may save the notes directly,
-    # at the level PUT /notes needs (a share of a meeting put away is view).
+    # Chat proposes notes only to someone who may save them directly, at the
+    # level PUT /notes needs (a share of a meeting put away is view).
     notes_editor = grant.access >= Access.EDIT
 
     # CLI OAuth chat runs in worker-io (the API image has no Agent SDK): dispatch
@@ -480,7 +582,14 @@ async def chat_with_meeting(
         )
 
     async def stream_generator():
+        from backend.services.chat_relay import (
+            PROPOSAL_LOST_ERROR,
+            friendly_chat_error,
+            proposal_frame,
+        )
+
         full_response = ""
+        proposal: dict[str, Any] | None = None
         answered = False
         excerpts: TranscriptExcerpts | None = None
         try:
@@ -496,11 +605,8 @@ async def chat_with_meeting(
                     # threadpool to prevent blocking the asyncio event loop
                     async for chunk in iterate_in_threadpool(generator):
                         answered = True
-                        if (
-                            isinstance(chunk, dict)
-                            and chunk.get("type") == "notes_update"
-                        ):
-                            yield f"event: notes_update\ndata: {json.dumps({'status': 'success'})}\n\n"
+                        if isinstance(chunk, dict):
+                            proposal = chunk["notes_proposal"]
                         else:
                             full_response += str(chunk)
                             yield f"data: {json.dumps({'token': str(chunk)})}\n\n"
@@ -520,8 +626,6 @@ async def chat_with_meeting(
 
         except Exception as e:  # noqa: BLE001 -- boundary: any provider error ends the stream with a friendly message
             logger.error(f"Streaming error: {e}")
-            from backend.services.chat_relay import friendly_chat_error
-
             yield f"data: {json.dumps({'error': friendly_chat_error(e)})}\n\n"
             return
 
@@ -533,11 +637,17 @@ async def chat_with_meeting(
                     role="assistant",
                     # A NUL the model wrote would fail the save (#1142).
                     content=strip_nul(full_response),
+                    notes_proposal=proposal,
                 )
                 session.add(assistant_msg)
                 await session.commit()
+            if proposal is not None and assistant_msg.id is not None:
+                yield proposal_frame(assistant_msg.id, proposal)
         except Exception as e:  # noqa: BLE001 -- boundary: the answer was already streamed; a failed save must not undo that
             logger.error(f"Failed to save assistant message: {e}")
+            if proposal is not None:
+                yield f"data: {json.dumps({'error': PROPOSAL_LOST_ERROR})}\n\n"
+                return
 
         yield "data: [DONE]\n\n"
 

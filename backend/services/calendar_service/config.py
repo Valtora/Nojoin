@@ -14,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
-from backend.core.encryption import decrypt_secret, encrypt_secret
+from backend.core.encryption import (
+    EncryptionKeyUnavailableError,
+    decrypt_secret,
+    encrypt_secret,
+)
 from backend.core.task_dispatch import dispatch_task
 from backend.models.calendar import (
     CalendarConnection,
@@ -87,14 +91,23 @@ async def _prune_unreadable_connections(db: AsyncSession, *, user_id: int) -> No
         except UnreadableCalendarConnectionState:
             await _reset_connection_requiring_reconnect(db, connection)
             removed_any = True
+        except EncryptionKeyUnavailableError:
+            # Unreadable only until the key is back, so every account stays.
+            break
 
     if removed_any:
         await db.commit()
 
 
 async def get_provider_runtime_config(
-    db: AsyncSession, provider: str
+    db: AsyncSession, provider: str, *, needs_secret: bool = True
 ) -> ProviderRuntimeConfig:
+    """The provider's credentials, from the database or the environment.
+
+    While the encryption key cannot be used, a stored client secret raises
+    ``EncryptionKeyUnavailableError``. A caller that only shows the settings
+    passes ``needs_secret=False`` and gets ``secret_locked`` instead.
+    """
     statement = select(CalendarProviderConfig).where(
         CalendarProviderConfig.provider == provider
     )
@@ -119,6 +132,19 @@ async def get_provider_runtime_config(
                 tenant_id=env_tenant_id or MICROSOFT_COMMON_TENANT,
                 enabled=True,
                 source="environment" if env_client_id or env_client_secret else "none",
+            )
+        except EncryptionKeyUnavailableError:
+            if needs_secret:
+                raise
+            return ProviderRuntimeConfig(
+                provider=provider,
+                client_id=row.client_id,
+                client_secret=None,
+                tenant_id=row.tenant_id or MICROSOFT_COMMON_TENANT,
+                enabled=bool(row.enabled),
+                source="database",
+                push_enabled=bool(row.push_enabled),
+                secret_locked=True,
             )
 
         if row.enabled is False:
@@ -160,7 +186,9 @@ async def get_provider_runtime_config(
 async def list_provider_statuses(db: AsyncSession) -> list[CalendarProviderStatusRead]:
     statuses: list[CalendarProviderStatusRead] = []
     for provider in (CalendarProvider.GOOGLE.value, CalendarProvider.MICROSOFT.value):
-        runtime_config = await get_provider_runtime_config(db, provider)
+        runtime_config = await get_provider_runtime_config(
+            db, provider, needs_secret=False
+        )
         statuses.append(
             CalendarProviderStatusRead(
                 provider=provider,
@@ -173,7 +201,8 @@ async def list_provider_statuses(db: AsyncSession) -> list[CalendarProviderStatu
                 tenant_id=runtime_config.tenant_id
                 if provider == CalendarProvider.MICROSOFT.value
                 else None,
-                has_client_secret=bool(runtime_config.client_secret),
+                has_client_secret=bool(runtime_config.client_secret)
+                or runtime_config.secret_locked,
                 push_enabled=runtime_config.push_enabled,
                 push_notification_url=_build_push_notification_url(provider),
             )

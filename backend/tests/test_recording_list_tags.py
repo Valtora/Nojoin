@@ -268,7 +268,9 @@ async def test_the_tag_read_slices_a_page_past_the_bind_limit(
 
     async with session_maker() as session:
         tags = await load_tags_by_recording(
-            session, [1, *range(1_000_000, 1_000_000 + MAX_BIND_PARAMS)]
+            session,
+            [1, *range(1_000_000, 1_000_000 + MAX_BIND_PARAMS)],
+            user_id=ALICE,
         )
 
     assert [tag.name for tag in tags[1]] == ["Topic 1-0"]

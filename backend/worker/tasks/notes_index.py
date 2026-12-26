@@ -4,7 +4,7 @@
 the notes as they are now, and stamps each with the revision it was cut from
 (``backend.utils.notes_revision``). It runs as soon as notes are generated and
 once a processing pass ends. Every other change, a hand edit, find and replace,
-chat's notes tool, a rename, a restore, is caught by the sweep, which compares
+a chat proposal accepted, a rename, a restore, is caught by the sweep, which compares
 the stamps with the stored notes (#1316). So is every meeting indexed before
 the stamps existed, and nobody typing in the notes editor waits on an embedding
 per save.

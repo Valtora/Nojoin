@@ -54,6 +54,18 @@ TRANSCRIPTS_ROUTE_CONTRACT = [
     ("/{recording_id}/chat", ("DELETE",), "clear_chat_history", None),
     ("/{recording_id}/chat", ("GET",), "get_chat_history", "List"),
     ("/{recording_id}/chat", ("POST",), "chat_with_meeting", None),
+    (
+        "/{recording_id}/chat/{message_id}/notes-proposal/accept",
+        ("POST",),
+        "accept_notes_proposal",
+        "ChatMessagePublicRead",
+    ),
+    (
+        "/{recording_id}/chat/{message_id}/notes-proposal/dismiss",
+        ("POST",),
+        "dismiss_notes_proposal",
+        "ChatMessagePublicRead",
+    ),
     ("/{recording_id}/export", ("GET",), "export_content", None),
     (
         "/{recording_id}/glossary-suggestions",

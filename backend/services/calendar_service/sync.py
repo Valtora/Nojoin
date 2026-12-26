@@ -442,27 +442,27 @@ async def sync_connection_in_session(db: AsyncSession, connection_id: int) -> No
         await db.commit()
         return
 
-    runtime_config = await get_provider_runtime_config(db, connection.provider)
-    if not runtime_config.configured:
-        connection.sync_status = CalendarSyncStatus.ERROR.value
-        connection.sync_error = (
-            f"{PROVIDER_DISPLAY_NAMES[connection.provider]} is not configured"
-        )
+    try:
+        runtime_config = await get_provider_runtime_config(db, connection.provider)
+        if not runtime_config.configured:
+            connection.sync_status = CalendarSyncStatus.ERROR.value
+            connection.sync_error = (
+                f"{PROVIDER_DISPLAY_NAMES[connection.provider]} is not configured"
+            )
+            db.add(connection)
+            await db.commit()
+            return
+
+        owner = await db.get(User, connection.user_id)
+        user_zone = get_user_timezone_name(owner.settings if owner else None)
+
+        started_at = _utc_now()
+        connection.sync_status = CalendarSyncStatus.SYNCING.value
+        connection.sync_error = None
+        connection.last_sync_started_at = started_at
         db.add(connection)
         await db.commit()
-        return
 
-    owner = await db.get(User, connection.user_id)
-    user_zone = get_user_timezone_name(owner.settings if owner else None)
-
-    started_at = _utc_now()
-    connection.sync_status = CalendarSyncStatus.SYNCING.value
-    connection.sync_error = None
-    connection.last_sync_started_at = started_at
-    db.add(connection)
-    await db.commit()
-
-    try:
         access_token = await _get_access_token_for_connection(
             db, connection, runtime_config
         )

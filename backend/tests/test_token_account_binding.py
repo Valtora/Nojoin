@@ -201,6 +201,23 @@ async def test_sign_in_and_connector_tokens_carry_the_account_id(
 
 
 @pytest.mark.anyio
+async def test_a_deactivated_accounts_token_is_an_ended_session(
+    session_maker, monkeypatch
+) -> None:
+    alice = await _add_user(session_maker, "alice")
+    token = _session_token(
+        alice, issued_ago=timedelta(hours=1), monkeypatch=monkeypatch
+    )
+    async with session_maker() as db:
+        await db.execute(text("UPDATE users SET is_active = false"))
+        await db.commit()
+
+    # The web app asks for a sign-in on a 401 alone, and nginx's check before
+    # an upload turns any other refusal but a 403 into "try again".
+    assert await _refused(session_maker, token) == 401
+
+
+@pytest.mark.anyio
 async def test_a_token_follows_its_account_through_a_username_change(
     session_maker, monkeypatch
 ) -> None:

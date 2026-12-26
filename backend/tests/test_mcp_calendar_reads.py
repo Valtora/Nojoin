@@ -18,6 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 
+from backend.core.encryption import EncryptionKeyUnavailableError
 from backend.mcp_server.tools_calendar import (
     get_calendar_event,
     get_free_busy,
@@ -303,6 +304,7 @@ def _status_error(status: int, headers: dict | None = None) -> httpx.HTTPStatusE
         (_status_error(400), "provider_rejected", False),
         (httpx.ConnectTimeout("slow"), "provider_unavailable", True),
         (CalendarReauthorisationRequired("refused"), "auth_expired", False),
+        (EncryptionKeyUnavailableError("empty"), "provider_unavailable", True),
     ],
 )
 def test_provider_failures_map_to_codes(exc, code, retryable) -> None:

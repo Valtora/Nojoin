@@ -44,7 +44,7 @@ def meeting_chat_task(  # noqa: PLR0913 - one argument per value the API dispatc
     then the recording's owner is the asker, as it always was before sharing.
 
     ``notes_editor`` is whether the asker may edit the notes, as the API
-    decided. Only then may a fallback provider offer chat's notes tool.
+    decided. Only then may a fallback provider propose notes with chat's tool.
     """
     session = self.session
     publisher = ChatStreamPublisher(self.request.id)
@@ -73,6 +73,7 @@ def meeting_chat_task(  # noqa: PLR0913 - one argument per value the API dispatc
         backend = notes_editor_backend(backend) if notes_editor else backend
 
         full_response = ""
+        proposal: dict[str, Any] | None = None
 
         def ask(diarized_transcript: ChatTranscript) -> Iterator[str | dict[str, Any]]:
             return backend.ask_question_streaming(
@@ -90,26 +91,24 @@ def meeting_chat_task(  # noqa: PLR0913 - one argument per value the API dispatc
             else ask(None)
         )
         for chunk in chunks:
-            # Only a degraded secondary backend can emit control dicts (e.g.
-            # notes_update); its DB side effect already ran. CLI itself never
-            # does — skip framing non-text chunks.
+            # Only a fallback provider proposes notes: CLI is offered no tool.
             if isinstance(chunk, dict):
+                proposal = chunk["notes_proposal"]
                 continue
             text = str(chunk)
             full_response += text
             publisher.publish_token(text)
 
         if full_response.strip():
-            session.add(
-                ChatMessage(
-                    recording_id=recording.id,
-                    user_id=asker_id,
-                    role="assistant",
-                    # A NUL the model wrote would fail the save (#1142).
-                    content=strip_nul(full_response),
-                )
+            answer = ChatMessage(
+                recording_id=recording.id,
+                user_id=asker_id,
+                role="assistant",
+                # A NUL the model wrote would fail the save (#1142).
+                content=strip_nul(full_response),
+                notes_proposal=proposal,
             )
-            session.commit()
+            _store_answer(session, publisher, answer)
         publisher.publish_done()
     except Exception as exc:  # noqa: BLE001 -- boundary: relay a friendly error to the client
         if is_task_interruption(exc):
@@ -118,6 +117,20 @@ def meeting_chat_task(  # noqa: PLR0913 - one argument per value the API dispatc
         _relay_failure(session, publisher, recording_id, exc)
     finally:
         publisher.close()
+
+
+def _store_answer(
+    session: Session, publisher: ChatStreamPublisher, answer: ChatMessage
+) -> None:
+    """Save the answer, then offer the notes it proposes, if it does."""
+    session.add(answer)
+    session.flush()
+    # Read before the commit: a read after it would open another transaction,
+    # held for as long as the session.
+    message_id, proposal = answer.id, answer.notes_proposal
+    session.commit()
+    if proposal is not None and message_id is not None:
+        publisher.publish_proposal(message_id, proposal)
 
 
 def _relay_failure(

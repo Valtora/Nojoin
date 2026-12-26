@@ -103,7 +103,8 @@ CREATE TABLE chat_messages (
     recording_id INTEGER NOT NULL,
     user_id INTEGER,
     role VARCHAR(32) NOT NULL,
-    content TEXT
+    content TEXT,
+    notes_proposal JSON
 )
 """
 

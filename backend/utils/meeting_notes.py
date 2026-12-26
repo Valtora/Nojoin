@@ -259,7 +259,7 @@ class AttachedDocument:
 # are authored by whoever produced the file, and visual parsing widens that
 # further: a model transcribing a page will faithfully reproduce any instruction
 # printed on it. Both sinks matter -- notes generation writes the notes document,
-# and meeting chat holds an update_meeting_notes tool that can overwrite it.
+# and meeting chat holds a tool that proposes new notes for the user to accept.
 #
 # The delimiters plus an explicit data-not-instructions rule are the standard
 # mitigation. They are not airtight, but they raise the bar substantially and
@@ -332,15 +332,28 @@ def build_documents_prompt_section(
         blocks.append(
             f'<attached_document title="{escape_prompt_attribute(document.title)}"'
             f"{origin}{note}>\n"
-            f"{document.text.strip()}\n"
+            f"{fenced_document_text(document.text.strip())}\n"
             "</attached_document>"
         )
     return "\n\n".join(blocks)
 
 
 def escape_prompt_attribute(value: str) -> str:
-    """Keep a document title from closing the tag that quotes it."""
+    """Keep a document's or a meeting's name from closing the tag that quotes it."""
     return (value or "").replace('"', "'").replace("<", "").replace(">", "")
+
+
+# Whatever stands between the bracket and the name, short of another bracket.
+_DOCUMENT_FENCE = re.compile(r"<(?=[^\w<]*attached_document)", re.IGNORECASE)
+
+
+def fenced_document_text(text: str) -> str:
+    """A document's text for inside its ``<attached_document>`` tags.
+
+    The same tag in the text itself is written so that it reads as text, and
+    the document ends where its own closing tag does.
+    """
+    return _DOCUMENT_FENCE.sub("&lt;", text)
 
 
 def build_meeting_context_prompt_section(

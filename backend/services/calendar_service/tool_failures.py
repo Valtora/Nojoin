@@ -10,6 +10,10 @@ from __future__ import annotations
 
 import httpx
 
+from backend.core.encryption import (
+    ENCRYPTION_KEY_UNAVAILABLE_DETAIL,
+    EncryptionKeyUnavailableError,
+)
 from backend.models.calendar import CalendarSyncStatus
 
 from .models_dto import (
@@ -90,6 +94,10 @@ def calendar_tool_error(exc: Exception) -> CalendarToolError | None:
         exc, (CalendarReauthorisationRequired, UnreadableCalendarConnectionState)
     ):
         return CalendarToolError("auth_expired", RECONNECT_MESSAGE)
+    if isinstance(exc, EncryptionKeyUnavailableError):
+        return CalendarToolError(
+            "provider_unavailable", ENCRYPTION_KEY_UNAVAILABLE_DETAIL
+        )
     if isinstance(exc, httpx.HTTPStatusError):
         return _http_failure(exc)
     if isinstance(exc, httpx.HTTPError):
