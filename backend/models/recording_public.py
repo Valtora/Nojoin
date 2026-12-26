@@ -189,6 +189,23 @@ class TranscriptPublicRead(PublicModel):
     error_message: Optional[str] = None
 
 
+class NotesProposalLineRead(PublicModel):
+    kind: Literal["same", "removed", "added"]
+    text: str
+
+
+class NotesProposalPublicRead(PublicModel):
+    """Notes a chat answer proposed. Once decided, only the decision is left."""
+
+    status: Literal["pending", "accepted", "dismissed"]
+    notes: Optional[str] = None
+    # The revision of the notes the proposal was written from. It can be
+    # accepted only while they still have it.
+    base_revision: Optional[str] = None
+    # What would change, one list of lines per place that does.
+    changes: List[List[NotesProposalLineRead]] = Field(default_factory=list)
+
+
 class ChatMessagePublicRead(PublicModel):
     id: int
     created_at: datetime
@@ -197,6 +214,7 @@ class ChatMessagePublicRead(PublicModel):
     user_id: int
     role: str
     content: str
+    notes_proposal: Optional[NotesProposalPublicRead] = None
 
 
 class DocumentPublicRead(PublicModel):
@@ -575,6 +593,11 @@ def serialize_chat_message(
         user_id=message.user_id,
         role=message.role,
         content=message.content,
+        notes_proposal=(
+            NotesProposalPublicRead.model_validate(message.notes_proposal)
+            if message.notes_proposal
+            else None
+        ),
     )
 
 

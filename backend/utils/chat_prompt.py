@@ -26,17 +26,23 @@ NO_EXCERPTS_PREAMBLE = """This meeting is too long to include its full transcrip
 
 # What a chat reply can do. Each reply is one request: nothing runs after it,
 # so a model left to guess offers to monitor the meeting or send reminders.
-# Only a request that passes the notes tool may say it can change the notes.
+# Only a request that passes the notes tool may say it can propose notes.
 CAPABILITIES_WITH_NOTES_TOOL = """# WHAT YOU CAN DO
-Answer from what is provided here: the meeting notes, the transcript and any related context. Your only action is updating the meeting notes with your tool, when the user asks you to change them. You cannot watch the meeting, schedule follow-ups, send messages or do anything after this reply, so never offer to. If the question is about a part of the meeting not recorded yet, suggest asking again later."""
+Answer from what is provided here: the meeting notes, the transcript and any related context. Your only action is proposing new meeting notes with your tool, and only when the user asks you to change them. The tool saves nothing: the user sees what would change and decides whether to save it, so never say that you have changed or updated the notes. You cannot watch the meeting, schedule follow-ups, send messages or do anything after this reply, so never offer to. If the question is about a part of the meeting not recorded yet, suggest asking again later."""
 
 CAPABILITIES_WITHOUT_TOOLS = """# WHAT YOU CAN DO
 Answer from what is provided here: the meeting notes, the transcript and any related context. You cannot change the meeting notes. You cannot watch the meeting, schedule follow-ups, send messages or do anything after this reply, so never offer to. If the question is about a part of the meeting not recorded yet, suggest asking again later."""
 
+# The tool that proposes new notes (backend/utils/notes_proposal.py). Its name
+# and descriptions are all a model reads of it, so they say the user decides.
+NOTES_TOOL = "propose_meeting_notes"
+NOTES_TOOL_DESCRIPTION = "Proposes new content for the meeting notes. Use this only when the user asks to modify, edit, add to, or delete parts of the meeting notes. The input should be the fully updated Markdown content of the notes, not only the part that changes. Nothing is saved by this tool: the user is shown what would change and decides whether to save it."
+NOTES_TOOL_CONTENT_DESCRIPTION = "The full, updated Markdown text of the meeting notes."
+
 # Sent with the notes tool when the notes show screen captures, since the tool
-# rewrites them whole. A chat that cannot change the notes never sees a marker.
+# writes them whole. A chat that cannot propose notes never sees a marker.
 CAPTURE_LINES = """# SCREEN CAPTURES IN THE NOTES
-A line of the meeting notes that reads [[capture:...]] shows one of the user's screen captures there. When you update the notes, keep each of these lines exactly as it is, on a line of its own, with the section that discusses it, unless the user asks you to move or remove one. Never make one up, and never write one in a reply."""
+A line of the meeting notes that reads [[capture:...]] shows one of the user's screen captures there. When you propose new notes, keep each of these lines exactly as it is, on a line of its own, with the section that discusses it, unless the user asks you to move or remove one. Never make one up, and never write one in a reply."""
 
 
 @dataclass(frozen=True)
@@ -118,7 +124,7 @@ def build_chat_context(
     """Stable, cacheable chat context: instructions, notes, and the transcript.
 
     ``notes_tool`` is True only when the request also sends the
-    ``update_meeting_notes`` tool, so the prompt never claims an action the
+    ``propose_meeting_notes`` tool, so the prompt never claims an action the
     provider was not given. Only then are the markers that place captures in
     the notes sent, for the tool to keep.
     """

@@ -72,7 +72,7 @@ CREATE TABLE transcripts (
 );
 CREATE TABLE chat_messages (
     id INTEGER PRIMARY KEY, created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
-    recording_id INTEGER NOT NULL, user_id INTEGER NOT NULL, role VARCHAR NOT NULL, content TEXT NOT NULL
+    recording_id INTEGER NOT NULL, user_id INTEGER NOT NULL, role VARCHAR NOT NULL, content TEXT NOT NULL, notes_proposal JSON
 );
 """
 

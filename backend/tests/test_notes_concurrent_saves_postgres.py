@@ -4,7 +4,8 @@ A shared meeting's notes can be saved by several people at once. Each save
 carries the revision its text was edited from, and ``update_notes`` locks the
 transcript row while it compares. A save that arrives while another holds the
 row waits for it, then sees the other save's notes and is refused with 409,
-rather than overwriting them. SQLite has no row locks, so this needs Postgres;
+rather than overwriting them. Accepting notes that Meeting Chat proposed takes
+the same lock, and also waits for a notes run being claimed. SQLite has no row locks, so this needs Postgres;
 skips unless NOJOIN_TEST_POSTGRES_URL names a server.
 """
 
@@ -21,12 +22,17 @@ from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from backend.api.v1.endpoints.transcripts.routes_chat import accept_notes_proposal
 from backend.api.v1.endpoints.transcripts.routes_notes import NotesUpdate, update_notes
+from backend.models.chat import ChatMessage
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.tests.postgres_setup import migrate_empty_database
 from backend.tests.test_timeline_notes_migration_postgres import _psycopg_url
+from backend.utils.generation_claim import NOTES_RUN
+from backend.utils.generation_run import acquire_run
+from backend.utils.notes_proposal import NOTES_BUSY_CODE, propose_notes
 from backend.utils.notes_revision import NOTES_CONFLICT_CODE, notes_revision
 
 OWNER_ID = 1
@@ -137,3 +143,54 @@ async def test_a_save_waiting_on_another_is_refused_once_that_one_lands(
             )
         ).scalar_one()
     assert stored == "Bob's notes"
+
+
+@pytest.mark.anyio
+async def test_accepting_a_proposal_waits_for_a_run_being_claimed(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    owner = await _seed(maker)
+    async with maker() as session:
+        answer = ChatMessage(
+            recording_id=RECORDING_ID,
+            user_id=OWNER_ID,
+            role="assistant",
+            content="Proposed.",
+            notes_proposal=propose_notes("## Notes\n\n- New point", BASE_NOTES),
+        )
+        session.add(answer)
+        await session.commit()
+
+    async def accept() -> object:
+        async with maker() as session:
+            return await accept_notes_proposal(
+                PUBLIC_ID, answer.id, db=session, current_user=owner
+            )
+
+    # Regenerate Notes has claimed the notes and not committed yet.
+    async with maker() as regenerate:
+        claimed = await regenerate.run_sync(
+            lambda session: acquire_run(session, RECORDING_ID, NOTES_RUN)
+        )
+        accepting = asyncio.create_task(accept())
+        await asyncio.sleep(0.5)
+        assert not accepting.done()
+        await regenerate.commit()
+
+    with pytest.raises(HTTPException) as refused:
+        await accepting
+    assert refused.value.detail["code"] == NOTES_BUSY_CODE
+
+    # The run ends without new notes, so the proposal still fits them.
+    async with maker() as session:
+        claimed = await session.merge(claimed)
+        claimed.notes_status = "error"
+        await session.commit()
+    accepted = await accept()
+
+    assert accepted.notes_proposal.status == "accepted"
+    async with maker() as session:
+        stored = await session.scalar(
+            select(Transcript.notes).where(Transcript.recording_id == RECORDING_ID)
+        )
+    assert stored == "## Notes\n\n- New point"

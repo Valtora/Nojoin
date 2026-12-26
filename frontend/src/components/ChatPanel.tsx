@@ -2,7 +2,7 @@
 
 import { ButtonBase, TextareaBase } from '@/components/ui/nativeBases';
 import { SurfaceBase } from '@/components/ui/SurfaceBase';
-import { useState, useEffect, useRef, useMemo } from "react";
+import { Fragment, useState, useEffect, useRef, useMemo } from "react";
 import {
   MessageSquare,
   Send,
@@ -30,6 +30,7 @@ import { isImeComposing } from "@/lib/imeComposition";
 import { isAdministrator } from "@/lib/roles";
 import { ChatMessage, CliOAuthStatus, RecordingId, Tag } from "@/types";
 import Link from "next/link";
+import ChatNotesProposal from "./ChatNotesProposal";
 import MarkdownBubble from "./MarkdownBubble";
 import { withoutCaptureMarkers } from "@/lib/notes/captureMarker";
 import { useNotificationStore } from "@/lib/notificationStore";
@@ -39,11 +40,21 @@ import MultiSelect, { Option } from "@/components/ui/MultiSelect";
 import IconButton from "@/components/ui/IconButton";
 
 export default function ChatPanel({
+  canEditNotes = false,
+  notesBusy,
+  notesRevision,
   onNotesUpdate,
   onCollapse,
   inFlight = false,
 }: {
-  onNotesUpdate?: () => void;
+  /** Whether the reader may save the notes, and so accept notes proposed here. */
+  canEditNotes?: boolean;
+  /** Why no notes can be saved for now, as the start of a sentence. */
+  notesBusy?: string | null;
+  /** The revision of the notes the page shows. */
+  notesRevision?: string;
+  /** Reads the meeting again, for the notes as they are now. */
+  onNotesUpdate?: () => unknown;
   /** Desktop side-column collapse; the mobile full-screen chat omits it. */
   onCollapse?: () => void;
   inFlight?: boolean;
@@ -66,8 +77,14 @@ export default function ChatPanel({
   const [isClearModalOpen, setIsClearModalOpen] = useState(false);
   const messagesRef = useRef<HTMLDivElement>(null);
   const [messagesContent, setMessagesContent] = useState<HTMLDivElement | null>(null);
-  const followNewMessages = useStickToBottom(messagesRef, messagesContent);
+  const { follow: followNewMessages, release: releaseMessages } = useStickToBottom(messagesRef, messagesContent);
   const { addNotification } = useNotificationStore();
+  // Read when a proposal arrives, which may be long after the question.
+  const notesRevisionRef = useRef(notesRevision);
+  useEffect(() => {
+    notesRevisionRef.current = notesRevision;
+  }, [notesRevision]);
+  const [announcement, setAnnouncement] = useState("");
 
   const [isAdmin, setIsAdmin] = useState(false);
   // Optimistic until the settings load: a brief flash of a working composer
@@ -149,6 +166,30 @@ export default function ChatPanel({
     };
   }, [recordingId]);
 
+  // Another tab may have decided a proposal: its save shows here only as notes
+  // that moved on, which would read as out of date. Asked once for each.
+  const outrun = messages
+    .filter(({ notes_proposal: proposal }) =>
+      proposal?.status === "pending" && notesRevision !== undefined && proposal.base_revision !== notesRevision)
+    .map((msg) => msg.id)
+    .join();
+  useEffect(() => {
+    if (!recordingId || !outrun) return;
+    let current = true;
+    getChatHistory(recordingId).then((history) => {
+      if (!current) return;
+      const stored = new Map(history.map((msg) => [msg.id, msg.notes_proposal]));
+      setMessages((prev) => prev.map((msg) =>
+        msg.notes_proposal?.status === "pending" && stored.has(msg.id) ? { ...msg, notes_proposal: stored.get(msg.id) } : msg));
+    }).catch(console.error);
+    return () => {
+      current = false;
+    };
+  }, [recordingId, outrun]);
+
+  const replaceMessage = (id: number, change: Partial<ChatMessage>) =>
+    setMessages((prev) => prev.map((msg) => (msg.id === id ? { ...msg, ...change } : msg)));
+
   const handleSend = async () => {
     if (!inputValue.trim() || !recordingId || isStreaming || !historyReady) return;
     const requestGeneration = ++generation.current;
@@ -171,6 +212,7 @@ export default function ChatPanel({
     setMessages((prev) => [...prev, userMsg]);
     setInputValue("");
     setIsStreaming(true);
+    setAnnouncement("");
 
     // Create placeholder for assistant message
     const assistantMsgId = optimisticId.current--;
@@ -225,7 +267,17 @@ export default function ChatPanel({
         );
       },
       selectedTagIds.length > 0 ? (selectedTagIds as number[]) : undefined,
-      () => { if (isCurrent()) onNotesUpdate?.(); },
+      (messageId, proposal) => {
+        if (!isCurrent()) return;
+        const show = () => {
+          replaceMessage(assistantMsgId, { id: messageId, notes_proposal: proposal });
+          setAnnouncement("New meeting notes are proposed in the chat. They are not saved.");
+        };
+        // The page can be behind the notes this was written from. It reads
+        // them first, or the proposal would look out of date.
+        if (proposal.base_revision === notesRevisionRef.current) show();
+        else void Promise.resolve(onNotesUpdate?.()).finally(show);
+      },
     );
     abortController.current = controller;
   };
@@ -365,7 +417,7 @@ export default function ChatPanel({
             <Info className="w-12 h-12 mb-4 text-contrast-icon-muted" aria-hidden="true" />
             <p className="text-sm">
               Ask questions about the transcript, generate summaries, or draft
-              emails. To regenerate the notes, make a request via the meeting chat below with the requested changes.
+              emails.{canEditNotes && " Ask for a change to the notes and you see it before anything is saved."}
             </p>
           </div>
         ) : (
@@ -374,42 +426,58 @@ export default function ChatPanel({
             className="space-y-3 @min-[20rem]:space-y-4"
           >
             {messages.map((msg, index) => (
-              <div
-                key={index}
-                className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
-              >
-                <SurfaceBase data-ui-fill={(msg.role === "user") ? "action" : "card"} data-ui-border={(msg.role === "user") ? undefined : "full"} kind="inset"
-                  className={`max-w-[85%] rounded-surface-panel px-3 py-2 @min-[20rem]:px-4 @min-[20rem]:py-3 text-sm shadow-card ${
-                    msg.role === "user"
-                      ? "bg-action text-action-on rounded-tr-none"
-                      : "bg-surface-card border border-surface-border text-foreground rounded-tl-none"
-                  }`}
-                >
-                  {msg.role === "user" ? (
-                    <p className="whitespace-pre-wrap">{msg.content}</p>
-                  ) : (
-                    <div className="w-full">
-                      {msg.content ? (
-                        <>
-                          <MarkdownBubble content={withoutCaptureMarkers(msg.content)} />
-                          {isStreaming && index === messages.length - 1 && (
-                            <span className="inline-block w-2 h-4 ml-1 bg-surface-card animate-pulse align-middle"></span>
-                          )}
-                        </>
-                      ) : (
-                        <div className="flex items-center gap-2 text-contrast-helper py-1">
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span className="text-xs">Thinking...</span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </SurfaceBase>
-              </div>
+              <Fragment key={index}>
+                <div className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}>
+                  <SurfaceBase data-ui-fill={(msg.role === "user") ? "action" : "card"} data-ui-border={(msg.role === "user") ? undefined : "full"} kind="inset"
+                    className={`max-w-[85%] rounded-surface-panel px-3 py-2 @min-[20rem]:px-4 @min-[20rem]:py-3 text-sm shadow-card ${
+                      msg.role === "user"
+                        ? "bg-action text-action-on rounded-tr-none"
+                        : "bg-surface-card border border-surface-border text-foreground rounded-tl-none"
+                    }`}
+                  >
+                    {msg.role === "user" ? (
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    ) : (
+                      <div className="w-full">
+                        {msg.content ? (
+                          <>
+                            <MarkdownBubble content={withoutCaptureMarkers(msg.content)} />
+                            {isStreaming && index === messages.length - 1 && (
+                              <span className="inline-block w-2 h-4 ml-1 bg-surface-card animate-pulse align-middle"></span>
+                            )}
+                          </>
+                        ) : isStreaming && index === messages.length - 1 ? (
+                          <div className="flex items-center gap-2 text-contrast-helper py-1">
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span className="text-xs">Thinking...</span>
+                          </div>
+                        ) : (
+                          <p className="py-1 text-xs text-contrast-helper">No answer was written. Ask again.</p>
+                        )}
+                      </div>
+                    )}
+                  </SurfaceBase>
+                </div>
+                {msg.notes_proposal && recordingId && (
+                  <ChatNotesProposal
+                    recordingId={recordingId}
+                    messageId={msg.id}
+                    proposal={msg.notes_proposal}
+                    canEdit={canEditNotes}
+                    notesBusy={notesBusy}
+                    notesRevision={notesRevision}
+                    onDecided={(decided) => replaceMessage(msg.id, decided)}
+                    onNotesUpdate={onNotesUpdate}
+                    onExpand={releaseMessages}
+                  />
+                )}
+              </Fragment>
             ))}
           </div>
         )}
       </div>
+
+      <p role="status" className="sr-only">{announcement}</p>
 
       <SurfaceBase data-ui-fill="card" kind="pane" className="p-3 @min-[20rem]:p-4 border-t border-surface-border bg-surface-card relative">
         {!availability.available && (
@@ -501,7 +569,11 @@ export default function ChatPanel({
         onClose={() => setIsClearModalOpen(false)}
         onConfirm={confirmClear}
         title="Clear Chat History"
-        message="Are you sure you want to clear the chat history? This action cannot be undone."
+        message={`Are you sure you want to clear the chat history? ${
+          messages.some((msg) => msg.notes_proposal?.status === "pending")
+            ? "Notes proposed here that you have not accepted are cleared with it. "
+            : ""
+        }This action cannot be undone.`}
         confirmText="Clear History"
         isDangerous={true}
       />

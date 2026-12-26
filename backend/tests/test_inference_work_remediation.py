@@ -194,7 +194,8 @@ SCHEMA_STATEMENTS = [
         recording_id INTEGER,
         user_id INTEGER,
         role VARCHAR,
-        content TEXT
+        content TEXT,
+        notes_proposal JSON
     )
     """,
     """
