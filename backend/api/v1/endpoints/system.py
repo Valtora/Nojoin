@@ -22,6 +22,7 @@ from backend.api.deps import (
     get_current_active_superuser_ws,
     get_current_admin_user,
     get_current_user,
+    get_current_user_ws,
     get_db,
 )
 from backend.api.services.health_service import (
@@ -59,6 +60,7 @@ from backend.services.model_preparation import (
     preparation_request,
 )
 from backend.services.model_status import add_nemotron_preparation_status
+from backend.services.usernames import valid_username
 from backend.utils.config_defaults import DEFAULT_SYSTEM_CONFIG
 from backend.utils.config_manager import (
     config_manager,
@@ -168,6 +170,9 @@ LOG_ALL_CONTAINERS = tuple(f"nojoin-{service}" for service in LOG_SERVICES)
 # The picker's value for every service at once.
 LOG_ALL = "all"
 
+# How often an open log stream checks that its account may still read the logs.
+LOG_ACCESS_CHECK_SECONDS = 60.0
+
 
 @router.get("/logs/download")
 def download_logs(
@@ -200,17 +205,45 @@ def download_logs(
     )
 
 
+async def _may_still_read_logs(websocket: WebSocket, db: AsyncSession) -> bool:
+    """Whether the account behind an open log stream could open it again now."""
+    try:
+        await get_current_active_superuser_ws(await get_current_user_ws(websocket, db))
+    except HTTPException:
+        return False
+    except (SQLAlchemyError, OSError) as e:
+        # An unreachable database says nothing about the account, and the log
+        # may be how the operator is looking into it. Asked again next time.
+        logger.warning("Could not recheck who is reading the logs: %s", e)
+    finally:
+        await _end_read(db)
+    return True
+
+
+async def _end_read(db: AsyncSession) -> None:
+    """Give the connection back between checks, and forget the rows read."""
+    try:
+        await db.rollback()
+    except (SQLAlchemyError, OSError) as e:
+        logger.warning("Could not end the log stream's database read: %s", e)
+
+
 @router.websocket("/logs/live")
 async def websocket_logs(
     websocket: WebSocket,
     container: str,
     user: User = Depends(get_current_active_superuser_ws),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     WebSocket endpoint for streaming logs.
     Uses threaded workers to follow the log files (which blocks)
     and pushes to an asyncio queue to prevent blocking the main event loop.
     Supports streaming from a single service or "all" of them.
+
+    A stream can stay open for days, so the account is checked again every
+    LOG_ACCESS_CHECK_SECONDS and the socket closes once it could no longer
+    open one: signed out, deactivated or no longer a superuser.
     """
     if container != LOG_ALL and service_name(container) is None:
         await websocket.close(code=1008)
@@ -250,10 +283,22 @@ async def websocket_logs(
         t.start()
         threads.append(t)
 
+    await _end_read(db)
+    next_check = loop.time() + LOG_ACCESS_CHECK_SECONDS
     try:
         while True:
-            line = await queue.get()
-            await websocket.send_text(line)
+            try:
+                async with asyncio.timeout_at(next_check):
+                    line = await queue.get()
+            except TimeoutError:
+                line = None
+            if loop.time() >= next_check:
+                if not await _may_still_read_logs(websocket, db):
+                    await websocket.close(code=1008)
+                    return
+                next_check = loop.time() + LOG_ACCESS_CHECK_SECONDS
+            if line is not None:
+                await websocket.send_text(line)
     except WebSocketDisconnect:
         pass
     except Exception as e:  # noqa: BLE001 -- boundary: a failed send ends the stream; the finally block stops the readers
@@ -420,6 +465,8 @@ async def setup_system(
 
     require_first_run_password(request)
 
+    # No account exists yet, so none can have the name.
+    username = valid_username(setup_in.username)
     settings: dict[str, Any] = {}
 
     llm_provider = config_manager.get("llm_provider", "gemini")
@@ -430,7 +477,7 @@ async def setup_system(
             settings[f"{llm_provider}_model"] = setup_in.selected_model
 
     user = User(
-        username=setup_in.username,
+        username=username,
         hashed_password=hash_user_password(setup_in.password),
         is_superuser=True,
         force_password_change=False,  # First user sets their own password, so no need to force change

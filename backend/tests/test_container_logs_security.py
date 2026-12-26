@@ -1,14 +1,17 @@
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from backend.api import deps
 from backend.api.deps import (
     get_current_active_superuser,
     get_current_active_superuser_ws,
 )
 from backend.api.services import log_download
+from backend.api.v1.endpoints import system
 from backend.main import create_app
 
 
@@ -71,3 +74,36 @@ def test_websocket_logs_forbidden(test_app):
             websocket.receive_text()
 
     assert excinfo.value.code == 1008
+
+
+def test_an_open_log_closes_once_its_reader_could_not_open_it(monkeypatch, tmp_path):
+    # Checked on a log with nothing to send, too. A check the database cannot
+    # answer leaves the stream open until the next one.
+    answers = iter(
+        [
+            SimpleNamespace(is_superuser=True, force_password_change=False),
+            OSError("the database is restarting"),
+            SimpleNamespace(is_superuser=False, force_password_change=False),
+        ]
+    )
+
+    async def account(*args, **kwargs):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(deps, "get_authenticated_user_from_token", account)
+    monkeypatch.setattr(system, "LOG_ACCESS_CHECK_SECONDS", 0.05)
+    monkeypatch.setattr(log_download, "logs_directory", lambda: tmp_path)
+
+    client = TestClient(create_app(app_lifespan=None))
+    with client.websocket_connect(
+        "/api/v1/system/logs/live?container=nojoin-api",
+        headers={"Authorization": "Bearer api-token"},
+    ) as websocket:
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            websocket.receive_text()
+
+    assert excinfo.value.code == 1008
+    assert next(answers, None) is None

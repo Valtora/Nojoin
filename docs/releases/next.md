@@ -51,6 +51,12 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Settings and administration
 
+- A new or changed username can have up to 64 characters and no line breaks or invisible characters, and is refused when another account has it in different capitals. Spaces at either end are dropped. Usernames you already have keep working (#1364).
+- An invitation stops working when the account that made it is no longer an administrator, is deactivated or is deleted. **Settings > Users and access** says so before you save the change (#1364).
+- **Invitations** loads again after the account that made one has been deleted (#1364).
+- Changing your password allows 10 attempts in 10 minutes for each user and client address (#1364).
+- The live log view closes within about a minute once its user can no longer open it, for example after they sign out in another tab or are deactivated (#1364).
+
 ### API and MCP
 
 - In the tasks API, a linked meeting that is no longer shared with the caller has a null `status` and `duration_seconds` (#1361).
@@ -64,6 +70,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - In `docker-compose.example.yml`, PostgreSQL and Redis move to an internal network that only the api and the workers join, `worker-parse` receives only the settings and folders that reading documents needs, and nginx's temporary storage is capped at 256 MB (#1362).
 - `.env.example` leaves `DATA_ENCRYPTION_KEY` empty, so that a new install generates its own key and keeps it in `data/.data_encryption_key` (#1362).
 - A restore reads its archive only from `data/temp_restores`, where Nojoin puts uploaded archives (#1362).
+- Rate limits count an IPv6 client by its /64 network, or by its own address when that is a private one, such as a Tailscale device's. If Nojoin sits behind an edge proxy, tunnel or other gateway, list it in `NOJOIN_TRUSTED_PROXIES`, or all your remote users share one limit ([DEPLOYMENT.md](../DEPLOYMENT.md#trusted-proxy-ips-for-rate-limiting)) (#1364).
 
 ## Upgrade
 
@@ -76,13 +83,15 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 <!-- Each Alembic revision by id and what it adds or changes, new or retired config keys and environment variables, and the backup format. -->
 
-- `a94d3b7e1c60` adds `chat_messages.notes_proposal`, a nullable column for the notes a chat answer proposes. No existing row changes (#1365).
+- Alembic revision `c81f5e0a9d24` revokes open invitations whose maker has been deleted, is deactivated or is no longer an administrator. It changes no table and no backup format (#1364).
+- Alembic revision `a94d3b7e1c60` adds `chat_messages.notes_proposal`, a nullable column for the notes a chat answer proposes. No existing row changes (#1365).
 
 ## Rollback
 
 <!-- The revision a downgrade goes back to, the order to roll back in, and what a downgrade loses. -->
 
-- Downgrading `a94d3b7e1c60` goes back to `edb027025874` and drops the proposals nobody had accepted or dismissed. The meeting notes stay as they are (#1365).
+- Downgrading `a94d3b7e1c60` goes back to `c81f5e0a9d24` and drops the proposals nobody had accepted or dismissed. The meeting notes stay as they are (#1365).
+- Going on from there to `edb027025874` changes no data: the invitations the upgrade revoked stay revoked, and you can make new ones (#1364).
 
 ## Known issues
 

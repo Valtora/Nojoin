@@ -168,7 +168,13 @@ async def test_public_invitation_validation_is_minimal(monkeypatch) -> None:
                     expires_at=None,
                     max_uses=None,
                     used_count=0,
+                    created_by_id=7,
                 )
+            )
+
+        async def get(self, model, pk):
+            return SimpleNamespace(
+                id=pk, role="admin", is_superuser=False, is_active=True
             )
 
     async def override_get_db() -> AsyncGenerator[_InvitationSession, None]:

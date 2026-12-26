@@ -429,10 +429,13 @@ export function useSetupWizard() {
       );
       created = true;
 
-      await login(formData.username, formData.password);
+      // The name as the server stored it, trimmed, which is what a reload
+      // compares the progress with.
+      const { username } = await login(formData.username, formData.password);
+      setFormData((prev) => ({ ...prev, username }));
       setAccountCreated(true);
       writeSetupProgress({
-        username: formData.username,
+        username,
         step: STEP_AI,
         whisperModelSize: formData.whisper_model_size,
         includeDemoRecording,

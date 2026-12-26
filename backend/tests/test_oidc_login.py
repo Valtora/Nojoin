@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlmodel import select
 
 from backend.core.oidc_config import reset_oidc_settings_cache
+from backend.models.invitation import Invitation
 from backend.models.user import User
 from backend.models.user_identity import UserIdentity
 from backend.services import oidc_service
@@ -286,7 +287,8 @@ async def test_second_sign_in_reuses_the_account_and_refreshes_groups(
 async def test_never_attaches_to_a_local_account_with_the_same_name(
     harness, provider
 ) -> None:
-    local = await harness.add_user("alice", role="owner")
+    # Capitals do not make a name different.
+    local = await harness.add_user("Alice", role="owner")
     async with harness.client() as client:
         await _sign_in(client, provider)
     created, _ = await _linked(harness)
@@ -439,6 +441,28 @@ async def test_admin_group_grants_and_revokes_admin(
     assert demoted.role == "user"
     # Sessions minted while the user was an admin stop working.
     assert demoted.token_version > admin.token_version
+
+
+@pytest.mark.anyio
+async def test_losing_the_admin_group_revokes_the_invitations_made_with_it(
+    harness, provider, monkeypatch
+) -> None:
+    monkeypatch.setenv("NOJOIN_OIDC_ADMIN_GROUPS", "nojoin-admins")
+    reset_oidc_settings_cache()
+    provider.groups = ["nojoin-admins"]
+    async with harness.client() as client:
+        await _sign_in(client, provider)
+        made = await client.post(
+            "/api/v1/invitations/", json={"role": "user"}, headers={"Origin": WEB}
+        )
+        assert made.status_code == 200, made.text
+
+    provider.groups = ["nojoin-users"]
+    async with harness.client() as client:
+        await _sign_in(client, provider)
+    async with harness.session_maker() as session:
+        revoked = await session.scalar(select(Invitation.is_revoked))
+    assert revoked is True
 
 
 @pytest.mark.anyio
