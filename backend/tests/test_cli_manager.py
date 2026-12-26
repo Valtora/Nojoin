@@ -1,16 +1,18 @@
 """Unit tests for the CLI OAuth conversation manager.
 
-Covers the two behaviours that must not silently regress: the subprocess env
-scrub (the security invariant that keeps a worker ANTHROPIC_API_KEY from
-out-ranking the user's subscription token) and the on-demand token refresh
-lifecycle. Neither touches the Claude Agent SDK, so these run without the io
-image — the SDK is imported lazily inside the manager's inference methods only.
+Covers what must not regress unnoticed: the environment each CLI runs in (an
+allowlist, so a worker ANTHROPIC_API_KEY cannot out-rank the user's subscription
+token), the options every Claude turn runs with, and the on-demand token refresh
+lifecycle. None needs the Claude Agent SDK, so these run without the io image:
+the SDK is imported lazily inside the manager's inference methods only.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import subprocess
 import sys
 import time
 import types
@@ -28,13 +30,12 @@ from backend.core.encryption import decrypt_secret, encrypt_secret
 # credential's user_id FK.
 from backend.models import registry  # noqa: F401
 from backend.models.cli_oauth import CliOAuthCredential, CliUsageDaily
+from backend.processing.cli import claude_exec, sandbox
+from backend.processing.cli import manager as cli_manager
 from backend.processing.cli.env_scrub import (
-    CODEX_SCRUBBED_ENV_VARS,
-    OAUTH_TOKEN_ENV_VAR,
-    SCRUBBED_ENV_VARS,
+    claude_child_env,
+    claude_launch_env,
     codex_child_env,
-    scrubbed_environ,
-    subscription_env_payload,
 )
 from backend.processing.cli.manager import (
     CliConversationManager,
@@ -52,6 +53,7 @@ from backend.processing.cli.manager import (
 from backend.services.cli_oauth import oauth
 from backend.services.cli_oauth.oauth import OAuthTokens
 from backend.utils.time import utc_now
+from backend.utils.vision import VisionImage
 
 _CREATE_CLI_OAUTH_CREDENTIALS = """
 CREATE TABLE cli_oauth_credentials (
@@ -137,83 +139,87 @@ def _read(engine) -> CliOAuthCredential:
         ).first()
 
 
-# --- env scrub (the security invariant) ---
+# --- the environment each CLI runs in ---
+
+_PASSED_ON = {
+    "PATH": "/usr/local/bin:/usr/bin:/bin",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "TZ": "Europe/London",
+    "SSL_CERT_FILE": "/etc/ssl/certs/made-up.pem",
+    "HTTPS_PROXY": "http://proxy.example.internal:3128",
+    "no_proxy": "localhost",
+}
+_WORKER_ENV = {
+    **_PASSED_ON,
+    "OPENAI_API_KEY": "sk-made-up-openai",
+    "CODEX_API_KEY": "sk-made-up-codex",
+    "OPENAI_BASE_URL": "https://proxy.example.internal",
+    "ANTHROPIC_API_KEY": "sk-made-up-anthropic",
+    "ANTHROPIC_BASE_URL": "https://proxy.example.internal",
+    "CLAUDE_CODE_USE_BEDROCK": "1",
+    "DATABASE_URL": "postgresql://made:up@db:5432/nojoin",
+    "REDIS_URL": "redis://:made-up@redis:6379/0",
+    "DATA_ENCRYPTION_KEY": "made-up-key",
+    "GEMINI_API_KEY": "made-up-gemini",
+    "LD_PRELOAD": "/usr/lib/libmadeup.so",
+    "HARMLESS_SENTINEL": "not-on-the-list",
+}
 
 
-def test_scrub_removes_key_auth_and_injects_token_through_sdk_merge(monkeypatch):
-    """Simulate the SDK's env merge and assert none of the key-auth vars survive."""
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-install-key")
-    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "auth-tok")
-    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
-    monkeypatch.setenv("CLAUDE_CODE_USE_VERTEX", "1")
-    monkeypatch.setenv("CLAUDE_CODE_USE_FOUNDRY", "1")
-    monkeypatch.setenv("HARMLESS_SENTINEL", "keep-me")
+def test_the_claude_cli_receives_only_the_allowlist(monkeypatch):
+    """The SDK merges the worker's environment under the options' own, so what
+    counts is what the launcher it starts passes on to the CLI."""
+    # Left out: the loader would look for it as the launcher starts.
+    worker_env = {k: v for k, v in _WORKER_ENV.items() if k != "LD_PRELOAD"}
+    worker_env["PATH"] = os.environ["PATH"]
+    monkeypatch.setattr(os, "environ", dict(worker_env))
+    child_env = claude_child_env("made-up-token", "/data/claude", "/tmp/made-up")
+    show = "import json, os, sys; print(json.dumps([sys.argv[1:], dict(os.environ)]))"
+    options_env = claude_launch_env([sys.executable, "-I", "-c", show], child_env)
 
-    token = "sk-ant-oat01-user"
-    with scrubbed_environ():
-        payload = subscription_env_payload(token)
-        # Reproduce claude_agent_sdk .../transport/subprocess_cli.py: the worker's
-        # os.environ (minus CLAUDECODE) is the base, overlaid by options.env.
-        inherited = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
-        effective = {**inherited, "CLAUDE_CODE_ENTRYPOINT": "sdk-py", **payload}
+    # As claude_agent_sdk's SubprocessCLITransport.connect builds it.
+    merged = {
+        **worker_env,
+        "CLAUDE_CODE_ENTRYPOINT": "sdk-py",
+        **options_env,
+        "CLAUDE_AGENT_SDK_VERSION": "9.9.9",
+    }
+    result = subprocess.run(
+        [claude_exec.__file__, "--tools=", "--verbose"],
+        env=merged,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
 
-        assert effective[OAUTH_TOKEN_ENV_VAR] == token
-        for var in SCRUBBED_ENV_VARS:
-            assert var not in effective, f"{var} leaked into the subprocess env"
-        assert effective["HARMLESS_SENTINEL"] == "keep-me"
-
-    # Restored after the block; the token is not left in the worker env.
-    assert os.environ["ANTHROPIC_API_KEY"] == "sk-install-key"
-    assert os.environ["CLAUDE_CODE_USE_BEDROCK"] == "1"
-    assert OAUTH_TOKEN_ENV_VAR not in os.environ
-
-
-def test_scrub_leaves_absent_vars_absent(monkeypatch):
-    for var in SCRUBBED_ENV_VARS:
-        monkeypatch.delenv(var, raising=False)
-    with scrubbed_environ():
-        for var in SCRUBBED_ENV_VARS:
-            assert var not in os.environ
-    for var in SCRUBBED_ENV_VARS:
-        assert var not in os.environ
+    args, received = json.loads(result.stdout)
+    assert args == ["--tools=", "--verbose"]
+    received.pop("LC_CTYPE", None)  # the interpreter's own locale coercion
+    assert received == {
+        **_PASSED_ON,
+        "PATH": worker_env["PATH"],
+        "CLAUDE_CODE_OAUTH_TOKEN": "made-up-token",
+        "HOME": "/data/claude",
+        "TMPDIR": "/tmp/made-up",
+        "CLAUDE_CODE_TMPDIR": "/tmp/made-up",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_ENTRYPOINT": "sdk-py",
+        "CLAUDE_AGENT_SDK_VERSION": "9.9.9",
+    }
 
 
 def test_codex_child_env_passes_only_the_allowlist(monkeypatch):
     """The Codex child gets the allowlisted variables and nothing else: no
     OpenAI key-auth variables (they would bill the API instead of the
     subscription), and none of the worker's own settings."""
-    worker_env = {
-        "OPENAI_API_KEY": "sk-made-up-openai",
-        "CODEX_API_KEY": "sk-made-up-codex",
-        "OPENAI_BASE_URL": "https://proxy.example.internal",
-        "DATABASE_URL": "postgresql://made:up@db:5432/nojoin",
-        "REDIS_URL": "redis://:made-up@redis:6379/0",
-        "DATA_ENCRYPTION_KEY": "made-up-key",
-        "GEMINI_API_KEY": "made-up-gemini",
-        "LD_PRELOAD": "/usr/lib/libmadeup.so",
-        "HARMLESS_SENTINEL": "not-on-the-list",
-        "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "LANG": "C.UTF-8",
-        "LC_ALL": "C.UTF-8",
-        "TZ": "Europe/London",
-        "SSL_CERT_FILE": "/etc/ssl/certs/made-up.pem",
-        "HTTPS_PROXY": "http://proxy.example.internal:3128",
-        "no_proxy": "localhost",
-    }
-    monkeypatch.setattr(os, "environ", dict(worker_env))
+    monkeypatch.setattr(os, "environ", dict(_WORKER_ENV))
 
     env = codex_child_env("/data/cli-oauth/1/codex")
 
-    for var in CODEX_SCRUBBED_ENV_VARS:
-        assert var not in env, f"{var} leaked into the Codex subprocess env"
     assert env == {
-        "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "LANG": "C.UTF-8",
-        "LC_ALL": "C.UTF-8",
-        "TZ": "Europe/London",
-        "SSL_CERT_FILE": "/etc/ssl/certs/made-up.pem",
-        "HTTPS_PROXY": "http://proxy.example.internal:3128",
-        "no_proxy": "localhost",
+        **_PASSED_ON,
         "CODEX_HOME": "/data/cli-oauth/1/codex",
         "HOME": "/data/cli-oauth/1/codex",
     }
@@ -636,12 +642,56 @@ def _fake_claude_sdk(children: list) -> types.ModuleType:
     return sdk
 
 
+@pytest.mark.parametrize("path", ["single", "streamed", "images"])
+def test_every_claude_turn_offers_no_tools_and_runs_in_the_sandbox(
+    monkeypatch, tmp_path, path
+):
+    given: list = []
+    sdk = _fake_claude_sdk([])
+
+    async def query(*, prompt, options):
+        given.append(options)
+        raise sdk.ClaudeSDKError("made-up end of turn")
+        yield
+
+    sdk.query = query
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", sdk)
+    monkeypatch.setattr(sandbox.landlock_exec, "abi_version", lambda: 6)
+    monkeypatch.setattr(cli_manager, "user_cli_dir", lambda user_id: tmp_path)
+    manager = CliConversationManager()
+    monkeypatch.setattr(manager, "_resolve_access_token", lambda user_id: "token")
+
+    with pytest.raises(CliOAuthUnavailableError, match="made-up end of turn"):
+        if path == "streamed":
+            list(manager.stream_single_turn(1, "prompt"))
+        else:
+            image = VisionImage(data=b"made-up", media_type="image/png")
+            images = [image] if path == "images" else None
+            manager.run_single_turn(1, "prompt", images=images)
+
+    [options] = given
+    assert options.tools == [] and options.allowed_tools == []
+    assert options.strict_mcp_config and options.setting_sources == []
+    assert options.verbatim_prompts and options.max_turns == 1
+    assert options.cwd == str(tmp_path / "claude-work")
+    assert options.cli_path == claude_exec.__file__
+    command = json.loads(options.env[claude_exec.LAUNCH_ENV_VAR])["command"]
+    assert command[2] == sandbox.landlock_exec.__file__
+    assert command[command.index("--") + 1 :] == [cli_manager.CLI_PATH]
+    writable = [command[i + 1] for i, arg in enumerate(command) if arg == "--write"]
+    assert writable == [
+        str(tmp_path / "claude"),
+        str(tmp_path / "claude-work"),
+        options.env["TMPDIR"],
+    ]
+
+
 def test_a_claude_turn_that_times_out_stops_its_cli_process(monkeypatch, tmp_path):
     children: list = []
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", _fake_claude_sdk(children))
     manager = CliConversationManager()
     monkeypatch.setattr(manager, "_resolve_access_token", lambda user_id: "token")
-    monkeypatch.setattr(manager, "_user_cwd", lambda user_id: str(tmp_path))
+    monkeypatch.setattr(cli_manager, "user_cli_dir", lambda user_id: tmp_path)
 
     started = time.monotonic()
     with pytest.raises(CliOAuthUnavailableError, match="timed out after 1s"):
@@ -664,7 +714,7 @@ def test_a_codex_turn_that_times_out_kills_its_cli_process(monkeypatch, tmp_path
     monkeypatch.setattr(codex_driver, "user_cli_dir", lambda user_id: tmp_path / "cli")
     monkeypatch.setattr(codex_driver, "tools_off_catalog", lambda: '{"models": []}')
     # The pid file sits outside the directories the Landlock ruleset opens.
-    monkeypatch.setattr(codex_driver.landlock_exec, "abi_version", lambda: 0)
+    monkeypatch.setattr(sandbox.landlock_exec, "abi_version", lambda: 0)
     manager = CliConversationManager(provider="codex")
     monkeypatch.setattr(manager, "_resolve_access_token", lambda user_id: "{}")
     monkeypatch.setattr(manager, "_finalize_codex_auth", lambda user_id, blob: None)

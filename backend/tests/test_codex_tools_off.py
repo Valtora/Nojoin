@@ -12,7 +12,7 @@ Three layers, and where each runs:
   Codex sends (:mod:`backend.tests.codex_cli_check`). They need the binary at
   ``NOJOIN_CODEX_PATH`` (the worker-io image), so CI skips them. A release
   runs the same checks inside each worker-io image it builds, and
-  ``python3 scripts/check_codex_cli.py <image>`` runs them on any image.
+  ``python3 scripts/check_cli_tools.py <image>`` runs them on any image.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from typing import Iterator
 
 import pytest
 
-from backend.processing.cli import codex_driver, landlock_exec
+from backend.processing.cli import codex_driver, landlock_exec, sandbox
 from backend.processing.cli.codex_driver import (
     CATALOG_TOOLS_OFF,
     CONFIG_OVERRIDES,
@@ -182,14 +182,16 @@ def test_no_catalogue_means_no_turn(monkeypatch, fresh_catalog_cache, output):
     ],
 )
 def test_connect_ports_add_the_proxy_port(env, ports):
-    assert codex_driver._connect_ports(env) == ports
+    assert sandbox.connect_ports(env) == ports
 
 
 def test_sandboxed_wraps_codex_in_the_launcher(monkeypatch, tmp_path):
-    monkeypatch.setattr(codex_driver.landlock_exec, "abi_version", lambda: 6)
+    monkeypatch.setattr(sandbox.landlock_exec, "abi_version", lambda: 6)
     args = ["/usr/local/bin/codex", "exec", "-"]
 
-    command = codex_driver._sandboxed(args, {}, tmp_path / "home", tmp_path / "work")
+    command = sandbox.sandboxed(
+        args, {}, write=(tmp_path / "home", tmp_path / "work"), cli="Codex"
+    )
 
     assert command[:3] == [sys.executable, "-I", landlock_exec.__file__]
     separator = command.index("--")
@@ -215,30 +217,25 @@ def test_sandboxed_wraps_codex_in_the_launcher(monkeypatch, tmp_path):
     ],
 )
 def test_a_codex_path_outside_usr_opens_its_package_never_the_root(
-    monkeypatch, tmp_path, binary, extra
+    monkeypatch, binary, extra
 ):
-    monkeypatch.setattr(codex_driver.landlock_exec, "abi_version", lambda: 6)
+    monkeypatch.setattr(sandbox.landlock_exec, "abi_version", lambda: 6)
 
-    command = codex_driver._sandboxed([binary, "exec", "-"], {}, tmp_path, tmp_path)
+    command = sandbox.sandboxed([binary, "exec", "-"], {}, write=(), cli="Codex")
 
     reads = _pairs(command[: command.index("--")], "--read")
     assert "/" not in reads
-    assert reads[: len(codex_driver._SANDBOX_READ_PATHS)] == list(
-        codex_driver._SANDBOX_READ_PATHS
-    )
-    assert reads[len(codex_driver._SANDBOX_READ_PATHS) :] == ([extra] if extra else [])
+    assert reads == [*sandbox.READ_PATHS, *([extra] if extra else [])]
 
 
-def test_without_landlock_the_command_runs_as_given_and_says_so(
-    monkeypatch, tmp_path, caplog
-):
-    monkeypatch.setattr(codex_driver.landlock_exec, "abi_version", lambda: 0)
-    monkeypatch.setattr(codex_driver, "_landlock_unavailable_logged", [])
+def test_without_landlock_the_command_runs_as_given_and_says_so(monkeypatch, caplog):
+    monkeypatch.setattr(sandbox.landlock_exec, "abi_version", lambda: 0)
+    monkeypatch.setattr(sandbox, "_unavailable_logged", set())
     args = ["/usr/local/bin/codex", "exec", "-"]
 
     with caplog.at_level("WARNING"):
-        first = codex_driver._sandboxed(args, {}, tmp_path, tmp_path)
-        second = codex_driver._sandboxed(args, {}, tmp_path, tmp_path)
+        first = sandbox.sandboxed(args, {}, write=(), cli="Codex")
+        second = sandbox.sandboxed(args, {}, write=(), cli="Codex")
 
     assert first == args and second == args
     warnings = [
@@ -259,6 +256,25 @@ def test_landlock_handles_what_each_abi_offers():
         landlock_exec.SCOPE_ABSTRACT_UNIX_SOCKET | landlock_exec.SCOPE_SIGNAL
     )
     assert v6.fs & landlock_exec.FS_IOCTL_DEV and v6.attr_size == 24
+
+
+def test_ca_files_named_in_the_environment_can_be_read(monkeypatch):
+    """An operator's own CA bundle may sit outside the system directories."""
+    monkeypatch.setattr(sandbox.landlock_exec, "abi_version", lambda: 6)
+    env = {
+        "SSL_CERT_FILE": "/etc/ssl/certs/made-up.pem",
+        "SSL_CERT_DIR": "/opt/made-up/certs:relative:/",
+        "NODE_EXTRA_CA_CERTS": "/opt/made-up/extra.pem",
+    }
+
+    command = sandbox.sandboxed(["/usr/bin/made-up"], env, write=(), cli="Made-up")
+
+    assert _pairs(command[: command.index("--")], "--read") == [
+        *sandbox.READ_PATHS,
+        "/etc/ssl/certs/made-up.pem",
+        "/opt/made-up/certs",
+        "/opt/made-up/extra.pem",
+    ]
 
 
 # --- what a restricted child can reach ---
@@ -371,15 +387,12 @@ def test_a_restricted_child_connects_only_to_listed_ports(sandbox_dirs):
 
 # --- the real Codex CLI against a fake Responses endpoint ---
 # The harness and the checks live in codex_cli_check, which a release also runs
-# inside each worker-io image it builds (scripts/check_codex_cli.py).
+# inside each worker-io image it builds (scripts/check_cli_tools.py).
 
 
 @pytest.fixture
 def real_driver(tmp_path) -> Iterator[codex_cli_check.RunTurn]:
-    with (
-        codex_cli_check.fake_responses() as server,
-        codex_cli_check.redirected_driver(tmp_path / "cli", server) as run,
-    ):
+    with codex_cli_check.redirected_driver(tmp_path / "cli") as run:
         yield run
 
 

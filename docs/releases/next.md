@@ -34,6 +34,9 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Notes and AI providers
 
+- With AI on a Claude subscription, the Claude CLI now offers the model no tools and gets only the environment variables it needs, and on a kernel with Landlock it can reach only its own folders and the network ports it needs, as the Codex CLI already did (#1360).
+- Connecting a ChatGPT subscription now runs one sign-in at a time: starting again replaces one you left unfinished. A user can start 10 subscription sign-ins in 10 minutes (#1360).
+
 ### People, tasks and calendar
 
 ### Settings and administration

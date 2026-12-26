@@ -629,7 +629,7 @@ Changes apply to new work. Reprocess a recording to transcribe it in a new langu
 You can run your AI on your own **Claude** (Pro or Max) or **ChatGPT** (Plus or Pro) subscription instead of the server's provider, and choose the model yourself. In **Settings > Your AI**, connect one under **Your subscriptions**, then choose **My own subscription** under **How AI runs for you**.
 
 - **Connect Claude**: open the link and paste back the code Anthropic shows you.
-- **Connect ChatGPT**: open the sign-in page, enter the code shown and approve access; the panel finishes by itself.
+- **Connect ChatGPT**: open the sign-in page, enter the code shown and approve access; the panel finishes by itself. If you closed it or the code lapsed, start again: the new sign-in replaces the old one.
 
 Only one subscription can be connected at a time, so disconnect one before connecting the other. Choose a **Model** for notes and chat and, optionally, a separate **Meeting Edge model**. The panel shows your recent token usage.
 

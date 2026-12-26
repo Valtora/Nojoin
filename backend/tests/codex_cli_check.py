@@ -15,7 +15,7 @@ Three places run them:
 - ``backend/tests/test_codex_tools_off.py``, under pytest, wherever the CLI is
   installed (CI has none, so it skips there);
 - ``python -m backend.tests.codex_cli_check`` inside a worker-io image, which
-  is what ``scripts/check_codex_cli.py`` does for a built image;
+  is what ``scripts/check_cli_tools.py`` does for a built image;
 - ``scripts/release.py``, through that script, before a release pushes
   anything.
 """
@@ -31,15 +31,15 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from unittest import mock
 
-from backend.processing.cli import codex_driver, codex_models
+from backend.processing.cli import codex_driver, codex_models, sandbox
 from backend.processing.cli.codex_driver import CodexExecDriver
 from backend.utils.vision import VisionImage
 
@@ -55,12 +55,14 @@ PNG = base64.b64decode(
 # returns the turn's text and the bodies Codex POSTed to the Responses endpoint.
 RunTurn = Callable[..., tuple[str, list[dict[str, Any]]]]
 
+Server = TypeVar("Server", bound=ThreadingHTTPServer)
+
 
 class CheckFailed(AssertionError):
     """A check found the CLI doing what the driver is meant to prevent."""
 
 
-def _expect(condition: bool, message: str) -> None:
+def expect(condition: bool, message: str) -> None:
     if not condition:
         raise CheckFailed(message)
 
@@ -180,8 +182,7 @@ class _FakeResponsesHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def fake_responses() -> Iterator[FakeResponses]:
-    server = FakeResponses()
+def serving(server: Server) -> Iterator[Server]:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -217,9 +218,16 @@ def offered_tools(body: dict[str, Any]) -> list[str]:
 
 
 @contextmanager
-def redirected_driver(cli_dir: Path, server: FakeResponses) -> Iterator[RunTurn]:
+def redirected_driver(cli_dir: Path) -> Iterator[RunTurn]:
     """The production driver with its per-user directories under ``cli_dir``
-    and its requests sent to ``server``. Yields a function that runs one turn."""
+    and its requests sent to a fake endpoint. Yields a function that runs one
+    turn."""
+    with serving(FakeResponses()) as server, _redirected(cli_dir, server) as run:
+        yield run
+
+
+@contextmanager
+def _redirected(cli_dir: Path, server: FakeResponses) -> Iterator[RunTurn]:
     port = server.server_address[1]
     redirect = [
         "-c",
@@ -241,7 +249,7 @@ def redirected_driver(cli_dir: Path, server: FakeResponses) -> Iterator[RunTurn]
     with (
         mock.patch.object(codex_driver, "user_cli_dir", in_cli_dir),
         mock.patch.object(codex_models, "user_cli_dir", in_cli_dir),
-        mock.patch.object(codex_driver, "_CONNECT_PORTS", (443, 53, port)),
+        mock.patch.object(sandbox, "CONNECT_PORTS", (443, 53, port)),
         mock.patch.object(codex_driver, "_catalog_cache", {}),
         mock.patch.object(CodexExecDriver, "_exec_args", redirected_args),
     ):
@@ -280,15 +288,15 @@ def check_no_tools_for_any_model(run: RunTurn) -> None:
     and every model the installed Codex lists."""
     models: list[str | None] = [None]
     models += [entry["id"] for entry in codex_models.fetch_model_catalog()]
-    _expect(len(models) > 1, "codex debug models listed no models")
+    expect(len(models) > 1, "codex debug models listed no models")
     offered: dict[str | None, list[str]] = {}
     for model in models:
         text, bodies = run(model)
-        _expect(text == ANSWER, f"{model or 'default model'}: answered {text!r}")
-        _expect(len(bodies) == 1, f"{model or 'default model'}: {len(bodies)} calls")
+        expect(text == ANSWER, f"{model or 'default model'}: answered {text!r}")
+        expect(len(bodies) == 1, f"{model or 'default model'}: {len(bodies)} calls")
         offered[model] = offered_tools(bodies[0])
     with_tools = {model: tools for model, tools in offered.items() if tools}
-    _expect(not with_tools, f"tools offered: {with_tools}")
+    expect(not with_tools, f"tools offered: {with_tools}")
 
 
 def check_images_still_attached(run: RunTurn) -> None:
@@ -296,10 +304,10 @@ def check_images_still_attached(run: RunTurn) -> None:
 
     text, bodies = run(None, images=[image])
 
-    _expect(text == ANSWER, f"answered {text!r}")
-    _expect(len(bodies) == 1, f"{len(bodies)} model calls")
+    expect(text == ANSWER, f"answered {text!r}")
+    expect(len(bodies) == 1, f"{len(bodies)} model calls")
     [body] = bodies
-    _expect(offered_tools(body) == [], f"tools offered: {offered_tools(body)}")
+    expect(offered_tools(body) == [], f"tools offered: {offered_tools(body)}")
     user_parts = [
         part
         for item in body["input"]
@@ -307,9 +315,9 @@ def check_images_still_attached(run: RunTurn) -> None:
         for part in item.get("content") or ()
     ]
     images = [part["type"] for part in user_parts].count("input_image")
-    _expect(images == 1, f"{images} images reached the request, not 1")
+    expect(images == 1, f"{images} images reached the request, not 1")
     texts = " ".join(part.get("text", "") for part in user_parts)
-    _expect("could not read" not in texts, "Codex could not read the image")
+    expect("could not read" not in texts, "Codex could not read the image")
 
 
 def check_harness_sees_tools_without_the_lockdown(run: RunTurn) -> None:
@@ -322,8 +330,8 @@ def check_harness_sees_tools_without_the_lockdown(run: RunTurn) -> None:
         mock.patch.object(codex_driver, "_catalog_cache", {}),
     ):
         _, bodies = run(None)
-    _expect(bool(bodies), "Codex sent no request")
-    _expect(
+    expect(bool(bodies), "Codex sent no request")
+    expect(
         bool(offered_tools(bodies[0])),
         "with the lockdown lifted the harness read no tools, so it cannot "
         "tell an empty tool list from a broken read",
@@ -337,18 +345,16 @@ CHECKS: tuple[Callable[[RunTurn], None], ...] = (
 )
 
 
-def main() -> int:
+def run_checks(
+    checks: Sequence[Callable[[Any], None]],
+    session: Callable[[Path], AbstractContextManager[Any]],
+) -> int:
+    """Run every check, each in a session of its own, and print how it went.
+    Returns the exit status: 1 if any failed."""
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
-    if not codex_installed():
-        print(f"No Codex CLI at {codex_driver.CODEX_PATH}", file=sys.stderr)
-        return 2
     failed = 0
-    for check in CHECKS:
-        with (
-            tempfile.TemporaryDirectory() as scratch,
-            fake_responses() as server,
-            redirected_driver(Path(scratch), server) as run,
-        ):
+    for check in checks:
+        with tempfile.TemporaryDirectory() as scratch, session(Path(scratch)) as run:
             try:
                 check(run)
             except Exception as exc:  # noqa: BLE001 -- boundary: every check reports, then the exit status says whether any failed
@@ -357,6 +363,13 @@ def main() -> int:
             else:
                 print(f"PASS {check.__name__}", flush=True)
     return 1 if failed else 0
+
+
+def main() -> int:
+    if not codex_installed():
+        print(f"No Codex CLI at {codex_driver.CODEX_PATH}", file=sys.stderr)
+        return 2
+    return run_checks(CHECKS, redirected_driver)
 
 
 if __name__ == "__main__":

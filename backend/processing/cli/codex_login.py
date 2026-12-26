@@ -41,10 +41,15 @@ _CODE = re.compile(r"\b([A-Z0-9]{4}-[A-Z0-9]{4,6})\b")
 _DEFAULT_TIMEOUT_SECONDS = 900  # the code's stated ~15-minute lifetime
 _READ_CHUNK = 4096
 _SELECT_TIMEOUT = 2.0
+_CURRENT_CHECK_SECONDS = 2.0
 
 
 class CodexLoginError(RuntimeError):
     """The device login did not complete (declined, timed out, or CLI error)."""
+
+
+class CodexLoginReplaced(CodexLoginError):
+    """The user started another sign-in, so this one was ended."""
 
 
 def _strip_ansi(text: str) -> str:
@@ -60,12 +65,15 @@ def run_device_login(
     user_id: int,
     on_code: Callable[[str, str], None],
     timeout: int = _DEFAULT_TIMEOUT_SECONDS,
+    is_current: Callable[[], bool] = lambda: True,
 ) -> str:
     """Run the device login for ``user_id``.
 
     Calls ``on_code(verification_uri, user_code)`` once the CLI prints them, then
     blocks until the CLI writes ``auth.json`` (user approved) and returns its raw
-    contents. Raises :class:`CodexLoginError` on decline/timeout/failure.
+    contents. Raises :class:`CodexLoginError` on decline/timeout/failure, and
+    :class:`CodexLoginReplaced` once ``is_current()``, asked every couple of
+    seconds, says no.
 
     The CLI never outlives the call, whatever ends it: left running, it could
     write credentials its caller has already wiped.
@@ -86,7 +94,7 @@ def run_device_login(
             os._exit(127)
 
     try:
-        exit_code = _follow_login(pid, master_fd, on_code, timeout)
+        exit_code = _follow_login(pid, master_fd, on_code, timeout, is_current)
     except BaseException:
         _terminate(pid)
         raise
@@ -104,17 +112,22 @@ def _follow_login(  # noqa: C901, PLR0912 - cohesive pty read/parse/wait loop
     master_fd: int,
     on_code: Callable[[str, str], None],
     timeout: int,
+    is_current: Callable[[], bool],
 ) -> int:
     """Read the CLI's terminal until it ends, and return its exit code."""
     buffer = ""
     reported = False
     exit_code: Optional[int] = None
-    start = time.monotonic()
+    start = last_check = time.monotonic()
     try:
         while True:
             if time.monotonic() - start > timeout:
                 _terminate(pid)
                 raise CodexLoginError("ChatGPT sign-in timed out.")
+            if time.monotonic() - last_check >= _CURRENT_CHECK_SECONDS:
+                last_check = time.monotonic()
+                if not is_current():
+                    raise CodexLoginReplaced("The user started another sign-in.")
             try:
                 ready, _, _ = select.select([master_fd], [], [], _SELECT_TIMEOUT)
             except OSError:

@@ -486,13 +486,16 @@ def test_a_stop_in_a_subscription_sign_in_wipes_it_and_is_raised(
     monkeypatch.setattr(
         cli_login.codex_oauth,
         "publish_login_state",
-        lambda user_id, state: published.append(state),
+        lambda user_id, attempt, state: published.append(state),
+    )
+    monkeypatch.setattr(
+        cli_login.codex_oauth, "login_is_current", lambda user_id, attempt: True
     )
     auth = tmp_path / "auth.json"
     auth.write_text("{}")
 
     with pytest.raises(stop):
-        cli_login.codex_device_login_task.run(7)
+        cli_login.codex_device_login_task.run(7, "attempt-1")
 
     assert [state["status"] for state in published] == ["failed"]
     assert not auth.exists()

@@ -17,7 +17,7 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +41,7 @@ from backend.services.cli_oauth.persistence import (
     upsert_credential,
     wipe_user_cli_dir,
 )
+from backend.utils.rate_limit import enforce_rate_limit
 from backend.utils.time import utc_now
 
 router = APIRouter()
@@ -453,11 +454,20 @@ async def get_cli_usage_overview(
 
 @router.post("/start", response_model=CliOAuthStartRead)
 async def start_cli_oauth(
+    request: Request,
     payload: CliOAuthStartRequest = CliOAuthStartRequest(),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CliOAuthStartRead:
     provider = _validate_provider(payload.provider)
+    await enforce_rate_limit(
+        request,
+        namespace=f"cli-oauth-start:{provider}",
+        limit=10,
+        window_seconds=10 * 60,
+        discriminator=str(current_user.id),
+        detail="Too many sign-in attempts. Please try again later.",
+    )
 
     # One subscription at a time: refuse to start a second provider's sign-in
     # while another is connected, so the user disconnects the first.
@@ -477,10 +487,14 @@ async def start_cli_oauth(
         # the login task and return immediately; the browser polls /poll for the
         # verification URL + code. Never block the request — a slow login would
         # otherwise trip a proxy timeout (Cloudflare 520).
-        await codex_oauth.clear_login_state(current_user.id)
+        #
+        # A sign-in holds a worker-io slot until it ends, so a user has one at a
+        # time: this one replaces any the user left behind, which the worker then
+        # ends. That is why a closed dialog never has to be waited out.
+        attempt = await codex_oauth.begin_login(current_user.id)
         await dispatch_task(
             "backend.worker.tasks.codex_device_login_task",
-            args=[current_user.id],
+            args=[current_user.id, attempt],
         )
         logger.info("Dispatched Codex device login for user %s.", current_user.id)
         return CliOAuthStartRead(provider=provider, kind="device")
@@ -578,11 +592,9 @@ async def poll_cli_oauth(
     state = await codex_oauth.read_login_state(current_user.id)
     status = state.get("status") if state else None
     if status == codex_oauth.STATUS_CONNECTED:
-        await codex_oauth.clear_login_state(current_user.id)
         logger.info("Codex device connect completed for user %s.", current_user.id)
         return CliOAuthPollRead(provider=provider, status="connected")
     if status == codex_oauth.STATUS_FAILED:
-        await codex_oauth.clear_login_state(current_user.id)
         return CliOAuthPollRead(provider=provider, status="expired")
     if status == codex_oauth.STATUS_AWAITING:
         # The code is ready; the browser shows it while the user approves.
@@ -592,7 +604,7 @@ async def poll_cli_oauth(
             verification_uri=state.get("verification_uri"),
             user_code=state.get("user_code"),
         )
-    # None (the task is still starting) or unknown -> keep polling.
+    # Still starting -> keep polling.
     return CliOAuthPollRead(provider=provider, status="pending")
 
 

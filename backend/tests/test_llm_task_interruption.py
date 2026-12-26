@@ -454,7 +454,7 @@ def test_a_stop_while_the_claude_cli_starts_is_raised_as_it_is(monkeypatch, tmp_
     monkeypatch.setitem(sys.modules, "claude_agent_sdk", sdk)
     manager = CliConversationManager()
     monkeypatch.setattr(manager, "_resolve_access_token", lambda user_id: "token")
-    monkeypatch.setattr(manager, "_user_cwd", lambda user_id: str(tmp_path))
+    monkeypatch.setattr(cli_manager, "user_cli_dir", lambda user_id: tmp_path)
 
     with pytest.raises(SoftTimeLimitExceeded) as raised:
         manager.run_single_turn(1, "prompt")

@@ -103,7 +103,7 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "layout_config", lambda layout: CONFIG)
     monkeypatch.setattr(module, "scan_images", fake.step("scan"))
     monkeypatch.setattr(module, "smoke", fake.step("smoke"))
-    monkeypatch.setattr(module, "check_codex_tools", fake.step("codex"))
+    monkeypatch.setattr(module, "check_cli_tools", fake.step("cli tools"))
     monkeypatch.setattr(module, "check_cli_advisories", fake.step("advisories"))
     monkeypatch.setattr(module, "verify_pushed", fake.step("verify"))
     monkeypatch.setattr(module, "tag_and_publish", fake.step("tag"))
@@ -137,7 +137,7 @@ def test_release_removes_builder_after_the_push_bake(host, capsys, rm_fails):
         "bake build",
         "bake load",
         "smoke",
-        "codex",
+        "cli tools",
         "advisories",
         "bake push",
         "rm",
@@ -159,7 +159,7 @@ def test_dry_run_removes_builder_after_the_load_bake(host):
         "bake load",
         "rm",
         "smoke",
-        "codex",
+        "cli tools",
         "advisories",
     ]
 
@@ -198,8 +198,8 @@ def test_builder_left_by_an_earlier_run_is_replaced(host):
     assert release.builder
 
 
-def test_codex_gate_checks_the_worker_io_image_it_built(monkeypatch, tmp_path, capsys):
-    """The Codex tools check runs on this release's worker-io image, before the
+def test_cli_gate_checks_the_worker_io_image_it_built(monkeypatch, tmp_path, capsys):
+    """The CLI tools check runs on this release's worker-io image, before the
     push, through the same script an operator runs after a rebuild."""
     calls = []
 
@@ -215,44 +215,54 @@ def test_codex_gate_checks_the_worker_io_image_it_built(monkeypatch, tmp_path, c
         version="9.9.9", sha="a" * 40, previous_tag=None, dry_run=True
     )
 
-    release_script.check_codex_tools(release)
+    release_script.check_cli_tools(release)
 
     assert calls == [
         [
             sys.executable,
-            str(SCRIPT.parent / "check_codex_cli.py"),
+            str(SCRIPT.parent / "check_cli_tools.py"),
             "ghcr.io/valtora/nojoin-worker-io:9.9.9",
             "--name",
-            "nojoin-release-smoke-codex",
+            "nojoin-release-smoke-cli",
         ]
     ]
     assert "3 checks passed" in capsys.readouterr().out
 
 
-def test_codex_check_script_runs_offline_without_privileges():
+def test_cli_check_script_runs_both_clis_offline_without_privileges(monkeypatch):
     spec = importlib.util.spec_from_file_location(
-        "nojoin_check_codex_cli", SCRIPT.parent / "check_codex_cli.py"
+        "nojoin_check_cli_tools", SCRIPT.parent / "check_cli_tools.py"
     )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    commands = []
 
-    command = module.command("example/worker-io:1", "agent-example-codex")
+    def run(command):
+        commands.append(command)
+        # The first CLI's check fails; the second still runs.
+        return SimpleNamespace(returncode=1 if len(commands) == 1 else 0)
 
-    def value(flag):
-        return command[command.index(flag) + 1]
+    monkeypatch.setattr(module, "subprocess", SimpleNamespace(run=run))
 
-    assert command[:3] == ["docker", "run", "--rm"]
-    assert value("--name") == "agent-example-codex"
-    assert value("--network") == "none"
-    assert value("--user") == "10001:10001"
-    assert value("--cap-drop") == "ALL"
-    assert value("--security-opt") == "no-new-privileges"
-    assert command[-3:] == [
-        "example/worker-io:1",
-        "-m",
-        "backend.tests.codex_cli_check",
-    ]
+    assert module.main(["example/worker-io:1", "--name", "agent-example"]) == 1
+
+    for cli, command in zip(("claude", "codex"), commands, strict=True):
+
+        def value(flag, command=command):
+            return command[command.index(flag) + 1]
+
+        assert command[:3] == ["docker", "run", "--rm"]
+        assert value("--name") == f"agent-example-{cli}"
+        assert value("--network") == "none"
+        assert value("--user") == "10001:10001"
+        assert value("--cap-drop") == "ALL"
+        assert value("--security-opt") == "no-new-privileges"
+        assert command[-3:] == [
+            "example/worker-io:1",
+            "-m",
+            f"backend.tests.{cli}_cli_check",
+        ]
 
 
 @pytest.mark.parametrize(
