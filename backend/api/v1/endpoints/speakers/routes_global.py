@@ -24,6 +24,7 @@ from backend.models.recording_public import LibraryVoiceprintRead
 from backend.models.speaker import (
     GlobalSpeaker,
     GlobalSpeakerCreate,
+    GlobalSpeakerRead,
     GlobalSpeakerUpdate,
     GlobalSpeakerWithCount,
     RecordingSpeaker,
@@ -94,6 +95,29 @@ from .split_voiceprints import (
 logger = logging.getLogger(__name__)
 
 
+def _person_fields(speaker: GlobalSpeaker) -> dict:
+    """A person as the API gives them, without their voiceprint.
+
+    Expects ``tag_links`` with each link's ``tag`` loaded.
+    """
+    fields = speaker.model_dump(include=set(GlobalSpeakerRead.model_fields))
+    fields["tags"] = [
+        PeopleTagRead.model_validate(link.tag) for link in speaker.tag_links if link.tag
+    ]
+    return fields
+
+
+async def _read_person(db: AsyncSession, speaker_id: int) -> GlobalSpeakerRead:
+    """A saved person, read back with the tags they now carry."""
+    result = await db.execute(
+        select(GlobalSpeaker)
+        .where(GlobalSpeaker.id == speaker_id)
+        .options(selectinload(GlobalSpeaker.tag_links).selectinload(PeopleTagLink.tag))
+        .execution_options(populate_existing=True)
+    )
+    return GlobalSpeakerRead(**_person_fields(result.scalar_one()))
+
+
 @router.get("/", response_model=List[GlobalSpeakerWithCount])
 async def list_global_speakers(
     skip: PageOffset = 0,
@@ -150,41 +174,14 @@ async def list_global_speakers(
         speaker: GlobalSpeaker = row[0]
         count = row[1]
 
-        tag_list = []
-        for link in speaker.tag_links:
-            if link.tag:
-                tag_list.append(
-                    PeopleTagRead(
-                        id=link.tag.id,
-                        name=link.tag.name,
-                        color=link.tag.color,
-                        parent_id=link.tag.parent_id,
-                    )
-                )
-
         speakers_with_counts.append(
-            GlobalSpeakerWithCount(
-                id=speaker.id,
-                name=speaker.name,
-                color=speaker.color,
-                has_voiceprint=speaker.has_voiceprint,
-                is_voiceprint_locked=speaker.is_voiceprint_locked,
-                recording_count=count,
-                created_at=speaker.created_at.isoformat(),
-                updated_at=speaker.updated_at.isoformat(),
-                title=speaker.title,
-                company=speaker.company,
-                email=speaker.email,
-                phone_number=speaker.phone_number,
-                notes=speaker.notes,
-                tags=tag_list,
-            )
+            GlobalSpeakerWithCount(**_person_fields(speaker), recording_count=count)
         )
 
     return speakers_with_counts
 
 
-@router.post("/", response_model=GlobalSpeaker)
+@router.post("/", response_model=GlobalSpeakerRead)
 async def create_global_speaker(
     speaker_in: GlobalSpeakerCreate,
     db: AsyncSession = Depends(get_db),
@@ -227,12 +224,11 @@ async def create_global_speaker(
             link = PeopleTagLink(global_speaker_id=speaker.id, tag_id=tag_id)
             db.add(link)
         await db.commit()
-        await db.refresh(speaker)
 
-    return speaker
+    return await _read_person(db, speaker.id)
 
 
-@router.post("/merge", response_model=GlobalSpeaker)
+@router.post("/merge", response_model=GlobalSpeakerRead)
 async def merge_speakers(
     request: MergeRequest,
     db: AsyncSession = Depends(get_db),
@@ -267,11 +263,10 @@ async def merge_speakers(
     await db.delete(source)
 
     await db.commit()
-    await db.refresh(target)
-    return target
+    return await _read_person(db, target.id)
 
 
-@router.put("/{speaker_id}", response_model=GlobalSpeaker)
+@router.put("/{speaker_id}", response_model=GlobalSpeakerRead)
 async def update_global_speaker(
     speaker_id: RowId,
     speaker_in: GlobalSpeakerUpdate,
@@ -348,8 +343,7 @@ async def update_global_speaker(
 
     db.add(speaker)
     await db.commit()
-    await db.refresh(speaker)
-    return speaker
+    return await _read_person(db, speaker_id)
 
 
 @router.delete("/{speaker_id}")

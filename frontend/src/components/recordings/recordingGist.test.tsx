@@ -23,7 +23,6 @@ const recording: Recording = {
   name: "Launch planning",
   gist: "Deciding the launch date.",
   meeting_uid: "meeting-1",
-  audio_path: "/audio.wav",
   status: RecordingStatus.PROCESSED,
   created_at: "2026-10-29T10:00:00Z",
   updated_at: "2026-10-29T10:00:00Z",

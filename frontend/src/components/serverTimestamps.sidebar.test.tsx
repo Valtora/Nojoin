@@ -50,7 +50,6 @@ const recording = (id: string, created_at: string): Recording => ({
   updated_at: created_at,
   name: `Meeting ${id}`,
   meeting_uid: `meeting-${id}`,
-  audio_path: "/audio.wav",
   duration_seconds: 600,
   status: RecordingStatus.PROCESSED,
   is_archived: false,

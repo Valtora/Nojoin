@@ -35,7 +35,7 @@ vi.mock("@/lib/capture/CaptureProvider", () => ({
 }));
 
 const RECORDING: Recording = {
-  id: "rec-1", name: "Live meeting", meeting_uid: "live-meeting", audio_path: "/tmp/live.wav",
+  id: "rec-1", name: "Live meeting", meeting_uid: "live-meeting",
   created_at: "2026-10-27T10:00:00Z", updated_at: "2026-10-27T10:00:00Z",
   status: RecordingStatus.UPLOADING, client_status: ClientStatus.RECORDING,
   is_archived: false, is_deleted: false,

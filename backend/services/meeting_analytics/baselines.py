@@ -56,6 +56,10 @@ def compute_delivery_baselines(
 ) -> dict[str, dict[str, Any]]:
     """One baseline per speaker key, for speakers linked to a person.
 
+    ``user_id`` is whoever is reading, and only meetings they own are read. A
+    meeting someone shared with them names people from its owner's library, so
+    it has no baselines for them.
+
     Reads every completed delivery payload the user's other recordings hold
     for the same person, in the meetings their People entry counts, and
     reduces each metric to a median across meetings, with the meeting count

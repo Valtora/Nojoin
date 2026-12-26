@@ -38,7 +38,7 @@ const transcriptRow = (transcript_status: string) => ({
 });
 const finished: Recording = {
   id: "rec-1", created_at: "2026-10-30T10:00:00Z", updated_at: "2026-10-30T10:00:00Z",
-  name: "Welcome to Nojoin", meeting_uid: "meeting-1", audio_path: "/audio.wav",
+  name: "Welcome to Nojoin", meeting_uid: "meeting-1",
   status: RecordingStatus.PROCESSED, client_status: ClientStatus.IDLE, has_audio: true, has_proxy: true,
   speakers: [], upload_progress: 100, processing_progress: 100, is_archived: false, is_deleted: false,
   transcript: transcriptRow("completed"),

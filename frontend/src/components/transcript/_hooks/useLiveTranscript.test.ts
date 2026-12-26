@@ -22,7 +22,6 @@ const buildRecording = (overrides: Partial<Recording> = {}): Recording => ({
   updated_at: "2026-07-25T10:00:00Z",
   name: "Live meeting",
   meeting_uid: "meeting-1",
-  audio_path: "/tmp/audio.wav",
   status: RecordingStatus.UPLOADING,
   client_status: ClientStatus.RECORDING,
   upload_progress: 10,

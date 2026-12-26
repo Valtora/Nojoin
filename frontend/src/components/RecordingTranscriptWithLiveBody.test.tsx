@@ -25,7 +25,7 @@ vi.mock("@/lib/capture/CaptureProvider", () => ({
 
 const buildRecording = (overrides: Partial<Recording> = {}): Recording => ({
   id: "rec-1", created_at: "2026-05-26T10:00:00Z", updated_at: "2026-05-26T10:00:00Z",
-  name: "Pipeline recording", meeting_uid: "meeting-1", audio_path: "/tmp/audio.wav",
+  name: "Pipeline recording", meeting_uid: "meeting-1",
   status: RecordingStatus.PROCESSING, upload_progress: 100, processing_progress: 48,
   processing_step: "Catching up speaker windows...", is_archived: false, is_deleted: false,
   ...overrides,

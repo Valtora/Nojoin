@@ -85,7 +85,7 @@ def api(monkeypatch):
         lambda _session, _recording_id: SEGMENTS,
     )
 
-    def compute(_session, _recording):
+    def compute(_session, _recording, _viewer):
         state.analytics_reads += 1
         payload = analytics_payload()
         return (

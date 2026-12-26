@@ -18,7 +18,7 @@ const speaker = (name: string): RecordingSpeaker => ({
 } as RecordingSpeaker);
 const recording = (pending = true, status = RecordingStatus.PROCESSING): Recording => ({
   id: "rec-1", name: "Meeting", status, client_status: ClientStatus.IDLE,
-  created_at: "2026-10-27", updated_at: "2026-10-27", meeting_uid: "meeting-1", audio_path: "/audio.wav",
+  created_at: "2026-10-27", updated_at: "2026-10-27", meeting_uid: "meeting-1",
   is_archived: false, is_deleted: false, previous_publication_available: pending,
   speakers: [speaker(pending ? "Old name" : "New name")],
   transcript: {

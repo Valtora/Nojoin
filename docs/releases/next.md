@@ -22,6 +22,10 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 <!-- What stops working or behaves differently after the upgrade, and what to do about it. Each also goes under Before you upgrade in the release body. -->
 
+- `GET /api/v1/settings` tells a caller who is not an administrator only that an API key is set, as `***`, and leaves out `worker_url`, `recordings_directory`, `ollama_api_url`, `secondary_ollama_api_url`, `transcription_endpoint_url` and `transcription_endpoint_cloudflare_account_id` (#1361).
+- Recordings no longer carry `audio_path`, and documents no longer carry `file_path`. Download the files through their own routes, as before (#1361).
+- Creating, updating and merging people under `/api/v1/speakers/` answers with the person as the list gives them, tags included, without `embedding`, `embedding_version` and `user_id` (#1361).
+
 ## Changes
 
 <!-- One line per change, under the area it touches. -->
@@ -31,6 +35,9 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Transcription and speakers
 
 ### Meetings, tags and search
+
+- In a meeting shared with you, the Analytics tab, exports and the MCP connector compare people with each other but not with their usual figures, which come from the owner's other meetings. The owner still gets both (#1361).
+- Filtering by a tag, in the recordings list, a connected assistant's search and the **Context** tags of Meeting Chat, matches your own tags only (#1361).
 
 ### Notes and AI providers
 
@@ -42,6 +49,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Settings and administration
 
 ### API and MCP
+
+- In the tasks API, a linked meeting that is no longer shared with the caller has a null `status` and `duration_seconds` (#1361).
 
 ### Deployment and dependencies
 

@@ -22,7 +22,7 @@ from backend.models.recording_public import (
     serialize_chat_message,
 )
 from backend.models.speaker import RecordingSpeaker
-from backend.models.tag import RecordingTag
+from backend.models.tag import RecordingTag, Tag
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing.llm_backends.base import notes_editor_backend
@@ -121,15 +121,16 @@ async def clear_chat_history(
 def _tag_context_recording_ids(tag_ids: list[int], user_id: int):
     """Recording ids allowed to widen chat retrieval by tag.
 
-    Tag ids arrive from the client, so the widening must stay inside the
-    caller's own recordings: without the ownership join, any tag id would
-    pull other users' context chunks into the retrieval pool.
+    Tag ids arrive from the client, so the widening takes only the caller's
+    own tags, on the caller's own recordings.
     """
     return (
         select(RecordingTag.recording_id)
         .join(Recording, Recording.id == RecordingTag.recording_id)
+        .join(Tag, Tag.id == RecordingTag.tag_id)
         .where(
             RecordingTag.tag_id.in_(tag_ids),
+            Tag.user_id == user_id,
             Recording.user_id == user_id,
         )
     )

@@ -71,3 +71,48 @@ def test_an_admin_save_keeps_the_install_settings_it_leaves_out(
     assert status == 200
     expected = {**INSTALL, "install_glossary_terms": glossary}
     assert _config_file(install_config).items() >= expected.items()
+
+
+ADDRESSES = {
+    "worker_url": "redis://queue.internal:6379/0",
+    "recordings_directory": "/srv/meetings",
+    "ollama_api_url": "http://192.0.2.20:11434",
+    "secondary_ollama_api_url": "http://192.0.2.21:11434",
+    "transcription_endpoint_url": "http://192.0.2.22:8000/v1",
+    "transcription_endpoint_cloudflare_account_id": "0123456789abcdef" * 2,
+}
+API_KEY = "sk-example-key-1234567890"
+
+
+@pytest.mark.parametrize("role", ["admin", "user"])
+def test_only_an_administrator_reads_the_addresses_and_the_ends_of_a_key(
+    install_config, monkeypatch, role
+) -> None:
+    """Posting the whole answer back then changes nothing for either."""
+    monkeypatch.setenv("OPENAI_API_KEY", API_KEY)
+    config_path = Path(install_config.config_path)
+    config_path.write_text(json.dumps({**INSTALL, **ADDRESSES}), encoding="utf-8")
+    install_config.reload(force=True)
+    before = _config_file(install_config)
+
+    status, body, _row = asyncio.run(_call_settings(role, {}, "GET"))
+
+    assert status == 200
+    given = {key: body[key] for key in ADDRESSES if key in body}
+    if role == "admin":
+        assert given == ADDRESSES
+        assert body["openai_api_key"] == "sk-...7890"
+    else:
+        assert given == {}
+        assert body["openai_api_key"] == "***"
+    # Which provider and model answer is not withheld.
+    assert body["llm_provider"] == "ollama"
+
+    status, saved, row = asyncio.run(_call_settings(role, {}, "POST", body))
+
+    assert status == 200, saved
+    assert saved["openai_api_key"] == body["openai_api_key"]
+    assert "openai_api_key" not in row
+    assert not ADDRESSES.keys() & row.keys()
+    after = _config_file(install_config)
+    assert {key: after[key] for key in before} == before

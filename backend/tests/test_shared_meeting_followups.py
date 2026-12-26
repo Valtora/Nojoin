@@ -346,11 +346,13 @@ async def test_a_former_sharee_keeps_the_name_from_when_their_access_ended(
     assert former["can_open"] is False
     # What the owner does with the meeting since is theirs too.
     assert former["is_archived"] is False and former["is_deleted"] is False
+    assert former["status"] is None and former["duration_seconds"] is None
     for user, task_id in ((editor, editor_task), (owner, owner_task)):
         [live] = (await _task(harness, user, task_id))["linked_recordings"]
         assert live["name"] == "Budget review, final"
         assert live["can_open"] is True
         assert live["is_archived"] is True
+        assert live["status"] == "PROCESSED" and live["duration_seconds"] == 60.0
 
 
 @pytest.mark.anyio

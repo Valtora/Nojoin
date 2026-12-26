@@ -110,12 +110,13 @@ class UserTaskRecordingRead(SQLModel):
     name: str
     created_at: datetime
     duration_seconds: Optional[float] = None
-    status: str
+    status: Optional[str] = None
     is_archived: bool = False
     is_deleted: bool = False
     # False once the task's user can no longer open the meeting: it was shared
     # with them and is no longer. ``name`` is then the name it had when their
-    # access ended, and the archive and bin flags read false.
+    # access ended, the length and status are null, and the archive and bin
+    # flags read false.
     can_open: bool = True
 
 

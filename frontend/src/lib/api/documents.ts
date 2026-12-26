@@ -25,7 +25,6 @@ export interface Document {
   id: number;
   recording_id: RecordingId;
   title: string;
-  file_path: string;
   file_type: string;
   /** Null for documents uploaded before the column existed. */
   file_size_bytes?: number | null;

@@ -81,10 +81,11 @@ class RecordingAnalyticsRead(BaseModel):
     audio_overlap: dict | None = None
     audio_overlap_status: str = "pending"
     audio_overlap_error_message: str | None = None
-    # Each linked person's usual delivery across this user's other measured
+    # Each linked person's usual delivery across the caller's own other measured
     # meetings, keyed by speaker_key. Only speakers linked to a person with
-    # enough comparable history appear; sample counts ride along so the
-    # interface can say how much stands behind "their usual".
+    # enough comparable history appear, so it is empty for anyone the meeting
+    # is shared with; sample counts ride along so the interface can say how
+    # much stands behind "their usual".
     delivery_baselines: dict = {}
 
 
@@ -180,7 +181,9 @@ async def _auto_remeasure_delivery(recording, transcript, user, stale: bool) -> 
     return dispatched is not None
 
 
-def _backfill_and_compute(sync_session, recording) -> tuple[int, dict, dict]:
+def _backfill_and_compute(
+    sync_session, recording, viewer_id: int
+) -> tuple[int, dict, dict]:
     """Backfill, derive, and read the cursor in one synchronous block."""
     from backend.services.meeting_analytics.baselines import (
         compute_delivery_baselines,
@@ -191,22 +194,24 @@ def _backfill_and_compute(sync_session, recording) -> tuple[int, dict, dict]:
     revision = get_canonical_transcript_revision(sync_session, recording.id)
     baselines = compute_delivery_baselines(
         sync_session,
-        user_id=recording.user_id,
+        user_id=viewer_id,
         recording_id=recording.id,
         speakers=analytics["speakers"],
     )
     return revision, analytics, baselines
 
 
-async def read_recording_analytics(db: AsyncSession, recording, transcript) -> dict:
-    """Everything the Analytics tab shows for a recording, as one dict.
+async def read_recording_analytics(
+    db: AsyncSession, recording, transcript, viewer_id: int
+) -> dict:
+    """Everything the Analytics tab shows ``viewer_id`` for a recording.
 
     Shared by the tab's read and by exports, so an exported file cannot report
     different figures from the tab. Nothing here dispatches work or spends a
     budget; the tab's read layers those on top.
     """
     revision, analytics, baselines = await db.run_sync(
-        lambda sync_session: _backfill_and_compute(sync_session, recording)
+        lambda sync_session: _backfill_and_compute(sync_session, recording, viewer_id)
     )
     await db.commit()
 
@@ -286,7 +291,7 @@ async def get_recording_analytics(
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
 
-    read = await read_recording_analytics(db, recording, transcript)
+    read = await read_recording_analytics(db, recording, transcript, current_user.id)
     # The read commits its backfill. A new processing pass may have started
     # across that boundary, so check fresh state before dispatching final work.
     await db.refresh(recording)

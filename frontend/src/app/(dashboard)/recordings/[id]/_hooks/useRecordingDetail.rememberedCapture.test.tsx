@@ -32,7 +32,7 @@ vi.mock("next/navigation", () => ({
 
 const params = Promise.resolve({ id: "rec-1" });
 const finished: Recording = {
-  id: "rec-1", name: "Finished elsewhere", meeting_uid: "meeting-1", audio_path: "/data/rec-1.wav",
+  id: "rec-1", name: "Finished elsewhere", meeting_uid: "meeting-1",
   is_archived: false, is_deleted: false, status: RecordingStatus.PROCESSED,
   client_status: ClientStatus.IDLE, capture_epoch: 4, has_audio: true, has_proxy: true,
   duration_seconds: 60, speakers: [], created_at: "2026-10-29T12:00:00Z", updated_at: "2026-10-29T12:01:00Z",

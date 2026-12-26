@@ -31,7 +31,7 @@ const lifecycle = (token: string | null): NotesLifecycle => ({
 });
 const recording = (token: string | null = RUN_A): Recording => ({
   id: "rec-1", created_at: "2026-10-27T10:00:00Z", updated_at: "2026-10-27T10:00:00Z",
-  name: "Meeting", meeting_uid: "meeting-1", audio_path: "/audio.wav", status: RecordingStatus.PROCESSED,
+  name: "Meeting", meeting_uid: "meeting-1", status: RecordingStatus.PROCESSED,
   client_status: ClientStatus.IDLE, has_audio: true, has_proxy: true, speakers: [],
   upload_progress: 100, processing_progress: 100, is_archived: false, is_deleted: false,
   transcript: { ...lifecycle(token), id: 1, recording_id: "rec-1", segments: [],
