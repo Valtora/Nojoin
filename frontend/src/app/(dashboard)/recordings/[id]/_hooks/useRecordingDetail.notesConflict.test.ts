@@ -6,6 +6,7 @@ import {
   ClientStatus, RecordingStatus, type Recording, type TimelineNote, type TranscriptUtteranceList,
 } from "@/types";
 import { IDLE_RECORDING_POLL_INTERVAL_MS, useRecordingDetail } from "./useRecordingDetail";
+import { NOTES_RETRY_MS } from "./useWaitingNotesSave";
 
 // A shared meeting's notes can be edited by several people. Each save sends
 // the revision it started from; a save refused as a conflict is not lost
@@ -81,6 +82,15 @@ const conflict = (notes: string, revision: string) => Object.assign(new Error("c
 const busy = () => Object.assign(new Error("busy"), {
   response: { status: 409, data: { detail: { code: "notes_busy", message: "Notes are being generated." } } },
 });
+const generating = () => {
+  const running = recording(1);
+  running.transcript!.notes_status = "generating";
+  return running;
+};
+/** Whether the page asks before it is closed. */
+const asksBeforeLeaving = () =>
+  !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+const lastNotice = () => mocks.notify.mock.lastCall?.[0];
 const conflictActions = (): NotificationAction[] => {
   const call = mocks.notify.mock.calls.find(([payload]) => payload.persistent);
   return call?.[0].actions ?? [];
@@ -158,6 +168,24 @@ describe("saving notes someone else may also be editing", () => {
     expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", "Mine", "rev-bob");
   });
 
+  it.each([
+    ["what was typed on since, in the same text", "rev-a", "Mine and more"],
+    ["the refused text, not what was typed into the other version", "rev-bob", "Mine"],
+  ])("keeps as mine %s", async (_, base, mine) => {
+    mocks.updateNotes.mockRejectedValue(conflict("Bob's notes", "rev-bob"));
+    const hook = await mount();
+    await act(async () => { await hook.result.current.handleNotesChange("Mine", () => "rev-a"); });
+    const [, keepMine] = conflictActions();
+    await act(async () => { await hook.result.current.handleNotesChange("Mine and more", () => base); });
+
+    await act(async () => {
+      keepMine.onClick();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", mine, "rev-bob");
+  });
+
   it("loads the other version when the user chooses it", async () => {
     mocks.updateNotes.mockRejectedValueOnce(conflict("Bob's notes", "rev-bob"));
     const hook = await mount();
@@ -219,12 +247,10 @@ describe("saving notes someone else may also be editing", () => {
   });
 
   it("keeps a save made while the notes are being generated, and sends it once they are", async () => {
-    const generating = recording(1);
-    generating.transcript!.notes_status = "generating";
     mocks.updateNotes.mockRejectedValue(busy());
     // Somebody else started the run, so this page has not heard of it yet.
     const hook = await mount();
-    mocks.getRecording.mockResolvedValue(generating);
+    mocks.getRecording.mockResolvedValue(generating());
 
     await act(async () => { await hook.result.current.handleNotesChange("One"); });
     await act(async () => { await hook.result.current.handleNotesChange("One and two"); });
@@ -242,5 +268,100 @@ describe("saving notes someone else may also be editing", () => {
     expect(mocks.updateNotes.mock.calls).toEqual([["rec-1", "One and two", "rev-a"]]);
     expect(mocks.dismissToast).toHaveBeenCalledWith("notes-save-waiting");
     expect(conflictActions().map((action) => action.label)).toEqual(["Show the new notes", "Keep mine"]);
+  });
+
+  it("keeps the text that waits when Undo is asked for, and says when a run refuses one", async () => {
+    mocks.updateNotes.mockRejectedValue(busy());
+    const hook = await mount();
+    mocks.getRecording.mockResolvedValue(generating());
+    await act(async () => { await hook.result.current.handleNotesChange("Mine"); });
+
+    await act(async () => { await hook.result.current.handleNotesUndo(); });
+
+    // Nothing older was sent in its place, and the button is off.
+    expect(mocks.updateNotes.mock.calls).toEqual([["rec-1", "Mine", "rev-a"]]);
+    expect(hook.result.current.canUndoNotes).toBe(false);
+
+    mocks.updateNotes.mockReset().mockResolvedValue({ notes: "Mine", notes_revision: "rev-b", status: "ok" });
+    mocks.getRecording.mockResolvedValue(withNotes(2, "Mine", "rev-b"));
+    await advance(IDLE_RECORDING_POLL_INTERVAL_MS);
+    expect(mocks.updateNotes.mock.calls).toEqual([["rec-1", "Mine", "rev-a"]]);
+    expect(hook.result.current.canUndoNotes).toBe(true);
+
+    // A run this page has not heard of: the undo is not kept for later.
+    mocks.updateNotes.mockReset().mockRejectedValue(busy());
+    await act(async () => { await hook.result.current.handleNotesUndo(); });
+    expect(lastNotice()).toEqual({ type: "error", message: "Notes are being generated." });
+    await advance(NOTES_RETRY_MS);
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.canUndoNotes).toBe(true);
+  });
+
+  it("tells the editor when a newer save takes the place of one that waits", async () => {
+    mocks.updateNotes.mockRejectedValue(busy());
+    const hook = await mount();
+    const replaced = vi.fn();
+    await act(async () => {
+      const outcome = await hook.result.current.handleNotesChange("One");
+      if (outcome.status === "waiting") void outcome.resolution.then(replaced);
+    });
+    await act(async () => { await hook.result.current.handleNotesChange("One and two"); });
+
+    expect(replaced).toHaveBeenCalledWith({ status: "superseded" });
+  });
+
+  it.each([
+    ["ended before the page looked", () => Promise.resolve(recording(1))],
+    ["could not be read", () => Promise.reject(new Error("offline"))],
+  ])("sends the text again by itself when the run %s", async (_, read) => {
+    mocks.updateNotes.mockRejectedValueOnce(busy());
+    const hook = await mount();
+    mocks.getRecording.mockImplementation(read);
+    await act(async () => { await hook.result.current.handleNotesChange("Mine"); });
+    mocks.updateNotes.mockResolvedValue({ notes: "Mine", notes_revision: "rev-b", status: "ok" });
+
+    await advance(NOTES_RETRY_MS);
+
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(2);
+    expect(mocks.dismissToast).toHaveBeenCalledWith("notes-save-waiting");
+    expect(asksBeforeLeaving()).toBe(false);
+  });
+
+  it("goes on waiting when the server fails, until the text is saved", async () => {
+    mocks.updateNotes.mockRejectedValueOnce(busy());
+    const hook = await mount();
+    await act(async () => { await hook.result.current.handleNotesChange("Mine"); });
+    mocks.updateNotes.mockRejectedValue(new Error("Request failed with status code 500"));
+
+    await advance(NOTES_RETRY_MS);
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(2);
+    expect(lastNotice()).toMatchObject({ id: "notes-save-waiting", persistent: true });
+    expect(lastNotice().message).toMatch(/server could not save it/);
+    expect(asksBeforeLeaving()).toBe(true);
+
+    // What was typed since goes with it.
+    await act(async () => { await hook.result.current.handleNotesChange("Mine and more"); });
+    expect(asksBeforeLeaving()).toBe(true);
+    mocks.updateNotes.mockReset().mockResolvedValue({ notes: "", notes_revision: "rev-b", status: "ok" });
+    await advance(4 * NOTES_RETRY_MS);
+    expect(mocks.updateNotes.mock.calls).toEqual([["rec-1", "Mine and more", "rev-a"]]);
+    expect(asksBeforeLeaving()).toBe(false);
+  });
+
+  it("says the text was not saved when the user had left before the refusal", async () => {
+    const hook = await mount();
+    let refuse: (error: Error) => void = () => undefined;
+    mocks.updateNotes.mockImplementation(() => new Promise((_, reject) => { refuse = reject; }));
+    void hook.result.current.handleNotesChange("Mine");
+    await advance(0);
+    hook.unmount();
+
+    refuse(busy());
+    await advance(10 * NOTES_RETRY_MS);
+
+    expect(mocks.updateNotes).toHaveBeenCalledTimes(1);
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
+    expect(lastNotice().message).toMatch(/was not saved/);
+    expect(lastNotice().actions.map(({ label }: NotificationAction) => label)).toEqual(["Copy the notes"]);
   });
 });

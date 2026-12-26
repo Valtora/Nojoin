@@ -138,7 +138,7 @@ async def authorize_info(
 
     destination = oauth_service.describe_redirect_uri(params.redirect_uri)
     return AuthorizeInfoRead(
-        client_name=client.client_name or "Unnamed client",
+        client_name=oauth_service.shown_client_name(client),
         scope=normalised_scope,
         scope_items=normalised_scope.split(),
         redirect_uri=params.redirect_uri,

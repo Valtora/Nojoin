@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
+import { persistedStorage } from '@/lib/browserStorage';
 import type { RestoreSkipSummary } from '@/lib/api';
 
 export const RESTORE_STORE_KEY = 'nojoin-restore-store';
@@ -68,6 +69,7 @@ export const useRestoreStore = create<RestoreState>()(
         }),
         {
             name: RESTORE_STORE_KEY,
+            storage: persistedStorage(),
             partialize: (state) => ({ jobId: state.jobId, outcome: state.outcome }),
         }
     )

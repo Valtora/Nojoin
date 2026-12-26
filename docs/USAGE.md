@@ -316,7 +316,7 @@ Your own tasks can link to any meeting you can open, shared ones included. When 
 
 When two people edit the meeting notes at once, the one who saves second sees a notice that someone else changed them. **Show their version** loads the other version, and **Keep mine** saves yours over it.
 
-While the notes are being generated or the meeting is processed, nobody can save an edit to them. What you type stays in the editor, and a notice says that it is not saved yet. Nojoin saves it once that has finished, or when you select **Try again**. If new notes were written meanwhile, you choose between **Show the new notes** and **Keep mine**.
+While the notes are being generated or the meeting is processed, nobody can save an edit to them, and a find and replace that would change them is refused with a message. An edit you make just then stays on the page, and a notice says that it is not saved yet. You can go on typing while notes are generated; while the meeting is processed the page shows your text without letting you edit it. Keep the page open: Nojoin saves the edit once the run has finished, tries again if the server cannot be reached, and saves it at once if it can when you select **Try again**. **Undo** and **Redo** come back once it is saved. If new notes were written meanwhile, you choose between **Show the new notes** and **Keep mine**. If you leave the page before then, the edit is not saved. Nojoin asks first, or, when you leave straight after typing, tells you on the next page and offers **Copy the notes**.
 
 ## Speaker Management
 

@@ -2,7 +2,8 @@
 
 Both go through :func:`save_notes`, under the transcript's row lock, so a save
 is never lost: neither to somebody else's edit made meanwhile, nor to a run
-that will write the notes itself when it ends.
+that will write the notes itself when it ends. Find and replace, which changes
+the lines and the notes together, asks :func:`notes_run_under_way` itself.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ class NotesBusy(Exception):
     """A run under way will write the notes, over anything saved now."""
 
 
-def _notes_run_under_way(
+def notes_run_under_way(
     session: Session, recording_id: int, transcript: Transcript
 ) -> bool:
     """Whether a run will still write the notes, ``transcript`` being locked.
@@ -66,7 +67,7 @@ def save_notes(
     transcript = lock_transcript(session, recording_id)
     if transcript is None:
         return None
-    if _notes_run_under_way(session, recording_id, transcript):
+    if notes_run_under_way(session, recording_id, transcript):
         raise NotesBusy
     if base_revision is not None and base_revision != notes_revision(transcript.notes):
         raise NotesConflict(transcript.notes)

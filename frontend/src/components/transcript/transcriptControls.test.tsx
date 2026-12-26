@@ -214,6 +214,16 @@ describe("transcript toolbar", () => {
     return () => act(async () => finish());
   };
 
+  it("keeps the words of a replacement that was refused", async () => {
+    renderView({ onFindAndReplace: async () => false });
+    fireEvent.click(button("Find & Replace"));
+    fireEvent.change(findField(), { target: { value: "alpha" } });
+
+    await act(async () => { fireEvent.click(button(/Replace All/)); });
+
+    expect(findField()).toHaveValue("alpha");
+  });
+
   it("sends focus to Find & Replace when Replace All finishes with focus still in the row", async () => {
     const finish = await startReplaceAll();
     expect(document.activeElement).toBe(findField());

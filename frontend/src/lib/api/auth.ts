@@ -1,3 +1,4 @@
+import { browserStorage } from "@/lib/browserStorage";
 import { errorCodeMessage } from "@/lib/errorCodes";
 import { noteLegalAcceptance } from "@/lib/legalAcceptance";
 import { clearStoredNotes, storedNotesSignedIn } from "@/lib/notes/noteStore";
@@ -15,6 +16,38 @@ export interface LoginResponse {
   legal_acceptance_required?: boolean;
 }
 
+/** Set while this browser's HTTP cache may hold what an account opened. */
+const CACHE_IN_USE_KEY = "nojoin-cache-in-use";
+
+/**
+ * Asks the browser to drop its HTTP cache for Nojoin, which holds the audio,
+ * images and previews an account opened. Resolves to whether the server could
+ * be asked. No page may wait for it: a browser may go through its whole cache
+ * first, for up to a minute, so the request outlives the page. Storage stays:
+ * recorded audio still to be uploaded is kept there.
+ */
+const clearBrowserCache = (): Promise<boolean> =>
+  fetch(`${API_BASE_URL}/login/clear-cache`, {
+    method: "POST",
+    credentials: "include",
+    keepalive: true,
+  }).then(({ ok }) => ok, () => false);
+
+/**
+ * For the sign-in page, once the server says nobody is signed in. A session
+ * that ended by itself never signed out, so its cache is still there. After a
+ * sign-out it asks once more, because the page that left could not see whether
+ * its own request went out.
+ */
+export const clearCacheLeftBehind = (): void => {
+  if (browserStorage.getItem(CACHE_IN_USE_KEY) === null) return;
+  browserStorage.removeItem(CACHE_IN_USE_KEY);
+  void clearBrowserCache().then((asked) => {
+    // The next visit to the sign-in page asks again.
+    if (!asked) browserStorage.setItem(CACHE_IN_USE_KEY, "1");
+  });
+};
+
 /**
  * Records who the browser is signed in as. Once the account's id is known,
  * notes kept in this browser for any other account are removed, so they are
@@ -27,6 +60,9 @@ const signedInAs = (user: {
   id?: number;
   legal_acceptance_required?: boolean;
 }) => {
+  if (browserStorage.getItem(CACHE_IN_USE_KEY) === null) {
+    browserStorage.setItem(CACHE_IN_USE_KEY, "1");
+  }
   noteSignedIn(user);
   noteLegalAcceptance(user);
   void storedNotesSignedIn(user.id);
@@ -49,17 +85,24 @@ export const login = async (
   return response.data;
 };
 
+/** Removes what this page keeps for the account: its notification history and its notes not saved yet. */
+const clearKeptByPage = async (): Promise<void> => {
+  useNotificationStore.getState().clearHistory();
+  await clearStoredNotes();
+};
+
 export const logout = async (): Promise<void> => {
+  // Before the session ends: from then on, any other request of this page may
+  // be refused and send it to the sign-in page.
+  await clearKeptByPage();
   try {
     await api.post("/login/logout");
-
-    } catch (error: unknown) {
+  } catch (error: unknown) {
     console.error("Logout failed:", error);
   } finally {
-    // Notes not saved yet and the notification history leave the browser with
-    // the session.
-    useNotificationStore.getState().clearHistory();
-    await clearStoredNotes();
+    // Again, for anything kept while the server answered.
+    await clearKeptByPage();
+    void clearBrowserCache();
     if (typeof window !== "undefined") {
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a full reload is required: this runs outside React (no router), and the reload clears the signed-in session's in-memory client state
       window.location.href = "/login";

@@ -12,7 +12,7 @@ from datetime import timedelta
 import pytest
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import text
+from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -605,7 +605,7 @@ async def test_refresh_during_a_keyring_outage_keeps_the_refresh_token(
 
 @pytest.mark.anyio
 async def test_grants_listing_and_revocation(
-    client: AsyncClient, fixed_origin, isolated_keyring
+    client: AsyncClient, session_maker, fixed_origin, isolated_keyring
 ):
     client_id = await register_claude_client(client)
     verifier, challenge = make_pkce_pair()
@@ -627,6 +627,24 @@ async def test_grants_listing_and_revocation(
     assert len(grants) == 1
     assert grants[0]["client_name"] == "Claude"
     assert grants[0]["scope"] == "mcp:read mcp:write"
+
+    # A name stored before registration left out what nobody sees.
+    async with session_maker() as session:
+        await session.execute(
+            update(OAuthClient).values(client_name="Clau\u200bde\u202e")
+        )
+        await session.commit()
+    info = await client.get(
+        "/api/v1/oauth/authorize/info",
+        params={
+            "client_id": client_id,
+            "redirect_uri": CLAUDE_CALLBACK,
+            "code_challenge": challenge,
+        },
+    )
+    assert info.json()["client_name"] == "Claude"
+    listed = (await client.get("/api/v1/oauth/grants")).json()
+    assert [grant["client_name"] for grant in listed] == ["Claude"]
 
     revoke = await client.delete(f"/api/v1/oauth/grants/{grants[0]['grant_id']}")
     assert revoke.status_code == 204

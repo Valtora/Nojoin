@@ -148,7 +148,7 @@ interface TranscriptSectionProps {
     find: string,
     replace: string,
     options?: { caseSensitive?: boolean; useRegex?: boolean },
-  ) => void | Promise<void>;
+  ) => void | Promise<void | boolean>;
   onUndo: () => void;
   onRedo: () => void;
   onExport: () => void;

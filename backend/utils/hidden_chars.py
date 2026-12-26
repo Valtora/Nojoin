@@ -23,7 +23,15 @@ _UNSEEN = (
 # joiner. Emoji are built with both, and Persian and Hindi are spelt with the
 # joiners. The letters A to Z need neither.
 _CARRIED = r"[\u180b-\u180d\ufe00-\ufe0f\U000e0100-\U000e01ef]?[\u200c\u200d]?"
-_HIDDEN = re.compile(rf"([^\sA-Za-z{_UNSEEN}]{_CARRIED})|[{_UNSEEN}]")
+# The flags of England, Scotland and Wales: a black flag, then the region's code
+# in tag characters. No other use of those characters is kept.
+_REGION_FLAG = "\U0001f3f4(?:{})\U000e007f".format(
+    "|".join(
+        "".join(chr(0xE0000 + ord(letter)) for letter in code)
+        for code in ("gbeng", "gbsct", "gbwls")
+    )
+)
+_HIDDEN = re.compile(rf"({_REGION_FLAG}|[^\sA-Za-z{_UNSEEN}]{_CARRIED})|[{_UNSEEN}]")
 _ANY_UNSEEN = re.compile(rf"[{_UNSEEN}]")
 
 

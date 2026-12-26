@@ -146,7 +146,15 @@ async def test_no_notes_are_saved_while_a_run_will_write_them(
             f"/api/v1/transcripts/{recording.public_id}/notes",
             json={"notes": EDITED, "base_revision": notes_revision(BEFORE)},
         )
-    for refused in (response, typed):
+        replaced = await client.post(
+            f"/api/v1/transcripts/{recording.public_id}/replace",
+            json={"find_text": "Notes", "replace_text": "Minutes"},
+        )
+    # A reprocess refuses an edit of the lines before the notes are looked at.
+    if run == "reprocessing":
+        assert replaced.status_code == 409
+        replaced = typed
+    for refused in (response, typed, replaced):
         assert refused.status_code == 409, refused.text
         assert refused.json()["detail"]["code"] == "notes_busy"
     assert await _notes(harness, recording) == BEFORE

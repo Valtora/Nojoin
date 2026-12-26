@@ -1,3 +1,6 @@
-# Matched to the API image, so the demo server runs the same web stack.
-starlette==1.9.0
-uvicorn==0.54.0
+# The API image's own versions, so the demo server runs the same web stack.
+# backend/tests/test_api_lock.py fails while they differ from
+# requirements/backend.lock, so copy them from there. Dependabot does not watch
+# this file: it would move them ahead of the lock.
+starlette==1.11.2
+uvicorn==0.58.0

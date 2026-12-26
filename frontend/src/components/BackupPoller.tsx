@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { BACKUP_STORE_KEY, useBackupStore } from "@/lib/backupStore";
+import { BACKUP_STORE_KEY, useBackupStore, useOwnsBackup } from "@/lib/backupStore";
 import { getBackupStatus, downloadBackupFile } from "@/lib/api";
 import { archiveWarningNotifications, formatBackupTime } from "@/lib/backupMessages";
 import { useNotificationStore } from "@/lib/notificationStore";
@@ -13,11 +13,13 @@ const POLL_INTERVAL_MS = 2000;
  * tells them when it is ready. Nothing downloads on its own: a download that starts from
  * a timer hours after the request is easy to miss and some browsers block it, so the
  * notification carries a Download Now button instead. It stays until used or closed,
- * and comes back after a reload.
+ * and comes back after a reload, to the account that asked for the backup only.
  */
 export default function BackupPoller() {
-  const taskId = useBackupStore((state) => state.taskId);
-  const readyExport = useBackupStore((state) => state.readyExport);
+  // Not before the server has said who is signed in: storage outlives a sign-out.
+  const own = useOwnsBackup();
+  const taskId = useBackupStore((state) => (own ? state.taskId : null));
+  const readyExport = useBackupStore((state) => (own ? state.readyExport : null));
   const setTaskId = useBackupStore((state) => state.setTaskId);
   const setProgress = useBackupStore((state) => state.setProgress);
   const setReadyExport = useBackupStore((state) => state.setReadyExport);

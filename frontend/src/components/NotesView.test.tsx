@@ -297,6 +297,39 @@ describe("NotesView with someone else editing the same notes", () => {
   });
 });
 
+describe("NotesView when something is refused", () => {
+  it("saves refused text again once an edit comes back to it", async () => {
+    vi.useFakeTimers();
+    const onNotesChange = vi.fn(async (): Promise<NotesSaveOutcome> => ({ status: "failed" }));
+    renderNotes(onNotesChange);
+    const settle = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    act(() => reportUpdate("Mine"));
+    await settle(1100);
+
+    act(() => reportUpdate("Mine too"));
+    act(() => reportUpdate("Mine"));
+    await settle(1100);
+
+    expect(onNotesChange).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it("keeps the words of a replacement that was refused", async () => {
+    const onFindAndReplace = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    renderNotes(vi.fn(), { onFindAndReplace });
+    fireEvent.click(screen.getByTitle("Find & Replace"));
+    fireEvent.change(screen.getByPlaceholderText("Find..."), { target: { value: "First" } });
+    fireEvent.change(screen.getByPlaceholderText("Replace..."), { target: { value: "Second" } });
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Replace All" })); });
+    expect(screen.getByPlaceholderText("Find...")).toHaveValue("First");
+    expect(screen.getByPlaceholderText("Replace...")).toHaveValue("Second");
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Replace All" })); });
+    expect(screen.queryByPlaceholderText("Find...")).not.toBeInTheDocument();
+  });
+});
+
 describe("NotesView on notes the caller can only read", () => {
   beforeEach(() => {
     realEditor.on = true;

@@ -220,6 +220,24 @@ async def test_logout_allows_trusted_origin(client: AsyncClient) -> None:
 
     assert response.status_code == 200
     assert response.json() == {"message": "Logged out successfully"}
+    # A browser holds an answer with this header while it clears its cache.
+    assert "clear-site-data" not in response.headers
+
+
+@pytest.mark.anyio
+async def test_the_browser_cache_is_cleared_by_a_request_of_its_own(
+    client: AsyncClient,
+) -> None:
+    refused = await client.post(
+        "/api/v1/login/clear-cache", headers={"Origin": "https://evil.example.com"}
+    )
+    assert refused.status_code == 403
+
+    # Without a session: the browser asks once its own has ended.
+    response = await client.post(
+        "/api/v1/login/clear-cache", headers={"Origin": TRUSTED_ORIGIN}
+    )
+    assert response.status_code == 204
     # The cache only: storage holds audio that waits to be uploaded.
     assert response.headers["clear-site-data"] == '"cache"'
 

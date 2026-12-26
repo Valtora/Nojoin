@@ -117,4 +117,18 @@ describe("recording page edits", () => {
     expect(result.current.recording?.name).toBe("Weekly sync");
     expect(result.current.titleValue).toBe("Plann");
   });
+
+  it("says why a find and replace was refused, and that nothing was replaced", async () => {
+    mocks.replace.mockRejectedValueOnce(Object.assign(new Error("busy"), {
+      response: { status: 409, data: { detail: { code: "notes_busy", message: "Notes are being generated." } } },
+    }));
+    const { result } = await mount();
+
+    await act(async () => {
+      expect(await result.current.handleGlobalFindAndReplace("First", "Second")).toBe(false);
+      expect(await result.current.handleGlobalFindAndReplace("First", "Second")).toBe(true);
+    });
+
+    expect(mocks.notify.mock.calls).toEqual([[{ type: "error", message: "Notes are being generated." }]]);
+  });
 });

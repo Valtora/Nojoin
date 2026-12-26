@@ -20,6 +20,8 @@ interface NotesSectionProps {
   recording: Recording;
   canExport?: boolean;
   inFlight?: boolean;
+  /** Notes typed here that are not saved yet, or null (`useWaitingNotesSave`). */
+  waitingNotes?: string | null;
   isGenerating: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -33,7 +35,7 @@ interface NotesSectionProps {
     find: string,
     replace: string,
     options?: { caseSensitive?: boolean; useRegex?: boolean },
-  ) => void | Promise<void>;
+  ) => void | Promise<void | boolean>;
   onUndo: () => void;
   onRedo: () => void;
   onExport: () => void;
@@ -73,6 +75,7 @@ export default function NotesSection({
   recording,
   canExport = true,
   inFlight = false,
+  waitingNotes = null,
   isGenerating,
   canUndo,
   canRedo,
@@ -89,6 +92,12 @@ export default function NotesSection({
   // new reason brings it back.
   const staleReason = staleNotesReason(recording);
   const [dismissedReason, setDismissedReason] = useState<string | null>(null);
+  // Processing takes the editor away. It comes back once typed notes that were
+  // waiting are saved: edits to the older notes would take their place.
+  const [editorGone, setEditorGone] = useState(inFlight);
+  const readOnly = inFlight || (editorGone && waitingNotes !== null);
+  if (editorGone !== readOnly) setEditorGone(readOnly);
+  const shownNotes = waitingNotes ?? recording.transcript?.notes;
   // Editors generate notes too, on their own AI settings.
   const canGenerate = canEditRecording(recording);
   const viewerLine = canGenerate ? null : notesLineForViewer(recording, isGenerating, inFlight);
@@ -149,7 +158,7 @@ export default function NotesSection({
           )}
         </div>
       )}
-      {inFlight ? <>
+      {readOnly ? <>
         {canGenerate && (recording.transcript?.transcript_status === "completed" ||
           (recording.transcript?.notes_status === "generating" && recording.transcript.notes_run_id)) &&
           <div className="flex justify-end border-b border-control-border px-3 py-3 md:px-6">
@@ -160,8 +169,8 @@ export default function NotesSection({
         {/* A reprocess or a retry keeps the notes until it writes new ones, on
             every recording (NOTES_KEPT_ON_REQUEUE in
             backend/utils/reprocess_publication.py). */}
-        {recording.transcript?.notes ?
-          <ReadOnlyNotes content={recording.transcript.notes} editable={false} onChange={ignoreChange} /> :
+        {shownNotes ?
+          <ReadOnlyNotes content={shownNotes} editable={false} onChange={ignoreChange} /> :
           <p className="m-auto p-6 text-center text-sm text-contrast-helper">Meeting notes will be available once processing finishes. Add your own notes beneath the transcript.</p>}
       </> : <NotesView
         recordingId={recording.id}

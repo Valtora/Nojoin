@@ -249,6 +249,8 @@ def test_the_cached_backup_downloads_under_the_time_it_was_made(
         'filename="nojoin_backup_20261017_140209.zip"'
         in response.headers["content-disposition"]
     )
+    # Everyone's meetings are in it, so no cache keeps a copy.
+    assert response.headers["cache-control"] == "private, no-store"
 
 
 def test_a_replaced_backup_is_gone(harness: Harness) -> None:

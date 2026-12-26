@@ -103,7 +103,7 @@ interface RecordingMainContentProps {
     find: string,
     replace: string,
     options?: { caseSensitive?: boolean; useRegex?: boolean },
-  ) => void | Promise<void>;
+  ) => void | Promise<void | boolean>;
   onUndo: () => void;
   onRedo: () => void;
   onActiveEditUtteranceChange: (id: string | null) => void;
@@ -112,6 +112,7 @@ interface RecordingMainContentProps {
   isGeneratingNotes: boolean;
   notesCanUndo: boolean;
   notesCanRedo: boolean;
+  waitingNotes: string | null;
   onNotesChange: (
     notes: string,
     baseRevision: () => string | undefined,
@@ -219,6 +220,7 @@ export default function RecordingMainContent({
   isGeneratingNotes,
   notesCanUndo,
   notesCanRedo,
+  waitingNotes,
   onNotesChange,
   onGenerateNotes,
   onCancelNotes,
@@ -388,6 +390,7 @@ export default function RecordingMainContent({
           isGenerating={isGeneratingNotes}
           canUndo={notesCanUndo}
           canRedo={notesCanRedo}
+          waitingNotes={waitingNotes}
           onNotesChange={onNotesChange}
           onGenerateNotes={onGenerateNotes}
           onCancelNotes={onCancelNotes}

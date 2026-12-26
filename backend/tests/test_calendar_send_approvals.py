@@ -479,11 +479,17 @@ async def test_the_user_reads_exactly_the_text_that_is_sent(
     await _as(session_maker)
     await _grant(session_maker, client_name="Codex\u202e")
     tagged = "".join(chr(0xE0000 + ord(letter)) for letter in "see below")
-    # Persian, Hindi and Arabic, then an emoji built with joiners.
-    kept = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u0915\u094d\u200d\u0937 \u0645\u0631\u062d\u0628\u0627 \U0001f469\u200d\U0001f680"
+    # Persian, Hindi and Arabic, an emoji built with joiners, then the flags of
+    # England, Scotland and Wales, which are spelt with tag characters.
+    flags = "".join(
+        "\U0001f3f4" + "".join(chr(0xE0000 + ord(c)) for c in code) + "\U000e007f"
+        for code in ("gbeng", "gbsct", "gbwls")
+    )
+    kept = f"{flags}\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u0915\u094d\u200d\u0937 \u0645\u0631\u062d\u0628\u0627 \U0001f469\u200d\U0001f680"
 
     invite = await _ask_to_invite(
-        title="Design\u200b review\u202e",
+        # Any other tag sequence goes, and leaves the black flag.
+        title=f"Design\u200b review\u202e \U0001f3f4{tagged}\U000e007f",
         description=f"Agenda{tagged}\n{kept}",
         location="Room\u2060 4",
         meeting_url="https://meet.example.com/\u200babc",
@@ -499,7 +505,7 @@ async def test_the_user_reads_exactly_the_text_that_is_sent(
         await _approval(session_maker, invite["approval"]["id"])
     )
     assert shown.client_name == "Codex"
-    assert shown.title == shown.event["title"] == "Design review"
+    assert shown.title == shown.event["title"] == "Design review \U0001f3f4"
     description = f"Agenda\n{kept}\nJoin: https://meet.example.com/abc"
     assert shown.event["description"] == description
     assert [(r.email, r.name) for r in shown.recipients] == [
@@ -513,7 +519,7 @@ async def test_the_user_reads_exactly_the_text_that_is_sent(
     assert (await _decide(session_maker, approve, shown.id)).row.status == "sent"
     (created,) = backend.called("create_event")
     draft = created["draft"]
-    assert (draft.title, draft.description) == ("Design review", description)
+    assert (draft.title, draft.description) == ("Design review \U0001f3f4", description)
     assert (draft.location, draft.meeting_url) == (
         "Room 4",
         "https://meet.example.com/abc",

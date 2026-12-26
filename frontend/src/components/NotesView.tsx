@@ -68,11 +68,12 @@ interface NotesViewProps {
   notesRunId?: string | null;
   /** Template that produced the current notes, for the picker's tick. */
   activeTemplateId?: number | null;
+  /** Resolves to false when nothing was replaced. */
   onFindAndReplace: (
     find: string,
     replace: string,
     options?: { caseSensitive?: boolean; useRegex?: boolean },
-  ) => void | Promise<void>;
+  ) => void | Promise<void | boolean>;
   onUndo: () => void;
   onRedo: () => void;
   canUndo: boolean;
@@ -161,6 +162,8 @@ export default function NotesView({
   const baseRevisionRef = useRef(notesRevision);
   const holdRef = useRef(false);
   const savesInFlightRef = useRef(0);
+  // The last text sent was not saved, so ``lastSavedNotes`` is not on the server.
+  const unsavedRef = useRef(false);
   const incomingRef = useRef({ displayNotes, notesRevision });
   incomingRef.current = { displayNotes, notesRevision };
 
@@ -186,6 +189,7 @@ export default function NotesView({
   /** Let go of the held text and show the notes as they are now. */
   const adoptIncoming = () => {
     holdRef.current = false;
+    unsavedRef.current = false;
     const { displayNotes: incoming, notesRevision: revision } = incomingRef.current;
     setLocalNotes(incoming || "");
     lastSavedNotes.current = incoming || "";
@@ -193,7 +197,7 @@ export default function NotesView({
   };
 
   const releaseIfSettled = () => {
-    if (savesInFlightRef.current === 0 && !saveTimeoutRef.current) {
+    if (savesInFlightRef.current === 0 && !saveTimeoutRef.current && !unsavedRef.current) {
       holdRef.current = false;
     }
   };
@@ -205,8 +209,14 @@ export default function NotesView({
     }
     if (outcome.status === "saved") {
       if (outcome.revision) baseRevisionRef.current = outcome.revision;
+      unsavedRef.current = false;
       releaseIfSettled();
-    } else if (outcome.status === "conflict") {
+      return;
+    }
+    // The save that took this one's place has an outcome of its own.
+    if (outcome.status === "superseded") return;
+    unsavedRef.current = true;
+    if (outcome.status === "conflict") {
       // Keep holding the refused text until the user chooses.
       void outcome.resolution.then((resolved) => {
         if (resolved.choice === "theirs") {
@@ -231,7 +241,7 @@ export default function NotesView({
 
     // The editor can report the notes exactly as they were saved: on load, or
     // after an edit is undone. Saving that would rewrite them for nothing.
-    if (newContent === lastSavedNotes.current) {
+    if (newContent === lastSavedNotes.current && !unsavedRef.current) {
       releaseIfSettled();
       return;
     }
@@ -468,10 +478,12 @@ export default function NotesView({
     if (!findText || isSubmitting) return;
     setIsSubmitting(true);
     try {
-      await onFindAndReplace(findText, replaceText, {
+      const replaced = await onFindAndReplace(findText, replaceText, {
         caseSensitive,
         useRegex,
       });
+      // Refused: what was typed stays, to try again.
+      if (replaced === false) return;
       setFindText("");
       setReplaceText("");
       setShowReplace(false);

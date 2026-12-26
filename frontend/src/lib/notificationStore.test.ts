@@ -129,6 +129,29 @@ describe("notificationStore", () => {
       expect(localStorage.getItem(STORAGE_KEY)).not.toContain("Weekly sync");
     });
 
+    it("lists once what two tabs notice, and twice what happens twice", async () => {
+      // The same page in another tab: its own module, over the same storage.
+      vi.resetModules();
+      const otherTab = await import("./notificationStore");
+      (await import("./session")).noteSignedIn(ALICE);
+      const addThere = otherTab.useNotificationStore.getState().addNotification;
+      const written = () => window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
+      const processed = { type: "success", message: "Processed “Weekly sync”" } as const;
+
+      add(processed);
+      written();
+      vi.advanceTimersByTime(60_000);
+      addThere(processed);
+      written();
+      expect(shown()).toEqual([processed.message]);
+
+      addThere(processed);
+      written();
+      add(processed);
+      written();
+      expect(shown()).toEqual([processed.message, processed.message]);
+    });
+
     it("follows a sign-out in another tab", () => {
       add({ type: "success", message: "Processed “Weekly sync”" });
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ state: { history: [] }, version: 0 }));

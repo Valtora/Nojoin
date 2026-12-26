@@ -236,6 +236,11 @@ async def register_client(db: AsyncSession, metadata: dict[str, Any]) -> dict[st
     }
 
 
+def shown_client_name(client: OAuthClient) -> str:
+    """The app's name as the user reads it. Before 4.3.0 it was stored as sent."""
+    return without_hidden(client.client_name or "").strip() or "Unnamed client"
+
+
 async def get_client(db: AsyncSession, client_id: str) -> Optional[OAuthClient]:
     if not client_id:
         return None
@@ -698,7 +703,7 @@ async def list_active_grants(db: AsyncSession, *, user_id: int) -> list[dict[str
             token.grant_id,
             {
                 "grant_id": token.grant_id,
-                "client_name": client.client_name or "Unnamed client",
+                "client_name": shown_client_name(client),
                 "scope": token.scope,
                 "created_at": token.created_at,
                 "last_used_at": token.last_used_at,

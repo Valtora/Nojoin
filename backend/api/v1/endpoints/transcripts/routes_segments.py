@@ -42,6 +42,7 @@ from backend.utils.canonical_pipeline import (
 from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.public_ids import SegmentIdConflictError
 from backend.utils.config_manager import is_meeting_edge_enabled
+from backend.utils.notes_save import notes_run_under_way
 from backend.utils.speaker_assignment import (
     matches_speaker_name,
     reconcile_segment_assignment,
@@ -63,6 +64,7 @@ from .helpers import (
     _dispatch_meeting_edge_refresh,
     _get_owned_recording,
     _get_recording_speaker_display_name,
+    _notes_busy_error,
     _prepare_live_transcript_mutation,
     _require_recording_transcript_mutations_supported,
 )
@@ -592,6 +594,9 @@ async def find_and_replace(
     """
     Find and replace text across the entire transcript AND meeting notes.
     This ensures consistency between the diarized transcript and generated notes.
+
+    A replacement that would change the notes is refused whole with 409
+    ``notes_busy`` while a run is still to write them.
     """
     grant = await resolve_grant(
         grant, db, recording_id, current_user, owned=_get_owned_recording
@@ -628,7 +633,12 @@ async def find_and_replace(
             segments=copy.deepcopy(transcript.segments), notes=transcript.notes
         )
     before = [segment.get("text") for segment in staged.segments or []]
+    notes_before = transcript.notes
     _apply_find_replace(staged, find_text, replace_text, case_sensitive, use_regex)
+    if staged.notes != notes_before and await db.run_sync(
+        notes_run_under_way, recording.id, transcript
+    ):
+        raise _notes_busy_error()
     # The lines this changed are the person's own edit, so they go through the
     # lock an earlier edit or replace left on them (issue #842).
     replaced_ids = {

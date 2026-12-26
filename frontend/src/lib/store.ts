@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { persistedStorage } from "@/lib/browserStorage";
 import type { RecordingId } from "@/types";
 
 export type ViewType = "recordings" | "archived" | "deleted";
@@ -237,6 +238,7 @@ export const useNavigationStore = create<NavigationState>()(
     }),
     {
       name: "navigation-storage",
+      storage: persistedStorage(),
       partialize: (state) => ({
         isNavCollapsed: state.isNavCollapsed,
         navWidth: state.navWidth,

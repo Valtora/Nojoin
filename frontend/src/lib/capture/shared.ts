@@ -1,3 +1,4 @@
+import { browserStorage, tabStorage } from "@/lib/browserStorage";
 import type { Recording, RecordingId } from "@/types";
 
 /**
@@ -322,7 +323,7 @@ export const readCaptureSettings = (): CaptureSettings => {
   }
 
   try {
-    const raw = window.localStorage.getItem(CAPTURE_SETTINGS_STORAGE_KEY);
+    const raw = browserStorage.getItem(CAPTURE_SETTINGS_STORAGE_KEY);
     if (!raw) {
       return DEFAULT_CAPTURE_SETTINGS;
     }
@@ -378,11 +379,7 @@ export const readCaptureSettings = (): CaptureSettings => {
       // Runs once: the settings are saved again with the version, after which
       // a stored `true` is the user's own and is kept.
       settings.noiseSuppression = false;
-      try {
-        writeCaptureSettings(settings);
-      } catch {
-        // Storage refused the write; the next read migrates again.
-      }
+      writeCaptureSettings(settings);
     }
 
     return settings;
@@ -396,7 +393,7 @@ export const writeCaptureSettings = (settings: CaptureSettings) => {
     return;
   }
 
-  window.localStorage.setItem(
+  browserStorage.setItem(
     CAPTURE_SETTINGS_STORAGE_KEY,
     JSON.stringify({ ...settings, version: CAPTURE_SETTINGS_VERSION }),
   );
@@ -408,7 +405,7 @@ export const readPausedCaptureContext = (): PausedCaptureContext | null => {
   }
 
   try {
-    const raw = window.sessionStorage.getItem(PAUSED_CAPTURE_STORAGE_KEY);
+    const raw = tabStorage.getItem(PAUSED_CAPTURE_STORAGE_KEY);
     if (!raw) {
       return null;
     }
@@ -441,10 +438,7 @@ export const writePausedCaptureContext = (context: PausedCaptureContext) => {
     return;
   }
 
-  window.sessionStorage.setItem(
-    PAUSED_CAPTURE_STORAGE_KEY,
-    JSON.stringify(context),
-  );
+  tabStorage.setItem(PAUSED_CAPTURE_STORAGE_KEY, JSON.stringify(context));
 };
 
 export const clearPausedCaptureContext = () => {
@@ -452,5 +446,5 @@ export const clearPausedCaptureContext = () => {
     return;
   }
 
-  window.sessionStorage.removeItem(PAUSED_CAPTURE_STORAGE_KEY);
+  tabStorage.removeItem(PAUSED_CAPTURE_STORAGE_KEY);
 };

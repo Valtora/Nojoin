@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { fireEvent, renderWithProviders, screen, waitFor } from "@/test/renderWithProviders";
 
 import LoginPage from "./page";
 
 const getLoginMethods = vi.fn();
+const getCurrentUser = vi.fn();
+const clearCacheLeftBehind = vi.fn();
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -12,11 +14,16 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/api", () => ({
   login: vi.fn(),
-  getCurrentUser: () => Promise.reject(new Error("signed out")),
+  getCurrentUser: () => getCurrentUser(),
+  clearCacheLeftBehind: () => clearCacheLeftBehind(),
   getLoginMethods: () => getLoginMethods(),
   ssoSignInUrl: (next: string) => `https://nojoin.test/api/v1/login/oidc/start?next=${next}`,
   ssoErrorMessage: (code: string) => `message for ${code}`,
 }));
+
+beforeEach(() => {
+  getCurrentUser.mockRejectedValue(new Error("offline"));
+});
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -65,5 +72,17 @@ describe("login page", () => {
     getLoginMethods.mockResolvedValue(methods("disabled", true));
     renderWithProviders(<LoginPage />);
     expect(await screen.findByText("message for sso_not_allowed")).toBeTruthy();
+  });
+
+  it("clears what an ended session left in the cache only once the server says it ended", async () => {
+    getLoginMethods.mockResolvedValue(methods("enabled", false));
+    const view = renderWithProviders(<LoginPage />);
+    await waitFor(() => expect(getCurrentUser).toHaveBeenCalled());
+    expect(clearCacheLeftBehind).not.toHaveBeenCalled();
+    view.unmount();
+
+    getCurrentUser.mockRejectedValue({ response: { status: 401 } });
+    renderWithProviders(<LoginPage />);
+    await waitFor(() => expect(clearCacheLeftBehind).toHaveBeenCalledTimes(1));
   });
 });

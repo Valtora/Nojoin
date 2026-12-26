@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { persistedStorage } from "@/lib/browserStorage";
 import type { RecordingId } from "@/types";
 
 interface AudioWarningState {
@@ -31,6 +32,7 @@ export const useAudioWarningStore = create<AudioWarningState>()(
     }),
     {
       name: "nojoin-audio-warning-preferences",
+      storage: persistedStorage(),
       partialize: (state) => ({
         suppressQuietAudioWarnings: state.suppressQuietAudioWarnings,
       }),

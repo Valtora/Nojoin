@@ -11,7 +11,7 @@ import {
 import { useNotificationStore } from "@/lib/notificationStore";
 import { noteSignedIn, resetSessionForTests, useSessionStore } from "@/lib/session";
 
-import { getCurrentUser, login, logout } from "./auth";
+import { clearCacheLeftBehind, getCurrentUser, login, logout } from "./auth";
 import api from "./client";
 import { getUserMe } from "./users";
 
@@ -26,9 +26,24 @@ const navigate = (url: string) => {
   navigations.push(url);
 };
 
-const serverAnswers = (answer: () => Promise<Response>) => {
-  vi.stubGlobal("fetch", vi.fn(answer));
+const serverAnswers = (answer: (url: string) => Promise<Response>) => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((request: Request | string) => answer(typeof request === "string" ? request : request.url)),
+  );
 };
+const noContent = async () => new Response(null, { status: 204 });
+const signedOut = async () => new Response("{}", { status: 401 });
+const serverSaysAlice = () =>
+  serverAnswers(
+    async () =>
+      new Response(JSON.stringify({ id: 1, username: "alice", force_password_change: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+  );
+const cacheRequests = () =>
+  vi.mocked(fetch).mock.calls.filter(([request]) => String(request).endsWith("/login/clear-cache"));
 
 describe("logout", () => {
   beforeEach(() => {
@@ -75,6 +90,116 @@ describe("logout", () => {
     expect(useNotificationStore.getState().history).toEqual([]);
     resetSessionForTests();
   });
+
+  it("does not wait for the browser's cache to be cleared", async () => {
+    // Chrome answers this one only once it has been through its whole cache.
+    serverAnswers((url) =>
+      url.endsWith("/login/clear-cache") ? new Promise(() => undefined) : noContent(),
+    );
+
+    await logout();
+
+    expect(navigations).toEqual(["/login"]);
+    // It goes on after the page has gone.
+    expect(cacheRequests()).toEqual([
+      [expect.any(String), expect.objectContaining({ method: "POST", keepalive: true })],
+    ]);
+  });
+
+  it("has removed what the page keeps before the session ends", async () => {
+    noteSignedIn({ username: "alice", id: 1, force_password_change: false });
+    useNotificationStore.getState().addNotification({ type: "info", message: "Saved" });
+    let leftWhenItEnds: unknown = null;
+    serverAnswers(async (url) => {
+      if (url.endsWith("/login/logout")) {
+        leftWhenItEnds = useNotificationStore.getState().history;
+      }
+      return noContent();
+    });
+
+    await logout();
+
+    expect(leftWhenItEnds).toEqual([]);
+    resetSessionForTests();
+  });
+});
+
+describe("the cache of a session that ended by itself", () => {
+  beforeEach(() => {
+    api.defaults.adapter = "fetch";
+    vi.stubGlobal("location", { pathname: "/login" });
+  });
+
+  afterEach(() => {
+    api.defaults.adapter = originalAdapter;
+    vi.unstubAllGlobals();
+    resetSessionForTests();
+  });
+
+  it("is cleared once from the sign-in page, and again only after another sign-in", async () => {
+    serverAnswers(signedOut);
+    clearCacheLeftBehind();
+    // Nobody had signed in here.
+    expect(cacheRequests()).toHaveLength(0);
+
+    serverSaysAlice();
+    await getCurrentUser();
+    serverAnswers(noContent);
+    clearCacheLeftBehind();
+    clearCacheLeftBehind();
+    expect(cacheRequests()).toHaveLength(1);
+  });
+
+  it("is asked for again on the next visit when the server cannot be reached", async () => {
+    serverSaysAlice();
+    await getCurrentUser();
+    serverAnswers(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    clearCacheLeftBehind();
+
+    await vi.waitFor(() => {
+      clearCacheLeftBehind();
+      expect(cacheRequests()).toHaveLength(2);
+    });
+  });
+});
+
+describe("a browser that refuses to store anything", () => {
+  beforeEach(() => {
+    api.defaults.adapter = "fetch";
+    navigations = [];
+    vi.stubGlobal("location", {
+      pathname: "/recordings",
+      set href(url: string) {
+        navigate(url);
+      },
+    });
+  });
+
+  afterEach(() => {
+    api.defaults.adapter = originalAdapter;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    resetSessionForTests();
+  });
+
+  it.each(["getItem", "setItem", "removeItem"] as const)(
+    "signs in and out when %s throws",
+    async (refused) => {
+      vi.spyOn(localStorage, refused).mockImplementation(() => {
+        throw new DOMException("The operation is insecure.", "SecurityError");
+      });
+      serverSaysAlice();
+
+      expect(await getCurrentUser()).toMatchObject({ username: "alice" });
+      useNotificationStore.getState().addNotification({ type: "info", message: "Saved" });
+      serverAnswers(noContent);
+      await logout();
+
+      expect(navigations).toEqual(["/login"]);
+    },
+  );
 });
 
 describe("notes kept in the browser", () => {

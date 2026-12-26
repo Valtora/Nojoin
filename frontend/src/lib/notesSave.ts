@@ -2,8 +2,10 @@
 export type NotesSaveOutcome =
   | { status: "saved"; revision?: string }
   | { status: "conflict"; resolution: Promise<NotesConflictChoice> }
-  /** A run under way will write the notes: how the save ends once it is sent again. */
+  /** Not saved yet: how the save ends once it is sent again. */
   | { status: "waiting"; resolution: Promise<NotesSaveOutcome> }
+  /** Never saved: a newer save, which holds the text typed since, took its place. */
+  | { status: "superseded" }
   | { status: "failed" };
 
 /**
