@@ -21,6 +21,8 @@ class ProviderRuntimeConfig:
     enabled: bool
     source: str
     push_enabled: bool = False
+    # A client secret is stored, but the encryption key cannot be used now.
+    secret_locked: bool = False
 
     @property
     def configured(self) -> bool:

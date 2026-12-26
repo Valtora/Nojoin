@@ -128,6 +128,10 @@ class EnforceCanonicalHttpsMiddleware(BaseHTTPMiddleware):
 
 
 from backend.core.db import async_session_maker
+from backend.core.encryption import (
+    ENCRYPTION_KEY_UNAVAILABLE_DETAIL,
+    EncryptionKeyUnavailableError,
+)
 from backend.core.security import SigningKeyUnavailableError, get_signing_keyring
 from backend.models.user import User
 from backend.seed_demo import seed_demo_data
@@ -360,6 +364,16 @@ async def signing_key_unavailable_handler(
     )
 
 
+async def encryption_key_unavailable_handler(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    # 500 for the reason above. encryption.py has logged the error.
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": ENCRYPTION_KEY_UNAVAILABLE_DETAIL},
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log_signing_keyring_status(logger_instance=logger)
@@ -442,6 +456,9 @@ def create_app(*, app_lifespan=lifespan) -> FastAPI:
 
     app.add_exception_handler(
         SigningKeyUnavailableError, signing_key_unavailable_handler
+    )
+    app.add_exception_handler(
+        EncryptionKeyUnavailableError, encryption_key_unavailable_handler
     )
     app.include_router(api_router, prefix="/api/v1")
     if is_mcp_enabled():

@@ -16,6 +16,10 @@ from urllib.parse import urlparse
 
 import httpx
 
+from backend.core.encryption import (
+    ENCRYPTION_KEY_UNAVAILABLE_DETAIL,
+    EncryptionKeyUnavailableError,
+)
 from backend.models.calendar import CalendarSyncStatus
 from backend.utils.nul_chars import strip_nul
 from backend.utils.time import utc_now
@@ -278,6 +282,9 @@ def _classify_sync_failure(exc: Exception) -> tuple[str, str]:
             CalendarSyncStatus.REAUTHORISATION_REQUIRED.value,
             "This calendar account needs to be reconnected before it can sync again.",
         )
+
+    if isinstance(exc, EncryptionKeyUnavailableError):
+        return (CalendarSyncStatus.ERROR.value, ENCRYPTION_KEY_UNAVAILABLE_DETAIL)
 
     if isinstance(exc, httpx.HTTPStatusError):
         status_code = exc.response.status_code

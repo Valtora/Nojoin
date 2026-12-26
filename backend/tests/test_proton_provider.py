@@ -12,12 +12,14 @@ import json
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import sessionmaker
 from sqlmodel import select
 
+from backend.core import encryption
 from backend.core.encryption import decrypt_secret, encrypt_secret
 from backend.models.calendar import CalendarConnection, CalendarEvent, CalendarSource
 from backend.models.user import User
@@ -548,6 +550,26 @@ async def test_a_rate_limited_sync_says_so(session_maker, helper) -> None:
 
     assert connection.sync_status == "error"
     assert connection.sync_error.startswith("Proton asked Nojoin to slow down")
+
+
+@pytest.mark.anyio
+async def test_a_sync_without_a_usable_encryption_key_keeps_the_account(
+    session_maker, helper, monkeypatch, tmp_path
+) -> None:
+    await _proton_connection(session_maker)
+    (tmp_path / ".data_encryption_key").touch()
+    monkeypatch.delenv("DATA_ENCRYPTION_KEY", raising=False)
+    monkeypatch.setattr(
+        encryption, "path_manager", SimpleNamespace(user_data_directory=tmp_path)
+    )
+
+    async with session_maker() as session:
+        await sync_connection_in_session(session, 7)
+        connection = await session.get(CalendarConnection, 7)
+
+    assert helper.ops() == []
+    assert connection.sync_status == "error"
+    assert connection.sync_error == encryption.ENCRYPTION_KEY_UNAVAILABLE_DETAIL
 
 
 # --- the backend and backups ------------------------------------------------

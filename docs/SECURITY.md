@@ -142,6 +142,7 @@ Nojoin issues three kinds of JWT: browser sessions (12 hours), API tokens from `
 
 - A token finds its account by `uid`, since an account's id is never reassigned. `sub` still holds the username, for anything that reads the claims, but plays no part in finding the account, because a username can change and a deleted account's name can be taken again. A token is also refused by an account created after the token was issued.
 - Tokens issued before 4.0.0 carry no `uid` and find their account by username. They keep working until they expire, so the upgrade signs nobody out, but only for an account created before they were issued, and their `tv` is checked as usual.
+- A deactivated account's tokens are refused with `401`, as an ended session is.
 - A token whose `tv` no longer matches the user record is rejected. `token_version` is bumped when users change their own password or username, when an admin resets a password, changes a username or deactivates an account, and by two endpoints:
   - `POST /api/v1/users/me/sessions/revoke-all` invalidates every session and API token of the caller, the current session included.
   - `POST /api/v1/users/{user_id}/sessions/revoke-all` does the same for another user. Admins and owners may call it, and only an owner may revoke an owner's sessions.
@@ -173,7 +174,7 @@ Nojoin encrypts these secrets in the database with a key derived from `DATA_ENCR
 - calendar push-notification channel secrets
 - CLI OAuth subscription credentials
 
-If `DATA_ENCRYPTION_KEY` is empty, as `.env.example` leaves it, Nojoin generates `data/.data_encryption_key` and uses that. The file sits beside the data it protects, so keep a copy of the key apart from copies of the database. Changing the key makes these secrets unreadable. MCP authorization codes and refresh tokens are stored only as SHA-256 hashes. Nojoin encrypts nothing else: the database, recordings and transcripts rely on the host's own storage security.
+If `DATA_ENCRYPTION_KEY` is empty, as `.env.example` leaves it, Nojoin generates `data/.data_encryption_key` and uses that. The file sits beside the data it protects, so keep a copy of the key apart from copies of the database. Changing the key makes these secrets unreadable, so Nojoin never replaces the file, and refuses to encrypt or decrypt while it is empty. MCP authorization codes and refresh tokens are stored only as SHA-256 hashes. Nojoin encrypts nothing else: the database, recordings and transcripts rely on the host's own storage security.
 
 ## MCP Connector Access
 
@@ -251,7 +252,7 @@ Two services get less than the rest ([DEPLOYMENT.md](DEPLOYMENT.md#container-pri
 - **`worker-parse`**, which opens attached documents, receives only the settings a parse reads, and sees empty folders in place of the recordings, backups, uploads, restores and the TLS key. It keeps the AI provider keys and the encryption key, which visual parsing uses, and can still read the files directly in `data/`.
 - **nginx and the frontend** cannot reach PostgreSQL or Redis, which sit on an internal network that only the api and the workers join.
 
-The bundled nginx checks the sign-in of an upload before it accepts the body, and allows 2 MB for a request that is not an upload ([DEPLOYMENT.md](DEPLOYMENT.md#streaming-websocket-and-upload-forwarding)).
+The bundled nginx checks the sign-in of an upload or a whole transcript before it accepts the body, and allows 2 MB for most other requests ([DEPLOYMENT.md](DEPLOYMENT.md#streaming-websocket-and-upload-forwarding)).
 
 The limit is the container boundary itself. Without user namespace remapping or rootless Docker, uid 10001 in a container is uid 10001 on the host, so a process that escaped a container would run as that unprivileged host user. An operator who wants container users mapped to an unused host range can run Docker with `userns-remap` or in rootless mode.
 

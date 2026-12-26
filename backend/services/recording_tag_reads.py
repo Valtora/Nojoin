@@ -1,10 +1,10 @@
-"""The tags of a page of recordings, read in one statement.
+"""One user's tags on a page of recordings, read in one statement.
 
-The recordings list returns each meeting's tags. Loading them per recording
-would issue one query for every row on the page, so a list of 200 meetings
-would cost 200 round trips. This reads every link on the page in a single
-join, whatever the page's size, and builds each distinct tag's read model once
-however many meetings carry it.
+The recordings list and the dashboard return each meeting's tags. Loading them
+per recording would issue one query for every row on the page, so a list of 200
+meetings would cost 200 round trips. This reads every link on the page in a
+single join, whatever the page's size, and builds each distinct tag's read
+model once however many meetings carry it.
 """
 
 from __future__ import annotations
@@ -19,13 +19,13 @@ from backend.utils.db_batching import bind_batches
 
 
 async def load_tags_by_recording(
-    db: AsyncSession, recording_ids: Sequence[int], *, user_id: int | None = None
+    db: AsyncSession, recording_ids: Sequence[int], *, user_id: int
 ) -> dict[int, list[TagRead]]:
     """Each recording's tags, keyed by its internal id, in the order applied.
 
-    Tags are personal: with ``user_id`` only that user's tags are read, so
-    someone a meeting is shared with sees their own tags on it and not the
-    owner's. A recording with no tags has no key. An empty ``recording_ids`` runs no
+    Tags are personal: only ``user_id``'s are read, so on a shared meeting the
+    owner and each person it is shared with see their own and nobody else's. A
+    recording with no tags has no key. An empty ``recording_ids`` runs no
     query. Each id is one bind parameter, so a page larger than the bind limit
     is read in slices (backend/utils/db_batching.py); any real page is one.
     """
@@ -37,10 +37,9 @@ async def load_tags_by_recording(
             select(RecordingTag.recording_id, RecordingTag.tag_id, Tag)
             .join(Tag, col(Tag.id) == col(RecordingTag.tag_id))
             .where(col(RecordingTag.recording_id).in_(id_batch))
+            .where(col(Tag.user_id) == user_id)
             .order_by(col(RecordingTag.recording_id), col(RecordingTag.id))
         )
-        if user_id is not None:
-            statement = statement.where(col(Tag.user_id) == user_id)
         result = await db.execute(statement)
         for recording_id, tag_id, tag in result.all():
             read = reads.get(tag_id)
