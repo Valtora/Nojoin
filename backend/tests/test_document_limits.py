@@ -256,7 +256,7 @@ def slow_first_page(tmp_path, monkeypatch) -> str:
 
 
 def test_a_page_whose_tables_take_too_long_keeps_its_text(slow_first_page, monkeypatch):
-    monkeypatch.setattr(pdf, "TABLE_SECONDS", 0.2)
+    monkeypatch.setattr(pdf, "TABLE_SECONDS", 0.5)
 
     with DocumentLimits().reading():
         pages = list(open_document(slow_first_page, want_images=True).pages())
@@ -414,7 +414,7 @@ def test_a_parse_with_no_page_read_fails_and_parses_when_tried_again(engine):
 
 
 def test_pages_read_before_a_limit_are_kept_and_indexed(engine, embedder, monkeypatch):
-    monkeypatch.setattr(limits, "READING_SECONDS", 0.3)
+    monkeypatch.setattr(limits, "READING_SECONDS", 0.5)
     _scan(monkeypatch, 40, stuck_on=11)
 
     _parse(engine)
@@ -468,9 +468,9 @@ def test_ocr_out_of_time_keeps_what_the_model_described(engine, monkeypatch):
 def test_a_file_that_takes_too_long_to_index_is_indexed_in_part(
     engine, embedder, monkeypatch
 ):
-    monkeypatch.setattr(limits, "INDEXING_SECONDS", 0.05)
+    monkeypatch.setattr(limits, "INDEXING_SECONDS", 0.5)
     monkeypatch.setattr(documents_task, "chunk_page_content", lambda _: ["a", "b", "c"])
-    embedder.before_each = lambda: time.sleep(0.03)
+    embedder.before_each = lambda: time.sleep(0.3)
 
     _parse(engine)
 

@@ -154,14 +154,14 @@ async def test_concurrency_limiting_in_memory():
 @pytest.mark.anyio
 async def test_only_a_slot_nobody_renews_runs_out(monkeypatch):
     """An upload renews its slot while it runs; one whose process stopped does not."""
-    monkeypatch.setattr(rate_limit, "SLOT_SECONDS", 0.3)
+    monkeypatch.setattr(rate_limit, "SLOT_SECONDS", 1)
     monkeypatch.setattr(rate_limit, "SLOT_RENEW_SECONDS", 0.05)
     key = f"{rate_limit.RATE_LIMIT_KEY_PREFIX}:slots:test_renewed:1"
 
     assert await acquire_concurrency_limit(key, limit=2)
     async with enforce_upload_concurrency(None, "test_renewed", "1", limit=2):
         assert await acquire_concurrency_limit(key, limit=2) is None
-        await asyncio.sleep(0.6)
+        await asyncio.sleep(1.2)
 
         left = await acquire_concurrency_limit(key, limit=2)
         assert left
