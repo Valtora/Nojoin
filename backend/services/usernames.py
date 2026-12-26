@@ -27,7 +27,8 @@ USERNAME_TOO_LONG_DETAIL = (
     f"A username can have at most {USERNAME_MAX_LENGTH} characters."
 )
 USERNAME_INVISIBLE_DETAIL = (
-    "A username cannot contain line breaks or invisible characters."
+    "The username contains a hidden character. Some emoji, half-spaces, line breaks "
+    "and pasted text add one. Type the name again without emoji, using ordinary spaces."
 )
 USERNAME_TAKEN_DETAIL = (
     "That username is taken. Capital letters do not make a username different."
