@@ -80,7 +80,7 @@ export default function RecordingPage({ params }: PageProps) {
     isGeneratingNotes,
     canUndoNotes,
     canRedoNotes,
-    waitingNotes,
+    unsavedNotes,
     audioRef,
     currentTime,
     isPlaying,
@@ -270,7 +270,7 @@ export default function RecordingPage({ params }: PageProps) {
       isGeneratingNotes={notesGenerating}
       notesCanUndo={canUndoNotes}
       notesCanRedo={canRedoNotes}
-      waitingNotes={waitingNotes}
+      unsavedNotes={unsavedNotes}
       onNotesChange={handleNotesChange}
       onGenerateNotes={handleGenerateNotes}
       onCancelNotes={handleCancelNotes}

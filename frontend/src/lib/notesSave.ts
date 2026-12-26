@@ -19,3 +19,12 @@ export type NotesSaveOutcome =
   | { status: "superseded" }
   /** Never saved. The user has been told, with the text to copy. */
   | { status: "failed" };
+
+/** The newest text of a meeting's notes that is not saved yet, from when it is sent. */
+export interface UnsavedNotes {
+  notes: string;
+  /** The revision the text was edited from. */
+  base: () => string | undefined;
+  /** Resolves once it is saved, or given up. */
+  ended: Promise<NotesSaveOutcome>;
+}

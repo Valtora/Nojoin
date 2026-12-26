@@ -1,9 +1,11 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import NotesView from "@/components/NotesView";
+import { forgetNoteOutboxes } from "@/lib/notes/noteOutboxes";
 import { ClientStatus, RecordingStatus, type Recording } from "@/types";
-import { useRecordingDetail } from "./useRecordingDetail";
+import NotesSection from "../_components/NotesSection";
+import { IDLE_RECORDING_POLL_INTERVAL_MS, useRecordingDetail } from "./useRecordingDetail";
+import { NOTES_RETRY_MS } from "./useUnsavedNotes";
 
 // The recording page's notes save path end to end, the hook's saves and
 // read-backs feeding NotesView, with every request held until a test lets it
@@ -69,19 +71,22 @@ const withNotes = (notes: string, revision: string, changeSequence: number): Rec
 
 const params = Promise.resolve({ id: "rec-1" });
 
-function NotesPage() {
+/** The page draws the notes in another place for each layout, so a new layout is a new editor. */
+function NotesPage({ layout = "wide" }: { layout?: "wide" | "narrow" }) {
   const page = useRecordingDetail({ params });
   if (!page.recording) return null;
-  return <NotesView
-    recordingId="rec-1"
-    notes={page.recording.transcript?.notes || null}
-    notesRevision={page.recording.transcript?.notes_revision}
+  return <NotesSection
+    key={layout}
+    active
+    recording={page.recording}
+    inFlight={page.recording.status === RecordingStatus.PROCESSING}
+    unsavedNotes={page.unsavedNotes}
     onNotesChange={page.handleNotesChange}
     onGenerateNotes={vi.fn()}
     onFindAndReplace={vi.fn()}
-    onUndo={vi.fn()}
+    onUndo={page.handleNotesUndo}
     onRedo={vi.fn()}
-    canUndo={false}
+    canUndo={page.canUndoNotes}
     canRedo={false}
     isGenerating={false}
     onExport={vi.fn()}
@@ -94,7 +99,15 @@ const ONE = "Alice Example will send the plan.";
 const TWO = `${ONE}\n\nBob Example books the room.`;
 const THREE = `${TWO} On Friday.`;
 
-describe("a notes save slower than the autosave debounce", () => {
+const refusedWith = (status: number, detail: unknown) => Object.assign(new Error(`status ${status}`), {
+  response: { status, data: { detail } },
+});
+const busy = () => refusedWith(409, { code: "notes_busy", message: "Notes are being generated." });
+const conflict = (notes: string, revision: string) =>
+  refusedWith(409, { code: "notes_conflict", notes, notes_revision: revision });
+const saved = (notes: string, revision: string) => ({ notes, notes_revision: revision, status: "ok" });
+
+describe("typed notes on their way to the server", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -108,6 +121,7 @@ describe("a notes save slower than the autosave debounce", () => {
   });
   afterEach(() => {
     cleanup();
+    forgetNoteOutboxes();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -175,5 +189,113 @@ describe("a notes save slower than the autosave debounce", () => {
     mocks.notify.mock.lastCall![0].actions[0].onClick();
     vi.unstubAllGlobals();
     expect(writeText).toHaveBeenCalledWith(THREE);
+  });
+
+  it.each([
+    ["waits for a run", () => Promise.reject(busy()), "rev-a"],
+    ["is in conflict", () => Promise.reject(conflict("Bob's notes", "rev-bob")), "rev-a"],
+    ["is on its way", () => new Promise(() => undefined), null],
+  ])("goes on with text that %s when the layout changes", async (_, answer, base) => {
+    const page = render(<NotesPage />);
+    await advance(0);
+    mocks.updateNotes.mockImplementation(answer);
+    act(() => typeInEditor(TWO));
+    await advance(1000);
+    // A poll reads Bob's edit, which does not take its place either.
+    mocks.getRecordingIfChanged.mockResolvedValue({ recording: withNotes("Bob's notes", "rev-bob", 1), etag: null });
+    await advance(IDLE_RECORDING_POLL_INTERVAL_MS);
+
+    page.rerender(<NotesPage layout="narrow" />);
+    expect(editorContent).toBe(TWO);
+
+    act(() => typeInEditor(THREE));
+    await advance(1000);
+    expect(editorContent).toBe(THREE);
+    if (!base) return;
+    expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", THREE, base);
+
+    // Refused for good, it stays in the editor, and so does what it was edited from.
+    mocks.updateNotes.mockRejectedValue(refusedWith(422, "The notes are too long."));
+    act(() => typeInEditor(`${THREE} At noon.`));
+    await advance(1000);
+    act(() => typeInEditor(`${THREE} At ten.`));
+    await advance(1000);
+    expect(mocks.updateNotes).toHaveBeenLastCalledWith("rec-1", `${THREE} At ten.`, base);
+  });
+
+  it("goes on with text typed just before the layout changes, and lets go of it once saved", async () => {
+    const page = render(<NotesPage />);
+    await advance(0);
+    const save = deferred<unknown>();
+    mocks.updateNotes.mockReturnValueOnce(save.promise).mockResolvedValue(saved(ONE, "rev-a"));
+    act(() => typeInEditor(TWO));
+
+    page.rerender(<NotesPage layout="narrow" />);
+    expect(editorContent).toBe(TWO);
+    // Taken out again while they are on their way: the server has yet to hear.
+    act(() => typeInEditor(ONE));
+    mocks.getRecording.mockResolvedValueOnce(withNotes(TWO, "rev-b", 1)).mockResolvedValue(withNotes(ONE, "rev-a", 2));
+    await act(async () => save.resolve(saved(TWO, "rev-b")));
+    await advance(1000);
+    expect(mocks.updateNotes.mock.calls).toEqual([["rec-1", TWO, "rev-a"], ["rec-1", ONE, "rev-b"]]);
+
+    mocks.getRecordingIfChanged.mockResolvedValue({ recording: withNotes("Bob's notes", "rev-bob", 3), etag: null });
+    await advance(IDLE_RECORDING_POLL_INTERVAL_MS);
+    expect(editorContent).toBe("Bob's notes");
+  });
+
+  it("shows text that waits while the meeting is processed, and goes on with it afterwards", async () => {
+    render(<NotesPage />);
+    await advance(0);
+    mocks.updateNotes.mockRejectedValue(busy());
+    act(() => typeInEditor(TWO));
+    mocks.getRecording.mockResolvedValue({ ...withNotes(ONE, "rev-a", 1), status: RecordingStatus.PROCESSING });
+    await advance(1000);
+    expect(screen.queryByTitle("Undo")).not.toBeInTheDocument();
+    expect(editorContent).toBe(TWO);
+
+    mocks.updateNotes.mockRejectedValue(conflict("Generated notes", "rev-new"));
+    mocks.getRecording.mockResolvedValue(withNotes("Generated notes", "rev-new", 2));
+    mocks.getRecordingIfChanged.mockResolvedValue({ recording: withNotes("Generated notes", "rev-new", 2), etag: null });
+    await advance(NOTES_RETRY_MS);
+    await advance(0);
+    expect(screen.getByTitle("Undo")).toBeInTheDocument();
+    expect(editorContent).toBe(TWO);
+  });
+
+  it("leaves what is being typed when an undo turns out to be in conflict", async () => {
+    render(<NotesPage />);
+    await advance(0);
+    mocks.updateNotes.mockResolvedValueOnce(saved(TWO, "rev-b"));
+    act(() => typeInEditor(TWO));
+    await advance(1000);
+    let refuse: () => void = () => undefined;
+    mocks.updateNotes.mockImplementation(() => new Promise((_, reject) => {
+      refuse = () => reject(conflict("Bob's notes", "rev-bob"));
+    }));
+    fireEvent.click(screen.getByTitle("Undo"));
+    await advance(0);
+
+    act(() => typeInEditor(THREE));
+    await act(async () => refuse());
+
+    expect(editorContent).toBe(THREE);
+  });
+
+  it("shows what Undo would put back while it is in conflict, until the user has chosen", async () => {
+    render(<NotesPage />);
+    await advance(0);
+    mocks.updateNotes.mockResolvedValueOnce(saved(TWO, "rev-b"));
+    mocks.getRecording.mockResolvedValue(withNotes(TWO, "rev-b", 1));
+    act(() => typeInEditor(TWO));
+    await advance(1000);
+    mocks.updateNotes.mockRejectedValue(conflict("Bob's notes", "rev-bob"));
+
+    await act(async () => { fireEvent.click(screen.getByTitle("Undo")); });
+    expect(editorContent).toBe(ONE);
+
+    mocks.getRecording.mockResolvedValue(withNotes("Bob's notes", "rev-bob", 2));
+    await act(async () => { mocks.notify.mock.lastCall![0].actions[0].onClick(); });
+    expect(editorContent).toBe("Bob's notes");
   });
 });

@@ -292,15 +292,20 @@ describe("NotesView when something is refused", () => {
     vi.useRealTimers();
   });
 
-  it("shows the saved notes once the user may only read them", async () => {
+  it.each(["after", "before"])("shows the saved notes when the user may only read them %s the refusal", async (when) => {
     vi.useFakeTimers();
-    const onNotesChange = vi.fn(async (): Promise<NotesSaveOutcome> => ({ status: "failed" }));
+    let refuse: () => void = () => undefined;
+    const onNotesChange = vi.fn(() => new Promise<NotesSaveOutcome>((resolve) => {
+      refuse = () => resolve({ status: "failed" });
+    }));
     const view = renderNotes(onNotesChange);
     act(() => reportUpdate("Mine"));
-    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    act(() => { vi.advanceTimersByTime(1100); });
+    if (when === "after") await act(async () => refuse());
     expect(editorContent).toBe("Mine");
 
     view.rerender(notesView(onNotesChange, { readOnly: true }));
+    if (when === "before") await act(async () => refuse());
 
     expect(editorContent).toBe(NOTES);
     vi.useRealTimers();

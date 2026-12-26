@@ -2,7 +2,7 @@
 
 import { ButtonBase, InputBase } from '@/components/ui/nativeBases';
 import { SurfaceBase } from '@/components/ui/SurfaceBase';
-import { useState, useEffect, useRef, memo } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, memo } from "react";
 
 import { DEMO_MODE } from "@/lib/demo";
 import { isImeComposing } from "@/lib/imeComposition";
@@ -35,7 +35,7 @@ import { spellCheckService } from "@/lib/spellCheckService";
 import { getSpellCheckErrorAtPos } from "@/lib/SpellCheckExtension";
 import { getSettings } from "@/lib/api";
 import type { RecordingId } from "@/types";
-import type { NotesSaveOutcome } from "@/lib/notesSave";
+import type { NotesSaveOutcome, UnsavedNotes } from "@/lib/notesSave";
 import { loadingButtonProps } from "@/components/ui/loadingButton";
 import { useStableCallback } from "./transcript/_hooks/useStableCallback";
 
@@ -53,6 +53,8 @@ interface NotesViewProps {
   notes: string | null;
   /** Revision of ``notes``, the base a save of the edited text is checked against. */
   notesRevision?: string;
+  /** Text of these notes not saved yet, which the editor goes on with. */
+  unsavedNotes?: UnsavedNotes | null;
   /**
    * Saves the edited notes. ``baseRevision`` is read when the save runs: the
    * revision this text was edited from. A conflict's outcome settles once the
@@ -95,6 +97,7 @@ interface NotesViewProps {
 export default function NotesView({
   notes,
   notesRevision,
+  unsavedNotes = null,
   onNotesChange,
   onGenerateNotes,
   onCancelNotes,
@@ -192,9 +195,9 @@ export default function NotesView({
     pendingSaveRef.current = null;
   };
 
-  // What was typed just before the editor goes is sent as it goes, so that the
-  // page still knows of it if it is refused.
-  useEffect(() => () => {
+  // What was typed just before the editor goes is sent as it goes, before the
+  // page paints again: the page then knows of it, and so does the next editor.
+  useLayoutEffect(() => () => {
     clearTimeout(pendingSaveRef.current?.timer);
     pendingSaveRef.current?.send();
   }, []);
@@ -237,6 +240,29 @@ export default function NotesView({
     unsavedRef.current = true;
   };
   const onOutcome = useStableCallback(followOutcome);
+  const follow = (ended: Promise<NotesSaveOutcome> | void) => {
+    savesInFlightRef.current += 1;
+    void Promise.resolve(ended)
+      .finally(() => {
+        savesInFlightRef.current -= 1;
+      })
+      .then(onOutcome, () => releaseIfSettled());
+  };
+
+  // Goes on with the text not saved yet, which an editor before this one may
+  // have sent: a new layout or a run replaces the editor. An undo in conflict
+  // comes the same way. What is being typed here is newer.
+  const takeUp = useStableCallback((unsaved: UnsavedNotes) => {
+    if (pendingSaveRef.current) return;
+    holdRef.current = true;
+    setLocalNotes(unsaved.notes);
+    lastSavedNotes.current = unsaved.notes;
+    baseRevisionRef.current = unsaved.base();
+    follow(unsaved.ended);
+  });
+  useLayoutEffect(() => {
+    if (unsavedNotes) takeUp(unsavedNotes);
+  }, [unsavedNotes, takeUp]);
 
   // Text refused for good is not the notes, and can no longer be edited here.
   const onReadOnly = useStableCallback(() => {
@@ -262,12 +288,7 @@ export default function NotesView({
     const send = () => {
       pendingSaveRef.current = null;
       lastSavedNotes.current = newContent;
-      savesInFlightRef.current += 1;
-      void Promise.resolve(onNotesChange(newContent, () => baseRevisionRef.current))
-        .finally(() => {
-          savesInFlightRef.current -= 1;
-        })
-        .then(onOutcome, () => releaseIfSettled());
+      follow(onNotesChange(newContent, () => baseRevisionRef.current));
     };
     pendingSaveRef.current = { timer: setTimeout(send, 1000), send }; // 1 second debounce
   };

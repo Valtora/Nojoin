@@ -1,6 +1,6 @@
 "use client";
 
-import type { NotesSaveOutcome } from "@/lib/notesSave";
+import type { NotesSaveOutcome, UnsavedNotes } from "@/lib/notesSave";
 import { ButtonBase } from "@/components/ui/nativeBases";
 import { memo, useState } from "react";
 import { AlertCircle, FileText, Loader2, RefreshCw, X } from "lucide-react";
@@ -21,7 +21,7 @@ interface NotesSectionProps {
   canExport?: boolean;
   inFlight?: boolean;
   /** Notes typed here that are not saved yet, or null (`useUnsavedNotes`). */
-  waitingNotes?: string | null;
+  unsavedNotes?: UnsavedNotes | null;
   isGenerating: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -75,7 +75,7 @@ export default function NotesSection({
   recording,
   canExport = true,
   inFlight = false,
-  waitingNotes = null,
+  unsavedNotes = null,
   isGenerating,
   canUndo,
   canRedo,
@@ -92,12 +92,7 @@ export default function NotesSection({
   // new reason brings it back.
   const staleReason = staleNotesReason(recording);
   const [dismissedReason, setDismissedReason] = useState<string | null>(null);
-  // Processing takes the editor away. It comes back once typed notes that were
-  // waiting are saved: edits to the older notes would take their place.
-  const [editorGone, setEditorGone] = useState(inFlight);
-  const readOnly = inFlight || (editorGone && waitingNotes !== null);
-  if (editorGone !== readOnly) setEditorGone(readOnly);
-  const shownNotes = waitingNotes ?? recording.transcript?.notes;
+  const shownNotes = unsavedNotes?.notes ?? recording.transcript?.notes;
   // Editors generate notes too, on their own AI settings.
   const canGenerate = canEditRecording(recording);
   const viewerLine = canGenerate ? null : notesLineForViewer(recording, isGenerating, inFlight);
@@ -158,7 +153,7 @@ export default function NotesSection({
           )}
         </div>
       )}
-      {readOnly ? <>
+      {inFlight ? <>
         {canGenerate && (recording.transcript?.transcript_status === "completed" ||
           (recording.transcript?.notes_status === "generating" && recording.transcript.notes_run_id)) &&
           <div className="flex justify-end border-b border-control-border px-3 py-3 md:px-6">
@@ -176,6 +171,7 @@ export default function NotesSection({
         recordingId={recording.id}
         notes={recording.transcript?.notes || null}
         notesRevision={recording.transcript?.notes_revision}
+        unsavedNotes={unsavedNotes}
         onNotesChange={onNotesChange}
         onGenerateNotes={onGenerateNotes}
         onCancelNotes={onCancelNotes}
