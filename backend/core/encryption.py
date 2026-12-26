@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import hashlib
+import logging
 import os
 import secrets
 from pathlib import Path
@@ -10,12 +11,21 @@ from cryptography.fernet import Fernet, InvalidToken
 from backend.utils.key_file import create_key_file
 from backend.utils.path_manager import path_manager
 
+logger = logging.getLogger(__name__)
+
+# What a person or an assistant is told. The log has the file and the remedy.
+ENCRYPTION_KEY_UNAVAILABLE_DETAIL = (
+    "Nojoin cannot use its encryption key, so calendars and AI subscriptions are "
+    "unavailable. The log of the api or the worker names the file to fix."
+)
+
 
 class EncryptionKeyUnavailableError(RuntimeError):
-    """The file that holds the encryption key has no usable key in it.
+    """The file that holds the encryption key cannot be used.
 
     Not a ``ValueError``: decrypt_secret raises that for a secret that another
-    key encrypted, and callers answer it by discarding the secret.
+    key encrypted, and callers answer it by discarding the secret. This says
+    nothing about the secret, which is readable again once the file is right.
     """
 
 
@@ -24,6 +34,23 @@ def _get_encryption_seed() -> str:
         return env_seed
 
     key_file = path_manager.user_data_directory / ".data_encryption_key"
+    # Logged here for every caller, since several answer the error with a
+    # message of their own that does not name the file.
+    try:
+        return _key_file_seed(key_file)
+    except EncryptionKeyUnavailableError as exc:
+        logger.error("%s", exc)
+        raise
+    except OSError as exc:
+        error = EncryptionKeyUnavailableError(
+            f"Nojoin could not read or create the encryption key file {key_file}, so "
+            f"it cannot read or store calendar and AI subscription credentials: {exc}"
+        )
+        logger.error("%s", error)
+        raise error from exc
+
+
+def _key_file_seed(key_file: Path) -> str:
     if seed := _read_key_file(key_file):
         return seed
 
@@ -66,7 +93,9 @@ def _unusable_key_file_error(
         f"The encryption key file {key_file} {problem}, so Nojoin cannot read or "
         "store calendar and AI subscription credentials. Put the key back from a "
         "copy of the file. If there is no copy, delete the file and restart: "
-        "Nojoin makes a new key, and people connect their calendars and "
+        "Nojoin makes a new key and removes the calendar credentials it cannot "
+        "read. An administrator then enters the Google and Microsoft client IDs "
+        "and secrets again, and people connect their calendars and "
         "subscriptions again."
     )
 

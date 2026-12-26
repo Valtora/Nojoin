@@ -6,6 +6,8 @@ import logging
 import pkgutil
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -20,9 +22,12 @@ from sqlalchemy.schema import DefaultClause
 from sqlmodel import SQLModel
 
 import backend.models
+from backend import main
 from backend.api.deps import get_current_admin_user, get_current_user, get_db
+from backend.core import encryption
 from backend.core.encryption import encrypt_secret
 from backend.models.user import User
+from backend.services.calendar_service.sync import sync_connection_in_session
 from backend.tests.shared_app import shared_api_app
 from backend.utils.config_manager import config_manager
 
@@ -988,6 +993,165 @@ async def test_calendar_dashboard_resets_connections_with_invalid_encrypted_toke
     assert payload["provider_configured"] is True
     assert payload["connection_count"] == 0
     assert payload["state"] == "no_accounts"
+
+
+@pytest.fixture
+def key_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The generated encryption key file. Emptying it makes the key unusable."""
+    monkeypatch.delenv("DATA_ENCRYPTION_KEY", raising=False)
+    monkeypatch.setattr(
+        encryption, "path_manager", SimpleNamespace(user_data_directory=tmp_path)
+    )
+    return tmp_path / ".data_encryption_key"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("has_calendar", [True, False])
+async def test_dashboard_shows_recordings_while_the_encryption_key_is_unusable(  # noqa: PLR0913 - one argument per fixture
+    client: AsyncClient,
+    override_current_user,
+    test_session_maker: sessionmaker,
+    key_file: Path,
+    caplog: pytest.LogCaptureFixture,
+    has_calendar: bool,
+) -> None:
+    await seed_provider_config(test_session_maker, provider="google")
+    if has_calendar:
+        await seed_calendar_connection(
+            test_session_maker,
+            connection_id=301,
+            user_id=1,
+            access_token_encrypted=encrypt_secret("calendar-token"),
+        )
+        await seed_calendar_source(
+            test_session_maker,
+            calendar_id=401,
+            connection_id=301,
+            provider_calendar_id="primary",
+            name="Primary",
+            colour="#ff6600",
+        )
+    await seed_recording(
+        test_session_maker,
+        recording_id=701,
+        user_id=1,
+        name="Standalone meeting",
+        public_id="recording-701",
+        created_at=datetime(2026, 4, 7, 12, 0, 0),
+    )
+    override_current_user(1)
+
+    async def read() -> tuple[dict, bool, int]:
+        dashboard = await client.get(
+            "/api/v1/calendar/dashboard",
+            params={"month": "2026-04", "timezone": "UTC"},
+        )
+        overview = await client.get("/api/v1/calendar")
+        assert (dashboard.status_code, overview.status_code) == (200, 200)
+        google = next(
+            provider
+            for provider in overview.json()["providers"]
+            if provider["provider"] == "google"
+        )
+        return (
+            dashboard.json(),
+            google["configured"],
+            len(overview.json()["connections"]),
+        )
+
+    key = key_file.read_text(encoding="utf-8")
+    key_file.write_text("", encoding="utf-8")
+    dashboard, google_configured, connections = await read()
+
+    assert [item["name"] for item in dashboard["recording_items"]] == [
+        "Standalone meeting"
+    ]
+    assert dashboard["provider_configured"] is google_configured is False
+    assert dashboard["connection_count"] == connections == int(has_calendar)
+    assert f"The encryption key file {key_file} is empty" in caplog.text
+
+    # Nothing stored was removed, so the key's return brings everything back.
+    key_file.write_text(key, encoding="utf-8")
+    dashboard, google_configured, connections = await read()
+    assert dashboard["provider_configured"] is google_configured is True
+    assert dashboard["connection_count"] == connections == int(has_calendar)
+
+
+@pytest.mark.anyio
+async def test_calendar_sync_keeps_the_account_while_the_encryption_key_is_unusable(
+    test_session_maker: sessionmaker, key_file: Path
+) -> None:
+    await seed_provider_config(test_session_maker, provider="google")
+    token = encrypt_secret("calendar-token")
+    await seed_calendar_connection(
+        test_session_maker, connection_id=301, user_id=1, access_token_encrypted=token
+    )
+    await seed_calendar_source(
+        test_session_maker,
+        calendar_id=401,
+        connection_id=301,
+        provider_calendar_id="primary",
+        name="Primary",
+        colour="#ff6600",
+    )
+    key_file.write_text("", encoding="utf-8")
+
+    async with test_session_maker() as session:
+        await sync_connection_in_session(session, 301)
+
+    async with test_session_maker() as session:
+        stored = (
+            await session.execute(
+                text(
+                    "SELECT sync_status, sync_error, access_token_encrypted "
+                    "FROM calendar_connections WHERE id = 301"
+                )
+            )
+        ).one()
+    assert tuple(stored) == (
+        "error",
+        encryption.ENCRYPTION_KEY_UNAVAILABLE_DETAIL,
+        token,
+    )
+
+
+@pytest.mark.anyio
+async def test_provider_settings_keep_the_secret_while_the_encryption_key_is_unusable(
+    test_session_maker: sessionmaker,
+    key_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await seed_provider_config(test_session_maker, provider="google")
+    stored_secret = "SELECT client_secret_encrypted FROM calendar_provider_configs"
+    before = await fetch_scalar(test_session_maker, stored_secret)
+    key_file.write_text("", encoding="utf-8")
+
+    async def override_get_db():
+        async with test_session_maker() as session:
+            yield session
+
+    # The app as main.py builds it, for the answer its exception handler gives.
+    monkeypatch.setenv("WEB_APP_URL", "https://nojoin.example.com")
+    app = main.create_app(app_lifespan=None)
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_admin_user] = lambda: build_test_user(
+        1, "admin"
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="https://nojoin.example.com"
+    ) as admin:
+        statuses = await admin.get("/api/v1/calendar/admin/providers")
+        refused = await admin.put(
+            "/api/v1/calendar/admin/providers/google",
+            json={"client_secret": "another-secret"},
+        )
+
+    google = next(item for item in statuses.json() if item["provider"] == "google")
+    assert (google["configured"], google["has_client_secret"]) == (False, True)
+    assert google["client_id"] == "google-client-id"
+    assert refused.status_code == 500
+    assert refused.json() == {"detail": encryption.ENCRYPTION_KEY_UNAVAILABLE_DETAIL}
+    assert await fetch_scalar(test_session_maker, stored_secret) == before
 
 
 @pytest.mark.anyio

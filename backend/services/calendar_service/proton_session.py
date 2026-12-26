@@ -19,7 +19,12 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.core.encryption import decrypt_secret, encrypt_secret
+from backend.core.encryption import (
+    ENCRYPTION_KEY_UNAVAILABLE_DETAIL,
+    EncryptionKeyUnavailableError,
+    decrypt_secret,
+    encrypt_secret,
+)
 from backend.models.calendar import CalendarConnection, CalendarSyncStatus
 
 from .models_dto import UnreadableCalendarConnectionState
@@ -54,6 +59,10 @@ def session_secrets(connection: CalendarConnection) -> dict[str, Any]:
         }
     except ValueError as exc:
         raise UnreadableCalendarConnectionState() from exc
+    except EncryptionKeyUnavailableError as exc:
+        raise CalendarToolError(
+            "provider_unavailable", ENCRYPTION_KEY_UNAVAILABLE_DETAIL
+        ) from exc
 
 
 def seal_secrets(uid: str, key_passphrase: str | None) -> str | None:

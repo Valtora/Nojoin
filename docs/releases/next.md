@@ -39,7 +39,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - In a meeting shared with you, the Analytics tab, exports and the MCP connector compare people with each other but not with their usual figures, which come from the owner's other meetings. The owner still gets both (#1361).
 - Filtering by a tag, in the recordings list, a connected assistant's search and the **Context** tags of Meeting Chat, matches your own tags only (#1361).
-- The dashboard shows only your own tags on a meeting you share. It also showed the tags that the people you share it with put on it (#1366).
+- The dashboard shows only your own tags on a meeting you share (#1366).
 
 ### Notes and AI providers
 
@@ -78,6 +78,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 <!-- Steps beyond the usual upgrade commands, which the release body and DEPLOYMENT.md give. -->
 
 - An existing install works as before with its own `docker-compose.yml` and `.env`. `git pull` brings the new nginx limits. To gain the separate database network, the reduced `worker-parse` and the cap on nginx's temporary storage, edit `docker-compose.yml` as [Upgrading From Before 4.3.0](../DEPLOYMENT.md#upgrading-from-before-430) shows. A port published on `db` or `redis` stops working once they are on the new network (#1362).
+- If `DATA_ENCRYPTION_KEY` is empty, check that `data/.data_encryption_key` is not: `sudo wc -c data/.data_encryption_key` prints more than 1. An install whose file has always been blank ran without a key until now, and its calendars and AI subscriptions stop on this upgrade. Delete the file and restart, so that Nojoin makes a key. An administrator then enters the Google and Microsoft client IDs and secrets again, unless they are set in `.env`, and people connect their calendars and subscriptions again ([DEPLOYMENT.md](../DEPLOYMENT.md#data_encryption_key-guidance)) (#1366).
 - Do not clear or change the `DATA_ENCRYPTION_KEY` in an existing `.env`, even if it is the example value of earlier releases: the stored calendar and AI subscription sign-ins would become unreadable (#1362).
 
 ## Migration
