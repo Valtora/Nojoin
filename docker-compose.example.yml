@@ -89,6 +89,7 @@ x-worker-base: &worker-base
   restart: unless-stopped
   networks:
     - nojoin_net
+    - data_net
   logging: *default-logging
 
 x-worker-environment: &worker-environment
@@ -101,6 +102,39 @@ x-worker-environment: &worker-environment
   # modules own /usr/local/bin/codex and skip an empty value, so an unset
   # variable falls through to them. Repeating the path here would create a
   # second default to keep in step with the image that installs the binary.
+  NOJOIN_CODEX_PATH: ${NOJOIN_CODEX_PATH:-}
+  XDG_CACHE_HOME: /home/appuser/.cache
+  HF_HOME: /home/appuser/.cache/huggingface
+  OMP_NUM_THREADS: 2
+  MKL_NUM_THREADS: 2
+  OPENBLAS_NUM_THREADS: 2
+  VECLIB_MAXIMUM_THREADS: 2
+  NUMEXPR_NUM_THREADS: 2
+
+# worker-parse opens files other people wrote, so it gets only the settings a
+# parse reads: the database and queue, the AI providers that visual parsing
+# calls, and DATA_ENCRYPTION_KEY, which decrypts the subscription sign-in of a
+# user whose AI runs on their own Claude or ChatGPT plan. The values match the
+# two blocks above.
+x-parse-environment: &parse-environment
+  DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-nojoin}
+  REDIS_URL: redis://:${REDIS_PASSWORD:-change_to_secure_string}@redis:6379/0
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:-change_to_secure_string}@redis:6379/0
+  CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:-change_to_secure_string}@redis:6379/0
+  NOJOIN_UMASK: ${NOJOIN_UMASK:-}
+  LLM_PROVIDER: ${LLM_PROVIDER:-}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  OLLAMA_API_URL: ${OLLAMA_API_URL:-http://host.docker.internal:11434}
+  OLLAMA_CONTEXT_WINDOW: ${OLLAMA_CONTEXT_WINDOW:-}
+  SECONDARY_LLM_PROVIDER: ${SECONDARY_LLM_PROVIDER:-}
+  SECONDARY_GEMINI_API_KEY: ${SECONDARY_GEMINI_API_KEY:-}
+  SECONDARY_OPENAI_API_KEY: ${SECONDARY_OPENAI_API_KEY:-}
+  SECONDARY_ANTHROPIC_API_KEY: ${SECONDARY_ANTHROPIC_API_KEY:-}
+  SECONDARY_OLLAMA_API_URL: ${SECONDARY_OLLAMA_API_URL:-http://host.docker.internal:11434}
+  SECONDARY_OLLAMA_CONTEXT_WINDOW: ${SECONDARY_OLLAMA_CONTEXT_WINDOW:-}
+  DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:-}
   NOJOIN_CODEX_PATH: ${NOJOIN_CODEX_PATH:-}
   XDG_CACHE_HOME: /home/appuser/.cache
   HF_HOME: /home/appuser/.cache/huggingface
@@ -140,7 +174,7 @@ services:
       retries: 5
     restart: unless-stopped
     networks:
-      - nojoin_net
+      - data_net
     logging: *default-logging
 
   redis:
@@ -183,7 +217,7 @@ services:
       retries: 5
     restart: unless-stopped
     networks:
-      - nojoin_net
+      - data_net
     logging: *default-logging
 
   api:
@@ -250,6 +284,7 @@ services:
     restart: unless-stopped
     networks:
       - nojoin_net
+      - data_net
     logging: *default-logging
 
   # Worker lanes: work is split by resource profile so a long GPU job never
@@ -352,9 +387,26 @@ services:
     container_name: nojoin-worker-parse
     image: ghcr.io/valtora/nojoin-worker-io:latest
     depends_on:
-      worker-io:
-        condition: service_started
-    environment: *worker-environment
+      # Its first start creates the folders the tmpfs mounts below cover.
+      # Docker would create a missing one as root.
+      api:
+        condition: service_healthy
+    environment: *parse-environment
+    volumes:
+      # Documents, the subscription CLIs' working folders, its log and
+      # config.json all live under ./data.
+      - ./data:/app/data
+      - model_cache:/home/appuser/.cache
+    # An empty folder in place of each one in ./data that no parse reads. The
+    # files directly in ./data stay readable (docs/DEPLOYMENT.md, "Container
+    # Privileges").
+    tmpfs:
+      - /app/data/recordings:uid=10001,gid=10001,mode=0700,size=1m
+      - /app/data/backups:uid=10001,gid=10001,mode=0700,size=1m
+      - /app/data/temp_uploads:uid=10001,gid=10001,mode=0700,size=1m
+      - /app/data/temp_restores:uid=10001,gid=10001,mode=0700,size=1m
+      - /app/data/restore_staging:uid=10001,gid=10001,mode=0700,size=1m
+      - /app/data/tls:uid=10001,gid=10001,mode=0700,size=1m
     command:
       [
         "celery", "-A", "backend.celery_app.celery_app", "worker",
@@ -394,7 +446,9 @@ services:
     image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     user: "10001:10001"
     read_only: true
-    tmpfs: [/tmp]
+    # Request bodies are collected here, up to 2 MB each. Uploads are not
+    # (nginx/upload.conf). The size keeps them from filling the host's memory.
+    tmpfs: ["/tmp:size=256m"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     ports:
@@ -433,3 +487,8 @@ volumes:
 networks:
   nojoin_net:
     driver: bridge
+  # PostgreSQL and Redis, reached by the api and the workers alone. internal: no
+  # route out, and no published ports.
+  data_net:
+    driver: bridge
+    internal: true

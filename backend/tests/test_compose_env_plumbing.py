@@ -255,6 +255,12 @@ def test_env_example_leaves_llm_provider_empty() -> None:
     assert values["LLM_PROVIDER"] == ""
 
 
+def test_env_example_leaves_the_encryption_key_to_each_install() -> None:
+    """An empty value makes each install generate a key of its own."""
+    values = _compose_dotenv_values(ENV_EXAMPLE_PATH.read_text(encoding="utf-8"))
+    assert values["DATA_ENCRYPTION_KEY"] == ""
+
+
 def test_compose_reads_no_env_example_value_as_a_comment() -> None:
     """.env.example is what an operator copies, so a line Compose misreads
     there is misread on every install made from it. Eight lines kept the
