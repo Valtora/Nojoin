@@ -632,7 +632,7 @@ Keep these controls intact when changing CI, the release workflow, the release s
 | GitHub Actions | `/` | `github-actions` |
 | pip | `/requirements` | `python-dependencies` |
 | npm | `/frontend` | `npm-production`, `npm-development` |
-| Docker | `/docker`, `/frontend` | `docker-base-images` |
+| Docker | `/docker`, `/frontend`, `/demo/server` | `docker-base-images` |
 | Docker Compose | `/`, `/demo` | `compose-images`; nginx only. PostgreSQL and Redis follow a moving tag, and a new major of either is a change to plan, since PostgreSQL's needs a data migration |
 | Go modules | `/proton` | `go-dependencies`; go-proton-api's version tags are ignored, since they predate the API the helper needs and rank above its pinned master pseudo-version |
 

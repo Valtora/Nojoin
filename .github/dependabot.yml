@@ -131,6 +131,7 @@ updates:
     directories:
       - /docker
       - /frontend
+      - /demo/server
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
