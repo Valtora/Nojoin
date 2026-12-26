@@ -26,7 +26,8 @@ from docx.oxml.ns import nsdecls, qn
 from docx.oxml.styles import CT_Styles
 from lxml import etree
 from pdfminer.pdfinterp import PDFPageInterpreter
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session
 
 import backend.worker.tasks.document_rebuild as document_rebuild
@@ -486,6 +487,36 @@ def test_a_document_that_fails_leaves_nothing_in_search(
     _rebuild_index(engine)
     assert _rows(engine, "SELECT count(*) FROM document_pages") == [(2,)]
     assert _rows(engine, "SELECT count(*) FROM context_chunks") == [(0,)]
+
+
+def test_a_document_that_fails_is_locked_before_its_chunks(engine):
+    """The order in which deleting it locks them, or the two could deadlock."""
+    written: list[str] = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def note(_connection, _cursor, statement, *_):
+        if statement.startswith(("UPDATE documents", "DELETE FROM context_chunks")):
+            written.append(statement.split()[0])
+
+    with Session(engine) as session:
+        document = session.get(Document, 1)
+        documents_task._fail(session, document, "Could not be read.")
+
+    assert written == ["UPDATE", "DELETE"]
+    assert _state(engine)[0] == "ERROR"
+
+
+def test_a_document_that_was_read_stays_read_if_the_notes_cannot_be_marked(
+    engine, embedder, monkeypatch
+):
+    def fail(*_):
+        raise OperationalError("UPDATE transcripts", {}, Exception("lock timeout"))
+
+    monkeypatch.setattr(documents_task, "_flag_notes_stale", fail)
+    _parse(engine)
+
+    assert _state(engine) == ("READY", None, None)
+    assert _rows(engine, "SELECT count(*) FROM context_chunks") == [(1,)]
 
 
 def test_a_long_wait_for_the_model_does_not_look_stalled(engine, monkeypatch):

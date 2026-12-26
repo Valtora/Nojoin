@@ -11,6 +11,7 @@ from backend.core.backup import BackupManager
 from backend.core.backup.format import RESTORED_DOCUMENT_INTERRUPTED_MESSAGE
 from backend.tests.backup_harness import (
     TestDocument,
+    TestRecording,
     TestTimelineNote,
     build_test_context,
     patch_backup_manager,
@@ -52,8 +53,33 @@ async def test_a_document_backed_up_before_it_was_read_can_be_read_again(
 
     target = build_test_context(tmp_path / "target")
     patch_backup_manager(monkeypatch, target)
-    if overwrite:
-        await seed_existing_target_recording(target.async_session_maker)
+    # In "add", a meeting the backup does not have, or it would be skipped.
+    await seed_existing_target_recording(
+        target.async_session_maker,
+        **({} if overwrite else {"audio_path": "data/recordings/other.wav"}),
+    )
+    async with target.async_session_maker() as session:
+        session.add(
+            TestRecording(
+                id=103,
+                name="Not in the backup",
+                audio_path="data/recordings/not-in-the-backup.wav",
+                file_size_bytes=2048,
+                status="PROCESSED",
+                user_id=101,
+            )
+        )
+        await session.flush()
+        session.add(
+            TestDocument(
+                recording_id=103,
+                title="queued here",
+                file_path="data/documents/queued-here.pdf",
+                status="PENDING",
+                parse_stage="Queued",
+            )
+        )
+        await session.commit()
     job = {"status": "pending", "progress": "Queued", "error": None}
     monkeypatch.setitem(BackupManager.restore_jobs, "job", job)
     await BackupManager.restore_backup(
@@ -76,5 +102,7 @@ async def test_a_document_backed_up_before_it_was_read_can_be_read_again(
         "note, queued": FAILED,
         "note, waiting for the stop": ("PENDING", None, None),
         "read": ("READY", None, None),
+        # Its own parse is on its way.
+        "queued here": ("PENDING", "Queued", None),
     }
     await target.async_engine.dispose()

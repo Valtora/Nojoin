@@ -497,13 +497,16 @@ def _record_parse_failure(
 
 
 def _fail(session, document: Document, message: str) -> None:
-    # Those stored by an indexing that did not finish: search holds none of a
-    # file that failed.
-    session.execute(delete(ContextChunk).where(ContextChunk.document_id == document.id))
     document.status = DocumentStatus.ERROR
     document.error_message = message
     document.parse_stage = None
     session.add(document)
+    # Before its chunks, the order in which deleting the document locks them:
+    # the other way round, the two could deadlock.
+    session.flush()
+    # Those stored by an indexing that did not finish: search holds none of a
+    # file that failed.
+    session.execute(delete(ContextChunk).where(ContextChunk.document_id == document.id))
     session.commit()
 
 
@@ -845,7 +848,14 @@ def _parse_document(
     session.add(document)
     session.commit()
 
-    _flag_notes_stale(session, document)
+    try:
+        _flag_notes_stale(session, document)
+    except SQLAlchemyError:
+        # The document is read and can be searched, so it has not failed.
+        session.rollback()
+        logger.exception(
+            "Could not mark the notes stale after document %s", document.id
+        )
 
     logger.info(
         "Parsed document %s: %s pages, %s chunks%s",
