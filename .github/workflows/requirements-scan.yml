@@ -123,7 +123,7 @@ jobs:
           - [ ] Raise each package pinned in a \`.txt\` file there.
           - [ ] Refresh \`requirements/backend.lock\`, as [The API Image Lock](${REPO_URL}/blob/main/docs/DEVELOPMENT.md#the-api-image-lock) describes.
 
-          Opened by \`.github/workflows/requirements-scan.yml\`, which updates this issue while it is open. Close it once the fixes are merged.
+          Opened by \`.github/workflows/requirements-scan.yml\`, which updates this issue while it is open. Close it once the fixes are merged: if the next weekly scan still finds an advisory, it opens a new issue.
           EOF
           } > "${body_file}"
 
@@ -132,8 +132,13 @@ jobs:
             --description "A pinned Python package has a published advisory with a fix" \
             --force
 
-          number="$(gh issue list --label requirements-advisory --state open --limit 1 \
-            --json number --jq '.[0].number // empty')"
+          # Among the Actions bot's issues, by label or title, so that editing one
+          # of the two opens no second issue.
+          number="$(gh api "repos/${GH_REPO}/issues?creator=github-actions%5Bbot%5D&state=open&per_page=100" \
+            | jq --arg title "${title}" '
+                map(select(.title == $title
+                  or any(.labels[]; .name == "requirements-advisory")))
+                | .[0].number // empty')"
           if [[ -z "${number}" ]]; then
             gh issue create --title "${title}" --label requirements-advisory \
               --body-file "${body_file}"

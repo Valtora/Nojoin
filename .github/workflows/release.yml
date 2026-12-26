@@ -93,8 +93,7 @@ jobs:
 
       # The two rules scripts/release.py applies before it tags: the commit is
       # on main, and its CI gate passed. A gate that was re-run counts by its
-      # latest result. Every later job needs this one, so a tag on any other
-      # commit gets no signature, no rolling tag and no release.
+      # latest result. The jobs below start only after this one passes.
       - name: Require a commit on main with a green CI gate
         env:
           COMMIT: ${{ steps.release.outputs.commit }}

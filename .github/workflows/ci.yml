@@ -84,6 +84,8 @@ jobs:
               - 'backend/alembic.ini'
               - 'backend/models/**'
               - 'scripts/check_migrations.py'
+              # What the job installs, as the api image runs the chain with it.
+              - 'requirements/backend.lock'
             telemetry:
               - 'telemetry/**'
             demo:
@@ -300,13 +302,13 @@ jobs:
             requirements/lint.txt
 
       # The lock as Dockerfile.api installs it. No CI job builds the image, so
-      # this is where a hash that matches no wheel first fails. lint.txt has no
+      # this is where a hash that matches no wheel first fails. The rest has no
       # hashes and needs a command of its own.
       - name: Install quality dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install --require-hashes --only-binary :all: -r requirements/backend.lock
-          python -m pip install -r requirements/lint.txt
+          python -m pip install -r requirements/lint.txt "$(grep '^pytest==' requirements/test.txt)"
 
       - name: Ruff lint
         run: ruff check .
@@ -322,6 +324,16 @@ jobs:
 
       - name: Type-check stable boundaries
         run: mypy
+
+      # `Backend tests` installs the newest AI SDKs, as the worker images do.
+      # The api image takes the lock's, which this job has. conftest.py needs
+      # the worker's packages, and these tests use none of its fixtures.
+      - name: Check the LLM calls against the api image's SDKs
+        run: >-
+          pytest --noconftest
+          backend/tests/test_llm_services_unified.py::test_anthropic_kwargs_are_accepted_by_the_installed_sdk
+          backend/tests/test_llm_services_unified.py::test_openai_kwargs_are_accepted_by_the_installed_sdk
+          backend/tests/test_llm_services_unified.py::test_gemini_kwargs_are_accepted_by_the_installed_sdk
 
   frontend-lint:
     name: Frontend lint

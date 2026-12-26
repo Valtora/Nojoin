@@ -633,28 +633,50 @@ def scan_third_party(release: Release, env: dict[str, str]) -> None:
     """
     compose = (release.src / "docker-compose.example.yml").read_text(encoding="utf-8")
     for image in third_party_images(compose):
-        # From the registry, because that is the image an operator pulls today;
-        # Docker here may hold an older one under the same tag.
-        scan = subprocess.run(
-            [
-                "trivy", "image", image, "--image-src", "remote", "--quiet",
-                "--scanners", "vuln", "--format", "json", *TRIVY_SCAN, *TRIVY_POLICY,
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-        )  # fmt: skip
-        if scan.returncode != 0:
-            reason = (scan.stderr.strip().splitlines() or ["no output"])[-1]
-            release.third_party.append(f"{image} could not be scanned: {reason}")
-            continue
-        findings = {
-            f"{found['Severity']} {found['VulnerabilityID']} in {found['PkgName']} "
-            f"{found['InstalledVersion']}, fixed in {found['FixedVersion']}"
-            for result in json.loads(scan.stdout).get("Results") or []
-            for found in result.get("Vulnerabilities") or []
-        }
-        release.third_party += [f"{image}: {finding}" for finding in sorted(findings)]
+        try:
+            lines = third_party_findings(image, env)
+        except Exception as error:  # noqa: BLE001 -- boundary: for information only, and Nojoin's own scans are still running
+            lines = [f"could not be scanned: {error!r}"]
+        release.third_party += [f"{image}: {line}" for line in lines]
+
+
+def third_party_findings(image: str, env: dict[str, str]) -> list[str]:
+    """What Trivy warns of and finds in one image, or a line saying it is clean."""
+    # From the registry, because that is the image an operator pulls today;
+    # Docker here may hold an older one under the same tag.
+    scan = subprocess.run(
+        [
+            "trivy", "image", image, "--image-src", "remote", "--no-progress",
+            "--scanners", "vuln", "--format", "json", *TRIVY_SCAN, *TRIVY_POLICY,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )  # fmt: skip
+    if scan.returncode != 0:
+        # The message goes on after its FATAL line, which seldom has the cause.
+        reason = scan.stderr.rpartition("\tFATAL\t")[2]
+        raise ReleaseError(" ".join(reason.split()) or "no output")
+    results = json.loads(scan.stdout).get("Results")
+    if not results:
+        # A clean image still has a result for its packages, so Trivy did not
+        # recognise this one's distribution.
+        raise ReleaseError("Trivy read no packages")
+    findings = {
+        f"{found['Severity']} {found['VulnerabilityID']} in {found['PkgName']} "
+        f"{found['InstalledVersion']}, fixed in {found['FixedVersion']}"
+        for result in results
+        for found in result.get("Vulnerabilities") or []
+    }
+    # Most warnings say what the scan may have missed, for instance because the
+    # distribution is past its support. The one about severities comes with
+    # nearly every scan and says nothing about the image.
+    warnings = [
+        f"warning: {line.split(' WARN ', 1)[1]}"
+        for line in (" ".join(raw.split()) for raw in scan.stderr.splitlines())
+        if " WARN " in line and "Using severities from other vendors" not in line
+    ]
+    return warnings + (sorted(findings) or ["no fixable CRITICAL or HIGH findings"])
 
 
 def wait_healthy(container: str, timeout: int) -> None:

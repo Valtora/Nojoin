@@ -38,17 +38,27 @@ def _load_script():
 release_script = _load_script()
 
 
-@pytest.mark.parametrize("own_image_exit", [0, 1])
-def test_only_nojoins_own_images_can_stop_the_release(
-    monkeypatch, tmp_path, own_image_exit
-):
+def _report(*vulnerabilities):
+    return json.dumps({"Results": [{"Vulnerabilities": list(vulnerabilities)}]})
+
+
+def _scan_images(monkeypatch, tmp_path, redis_scan, own_image_exit=0):
+    """Scan with a clean nginx, a finding in PostgreSQL and the given Redis."""
+    scans = {
+        "nginx": (0, _report(), ""),
+        "pgvector/pgvector": (
+            0,
+            _report(FINDING),
+            "2026-12-26T00:00:00Z\tINFO\tDetected OS\n"
+            "2026-12-26T00:00:00Z\tWARN\tUsing severities from other vendors\n"
+            "2026-12-26T00:00:00Z\tWARN\tThis OS version is no longer supported\n",
+        ),
+        "redis": redis_scan,
+    }
+
     def scan(command, **_):
-        image = command[2]
-        if image.startswith("redis"):
-            return SimpleNamespace(returncode=1, stdout="", stderr="FATAL\nno route\n")
-        found = [FINDING] if image.startswith("pgvector") else []
-        report = {"Results": [{"Vulnerabilities": found}]}
-        return SimpleNamespace(returncode=0, stdout=json.dumps(report), stderr="")
+        returncode, stdout, stderr = scans[command[2].partition(":")[0]]
+        return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
     monkeypatch.setattr(release_script, "WORK_ROOT", tmp_path)
     monkeypatch.setattr(release_script, "run", lambda command, **_: "")
@@ -65,19 +75,40 @@ def test_only_nojoins_own_images_can_stop_the_release(
     release.src.mkdir(parents=True)
     compose = (REPO_ROOT / "docker-compose.example.yml").read_text(encoding="utf-8")
     (release.src / "docker-compose.example.yml").write_text(compose, encoding="utf-8")
+    release_script.scan_images(release)
+    return release.third_party
 
-    if own_image_exit:
-        with pytest.raises(release_script.ReleaseError, match="Trivy gate failed"):
-            release_script.scan_images(release)
-    else:
-        release_script.scan_images(release)
 
-    names = [
-        image.partition(":")[0] for image in release_script.third_party_images(compose)
-    ]
-    assert names == ["nginx", "pgvector/pgvector", "redis"]
-    assert release.third_party == [
+@pytest.mark.parametrize(
+    ("redis_scan", "reason"),
+    [
+        (
+            (1, "", "T\tINFO\tstart\nT\tFATAL\terror:\n\t* remote: no route\n\n"),
+            "ReleaseError('error: * remote: no route')",
+        ),
+        ((0, "", ""), "JSONDecodeError"),
+        ((0, "null", ""), "AttributeError"),
+        # What Trivy writes for an image whose distribution it does not know.
+        ((0, "{}", ""), "Trivy read no packages"),
+        ((0, _report({"VulnerabilityID": "CVE-2026-0002"}), ""), "KeyError"),
+    ],
+)
+def test_no_third_party_scan_stops_the_release(
+    monkeypatch, tmp_path, redis_scan, reason
+):
+    nginx, *postgres, redis = _scan_images(monkeypatch, tmp_path, redis_scan)
+
+    assert nginx.startswith("nginx:")
+    assert nginx.endswith(": no fixable CRITICAL or HIGH findings")
+    assert postgres == [
+        "pgvector/pgvector:pg18-trixie: warning: This OS version is no longer supported",
         "pgvector/pgvector:pg18-trixie: CRITICAL CVE-2026-0001 in libexample 1.0, "
         "fixed in 1.1",
-        "redis:alpine could not be scanned: no route",
     ]
+    assert redis.startswith("redis:alpine: could not be scanned: ")
+    assert reason in redis
+
+
+def test_a_finding_in_nojoins_own_images_stops_the_release(monkeypatch, tmp_path):
+    with pytest.raises(release_script.ReleaseError, match="Trivy gate failed"):
+        _scan_images(monkeypatch, tmp_path, (0, _report(), ""), own_image_exit=1)

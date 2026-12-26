@@ -81,7 +81,8 @@ jobs:
           path: site/dist
           if-no-files-found: error
           include-hidden-files: true
-          retention-days: 1
+          # Long enough to re-run a failed deploy on its own after a weekend.
+          retention-days: 7
 
   deploy:
     name: Deploy
