@@ -1,10 +1,12 @@
 """Async driver over the Claude Agent SDK for CLI OAuth inference.
 
 Runs the Claude Code CLI as a single-turn, tools-off subprocess authenticated by
-the user's subscription OAuth token (env var ``CLAUDE_CODE_OAUTH_TOKEN``). Only
-imported inside the ``worker-io`` image, where Node + the CLI + ``claude_agent_sdk``
-are installed; the SDK is imported lazily inside the call methods so the API and
-the gpu/cpu worker images never load it.
+the user's subscription OAuth token (env var ``CLAUDE_CODE_OAUTH_TOKEN``), in an
+environment built from an allowlist (:mod:`env_scrub`) and, where the kernel
+supports Landlock, in the same sandbox as Codex (:mod:`sandbox`). Only imported
+inside the ``worker-io`` image, where Node + the CLI + ``claude_agent_sdk`` are
+installed; the SDK is imported lazily inside the call methods so the API and the
+gpu/cpu worker images never load it.
 
 Token I/O is synchronous (the worker's native mode): the credential is read and
 persisted with a sync session, and the two genuinely-async operations — the httpx
@@ -20,9 +22,12 @@ import logging
 import os
 import queue
 import re
+import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
 
 from sqlmodel import Session, select
@@ -35,7 +40,9 @@ from backend.models.cli_oauth import (
     CliOAuthProvider,
     CliUsageDaily,
 )
-from backend.processing.cli.env_scrub import scrubbed_environ, subscription_env_payload
+from backend.processing.cli import claude_exec
+from backend.processing.cli.env_scrub import claude_child_env, claude_launch_env
+from backend.processing.cli.sandbox import sandboxed
 from backend.processing.engines.errors import is_task_interruption
 from backend.services.cli_oauth import codex_oauth, oauth
 from backend.services.cli_oauth.persistence import user_cli_dir
@@ -550,27 +557,51 @@ class CliConversationManager:
 
     # ---- async SDK drivers (wrapped by the sync entry points) ----
 
-    def _build_options(
+    @contextmanager
+    def _turn_options(
         self,
         access_token: str,
         model: Optional[str],
         user_id: int,
         *,
         include_partial_messages: bool = False,
-    ):
+    ) -> Iterator[Any]:
+        """The SDK options for one turn, valid inside the block.
+
+        The CLI may write its per-user home, its empty per-user working
+        directory and a temporary directory that lasts for the turn.
+        """
         from claude_agent_sdk import ClaudeAgentOptions  # lazy: SDK only in worker-io
 
-        return ClaudeAgentOptions(
-            env=subscription_env_payload(access_token),
-            cli_path=CLI_PATH,
-            model=model,
-            max_turns=1,
-            allowed_tools=[],
-            setting_sources=[],
-            system_prompt=_SYSTEM_PROMPT,
-            cwd=self._user_cwd(user_id),
-            include_partial_messages=include_partial_messages,
-        )
+        home = self._user_dir(user_id, "claude")
+        workdir = self._user_dir(user_id, "claude-work")
+        with tempfile.TemporaryDirectory(
+            prefix="nojoin-claude-", ignore_cleanup_errors=True
+        ) as tmpdir:
+            env = claude_child_env(access_token, str(home), tmpdir)
+            command = sandboxed(
+                [CLI_PATH], env, write=(home, workdir, Path(tmpdir)), cli="Claude"
+            )
+            yield ClaudeAgentOptions(
+                env=claude_launch_env(command, env),
+                cli_path=claude_exec.__file__,
+                model=model,
+                max_turns=1,
+                # `tools` is what the model is offered, `allowed_tools` only what
+                # it may use without asking. The rest keeps any other source of
+                # tools out: MCP servers and settings files.
+                tools=[],
+                allowed_tools=[],
+                strict_mcp_config=True,
+                setting_sources=[],
+                # The prompt is text to work on, whoever wrote it: the CLI
+                # passes it on as it is and acts on nothing in it.
+                verbatim_prompts=True,
+                extra_args={"no-session-persistence": None},
+                system_prompt=_SYSTEM_PROMPT,
+                cwd=str(workdir),
+                include_partial_messages=include_partial_messages,
+            )
 
     async def _arun_single_turn(  # noqa: PLR0913 - cohesive SDK driver params
         self,
@@ -590,12 +621,11 @@ class CliConversationManager:
             query,
         )
 
-        options = self._build_options(access_token, model, user_id)
         # Images ride inline as content blocks through the SDK's streaming-input
         # mode. This is deliberately NOT the "hand the CLI a file path" route:
         # that would need the Read tool enabled and max_turns raised above one,
         # undoing the tools-off, single-turn posture this manager exists to
-        # keep. Inline blocks leave allowed_tools=[] and max_turns=1 intact.
+        # keep. Inline blocks leave tools=[] and max_turns=1 intact.
         prompt_arg: Any = prompt
         if images:
             prompt_arg = _image_prompt_stream(prompt, images)
@@ -603,7 +633,7 @@ class CliConversationManager:
         result_error: str | None = None
         rate_limit: tuple[Optional[datetime], Optional[str]] | None = None
         turn_usage = _TurnUsage()
-        with scrubbed_environ():
+        with self._turn_options(access_token, model, user_id) as options:
             try:
                 async with asyncio.timeout(timeout):
                     # Drain the generator fully (no early break) so the SDK closes
@@ -647,14 +677,13 @@ class CliConversationManager:
             query,
         )
 
-        options = self._build_options(
-            access_token, model, user_id, include_partial_messages=True
-        )
         streamed_any = False
         result_error: str | None = None
         rate_limit: tuple[Optional[datetime], Optional[str]] | None = None
         turn_usage = _TurnUsage()
-        with scrubbed_environ():
+        with self._turn_options(
+            access_token, model, user_id, include_partial_messages=True
+        ) as options:
             try:
                 async with asyncio.timeout(timeout):
                     async for message in query(prompt=prompt, options=options):
@@ -685,14 +714,14 @@ class CliConversationManager:
         usage_sink.append(turn_usage)
 
     @staticmethod
-    def _user_cwd(user_id: int) -> str:
-        base = user_cli_dir(user_id)
-        base.mkdir(parents=True, exist_ok=True)
+    def _user_dir(user_id: int, name: str) -> Path:
+        path = user_cli_dir(user_id) / name
+        path.mkdir(parents=True, exist_ok=True)
         try:
-            os.chmod(base, 0o700)
+            os.chmod(path, 0o700)
         except OSError:  # best-effort; exotic filesystems may reject chmod
             pass
-        return str(base)
+        return path
 
 
 async def _image_prompt_stream(prompt: str, images: Sequence[VisionImage]):

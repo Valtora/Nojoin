@@ -13,10 +13,10 @@ the registry until every gate has passed:
    10001, volumes seeded as 3.1.0 left them passing through the documented
    upgrade commands, every service healthy or ready, none running a process
    as root or mounting the Docker socket, a version call to the Proton helper
-   in api and worker-io, and every service's log file there), the Codex CLI in worker-io run against a fake endpoint to check it
-   offers no tools (scripts/check_codex_cli.py), and an advisory lookup for the
-   two subscription CLIs in worker-io, since Trivy cannot see into the Codex
-   CLI's native binary.
+   in api and worker-io, and every service's log file there), the Claude and
+   Codex CLIs in worker-io run against a fake endpoint to check they offer no
+   tools (scripts/check_cli_tools.py), and an advisory lookup for the two CLIs,
+   since Trivy cannot see into the Codex CLI's native binary.
 4. Push: the same build again, from cache, with provenance and SBOM
    attestations. Each pushed image config must match the one that was scanned.
 5. Tag: push vX.Y.Z. release.yml then checks the images came from the tag's
@@ -999,24 +999,24 @@ def check_cli_advisories(release: Release) -> None:
     print(f"   advisories: none for {', '.join(versions)}")
 
 
-def check_codex_tools(release: Release) -> None:
-    """Run the worker-io image's Codex CLI against a fake endpoint.
+def check_cli_tools(release: Release) -> None:
+    """Run the worker-io image's Claude and Codex CLIs against a fake endpoint.
 
-    The CLI is unpinned, so a new release of it could stop honouring a switch
-    the driver turns its tools off with. scripts/check_codex_cli.py runs
-    backend/tests/codex_cli_check.py in the image, with no network and no
-    OpenAI account, and fails if a request offers any tool.
+    The CLIs are unpinned, so a new release of one could stop honouring a switch
+    the driver turns its tools off with. scripts/check_cli_tools.py runs
+    backend/tests/claude_cli_check.py and codex_cli_check.py in the image, with
+    no network and no account, and fails if a request offers any tool.
     """
-    log = release.logs / "codex-tools.log"
+    log = release.logs / "cli-tools.log"
     run(
         [
-            sys.executable, str(REPO_ROOT / "scripts" / "check_codex_cli.py"),
-            release.image("worker-io"), "--name", f"{SMOKE_PROJECT}-codex",
+            sys.executable, str(REPO_ROOT / "scripts" / "check_cli_tools.py"),
+            release.image("worker-io"), "--name", f"{SMOKE_PROJECT}-cli",
         ],
         log=log,
     )  # fmt: skip
     passed = sum(line.startswith("PASS ") for line in log.read_text().splitlines())
-    print(f"   codex: {passed} checks passed, no tool offered to any model")
+    print(f"   claude and codex: {passed} checks passed, no tool offered to any model")
 
 
 def run_gates(release: Release) -> None:
@@ -1028,7 +1028,7 @@ def run_gates(release: Release) -> None:
         errors = [error for future in futures if (error := future.exception())]
     if errors:
         raise ReleaseError("\n\n".join(str(error) for error in errors))
-    check_codex_tools(release)
+    check_cli_tools(release)
     check_cli_advisories(release)
 
 
@@ -1176,7 +1176,7 @@ def release_flow(args: argparse.Namespace, timings: list[tuple[str, float]]) -> 
             prepare_worktree(release)
             ensure_builder(release)
             build_layouts(release)
-        with step("Gates: Trivy, smoke, Codex tools, CLI advisories", timings):
+        with step("Gates: Trivy, smoke, CLI tools, CLI advisories", timings):
             run_gates(release)
         if args.dry_run:
             return release

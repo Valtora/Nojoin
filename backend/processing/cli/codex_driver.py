@@ -16,8 +16,8 @@ Codex's own configuration instead (:data:`DISABLED_FEATURES`,
 :data:`CONFIG_OVERRIDES` and a model catalogue with the tool fields cleared,
 :func:`tools_off_catalog`), and ``--strict-config`` makes Codex refuse to start
 if a later release no longer recognises one of those settings. Where the kernel
-supports Landlock the process also runs under :mod:`landlock_exec`, which limits
-it to the system directories, its own per-user directories and outbound HTTPS.
+supports Landlock the process also runs under :mod:`sandbox`, which limits it to
+the system directories, its own per-user directories and outbound HTTPS.
 
 The subscription credential is the stored ``auth.json`` blob, written into a
 per-user ``CODEX_HOME`` for the call, and the child environment is built by
@@ -37,14 +37,11 @@ import asyncio
 import json
 import logging
 import os
-import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterator, Optional, Sequence
-from urllib.parse import urlsplit
 
-from backend.processing.cli import landlock_exec
 from backend.processing.cli.codex_models import debug_models_output
 from backend.processing.cli.env_scrub import codex_child_env
 
@@ -56,6 +53,7 @@ from backend.processing.cli.manager import (
     _TurnUsage,
     _usage_limit_error,
 )
+from backend.processing.cli.sandbox import sandboxed
 from backend.services.cli_oauth.persistence import user_cli_dir
 from backend.utils.vision import VisionImage
 
@@ -126,35 +124,8 @@ CATALOG_TOOLS_OFF: dict[str, Any] = {
     "supports_search_tool": False,
 }
 
-# TCP ports the Landlock ruleset lets Codex connect to: HTTPS for the provider,
-# and DNS, which falls back to TCP for large answers. A proxy set in the
-# environment adds its own port (_connect_ports).
-_CONNECT_PORTS: tuple[int, ...] = (443, 53)
-_PROXY_ENV_VARS: tuple[str, ...] = (
-    "HTTPS_PROXY",
-    "https_proxy",
-    "HTTP_PROXY",
-    "http_proxy",
-    "ALL_PROXY",
-    "all_proxy",
-)
-_PROXY_DEFAULT_PORTS = {"http": 80, "https": 443, "socks5": 1080, "socks5h": 1080}
-# Read-only for Codex under Landlock: the system and its libraries, the CA
-# bundle, resolver and time zone files, and /proc and /sys for its own process
-# and CPU information. Devices it may open for reading and writing.
-_SANDBOX_READ_PATHS: tuple[str, ...] = ("/usr", "/etc", "/proc", "/sys")
-_SANDBOX_DEVICES: tuple[str, ...] = (
-    "/dev/null",
-    "/dev/zero",
-    "/dev/full",
-    "/dev/random",
-    "/dev/urandom",
-)
-
 # The tools-off catalogue, per Codex binary, built once per worker process.
 _catalog_cache: dict[str, str] = {}
-# Whether this process has logged that Landlock is unavailable (logged once).
-_landlock_unavailable_logged: list[bool] = []
 
 _RATE_LIMIT_TOKENS = (
     "429",
@@ -208,7 +179,7 @@ class CodexExecDriver:
             # Codex keeps its temporary files beside its home, the one place
             # outside the work directory the sandbox lets it write.
             env["TMPDIR"] = str(tmpdir)
-            command = _sandboxed(args, env, codex_home, workdir)
+            command = sandboxed(args, env, write=(codex_home, workdir), cli="Codex")
             return_code, stdout, stderr = await self._run(
                 command, prompt, env, timeout, cwd=workdir
             )
@@ -415,7 +386,7 @@ class CodexExecDriver:
             return ""
 
 
-# ---- tools-off catalogue and sandbox ----
+# ---- tools-off catalogue ----
 
 
 def tools_off_catalog() -> str:
@@ -460,65 +431,6 @@ def _write_replacing(path: Path, text: str) -> None:
     finally:
         # Gone already once the rename succeeded.
         Path(temporary).unlink(missing_ok=True)
-
-
-def _connect_ports(env: dict[str, str]) -> list[int]:
-    """The TCP ports Codex may connect to: :data:`_CONNECT_PORTS` and the port
-    of any proxy its environment names."""
-    ports = set(_CONNECT_PORTS)
-    for var in _PROXY_ENV_VARS:
-        value = env.get(var, "").strip()
-        if not value:
-            continue
-        parts = urlsplit(value if "://" in value else f"http://{value}")
-        try:
-            port = parts.port
-        except ValueError:  # a malformed port; Codex cannot use it either
-            continue
-        if port is None:
-            port = _PROXY_DEFAULT_PORTS.get(parts.scheme.lower())
-        if port:
-            ports.add(port)
-    return sorted(ports)
-
-
-def _sandboxed(
-    args: list[str], env: dict[str, str], codex_home: Path, workdir: Path
-) -> list[str]:
-    """Run ``args`` under the Landlock launcher where the kernel supports it.
-
-    Codex may then read the system directories and its own binary's directory,
-    write only its per-user home and work directory, open the listed devices,
-    and connect only to :func:`_connect_ports`. Where Landlock is unavailable
-    the command runs as given, still with every tool off, and the worker logs
-    that once."""
-    if landlock_exec.abi_version() <= 0:
-        if not _landlock_unavailable_logged:
-            _landlock_unavailable_logged.append(True)
-            logger.warning(
-                "Landlock is not available on this kernel, so the Codex CLI "
-                "runs without its file and network restrictions. Its tools "
-                "are still switched off."
-            )
-        return args
-    read = list(_SANDBOX_READ_PATHS)
-    # A NOJOIN_CODEX_PATH outside /usr: open the binary's own directory, or the
-    # package around it when that directory is a bin/ (the npm wrapper finds
-    # the native binary beside it), never the root.
-    binary_dir = os.path.dirname(os.path.realpath(args[0]))
-    if os.path.basename(binary_dir) == "bin":
-        binary_dir = os.path.dirname(binary_dir)
-    if binary_dir not in ("", "/") and binary_dir not in read:
-        read.append(binary_dir)
-    command = [sys.executable, "-I", landlock_exec.__file__]
-    for path in read:
-        command += ["--read", path]
-    for path in _SANDBOX_DEVICES:
-        command += ["--device", path]
-    command += ["--write", str(codex_home), "--write", str(workdir)]
-    for port in _connect_ports(env):
-        command += ["--connect-port", str(port)]
-    return [*command, "--", *args]
 
 
 # ---- tolerant JSONL parsing (see module docstring) ----

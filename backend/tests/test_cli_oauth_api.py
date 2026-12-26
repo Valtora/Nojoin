@@ -167,8 +167,9 @@ class _FakeCodexLogin:
     def __init__(self):
         self.state: dict | None = None  # what read_login_state returns
         self.dispatched: list = []
-        # /start clears state then dispatches the worker task, which publishes the
-        # awaiting state; send_task stands in for that publish.
+        # /start begins a new attempt then dispatches the worker task, which
+        # publishes the awaiting state; send_task stands in for that publish.
+        self.attempts = 0
         self.on_dispatch_state: dict | None = None
 
     def send_task(self, name, args=None, **kwargs):
@@ -180,25 +181,27 @@ class _FakeCodexLogin:
     async def read_login_state(self, user_id):
         return self.state
 
-    async def clear_login_state(self, user_id):
-        self.state = None
+    async def begin_login(self, user_id):
+        self.attempts += 1
+        self.state = {"status": "starting", "attempt": f"attempt-{self.attempts}"}
+        return self.state["attempt"]
 
 
 def _patch_codex(fake: _FakeCodexLogin):
     originals = {
         "read_login_state": codex_oauth.read_login_state,
-        "clear_login_state": codex_oauth.clear_login_state,
+        "begin_login": codex_oauth.begin_login,
         "send_task": celery_app.send_task,
     }
     codex_oauth.read_login_state = fake.read_login_state
-    codex_oauth.clear_login_state = fake.clear_login_state
+    codex_oauth.begin_login = fake.begin_login
     celery_app.send_task = fake.send_task
     return originals
 
 
 def _restore_codex(originals):
     codex_oauth.read_login_state = originals["read_login_state"]
-    codex_oauth.clear_login_state = originals["clear_login_state"]
+    codex_oauth.begin_login = originals["begin_login"]
     celery_app.send_task = originals["send_task"]
 
 
@@ -371,7 +374,37 @@ def test_start_codex_dispatches_login():
                     fake.dispatched[0][0]
                     == "backend.worker.tasks.codex_device_login_task"
                 )
-                assert fake.dispatched[0][1] == [1]
+                assert fake.dispatched[0][1] == [1, "attempt-1"]
+        finally:
+            await engine.dispose()
+            _restore_codex(originals)
+
+    asyncio.run(_run())
+
+
+def test_starting_again_is_allowed_at_once_up_to_a_limit():
+    """A user who closed the dialog starts a new attempt straight away; the
+    eleventh start in ten minutes is refused and dispatches nothing."""
+
+    async def _run():
+        fake = _FakeCodexLogin()
+        originals = _patch_codex(fake)
+        engine, _maker, app = await _build_app()
+        try:
+            transport = ASGITransport(app=app)
+            async with AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as ac:
+                codes = [
+                    (
+                        await ac.post("/cli-oauth/start", json={"provider": "codex"})
+                    ).status_code
+                    for _ in range(11)
+                ]
+                assert codes == [200] * 10 + [429]
+                assert [args for _, args in fake.dispatched] == [
+                    [1, f"attempt-{number}"] for number in range(1, 11)
+                ]
         finally:
             await engine.dispose()
             _restore_codex(originals)
@@ -389,8 +422,8 @@ def test_poll_codex_maps_login_state():
             async with AsyncClient(
                 transport=transport, base_url="http://testserver"
             ) as ac:
-                # Task still starting (no state) -> pending, keep polling.
-                fake.state = None
+                # Task still starting -> pending, keep polling.
+                fake.state = {"status": "starting", "attempt": "attempt-1"}
                 r0 = await ac.post("/cli-oauth/poll", json={"provider": "codex"})
                 assert r0.json()["status"] == "pending"
 

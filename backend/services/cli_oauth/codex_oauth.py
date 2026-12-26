@@ -14,12 +14,16 @@ header-gated protocol a bare httpx client cannot reproduce. This module holds:
 from __future__ import annotations
 
 import json
+import logging
+import uuid
 from typing import Optional
 
 import httpx
 
 from backend.core.redis import get_redis_url
 from backend.services.cli_oauth.oauth import CliOAuthExchangeError, OAuthTokens
+
+logger = logging.getLogger(__name__)
 
 # Public Codex CLI OAuth client (constant baked into the CLI; not a secret).
 OPENAI_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -28,7 +32,8 @@ TOKEN_URL = "https://auth.openai.com/oauth/token"  # refresh (confirmed in binar
 _STATE_TTL_SECONDS = 1000  # a little over the code's ~15-minute lifetime
 _REQUEST_TIMEOUT_SECONDS = 30.0
 
-# Device-login state values (worker publishes, API reads).
+# Device-login state values (the API writes the first, the worker the others).
+STATUS_STARTING = "starting"
 STATUS_AWAITING = "awaiting"
 STATUS_CONNECTED = "connected"
 STATUS_FAILED = "failed"
@@ -75,21 +80,59 @@ async def refresh_tokens(refresh_token: str) -> OAuthTokens:
 # --- device-login state channel (Redis) ---
 # The worker publishes progress (awaiting -> connected/failed); the API reads it
 # so the browser can show the verification URL + code and detect completion.
+#
+# The state names the sign-in it belongs to, and a user has one state, so a user
+# has one current sign-in: starting another replaces it, and the worker ends a
+# sign-in that is no longer current (login_is_current).
 
 
 def _login_key(user_id: int) -> str:
     return f"nojoin:cli_oauth:codex:login:{user_id}"
 
 
-def publish_login_state(user_id: int, state: dict) -> None:
-    """Worker side (sync): set the current device-login state."""
+async def begin_login(user_id: int) -> str:
+    """API side (async): make a new sign-in the user's current one, in place of
+    any other, and return its id."""
+    import redis.asyncio as redis
+
+    attempt = uuid.uuid4().hex
+    state = {"status": STATUS_STARTING, "attempt": attempt}
+    client = redis.from_url(get_redis_url(), decode_responses=True)
+    try:
+        await client.set(_login_key(user_id), json.dumps(state), ex=_STATE_TTL_SECONDS)
+    finally:
+        await client.aclose()
+    return attempt
+
+
+def publish_login_state(user_id: int, attempt: str, state: dict) -> None:
+    """Worker side (sync): set the state of sign-in ``attempt``."""
+    import redis as sync_redis
+
+    payload = json.dumps({**state, "attempt": attempt})
+    client = sync_redis.from_url(get_redis_url(), decode_responses=True)
+    try:
+        client.set(_login_key(user_id), payload, ex=_STATE_TTL_SECONDS)
+    finally:
+        client.close()
+
+
+def login_is_current(user_id: int, attempt: str) -> bool:
+    """Worker side (sync): whether ``attempt`` is still the user's sign-in.
+
+    True when Redis cannot say, so a passing fault does not end a sign-in the
+    user is about to approve."""
     import redis as sync_redis
 
     client = sync_redis.from_url(get_redis_url(), decode_responses=True)
     try:
-        client.set(_login_key(user_id), json.dumps(state), ex=_STATE_TTL_SECONDS)
+        raw = client.get(_login_key(user_id))
+    except sync_redis.RedisError as exc:
+        logger.warning("Could not read the Codex sign-in state: %s", exc)
+        return True
     finally:
         client.close()
+    return bool(raw) and json.loads(raw).get("attempt") == attempt
 
 
 async def read_login_state(user_id: int) -> Optional[dict]:
@@ -102,16 +145,6 @@ async def read_login_state(user_id: int) -> Optional[dict]:
     finally:
         await client.aclose()
     return json.loads(raw) if raw else None
-
-
-async def clear_login_state(user_id: int) -> None:
-    import redis.asyncio as redis
-
-    client = redis.from_url(get_redis_url(), decode_responses=True)
-    try:
-        await client.delete(_login_key(user_id))
-    finally:
-        await client.aclose()
 
 
 # --- Codex model catalogue cache (Redis) ---
