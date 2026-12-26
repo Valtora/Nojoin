@@ -43,6 +43,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The dashboard shows only your own tags on a meeting you share (#1366).
 - A document that takes the server too long or too much memory to read keeps the pages read so far, with a warning on its card that says how many and what to do. It is marked failed if no page could be read, or if a Word, PowerPoint or Excel file unpacks to far more than a real document holds. Waiting for your AI model does not count towards the time. Word files with a great many paragraphs are read much faster (#1371).
 - A PDF page whose tables take more than 20 seconds to find keeps its text without them, and the card says so (#1371).
+- An attached document that was still being read when a backup was taken is restored as failed, so **Parse again** works on it, where it could stay in progress for good (#1371).
 - If the API stops during an upload, that upload counts towards the user's limit on uploads at once for two more minutes, where it used to count until Redis was cleared (#1371).
 
 ### Notes and AI providers

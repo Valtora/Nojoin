@@ -270,11 +270,13 @@ def test_captures_are_queued_as_processing_starts_or_for_a_local_model_as_it_end
     assert steps == queued_at
 
 
-def test_the_index_rebuild_leaves_a_waiting_image_to_its_vision_read(
+def test_the_index_rebuild_leaves_an_unread_image_to_its_vision_read(
     session: Session, stub_celery_dispatch: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session.execute(text(DOCUMENT_PAGES_SCHEMA))
     _file(session, 1)
+    # Its switch, turned off and on, reads this one again.
+    _file(session, 2, status=DocumentStatus.ERROR)
     task = document_rebuild.rebuild_recording_index_task
     monkeypatch.setattr(task, "_session", session, raising=False)
 
@@ -284,3 +286,4 @@ def test_the_index_rebuild_leaves_a_waiting_image_to_its_vision_read(
         "backend.worker.tasks.index_transcript_task"
     ]
     assert awaits_stop(session.get(Document, 1))
+    assert session.get(Document, 2).status == DocumentStatus.ERROR

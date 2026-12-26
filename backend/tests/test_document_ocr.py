@@ -170,7 +170,6 @@ def _writer(monkeypatch, *, ocr_result):
         backend=None,
         use_vision=False,
         is_rendered=True,
-        already_parsed=0,
     )
 
 

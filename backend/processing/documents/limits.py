@@ -135,6 +135,10 @@ def stopped_after(seconds: float, error: Exception) -> Iterator[None]:
     Blocks may nest: the one whose time ends first is stopped, and an outer one
     keeps the time it had left. The signal reaches Python code only, so a call
     into native code is stopped once it returns.
+
+    A signal that arrives as a ``with`` block starts or ends waits for the next
+    one. Raised there, before the block's own clean-up has begun, it would leave
+    this timer and the limits around it in place.
     """
     outer_left = signal.getitimer(signal.ITIMER_REAL)[0]
     if not _in_main_thread() or 0 < outer_left <= seconds:
@@ -144,15 +148,16 @@ def stopped_after(seconds: float, error: Exception) -> Iterator[None]:
     over = False
 
     def stop(signum, frame):
-        if not over:
+        between_blocks = frame and frame.f_code.co_name in ("__enter__", "__exit__")
+        if not over and not between_blocks:
             raise error
 
     started = time.monotonic()
     outer_stop = signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, seconds, _STOP_AGAIN_SECONDS)
     try:
         # Two of them, so that a signal in the first still ends the timer.
         try:
+            signal.setitimer(signal.ITIMER_REAL, seconds, _STOP_AGAIN_SECONDS)
             yield
         finally:
             over = True

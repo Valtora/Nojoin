@@ -4,11 +4,12 @@ import logging
 
 from celery.exceptions import WorkerLostError
 from celery.signals import task_failure
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.core.db import sync_engine
+from backend.models.context_chunk import ContextChunk
 from backend.models.document import Document, DocumentStatus
 from backend.processing.documents import WORKER_LOST
 
@@ -35,7 +36,7 @@ def fail_document_of_lost_worker(
     logger.error("The worker reading document %s ended: %s", document_id, exception)
     session = Session(sync_engine)
     try:
-        session.execute(
+        failed = session.execute(
             update(Document)
             .where(Document.id == document_id)
             .where(Document.status == DocumentStatus.PROCESSING)
@@ -45,6 +46,11 @@ def fail_document_of_lost_worker(
                 parse_stage=None,
             )
         )
+        if failed.rowcount:
+            # Search holds none of a file that failed.
+            session.execute(
+                delete(ContextChunk).where(ContextChunk.document_id == document_id)
+            )
         session.commit()
     except SQLAlchemyError:
         # Left in progress: it can be parsed again once it looks stalled.

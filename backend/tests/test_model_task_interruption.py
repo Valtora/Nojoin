@@ -60,6 +60,7 @@ from backend.tests.test_meeting_edge_toggle import (
     _live_edge_session,
     _run_live_edge_refresh,
 )
+from backend.tests.test_reprocess import CONTEXT_CHUNKS_SCHEMA
 from backend.utils import long_meeting_captures, notes_templates
 from backend.utils.canonical_pipeline import core as canonical_core
 from backend.utils.capture_placement import MeetingCapture
@@ -779,7 +780,7 @@ def parse_agenda(monkeypatch, tmp_path):
     parses it through the task with the text model raising ``error``."""
     engine = create_engine(f"sqlite:///{tmp_path / 'documents.sqlite'}")
     with engine.begin() as connection:
-        for schema in (DOCUMENTS_SCHEMA, DOCUMENT_PAGES_SCHEMA):
+        for schema in (DOCUMENTS_SCHEMA, DOCUMENT_PAGES_SCHEMA, CONTEXT_CHUNKS_SCHEMA):
             connection.execute(text(schema))
     path = tmp_path / "agenda.md"
     path.write_text("# Agenda\n\nShip the release on Friday.\n", encoding="utf-8")

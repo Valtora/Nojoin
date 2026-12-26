@@ -25,7 +25,7 @@ import os
 import time
 from typing import Callable, ContextManager, Iterable, Iterator, List, Optional
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import select
@@ -139,16 +139,6 @@ def _resolve_backend_for_document(
             "Could not build an LLM backend for document parsing: %s", e, exc_info=True
         )
         return None, "the AI provider could not be reached. Check the server logs."
-
-
-def _existing_page_numbers(session, document_id: int) -> set[int]:
-    """Page numbers already stored, so a resumed parse skips them."""
-    rows = session.exec(
-        select(DocumentPage.page_number).where(  # noqa: F405
-            DocumentPage.document_id == document_id
-        )
-    ).all()
-    return set(rows)
 
 
 def _transcribe_batch(  # noqa: PLR0913 - one callback per thing the writer counts
@@ -369,11 +359,7 @@ def _index_stored_pages(session, document: Document, writer: "_PageWriter") -> i
 
 
 def _clear_previous_parse(session, document: Document) -> None:
-    """Drop pages and chunks from an earlier parse of the same document.
-
-    Used by an explicit re-parse. A resumed parse must NOT call this: the whole
-    point of persisting pages incrementally is that they survive a restart.
-    """
+    """Drop pages and chunks from an earlier parse of the same document."""
     for chunk in session.exec(
         select(ContextChunk).where(ContextChunk.document_id == document.id)  # noqa: F405
     ).all():
@@ -416,11 +402,13 @@ def process_document_task(
 ):
     """Parse an uploaded document into pages, then embed those pages.
 
-    ``force_reparse`` discards any previous result first. The task reads only a
-    document still waiting for it, so a second message for one file, as from its
-    switch turned off and on while it was queued, does nothing: two reads at once
-    would each fail on the other's pages. Visual analysis runs on the AI settings
-    of ``requested_by_user_id``, who uploaded or reparsed it.
+    The task reads only a document still waiting for it, so a second message for
+    one file, as from its switch turned off and on while it was queued, does
+    nothing: two reads at once would each fail on the other's pages. Either
+    message may be the one that reads, an older one included, so each discards
+    any previous result first. ``force_reparse`` is what messages have always
+    carried and changes nothing. Visual analysis runs on the AI settings of
+    ``requested_by_user_id``, who asked for the read in that message.
     """
     session = self.session
     document = session.get(Document, document_id)
@@ -445,8 +433,7 @@ def process_document_task(
         session.add(document)
         session.commit()
 
-        if force_reparse:
-            _clear_previous_parse(session, document)
+        _clear_previous_parse(session, document)
 
         file_path = confined_document_path(document.file_path)
         if not file_path or not os.path.exists(file_path):
@@ -468,7 +455,7 @@ def _record_parse_failure(
 
     The failure may have aborted the session's transaction, as a failed insert
     does, so it is rolled back before the session is used again. Whatever the
-    parse wrote and had not committed goes with it; a resumed parse redoes it.
+    parse wrote and had not committed goes with it.
     """
     try:
         session.rollback()
@@ -510,6 +497,9 @@ def _record_parse_failure(
 
 
 def _fail(session, document: Document, message: str) -> None:
+    # Those stored by an indexing that did not finish: search holds none of a
+    # file that failed.
+    session.execute(delete(ContextChunk).where(ContextChunk.document_id == document.id))
     document.status = DocumentStatus.ERROR
     document.error_message = message
     document.parse_stage = None
@@ -534,14 +524,12 @@ class _PageWriter:
         backend,
         use_vision: bool,
         is_rendered: bool,
-        already_parsed: int,
         limits: Optional[DocumentLimits] = None,
     ) -> None:
         self._session = session
         self._document = document
         self._backend = backend
         self._is_rendered = is_rendered
-        self._already_parsed = already_parsed
         self._limits = limits or DocumentLimits()
         self.use_vision = use_vision
         self.warning: Optional[str] = None
@@ -566,12 +554,12 @@ class _PageWriter:
         # before the batch begins. A set of page numbers rather than a tally:
         # a page reports either from the vision callback or at persist time, and
         # counting it against `stored` as well would double it.
-        self._batch_base = already_parsed
+        self._batch_base = 0
         self._settled: set[int] = set()
 
     @property
     def pages_read(self) -> int:
-        return self._already_parsed + len(self.stored)
+        return len(self.stored)
 
     def keep_alive(self) -> None:
         """Show that the parse is running, at most once in ``KEEP_ALIVE_SECONDS``.
@@ -689,7 +677,7 @@ class _PageWriter:
     def flush(self, batch: List) -> None:
         if not batch:
             return
-        self._batch_base = self._already_parsed + len(self.stored)
+        self._batch_base = len(self.stored)
         self._settled = set()
         self.keep_alive()
         # Every parser's text passes here, and any of them can yield a NUL,
@@ -698,7 +686,6 @@ class _PageWriter:
         for page_source in batch:
             page_source.text = strip_nul(page_source.text or "")
             page_source.title = without_nul(page_source.title)
-            self.pages_without_tables += page_source.tables_left_out
         transcriptions = self._transcriptions(batch)
 
         for page_source in batch:
@@ -711,6 +698,8 @@ class _PageWriter:
                     page_source, vision_text, is_rendered_page=self._is_rendered
                 )
             else:
+                # The model's text would have replaced the page, tables included.
+                self.pages_without_tables += page_source.tables_left_out
                 # Tier two. Reached when vision is off, unavailable, or declined
                 # this page; a page that OCR also cannot read keeps whatever
                 # structural text the format gave it.
@@ -810,20 +799,16 @@ def _parse_document(
     session.add(document)
     session.commit()
 
-    already_parsed = _existing_page_numbers(session, document.id)
     writer = _PageWriter(
         session,
         document,
         backend=backend,
         use_vision=use_vision,
         is_rendered=is_rendered,
-        already_parsed=len(already_parsed),
         limits=limits,
     )
 
-    writer.read(
-        page for page in source.pages() if page.page_number not in already_parsed
-    )
+    writer.read(source.pages())
     if writer.stopped_by is not None:
         if not writer.pages_read:
             raise DocumentLimitError(writer.stopped_by)

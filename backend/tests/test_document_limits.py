@@ -5,6 +5,7 @@ The limits are lowered here, so every file made is small.
 
 from __future__ import annotations
 
+import contextlib
 import signal
 import struct
 import subprocess
@@ -46,6 +47,7 @@ from backend.processing.documents import (
 )
 from backend.processing.documents.limits import stopped_after
 from backend.processing.documents.types import DocumentSource, PageSource
+from backend.processing.documents.vision import PageTranscription
 from backend.tests.sqlite_schemas import DOCUMENT_PAGES_SCHEMA, DOCUMENTS_SCHEMA
 from backend.tests.test_document_parsing import _pdf_canvas
 from backend.tests.test_reprocess import CONTEXT_CHUNKS_SCHEMA
@@ -233,6 +235,29 @@ def test_a_limit_within_another_leaves_the_outer_one_its_time():
     assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
 
 
+def test_a_limit_reached_as_its_block_ends_leaves_no_timer():
+    """The signal is delivered as the block's ``__exit__`` begins."""
+
+    class Late(Exception):
+        pass
+
+    def deliver(frame, event, arg):
+        if event == "call" and frame.f_code.co_name == "__exit__":
+            sys.setprofile(None)
+            signal.getsignal(signal.SIGALRM)(signal.SIGALRM, frame)
+
+    handler = signal.getsignal(signal.SIGALRM)
+    try:
+        with contextlib.suppress(Late), stopped_after(60, Late()):
+            sys.setprofile(deliver)
+        after = signal.getitimer(signal.ITIMER_REAL)[0]
+        assert (after, signal.getsignal(signal.SIGALRM)) == (0, handler)
+    finally:
+        sys.setprofile(None)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, handler)
+
+
 @pytest.fixture
 def slow_first_page(tmp_path, monkeypatch) -> str:
     """A PDF with a table on each of two pages, the first never laid out."""
@@ -367,6 +392,16 @@ def _parse(engine, *, again: bool = False) -> None:
         task._session = None
 
 
+def _rebuild_index(engine) -> None:
+    task = document_rebuild.rebuild_recording_index_task
+    task._session = Session(engine)
+    try:
+        task.run(10)
+    finally:
+        task._session.close()
+        task._session = None
+
+
 def _set_status(engine, status: str) -> None:
     with engine.begin() as connection:
         connection.execute(text("UPDATE documents SET status = :s"), {"s": status})
@@ -411,6 +446,91 @@ def test_a_parse_with_no_page_read_fails_and_parses_when_tried_again(engine):
     _set_status(engine, "PENDING")
     _parse(engine, again=True)
     assert _state(engine) == ("READY", None, None)
+
+
+def test_an_older_message_reads_the_whole_file_again(engine, embedder):
+    """A Parse again leaves the document waiting, and any message may take it."""
+    _parse(engine)
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE document_pages SET content = 'Old text'"))
+    _set_status(engine, "PENDING")
+
+    _parse(engine, again=False)
+
+    ((page,),) = _rows(engine, "SELECT content FROM document_pages")
+    ((chunk,),) = _rows(engine, "SELECT content FROM context_chunks")
+    assert "Ship the release" in page and "Ship the release" in chunk
+
+
+def test_a_document_that_fails_leaves_nothing_in_search(
+    engine, embedder, monkeypatch, stub_celery_dispatch
+):
+    """The first page is indexed and stored when the second one fails."""
+    monkeypatch.setattr(documents_task, "KEEP_ALIVE_SECONDS", 0)
+    _scan(monkeypatch, 2)
+    indexed: list = []
+
+    def fail_on_the_second_page():
+        indexed.extend(_rows(engine, "SELECT count(*) FROM context_chunks"))
+        if len(indexed) == 2:
+            raise RuntimeError("no text model")
+
+    embedder.before_each = fail_on_the_second_page
+    _parse(engine)
+
+    assert indexed == [(0,), (1,)]
+    assert _state(engine)[0] == "ERROR"
+    assert _rows(engine, "SELECT count(*) FROM context_chunks") == [(0,)]
+
+    embedder.before_each = lambda: None
+    _rebuild_index(engine)
+    assert _rows(engine, "SELECT count(*) FROM document_pages") == [(2,)]
+    assert _rows(engine, "SELECT count(*) FROM context_chunks") == [(0,)]
+
+
+def test_a_long_wait_for_the_model_does_not_look_stalled(engine, monkeypatch):
+    monkeypatch.setattr(documents_task, "KEEP_ALIVE_SECONDS", 0.05)
+    monkeypatch.setattr(
+        documents_task, "_resolve_vision", lambda *_: (object(), True, None)
+    )
+    written_meanwhile: list[bool] = []
+
+    def slow_model(*_, **__):
+        query = "SELECT updated_at FROM documents"
+        before, give_up_at = _rows(engine, query), time.monotonic() + 5
+        while _rows(engine, query) == before and time.monotonic() < give_up_at:
+            time.sleep(0.01)
+        written_meanwhile.append(_rows(engine, query) != before)
+        return PageTranscription(text="A chart of sales.")
+
+    monkeypatch.setattr(documents_task, "transcribe_page", slow_model)
+    _scan(monkeypatch, 1)
+
+    _parse(engine)
+
+    assert written_meanwhile == [True]
+
+
+def test_only_a_page_that_keeps_its_own_text_misses_its_tables(engine, monkeypatch):
+    """The model's text, tables included, takes the place of page 1."""
+    image = VisionImage(data=b"page", media_type="image/png")
+    pages = [
+        PageSource(number, text="Total 12", images=[image], tables_left_out=True)
+        for number in (1, 2)
+    ]
+    source = DocumentSource(page_count=2, pages=lambda: iter(pages))
+    monkeypatch.setattr(documents_task, "is_rendered_page_format", lambda _: True)
+    monkeypatch.setattr(documents_task, "open_document", lambda *_, **__: source)
+    monkeypatch.setattr(
+        documents_task, "_resolve_vision", lambda *_: (object(), True, None)
+    )
+    monkeypatch.setattr(
+        documents_task, "_transcribe_batch", lambda *_, **__: {1: "| Total | 12 |"}
+    )
+
+    _parse(engine)
+
+    assert "left out the tables on 1 page," in _outcome(engine)[1]
 
 
 def test_pages_read_before_a_limit_are_kept_and_indexed(engine, embedder, monkeypatch):
@@ -504,13 +624,7 @@ def test_the_index_rebuild_queues_a_parse_as_the_api_does(
     """The parse takes only a document that waits for it, and one being read is
     indexed by its own parse."""
     _set_status(engine, status)
-    task = document_rebuild.rebuild_recording_index_task
-    task._session = Session(engine)
-    try:
-        task.run(10)
-    finally:
-        task._session.close()
-        task._session = None
+    _rebuild_index(engine)
 
     parses = [name for name, *_ in stub_celery_dispatch if "document" in name]
     assert len(parses) == messages
@@ -529,6 +643,7 @@ def test_a_document_whose_worker_ended_is_marked_failed(
     engine, monkeypatch, status, error, expected
 ):
     monkeypatch.setattr(lost_parses, "sync_engine", engine)
+    _parse(engine)
     with engine.begin() as connection:
         connection.execute(
             text("UPDATE documents SET status = :s, parse_stage = 'Reading pages'"),
@@ -543,6 +658,8 @@ def test_a_document_whose_worker_ended_is_marked_failed(
     )
 
     assert _state(engine) == expected
+    left_in_search = 0 if expected[0] == "ERROR" else 1
+    assert _rows(engine, "SELECT count(*) FROM context_chunks") == [(left_in_search,)]
 
 
 def test_a_long_page_is_embedded_one_chunk_at_a_time(embedder, monkeypatch):

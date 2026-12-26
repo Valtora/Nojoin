@@ -360,7 +360,6 @@ def _progress_writer(monkeypatch, *, use_vision, transcriptions=None, ocr=None):
         backend=object(),
         use_vision=use_vision,
         is_rendered=True,
-        already_parsed=0,
     )
     return writer, session
 

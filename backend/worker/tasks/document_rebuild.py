@@ -61,8 +61,11 @@ def rebuild_recording_index_task(self, recording_id: int):
         ).all()
 
         if not pages:
-            if not feeds_notes(document):
-                # A note's file switched off was never parsed: nothing to embed.
+            if not feeds_notes(document) or (
+                document.note_id and document.status == DocumentStatus.ERROR
+            ):
+                # One switched off was never parsed: nothing to embed. One that
+                # failed is read again by its switch, visual analysis included.
                 continue
             # Parsed before pages were stored, so there is no text to re-embed.
             # Structural only: a silent re-run of visual parsing on upgrade
@@ -78,6 +81,9 @@ def rebuild_recording_index_task(self, recording_id: int):
         ).all():
             session.delete(chunk)
         session.commit()
+        if document.status == DocumentStatus.ERROR:
+            # Pages of a parse that failed: search holds none of that file.
+            continue
 
         for page in pages:
             _index_page(session, document, page)
