@@ -24,10 +24,17 @@ class _ScalarResult:
         return self._value
 
 
+class _SqliteBind:
+    dialect = SimpleNamespace(name="sqlite")
+
+
 class _FakeWritableSession:
     def __init__(self, execute_results: list[object] | None = None):
         self._execute_results = list(execute_results or [])
         self.added: list[object] = []
+
+    def get_bind(self):
+        return _SqliteBind()
 
     async def execute(self, statement):
         if not self._execute_results:
@@ -226,15 +233,24 @@ async def test_register_user_uses_with_for_update(
                 expires_at=None,
                 max_uses=1,
                 used_count=0,
+                created_by_id=7,
             )
             self.added = []
+
+        def get_bind(self):
+            return _SqliteBind()
+
+        async def get(self, model, pk):
+            return SimpleNamespace(
+                id=pk, role=UserRole.ADMIN, is_superuser=False, is_active=True
+            )
 
         async def execute(self, statement):
             executed_queries.append(statement)
             if "invitations" in str(statement.compile()):
                 return _ScalarResult(self.invitation)
             else:
-                return _ScalarResult(None)
+                return SimpleNamespace(all=lambda: [])
 
         def add(self, value):
             self.added.append(value)

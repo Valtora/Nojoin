@@ -133,9 +133,9 @@ async function advanceToAccount(
   await screen.findByLabelText("Username");
 }
 
-function fillAccount(password = "supersecret") {
+function fillAccount(password = "supersecret", username = "admin") {
   fireEvent.change(screen.getByLabelText("Username"), {
-    target: { value: "admin" },
+    target: { value: username },
   });
   fireEvent.change(screen.getByLabelText("Password"), {
     target: { value: password },
@@ -146,9 +146,12 @@ function fillAccount(password = "supersecret") {
 }
 
 /** ... -> AI step, with the account created. */
-async function advanceToAi(config: Record<string, unknown> = CONFIGURED_GEMINI) {
+async function advanceToAi(
+  config: Record<string, unknown> = CONFIGURED_GEMINI,
+  username?: string,
+) {
   await advanceToAccount(config);
-  fillAccount();
+  fillAccount(undefined, username);
   fireEvent.click(screen.getByText("Create account"));
   await screen.findByText("AI Configuration");
 }
@@ -175,7 +178,10 @@ describe("SetupPage", () => {
       ffprobe_path: null,
     });
     setupSystem.mockResolvedValue({ initialized: true });
-    login.mockResolvedValue({});
+    // The server stores and answers with the trimmed name.
+    login.mockImplementation(async (username: string) => ({
+      username: username.trim(),
+    }));
     getSettings.mockResolvedValue({ llm_provider: "gemini" });
     updateSettings.mockResolvedValue({});
     getDownloadProgress.mockResolvedValue({
@@ -625,7 +631,7 @@ describe("SetupPage", () => {
 
     it("resumes at the AI step once the account exists", async () => {
       const { unmount } = renderWithProviders(<SetupPage />);
-      await advanceToAi(NO_PROVIDER);
+      await advanceToAi(NO_PROVIDER, " admin ");
 
       reload(unmount);
 

@@ -16,6 +16,7 @@ from backend.core import security
 from backend.core.oidc_config import PasswordLoginPolicy, get_password_login_policy
 from backend.models.user import User, UserRole, needs_legal_acceptance
 from backend.services.jwt_revocation_service import revoke_jwt_by_payload
+from backend.services.usernames import stored_form
 from backend.utils.rate_limit import enforce_rate_limit
 
 router = APIRouter()
@@ -58,6 +59,22 @@ def password_login_allowed_for(user: User) -> bool:
     return True
 
 
+async def _account_named(db: AsyncSession, typed: str) -> User | None:
+    """The account with this username, matched as stored, capitals included.
+
+    A name found nowhere as typed is tried once more as a new one is stored. A
+    password manager keeps what was typed at registration, a trailing space
+    included, and registration drops it. The name as typed goes first, so an
+    account stored with that space is still the one found.
+    """
+    for username in dict.fromkeys((typed, stored_form(typed))):
+        result = await db.execute(select(User).where(User.username == username))
+        user = result.scalar_one_or_none()
+        if user is not None:
+            return user
+    return None
+
+
 async def _authenticate_user_credentials(
     db: AsyncSession,
     form_data: OAuth2PasswordRequestForm,
@@ -65,9 +82,7 @@ async def _authenticate_user_credentials(
     if get_password_login_policy() is PasswordLoginPolicy.DISABLED:
         raise password_login_refusal()
 
-    query = select(User).where(User.username == form_data.username)
-    result = await db.execute(query)
-    user = result.scalar_one_or_none()
+    user = await _account_named(db, form_data.username)
 
     # An unknown username costs a password check too, so the answer's timing
     # does not tell which accounts exist.

@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import time
 from collections import defaultdict, deque
 from typing import Optional
@@ -28,6 +29,43 @@ _dns_cache: dict[
 ] = {}
 DNS_CACHE_TTL = 60.0
 
+# An address with a port after it, as some gateways forward it. IPv6 has to be
+# in brackets, since its own last group reads like a port.
+_ADDRESS_IN_BRACKETS_OR_WITH_PORT = re.compile(
+    r"\[([^\[\]]*:[^\[\]]*)\](?::[0-9]{1,5})?|([0-9.]+):[0-9]{1,5}"
+)
+
+_Address = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+
+def _ipv4_if_mapped(address: _Address) -> _Address:
+    """``address``, as the IPv4 one when it is IPv4 written as IPv6."""
+    return getattr(address, "ipv4_mapped", None) or address
+
+
+def _normalise_address(value: str) -> str:
+    """The one way to write the address in ``value``, for the trust check and the count.
+
+    Drops a port and its brackets, and writes an IPv4 address given as IPv6 as
+    the IPv4 one. Text that is no address comes back as it was, so the trust
+    check still refuses it.
+    """
+    match = _ADDRESS_IN_BRACKETS_OR_WITH_PORT.fullmatch(value)
+    try:
+        address = ipaddress.ip_address((match[1] or match[2]) if match else value)
+    except ValueError:
+        return value
+    return str(_ipv4_if_mapped(address))
+
+
+def _parse_trusted_network(cidr: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
+    """The network ``cidr`` names, as IPv4 when it is one written as IPv6."""
+    network = ipaddress.ip_network(cidr, strict=False)
+    first = _ipv4_if_mapped(network.network_address)
+    if network.version == 4 or first.version == 6 or network.prefixlen < 96:
+        return network
+    return ipaddress.IPv4Network((int(first), network.prefixlen - 96))
+
 
 def _parse_trusted_proxies(proxies_str: str) -> list:
     if not proxies_str:
@@ -40,9 +78,9 @@ def _parse_trusted_proxies(proxies_str: str) -> list:
             continue
         try:
             if "/" in item:
-                trusted.append(ipaddress.ip_network(item, strict=False))
+                trusted.append(_parse_trusted_network(item))
             else:
-                trusted.append(ipaddress.ip_address(item))
+                trusted.append(_ipv4_if_mapped(ipaddress.ip_address(item)))
             continue
         except ValueError:
             pass
@@ -109,7 +147,7 @@ def get_client_address(request: Request) -> str:
     if not request.client or not request.client.host:
         return "unknown"
 
-    direct_peer = request.client.host
+    direct_peer = _normalise_address(request.client.host)
 
     trusted_proxies_env = os.getenv("NOJOIN_TRUSTED_PROXIES", "127.0.0.1,::1,nginx")
     trusted_list = _parse_trusted_proxies(trusted_proxies_env)
@@ -119,7 +157,11 @@ def get_client_address(request: Request) -> str:
 
     forwarded_for = request.headers.get("x-forwarded-for")
     if forwarded_for:
-        ips = [ip.strip() for ip in forwarded_for.split(",") if ip.strip()]
+        ips = [
+            _normalise_address(ip.strip())
+            for ip in forwarded_for.split(",")
+            if ip.strip()
+        ]
         client_ip = direct_peer
         for hop in reversed(ips):
             if _is_ip_in_trusted(client_ip, trusted_list):
@@ -130,7 +172,7 @@ def get_client_address(request: Request) -> str:
 
     x_real_ip = request.headers.get("x-real-ip")
     if x_real_ip:
-        return x_real_ip.strip()
+        return _normalise_address(x_real_ip.strip())
 
     return direct_peer
 
@@ -240,12 +282,58 @@ async def warn_unresolvable_trusted_proxies(
     )
 
 
+# The part of an IPv6 address a network is given; one home or device has every
+# address inside it to pick from.
+IPV6_CLIENT_PREFIX = 64
+
+# Private, link-local and local-use NAT64 addresses. One /64 of these can hold
+# every device on a site or a tailnet, and none of them works on the internet.
+_LOCAL_IPV6_NETWORKS = (
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("fe80::/10"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+)
+_NAT64_NETWORK = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _ipv4_client(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address of the client behind a NAT64, Teredo or 6to4 address."""
+    if address in _NAT64_NETWORK:
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    if address.teredo is not None:
+        return address.teredo[1]
+    return address.sixtofour
+
+
+def _counted_address(client_address: str) -> str:
+    """What the limits count ``client_address``, a normalised address, as.
+
+    An IPv6 client counts by its /64 network, so changing address inside it
+    starts no new count. A local address counts by itself, and one that carries
+    the client's IPv4 address counts as that. Text that is no address counts as
+    it stands.
+    """
+    try:
+        address = ipaddress.ip_address(client_address)
+    except ValueError:
+        return client_address
+    if isinstance(address, ipaddress.IPv4Address):
+        return str(address)
+    ipv4_client = _ipv4_client(address)
+    if ipv4_client is not None:
+        return str(ipv4_client)
+    is_local = any(address in network for network in _LOCAL_IPV6_NETWORKS)
+    prefix = address.max_prefixlen if is_local else IPV6_CLIENT_PREFIX
+    # From the number, which leaves out a zone such as %eth0.
+    return str(ipaddress.IPv6Network((int(address), prefix), strict=False))
+
+
 def _build_rate_limit_key(
     namespace: str,
     client_address: str,
     discriminator: Optional[str] = None,
 ) -> str:
-    key = f"{RATE_LIMIT_KEY_PREFIX}:{namespace}:{client_address}"
+    key = f"{RATE_LIMIT_KEY_PREFIX}:{namespace}:{_counted_address(client_address)}"
     if discriminator:
         digest = hashlib.sha256(
             discriminator.strip().lower().encode("utf-8")

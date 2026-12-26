@@ -22,32 +22,29 @@ from backend.core import security
 from backend.core.oidc_config import OIDCSettings
 from backend.models.user import User, UserRole
 from backend.models.user_identity import UserIdentity
+from backend.services.invitation_makers import may_invite, revoke_open_invitations
 from backend.services.jwt_revocation_service import bump_user_token_version
 from backend.services.oidc_service import OIDCError, VerifiedIdentity
 from backend.services.share_endings import ShareEndingWatch
 from backend.services.user_identities import forget_cached_groups, identity_of
+from backend.services.usernames import USERNAME_MAX_LENGTH, claim_free_username
 from backend.utils.time import utc_now
 
 logger = logging.getLogger(__name__)
 
-USERNAME_MAX_LENGTH = 64
 _USERNAME_DISALLOWED = re.compile(r"[^A-Za-z0-9._@-]+")
 
 
 def _username_base(identity: VerifiedIdentity) -> str:
+    """A valid username from the provider's, whatever characters that holds.
+
+    The person did not choose it here and cannot be asked for another before
+    they are signed in, so what the rules refuse is replaced or cut, leaving
+    room for a ``-2`` when the name is taken.
+    """
     raw = identity.username or (identity.email or "").split("@")[0] or "user"
     cleaned = _USERNAME_DISALLOWED.sub("-", raw).strip("-.")
     return (cleaned or "user")[: USERNAME_MAX_LENGTH - 4]
-
-
-async def _free_username(db: AsyncSession, base: str) -> str:
-    candidate = base
-    for suffix in range(2, 1000):
-        existing = await db.execute(select(User.id).where(User.username == candidate))
-        if existing.scalar_one_or_none() is None:
-            return candidate
-        candidate = f"{base}-{suffix}"
-    return f"{base}-{secrets.token_hex(4)}"
 
 
 def _unusable_password_hash() -> str:
@@ -130,7 +127,7 @@ async def _create_account(
             "sso_setup_required", "First-run setup has not created the owner yet"
         )
     user = User(
-        username=await _free_username(db, _username_base(identity)),
+        username=await claim_free_username(db, _username_base(identity)),
         hashed_password=_unusable_password_hash(),
         role=UserRole.USER.value,
     )
@@ -200,6 +197,8 @@ async def resolve_user(
     if ending is not None:
         await ending.settle(db)
     if role_changed:
+        if not may_invite(user):
+            await revoke_open_invitations(db, user.id)
         # Sessions minted under the old role stop working; the one about to be
         # issued carries the new version.
         await bump_user_token_version(db, user, commit=False)

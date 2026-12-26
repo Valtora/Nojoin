@@ -27,7 +27,7 @@ import Input from "../ui/Input";
 import Modal from "../ui/Modal";
 import Select from "../ui/Select";
 import { User, UserRole } from "@/types";
-import { canGrantOwner, canManageAccount } from "@/lib/roles";
+import { canGrantOwner, canManageAccount, isAdministrator } from "@/lib/roles";
 import { trimString } from "@/lib/validation";
 import { cn } from "@/lib/cn";
 import SettingsBlock from "./SettingsBlock";
@@ -55,6 +55,15 @@ const EMPTY_NEW_USER: NewUserFormState = {
   password: "",
   role: "user",
 };
+
+/**
+ * Whether the account may make invitations. The API revokes its open ones when
+ * an edit or a delete ends that, so the dialogs say so first.
+ */
+const mayInvite = (user: Pick<User, "role" | "is_superuser" | "is_active">) =>
+  user.is_active && isAdministrator(user);
+
+const INVITATIONS_END = "Invitations they made will stop working.";
 
 /** The roles a select offers; Owner only to an Owner, as the API allows. */
 function RoleOptions({ includeOwner }: { includeOwner: boolean }) {
@@ -97,7 +106,12 @@ function TermsAccepted({ user, timeZone }: { user: User; timeZone: string }) {
  * an Owner themselves), while editing an account's other details is for the
  * superuser alone, so everyone else gets a role-only dialog.
  */
-export default function UsersTab() {
+export default function UsersTab({
+  onInvitationsRevoked,
+}: {
+  /** A change here revoked invitations, so a list of them is out of date. */
+  onInvitationsRevoked?: () => void;
+}) {
   const {
     userId: currentUserId,
     isSuperuser,
@@ -129,7 +143,7 @@ export default function UsersTab() {
 
   // Delete User State
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [userToDelete, setUserToDelete] = useState<number | null>(null);
+  const [userToDelete, setUserToDelete] = useState<User | null>(null);
 
   // Debounce search
   useEffect(() => {
@@ -191,19 +205,20 @@ export default function UsersTab() {
     }
   };
 
-  const handleDeleteUser = (id: number) => {
-    setUserToDelete(id);
+  const handleDeleteUser = (user: User) => {
+    setUserToDelete(user);
     setDeleteModalOpen(true);
   };
 
   const confirmDelete = async () => {
     if (!userToDelete) return;
     try {
-      await deleteUser(userToDelete);
+      await deleteUser(userToDelete.id);
       addNotification({
         message: "User deleted successfully",
         type: "success",
       });
+      if (mayInvite(userToDelete)) onInvitationsRevoked?.();
       const nextTotal = Math.max(0, total - 1);
       const nextPage = Math.min(
         page,
@@ -226,6 +241,14 @@ export default function UsersTab() {
     }
   };
 
+  // Which edit, if any, takes away the account's right to invite.
+  const invitesNow = editingUser !== null && mayInvite(editingUser);
+  const roleEndsInvitations =
+    invitesNow &&
+    editForm.role !== undefined &&
+    !mayInvite({ ...editingUser, role: editForm.role });
+  const deactivationEndsInvitations = invitesNow && editForm.is_active === false;
+
   const startEdit = (user: User) => {
     setEditingUser(user);
     setEditForm({
@@ -245,7 +268,13 @@ export default function UsersTab() {
     try {
       if (isSuperuser) {
         const updates: Partial<User> & { password?: string } = { ...editForm };
-        if (updates.username) updates.username = trimString(updates.username);
+        // Sent only when edited: a name older than the username rules would
+        // otherwise be refused with every other change to the account.
+        if (updates.username === editingUser.username) {
+          delete updates.username;
+        } else if (updates.username) {
+          updates.username = trimString(updates.username);
+        }
         // Only send password if it's not empty
         if (!updates.password || updates.password.trim() === "") {
           delete updates.password;
@@ -263,6 +292,9 @@ export default function UsersTab() {
         message: "User updated successfully",
         type: "success",
       });
+      if (roleEndsInvitations || deactivationEndsInvitations) {
+        onInvitationsRevoked?.();
+      }
       setEditModalOpen(false);
       setEditingUser(null);
       await fetchUsers();
@@ -280,6 +312,12 @@ export default function UsersTab() {
     editingUser !== null && !canManageAccount(viewerRole, editingUser);
   // The API refuses to deactivate the account making the request.
   const editingSelf = editingUser !== null && editingUser.id === currentUserId;
+
+  const activeMessage = editingSelf
+    ? "You cannot deactivate the account you are signed in with."
+    : deactivationEndsInvitations
+      ? INVITATIONS_END
+      : null;
 
   const roleLabel = (role: string) => role.charAt(0).toUpperCase() + role.slice(1);
   const roleTone = (role: string) =>
@@ -509,7 +547,7 @@ export default function UsersTab() {
                             data-ui-border="full"
                             chrome="action"
                             type="button"
-                            onClick={() => handleDeleteUser(user.id)}
+                            onClick={() => handleDeleteUser(user)}
                             aria-label={`Delete ${user.username}`}
                             title="Delete"
                             className={cn(ICON_BUTTON, "text-danger-text")}
@@ -616,6 +654,7 @@ export default function UsersTab() {
                 setEditForm({ ...editForm, role: e.target.value as UserRole })
               }
               disabled={roleLocked}
+              hint={roleEndsInvitations ? INVITATIONS_END : undefined}
             >
               {roleLocked ? (
                 <option value={UserRole.OWNER}>Owner</option>
@@ -656,7 +695,7 @@ export default function UsersTab() {
                     setEditForm({ ...editForm, is_active: e.target.checked })
                   }
                   disabled={editingSelf}
-                  aria-describedby={editingSelf ? "is_active-message" : undefined}
+                  aria-describedby={activeMessage ? "is_active-message" : undefined}
                   className="rounded border-control-border accent-action focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
                 />
                 <label
@@ -666,9 +705,9 @@ export default function UsersTab() {
                   Active account
                 </label>
               </div>
-              {editingSelf && (
+              {activeMessage && (
                 <p id="is_active-message" className="mt-1.5 text-xs text-contrast-helper">
-                  You cannot deactivate the account you are signed in with.
+                  {activeMessage}
                 </p>
               )}
             </div>
@@ -681,7 +720,10 @@ export default function UsersTab() {
               onChange={(e) =>
                 setEditForm({ ...editForm, role: e.target.value as UserRole })
               }
-              hint="Only the account that set up this installation can change a username or password, deactivate an account or set its analysis limit."
+              hint={
+                (roleEndsInvitations ? `${INVITATIONS_END} ` : "") +
+                "Only the account that set up this installation can change a username or password, deactivate an account or set its analysis limit."
+              }
             >
               <RoleOptions includeOwner={includeOwner} />
             </Select>
@@ -694,7 +736,10 @@ export default function UsersTab() {
         onClose={() => setDeleteModalOpen(false)}
         onConfirm={confirmDelete}
         title="Delete user"
-        message="Are you sure you want to delete this user? This cannot be undone and deletes all data associated with the account."
+        message={
+          "Are you sure you want to delete this user? This cannot be undone and deletes all data associated with the account." +
+          (userToDelete && mayInvite(userToDelete) ? ` ${INVITATIONS_END}` : "")
+        }
         confirmText="Delete"
         isDangerous={true}
       />

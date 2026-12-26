@@ -51,13 +51,16 @@ The api and worker startup logs, and the web app once you are signed in, warn wh
 
 ## Passwords, Sign-In and Rate Limits
 
-Passwords are hashed with Argon2 and need at least eight characters, not all of them whitespace. Sign-in checks the password against an Argon2 hash even when no account has the username given, so an unknown username takes as long to refuse as a wrong password and the timing does not tell which usernames exist. Registration needs an invitation code. After an admin password reset, the API accepts only three requests from that user until they choose a new password: reading their own profile, changing the password and signing out.
+Passwords are hashed with Argon2 and need at least eight characters, not all of them whitespace. Sign-in checks the password against an Argon2 hash even when no account has the username given, so an unknown username takes as long to refuse as a wrong password and the timing does not tell which usernames exist. Registration needs an invitation code, made by an account that is still an active Owner, Admin or superuser. Losing that right revokes the account's open invitations, and the check runs again at registration. After an admin password reset, the API accepts only three requests from that user until they choose a new password: reading their own profile, changing the password and signing out.
 
-These endpoints are rate limited per client address:
+A new or changed username is trimmed and Unicode-normalised, holds no control, format or other invisible character, and is refused when another account has it in different capitals. The API holds one database lock while it checks and saves the name, so two requests at once cannot make such a pair. Usernames stored before these rules, or restored from a backup, are kept as they are. Letters of different alphabets that look alike count as different.
+
+These endpoints are rate limited per client address. An IPv6 client counts by its /64 network, since one device can use any address inside it. A private or link-local IPv6 address, such as a Tailscale device's, counts by itself, and one that carries the client's IPv4 address, as behind NAT64, counts as that IPv4 address:
 
 | Endpoint | Limit |
 | --- | --- |
 | Sign-in (session and API token combined) | 10 per 10 minutes |
+| Password change, per user | 10 per 10 minutes |
 | Registration | 10 per hour |
 | Invitation check | 30 per 10 minutes |
 | First-run setup | 60 per 10 minutes |
@@ -87,7 +90,7 @@ Nojoin signs people in through an OpenID Connect provider when an administrator 
 - Linking an existing account (`POST /api/v1/login/oidc/link`) needs a signed-in browser session and sends the person to the provider with `prompt=login`, so a session left open on someone else's computer cannot be linked to the wrong identity. An account links to at most one identity.
 - An account the provider created has no usable password: `PUT /api/v1/users/me/password` refuses it with `403` and the code `sso_account_has_no_password`, and an administrator cannot set one.
 - The provider creates no account while the installation has none, and the callback answers with the code `sso_setup_required`. First-run setup, behind `FIRST_RUN_PASSWORD`, runs only while no account exists, and startup promotes the first account to Owner when there is none, so an account created first would take setup's place.
-- When `NOJOIN_OIDC_ADMIN_GROUPS` changes an account's role at sign-in, its `token_version` is bumped, which ends its other sessions and tokens. An Owner's role never changes through the provider.
+- When `NOJOIN_OIDC_ADMIN_GROUPS` changes an account's role at sign-in, its `token_version` is bumped, which ends its other sessions and tokens, and an account that is no longer an administrator has its open invitations revoked. An Owner's role never changes through the provider.
 - `NOJOIN_PASSWORD_LOGIN=owner_only` or `disabled` makes the password sign-in refuse the other accounts with `403` and the code `password_login_disabled`, and closes registration through invitations. With `disabled` the check runs before the password is, so the answer says nothing about whether a password was right. The api refuses to start with `disabled` and no provider configured.
 - A failed callback redirects to the sign-in page with an error code only. The reason, with the subject but no tokens, goes to the api log.
 
@@ -240,7 +243,7 @@ Google and Microsoft call the push endpoints (`/api/v1/calendar/webhooks/google`
 
 ## Container Privileges
 
-No process in the Compose stack runs as root, and no service mounts the Docker socket. The api, the workers and the bundled nginx run as uid 10001 from their first process, the frontend as uid 1001, and PostgreSQL and Redis as their images' own users; every service drops all Linux capabilities and sets `no-new-privileges` ([DEPLOYMENT.md](DEPLOYMENT.md#container-privileges)). The admin log viewer reads log files the api and workers write, not the Docker API. `scripts/release.py` checks both before every release: no process in any container of the smoke stack has uid 0, and no container mounts a Docker socket.
+No process in the Compose stack runs as root, and no service mounts the Docker socket. The api, the workers and the bundled nginx run as uid 10001 from their first process, the frontend as uid 1001, and PostgreSQL and Redis as their images' own users; every service drops all Linux capabilities and sets `no-new-privileges` ([DEPLOYMENT.md](DEPLOYMENT.md#container-privileges)). The admin log viewer reads log files the api and workers write, not the Docker API. An open live log is checked again every minute, and closes once its user could no longer open it: signed out, expired, deactivated or without superuser rights. `scripts/release.py` checks both before every release: no process in any container of the smoke stack has uid 0, and no container mounts a Docker socket.
 
 Two services get less than the rest ([DEPLOYMENT.md](DEPLOYMENT.md#container-privileges)):
 

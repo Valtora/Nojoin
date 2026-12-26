@@ -58,7 +58,8 @@ export interface Invitation {
   max_uses?: number;
   used_count: number;
   is_revoked: boolean;
-  created_by_id: number;
+  /** Null once the account that made it is deleted. */
+  created_by_id: number | null;
   link: string;
   users: string[];
 }
