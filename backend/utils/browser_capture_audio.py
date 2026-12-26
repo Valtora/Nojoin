@@ -26,6 +26,10 @@ from backend.processing.browser_live_audio import (
 BROWSER_FLAC_SEGMENT_SUFFIX = ".flac"
 BROWSER_MASTER_SUFFIX = ".flac"
 PCM_SAMPLE_WIDTH_BYTES = 2
+# Longest segment decoded: 300 times the web app's two seconds, for a client
+# that sends longer ones. FLAC packs silence so tightly that a small upload can
+# hold hours. Ten minutes decode to a 38 MB WAV, in memory in the API.
+MAX_SEGMENT_SECONDS = 10 * 60
 _PARTIAL_SUFFIX = ".part"
 
 
@@ -43,7 +47,8 @@ def decode_browser_flac_segment(source: Path, destination: Path) -> int:
     """Decode an uploaded FLAC segment to the canonical WAV. Returns its frames.
 
     Anything other than 16 kHz, two-channel, 16-bit FLAC is refused: the
-    browser never sends it, and the live lane and the master both assume it.
+    browser never sends it, and the live lane and the master both assume it. So
+    is a segment longer than ``MAX_SEGMENT_SECONDS``, before it is decoded.
     A corrupt stream raises rather than decoding to a shorter segment, because
     libFLAC reports a lost sync instead of skipping the damaged frame.
     """
@@ -61,6 +66,12 @@ def decode_browser_flac_segment(source: Path, destination: Path) -> int:
                 "Expected 16 kHz two-channel 16-bit FLAC, got "
                 f"{info.format}/{info.subtype} at {info.samplerate} Hz with "
                 f"{info.channels} channel(s)."
+            )
+        seconds = int(info.frames) / BROWSER_LIVE_SAMPLE_RATE_HZ
+        if seconds > MAX_SEGMENT_SECONDS:
+            raise BrowserAudioFormatError(
+                f"The segment holds {seconds:.0f} seconds of audio, more than the "
+                f"{MAX_SEGMENT_SECONDS} a segment may hold."
             )
         frames, _ = soundfile.read(str(source), dtype="int16", always_2d=True)
     except (RuntimeError, ValueError) as exc:

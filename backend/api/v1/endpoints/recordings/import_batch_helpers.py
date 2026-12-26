@@ -46,6 +46,21 @@ async def is_joined_import(db: AsyncSession, recording_id: int) -> bool:
     return result.first() is not None
 
 
+async def ensure_declared_part(
+    db: AsyncSession, recording: Recording, sequence: int
+) -> None:
+    """Refuse a part of a joined import that none of its files declared (400)."""
+    files = await load_import_files(db, recording.id) if recording.id else []
+    if files and not any(
+        file.first_sequence <= sequence < file.first_sequence + file.part_count
+        for file in files
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"This import declared no part numbered {sequence}.",
+        )
+
+
 async def ensure_single_file_upload(db: AsyncSession, recording: Recording) -> None:
     """Refuse to finalize ``recording`` as one uploaded file when it is not
     uploading (400), or when it joins several files (409): its parts, put

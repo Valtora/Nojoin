@@ -1,12 +1,16 @@
 """Document parsing: structural extraction, optional visual analysis, indexing.
 
-Runs on its own Celery lane. Parsing is unbounded by design -- there is no page
-cap -- so a large document can occupy a worker slot for a long time, and putting
-that on the shared io lane would starve Meeting Edge and meeting chat during a
-live recording.
+Runs on its own Celery lane. There is no page cap and no limit on the time spent
+waiting for an AI provider, so a large document can occupy a worker slot for a
+long time, and putting that on the shared io lane would starve Meeting Edge and
+meeting chat during a live recording.
 
-Two properties make an unbounded parse survivable:
+Three properties make so long a parse survivable:
 
+* What the server does itself, reading, local OCR and indexing, is limited in
+  time and memory (``documents.limits``). A document past a limit keeps the
+  pages read so far, with a warning that says what to do. It fails only when
+  there are none.
 * Pages are persisted as they complete, so progress is real and a document
   whose worker died shows as stalled, for its user to have parsed again.
 * Vision calls fan out a few at a time, which cuts wall-clock on a long document
@@ -14,11 +18,14 @@ Two properties make an unbounded parse survivable:
 """
 
 import concurrent.futures
+import contextlib
+import itertools
 import logging
 import os
-from typing import List, Optional
+import time
+from typing import Callable, ContextManager, Iterable, Iterator, List, Optional
 
-from sqlalchemy import func, or_, update
+from sqlalchemy import delete, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import select
@@ -27,13 +34,15 @@ from backend.models.context_chunk import ContextChunk
 from backend.models.document import Document, DocumentParseMode, DocumentStatus
 from backend.models.document_page import DocumentPage, PageParseMode
 from backend.processing.documents import (
+    DocumentLimitError,
+    DocumentLimits,
     UnsupportedDocumentError,
     chunk_page_content,
     is_rendered_page_format,
     is_vision_only_format,
     open_document,
 )
-from backend.processing.documents.ocr import ocr_images, ocr_is_available
+from backend.processing.documents.ocr import PictureTooLarge, ocr_images
 from backend.processing.documents.vision import (
     PageTranscription,
     merge_page_content,
@@ -41,11 +50,17 @@ from backend.processing.documents.vision import (
 )
 from backend.processing.engines.errors import is_task_interruption
 from backend.processing.text_embedding_version import TEXT_EMBEDDING_VERSION
-from backend.utils.note_attachments import feeds_notes, feeds_notes_clause
+from backend.utils.note_attachments import feeds_notes
 from backend.utils.nul_chars import strip_nul, without_nul
+from backend.utils.time import utc_now
 from backend.utils.vision import VisionUnsupportedError
 
 from .constants import *  # noqa: F403 - shared task imports, matching sibling modules
+from .parse_warnings import (
+    _NO_VISION_WARNING,
+    _parse_warning,
+    _unreadable_image_detail,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +72,10 @@ VISION_FAN_OUT = 3
 # Pages held in memory before flushing to the database. Bounds peak memory on a
 # document with hundreds of pages while keeping the write count sane.
 PAGE_FLUSH_BATCH = 8
+
+# How often a long step writes to the document. One that has not been written to
+# for ten minutes (STALLED_PARSE_AFTER) may be parsed again by its user.
+KEEP_ALIVE_SECONDS = 60
 
 # Stage labels, rendered verbatim in the UI. Kept short and in progress order.
 STAGE_READING = "Reading pages"
@@ -73,50 +92,6 @@ DATABASE_FAILURE_DETAIL = (
 # worth running where that layer is thin or absent -- a scanned page, or a slide
 # that is one big screenshot.
 OCR_TEXT_LAYER_THRESHOLD = 200
-
-_NO_VISION_WARNING = (
-    "Parsed without visual analysis: {reason} Charts, diagrams and scanned "
-    "pages may be missing. Re-parse this document after selecting a "
-    "vision-capable model."
-)
-
-# Appended when local OCR carried pages the vision tier could not. Worth saying
-# separately: the text is there, so the document is genuinely usable, but what
-# OCR cannot give is any description of a chart or a diagram.
-_OCR_USED_NOTE = (
-    " Text was recovered from the page images using local OCR, so wording is "
-    "searchable, but charts and diagrams are not described."
-)
-
-# For a vision call that failed on a page, where the model could take images.
-# The provider's error stays in the log: it can carry request details.
-_VISION_FAILED_WARNING = (
-    "Visual analysis failed on {failed} of {total} pages, so {pages} only the "
-    "text Nojoin could read without it. Check the server logs for the reason."
-)
-_VISION_FAILED_ONE_PAGE_WARNING = (
-    "Visual analysis failed, so this file holds only the text Nojoin could read "
-    "without it. Check the server logs for the reason."
-)
-_CHECK_THE_LOGS = " Check the server logs for the reason."
-
-# For pictures whose call failed on a page that other calls described: the
-# page keeps those descriptions, so it is not counted as a failed page.
-_PICTURE_FAILED_NOTE = "Visual analysis failed on 1 picture, so it is not described."
-_PICTURES_FAILED_NOTE = (
-    "Visual analysis failed on {count} pictures, so they are not described."
-)
-
-# For pictures Pillow cannot open, which are left out rather than sent: a
-# provider that refuses one would fail the call for the pictures beside it.
-_PICTURE_LEFT_OUT_NOTE = (
-    "Visual analysis left out 1 picture Nojoin cannot open, such as an EMF or "
-    "WMF drawing."
-)
-_PICTURES_LEFT_OUT_NOTE = (
-    "Visual analysis left out {count} pictures Nojoin cannot open, such as EMF "
-    "or WMF drawings."
-)
 
 
 def _resolve_backend_for_document(
@@ -166,16 +141,6 @@ def _resolve_backend_for_document(
         return None, "the AI provider could not be reached. Check the server logs."
 
 
-def _existing_page_numbers(session, document_id: int) -> set[int]:
-    """Page numbers already stored, so a resumed parse skips them."""
-    rows = session.exec(
-        select(DocumentPage.page_number).where(  # noqa: F405
-            DocumentPage.document_id == document_id
-        )
-    ).all()
-    return set(rows)
-
-
 def _transcribe_batch(  # noqa: PLR0913 - one callback per thing the writer counts
     backend,
     pages,
@@ -184,6 +149,7 @@ def _transcribe_batch(  # noqa: PLR0913 - one callback per thing the writer coun
     on_page_done=None,
     on_page_failed=None,
     on_pictures_missed=None,
+    while_waiting: Callable[[], None] = lambda: None,
 ) -> dict[int, str]:
     """Vision-transcribe a batch of pages concurrently.
 
@@ -199,9 +165,10 @@ def _transcribe_batch(  # noqa: PLR0913 - one callback per thing the writer coun
     successfully or not, which is what makes progress granular: pages are
     persisted in batches, so without this the counter would jump from 0 to the
     whole batch at once.
-    It is invoked from the ``as_completed`` loop, which runs in the calling
-    thread, so a callback may safely touch the database session -- the worker
-    threads never do.
+    It is invoked from the loop that waits for the calls, which runs in the
+    calling thread, so a callback may safely touch the database session -- the
+    worker threads never do. So is ``while_waiting``, at least once in
+    ``KEEP_ALIVE_SECONDS``.
     """
     results: dict[int, str] = {}
     if not pages:
@@ -216,7 +183,11 @@ def _transcribe_batch(  # noqa: PLR0913 - one callback per thing the writer coun
                 for page in pages
             }
             unsupported = _settle_pages(
-                futures, results, on_page_done, on_page_failed, on_pictures_missed
+                _as_settled(futures, while_waiting),
+                results,
+                on_page_done,
+                on_page_failed,
+                on_pictures_missed,
             )
         except Exception as e:
             if is_task_interruption(e):
@@ -230,8 +201,26 @@ def _transcribe_batch(  # noqa: PLR0913 - one callback per thing the writer coun
     return results
 
 
+def _as_settled(futures: dict, while_waiting: Callable[[], None]) -> Iterator[tuple]:
+    """Each future and its page as the future settles."""
+    waiting = set(futures)
+    while waiting:
+        settled, waiting = concurrent.futures.wait(
+            waiting,
+            timeout=KEEP_ALIVE_SECONDS,
+            return_when=concurrent.futures.FIRST_COMPLETED,
+        )
+        while_waiting()
+        for future in settled:
+            yield future, futures[future]
+
+
 def _settle_pages(
-    futures, results, on_page_done, on_page_failed, on_pictures_missed
+    settled: Iterable[tuple],
+    results,
+    on_page_done,
+    on_page_failed,
+    on_pictures_missed,
 ) -> Optional[VisionUnsupportedError]:
     """File each page of ``_transcribe_batch`` as its call settles.
 
@@ -239,8 +228,7 @@ def _settle_pages(
     to raise once every call has settled.
     """
     unsupported: Optional[VisionUnsupportedError] = None
-    for future in concurrent.futures.as_completed(futures):
-        page = futures[future]
+    for future, page in settled:
         try:
             transcription = future.result()
         except VisionUnsupportedError as exc:
@@ -286,19 +274,41 @@ def _record_transcription(
         on_pictures_missed(transcription.left_out, failed)
 
 
-def _index_page(session, document: Document, page: DocumentPage) -> int:
-    """Embed and store the chunks for one page. Returns the chunk count."""
+def _index_page(
+    session,
+    document: Document,
+    page: DocumentPage,
+    working: Callable[[], ContextManager[None]] = contextlib.nullcontext,
+) -> int:
+    """Embed and store the chunks for one page. Returns the chunk count.
+
+    ``working`` is entered around each chunk, to count the time against the
+    document's limit (``DocumentLimits.indexing``). Past it the chunks embedded
+    so far are stored and ``DocumentLimitError`` is raised.
+    """
     chunks = chunk_page_content(page.content)
     if not chunks:
         return 0
 
     from backend.processing.text_embedding import get_text_embedding_service
 
-    vectors = get_text_embedding_service().embed(chunks)
-    if not vectors or len(vectors) != len(chunks):
+    # One at a time: a chunk can fill the model's context, and the memory a
+    # batch needs is that of its longest chunk times its size. Only a page too
+    # long for one chunk has more than one.
+    service = get_text_embedding_service()
+    vectors: List = []
+    out_of_time: Optional[DocumentLimitError] = None
+    for done, chunk in enumerate(chunks):
+        try:
+            with working():
+                vectors.extend(service.embed([chunk]) or [])
+        except DocumentLimitError as exc:
+            out_of_time, chunks = exc, chunks[:done]
+            break
+    if len(vectors) != len(chunks):
         logger.warning(
             "Embedding returned %s vectors for %s chunks on page %s",
-            len(vectors or []),
+            len(vectors),
             len(chunks),
             page.page_number,
         )
@@ -329,15 +339,27 @@ def _index_page(session, document: Document, page: DocumentPage) -> int:
                 },
             )
         )
+    if out_of_time is not None:
+        raise out_of_time
     return len(chunks)
 
 
-def _clear_previous_parse(session, document: Document) -> None:
-    """Drop pages and chunks from an earlier parse of the same document.
+def _index_stored_pages(session, document: Document, writer: "_PageWriter") -> int:
+    """Index the pages just read, as far as the time for it goes."""
+    total_chunks = 0
+    for page in writer.stored:
+        try:
+            total_chunks += _index_page(session, document, page, writer.indexing)
+        except DocumentLimitError:
+            logger.warning("Document %s was indexed in part.", document.id)
+            writer.indexed_in_part = True
+            break
+    session.commit()
+    return total_chunks
 
-    Used by an explicit re-parse. A resumed parse must NOT call this: the whole
-    point of persisting pages incrementally is that they survive a restart.
-    """
+
+def _clear_previous_parse(session, document: Document) -> None:
+    """Drop pages and chunks from an earlier parse of the same document."""
     for chunk in session.exec(
         select(ContextChunk).where(ContextChunk.document_id == document.id)  # noqa: F405
     ).all():
@@ -351,7 +373,12 @@ def _clear_previous_parse(session, document: Document) -> None:
 
 
 def _claim_read(session, document_id: int) -> bool:
-    """Whether this task is the one that takes the document from PENDING."""
+    """Whether this task is the one that takes the document from PENDING.
+
+    Whoever queues a parse sets PENDING first, so a second message for the same
+    request finds nothing to do. Redis delivers one again when it has waited an
+    hour behind other documents.
+    """
     claimed = session.execute(
         update(Document)
         .where(Document.id == document_id)
@@ -375,11 +402,13 @@ def process_document_task(
 ):
     """Parse an uploaded document into pages, then embed those pages.
 
-    ``force_reparse`` discards any previous result first; without it the task
-    reads only a document still waiting for it. A second message for one file,
-    as from its switch turned off and on while it was queued, then does nothing:
-    two reads at once would each fail on the other's pages. Visual analysis runs on the AI
-    settings of ``requested_by_user_id``, who uploaded or reparsed it.
+    The task reads only a document still waiting for it, so a second message for
+    one file, as from its switch turned off and on while it was queued, does
+    nothing: two reads at once would each fail on the other's pages. Either
+    message may be the one that reads, an older one included, so each discards
+    any previous result first. ``force_reparse`` is what messages have always
+    carried and changes nothing. Visual analysis runs on the AI settings of
+    ``requested_by_user_id``, who asked for the read in that message.
     """
     session = self.session
     document = session.get(Document, document_id)
@@ -393,7 +422,7 @@ def process_document_task(
         session.add(document)
         session.commit()
         return
-    if not force_reparse and not _claim_read(session, document_id):
+    if not _claim_read(session, document_id):
         logger.info("Document %s is already read or being read.", document_id)
         return
 
@@ -404,8 +433,7 @@ def process_document_task(
         session.add(document)
         session.commit()
 
-        if force_reparse:
-            _clear_previous_parse(session, document)
+        _clear_previous_parse(session, document)
 
         file_path = confined_document_path(document.file_path)
         if not file_path or not os.path.exists(file_path):
@@ -414,7 +442,7 @@ def process_document_task(
         _parse_document(session, document, file_path, requested_by_user_id)
 
     except Exception as e:  # noqa: BLE001 -- boundary: any parse failure marks the document
-        if is_task_interruption(e):
+        if is_task_interruption(e) and not isinstance(e, DocumentLimitError):
             # Not a parse failure: left PROCESSING, as a lost worker leaves it.
             raise
         _record_parse_failure(session, document, document_id, e)
@@ -427,7 +455,7 @@ def _record_parse_failure(
 
     The failure may have aborted the session's transaction, as a failed insert
     does, so it is rolled back before the session is used again. Whatever the
-    parse wrote and had not committed goes with it; a resumed parse redoes it.
+    parse wrote and had not committed goes with it.
     """
     try:
         session.rollback()
@@ -448,7 +476,9 @@ def _record_parse_failure(
         # Deleted mid-parse, with its recording or on its own.
         logger.info("Document %s was deleted while parsing; stopped.", document_id)
         return
-    if not isinstance(error, UnsupportedDocumentError):
+    if isinstance(error, (DocumentLimitError, UnsupportedDocumentError)):
+        logger.warning("Document %s was not read: %s", document_id, error)
+    else:
         logger.error(
             "Failed to process document %s: %s", document_id, error, exc_info=error
         )
@@ -471,6 +501,12 @@ def _fail(session, document: Document, message: str) -> None:
     document.error_message = message
     document.parse_stage = None
     session.add(document)
+    # Before its chunks, the order in which deleting the document locks them:
+    # the other way round, the two could deadlock.
+    session.flush()
+    # Those stored by an indexing that did not finish: search holds none of a
+    # file that failed.
+    session.execute(delete(ContextChunk).where(ContextChunk.document_id == document.id))
     session.commit()
 
 
@@ -491,13 +527,13 @@ class _PageWriter:
         backend,
         use_vision: bool,
         is_rendered: bool,
-        already_parsed: int,
+        limits: Optional[DocumentLimits] = None,
     ) -> None:
         self._session = session
         self._document = document
         self._backend = backend
         self._is_rendered = is_rendered
-        self._already_parsed = already_parsed
+        self._limits = limits or DocumentLimits()
         self.use_vision = use_vision
         self.warning: Optional[str] = None
         self.used_ocr = False
@@ -507,13 +543,63 @@ class _PageWriter:
         # on a page that other calls described. The warning counts both.
         self.pictures_left_out = 0
         self.pictures_failed = 0
+        # What a limit left out. ``stopped_by`` is the message of the limit that
+        # ended the reading before the last page.
+        self.pages_without_tables = 0
+        self.pages_without_ocr = 0
+        self.pictures_too_large = 0
+        self.pictures_too_slow = 0
+        self.stopped_by: Optional[str] = None
+        self.indexed_in_part = False
+        self._last_write = time.monotonic()
         self.stored: List[DocumentPage] = []
         # Progress within the batch in flight, counted against a baseline taken
         # before the batch begins. A set of page numbers rather than a tally:
         # a page reports either from the vision callback or at persist time, and
         # counting it against `stored` as well would double it.
-        self._batch_base = already_parsed
+        self._batch_base = 0
         self._settled: set[int] = set()
+
+    @property
+    def pages_read(self) -> int:
+        return len(self.stored)
+
+    def keep_alive(self) -> None:
+        """Show that the parse is running, at most once in ``KEEP_ALIVE_SECONDS``.
+
+        ``parse_looks_stalled`` goes by ``updated_at``.
+        """
+        if time.monotonic() - self._last_write < KEEP_ALIVE_SECONDS:
+            return
+        self._document.updated_at = utc_now()
+        self._session.add(self._document)
+        self._session.commit()
+        self._last_write = time.monotonic()
+
+    def _working(self) -> ContextManager[None]:
+        """Entered around the OCR of each picture."""
+        self.keep_alive()
+        return self._limits.working()
+
+    def indexing(self) -> ContextManager[None]:
+        """Entered around the indexing of each chunk."""
+        self.keep_alive()
+        return self._limits.indexing()
+
+    def read(self, pages: Iterator) -> None:
+        """Read and store every page, or those before a limit is reached."""
+        while self.stopped_by is None:
+            batch: List = []
+            try:
+                with self._limits.reading():
+                    # One by one, so that a limit keeps the pages before it.
+                    for page in itertools.islice(pages, PAGE_FLUSH_BATCH):
+                        batch.append(page)
+            except DocumentLimitError as exc:
+                self.stopped_by = str(exc)
+            if not batch:
+                break
+            self.flush(batch)
 
     def _report_progress(self) -> None:
         """Publish the page count reached so far.
@@ -539,6 +625,12 @@ class _PageWriter:
     def _page_failed(self, page_number: int) -> None:
         self.vision_failures += 1
 
+    def _ocr_passed_over(self, reason: Exception) -> None:
+        if isinstance(reason, PictureTooLarge):
+            self.pictures_too_large += 1
+        else:
+            self.pictures_too_slow += 1
+
     def _pictures_missed(self, left_out: int, failed: int) -> None:
         self.pictures_left_out += left_out
         self.pictures_failed += failed
@@ -555,6 +647,7 @@ class _PageWriter:
                 on_page_done=self._page_settled,
                 on_page_failed=self._page_failed,
                 on_pictures_missed=self._pictures_missed,
+                while_waiting=self.keep_alive,
             )
         except VisionUnsupportedError as exc:
             self.use_vision = False
@@ -576,13 +669,20 @@ class _PageWriter:
             return None
         if len((page_source.text or "").strip()) >= OCR_TEXT_LAYER_THRESHOLD:
             return None
-        return ocr_images(page_source.images)
+        try:
+            return ocr_images(page_source.images, self._working, self._ocr_passed_over)
+        except DocumentLimitError:
+            # The page keeps its own text, and the pages after it in the batch
+            # what the vision tier already made of them.
+            self.pages_without_ocr += 1
+            return None
 
     def flush(self, batch: List) -> None:
         if not batch:
             return
-        self._batch_base = self._already_parsed + len(self.stored)
+        self._batch_base = len(self.stored)
         self._settled = set()
+        self.keep_alive()
         # Every parser's text passes here, and any of them can yield a NUL,
         # which Postgres cannot store (#1142). Dropped before the vision prompt
         # quotes the text layer, so the model reads what the page will hold.
@@ -601,6 +701,8 @@ class _PageWriter:
                     page_source, vision_text, is_rendered_page=self._is_rendered
                 )
             else:
+                # The model's text would have replaced the page, tables included.
+                self.pages_without_tables += page_source.tables_left_out
                 # Tier two. Reached when vision is off, unavailable, or declined
                 # this page; a page that OCR also cannot read keeps whatever
                 # structural text the format gave it.
@@ -679,67 +781,6 @@ def _resolve_vision(
     return backend, True, None
 
 
-def _unreadable_image_detail(writer: _PageWriter) -> str:
-    """Why an image yielded no text, for the error shown on its card."""
-    if writer.pictures_left_out and not writer.vision_failures:
-        # OCR reads through Pillow too, so it could not open the file either.
-        return "the file is not a picture Nojoin can open."
-    vision = (
-        "visual analysis by the AI model failed"
-        if writer.vision_failures
-        else "no vision-capable AI model was available"
-    )
-    if not ocr_is_available():
-        return f"{vision} and local OCR is not installed on this server."
-    return f"{vision}, and local OCR found no readable text in it."
-
-
-def _picture_notes(writer: _PageWriter, *, logs_named: bool) -> List[str]:
-    """Sentences on pictures the model did not describe, for the warning."""
-    notes: List[str] = []
-    failed = writer.pictures_failed
-    if failed:
-        note = (
-            _PICTURE_FAILED_NOTE
-            if failed == 1
-            else _PICTURES_FAILED_NOTE.format(count=failed)
-        )
-        notes.append(note if logs_named else note + _CHECK_THE_LOGS)
-    left_out = writer.pictures_left_out
-    if left_out:
-        notes.append(
-            _PICTURE_LEFT_OUT_NOTE
-            if left_out == 1
-            else _PICTURES_LEFT_OUT_NOTE.format(count=left_out)
-        )
-    return notes
-
-
-def _parse_warning(
-    warning: Optional[str], writer: _PageWriter, page_count: Optional[int]
-) -> Optional[str]:
-    """The warning shown on a parsed document's card, or None when all went well."""
-    parse_warning = warning or writer.warning
-    logs_named = False
-    if parse_warning is None and writer.vision_failures:
-        logs_named = True
-        if (page_count or 1) <= 1:
-            parse_warning = _VISION_FAILED_ONE_PAGE_WARNING
-        else:
-            parse_warning = _VISION_FAILED_WARNING.format(
-                failed=writer.vision_failures,
-                total=page_count,
-                pages="that page holds"
-                if writer.vision_failures == 1
-                else "those pages hold",
-            )
-    sentences = [parse_warning, *_picture_notes(writer, logs_named=logs_named)]
-    parse_warning = " ".join(s for s in sentences if s) or None
-    if parse_warning and writer.used_ocr:
-        parse_warning += _OCR_USED_NOTE
-    return parse_warning
-
-
 def _parse_document(
     session,
     document: Document,
@@ -751,7 +792,9 @@ def _parse_document(
         session, document, requested_by_user_id
     )
 
-    source = open_document(file_path, want_images=use_vision)
+    limits = DocumentLimits()
+    with limits.reading():
+        source = open_document(file_path, want_images=use_vision)
     is_rendered = is_rendered_page_format(file_path)
 
     document.page_count = source.page_count
@@ -759,25 +802,30 @@ def _parse_document(
     session.add(document)
     session.commit()
 
-    already_parsed = _existing_page_numbers(session, document.id)
     writer = _PageWriter(
         session,
         document,
         backend=backend,
         use_vision=use_vision,
         is_rendered=is_rendered,
-        already_parsed=len(already_parsed),
+        limits=limits,
     )
 
-    pending: List = []
-    for page_source in source.pages():
-        if page_source.page_number in already_parsed:
-            continue
-        pending.append(page_source)
-        if len(pending) >= PAGE_FLUSH_BATCH:
-            writer.flush(pending)
-            pending = []
-    writer.flush(pending)
+    writer.read(source.pages())
+    if writer.stopped_by is not None:
+        if not writer.pages_read:
+            raise DocumentLimitError(writer.stopped_by)
+        if writer.pages_read >= source.page_count:
+            # The time ran out on the last page, which is stored.
+            writer.stopped_by = None
+        else:
+            logger.warning(
+                "Document %s was read in part, %s of %s pages: %s",
+                document.id,
+                writer.pages_read,
+                source.page_count,
+                writer.stopped_by,
+            )
 
     # An image upload has no text layer at all, so a structural fallback
     # produces nothing. That is an error, not an empty success.
@@ -792,10 +840,7 @@ def _parse_document(
     session.add(document)
     session.commit()
 
-    total_chunks = 0
-    for page in writer.stored:
-        total_chunks += _index_page(session, document, page)
-    session.commit()
+    total_chunks = _index_stored_pages(session, document, writer)
 
     document.status = DocumentStatus.READY
     document.parse_warning = _parse_warning(warning, writer, document.page_count)
@@ -803,7 +848,14 @@ def _parse_document(
     session.add(document)
     session.commit()
 
-    _flag_notes_stale(session, document)
+    try:
+        _flag_notes_stale(session, document)
+    except SQLAlchemyError:
+        # The document is read and can be searched, so it has not failed.
+        session.rollback()
+        logger.exception(
+            "Could not mark the notes stale after document %s", document.id
+        )
 
     logger.info(
         "Parsed document %s: %s pages, %s chunks%s",
@@ -812,145 +864,3 @@ def _parse_document(
         total_chunks,
         " (with a warning)" if document.parse_warning else "",
     )
-
-
-# ---------------------------------------------------------------------------
-# Post-upgrade rebuild
-# ---------------------------------------------------------------------------
-#
-# An embedding model change is a hard cutover: the migration empties
-# context_chunks, because vectors from two models are not comparable. Search and
-# meeting chat therefore return nothing until each recording is re-indexed,
-# which is what these two tasks do.
-#
-# Re-embedding is free local inference and never re-parses. A document whose
-# pages are already stored is re-embedded straight from them; only a document
-# predating document_pages -- whose text exists solely as old chunks that the
-# migration deleted -- has to be parsed again, and then only structurally, so no
-# provider quota is spent without the user asking.
-
-# Recordings dispatched per sweep tick. The parse lane is isolated, but a large
-# library should still converge over several ticks rather than flooding the
-# queue in one.
-REBUILD_BATCH_LIMIT = 50
-
-
-@celery_app.task(  # noqa: F405
-    name="backend.worker.tasks.rebuild_recording_index_task",
-    base=DatabaseTask,  # noqa: F405
-    bind=True,
-)
-def rebuild_recording_index_task(self, recording_id: int):
-    """Re-embed one recording's transcript and documents at the current version."""
-    session = self.session
-
-    celery_app.send_task(  # noqa: F405
-        "backend.worker.tasks.index_transcript_task", args=[recording_id]
-    )
-
-    documents = session.exec(
-        select(Document).where(Document.recording_id == recording_id)  # noqa: F405
-    ).all()
-    for document in documents:
-        pages = session.exec(
-            select(DocumentPage)  # noqa: F405
-            .where(DocumentPage.document_id == document.id)
-            .order_by(DocumentPage.page_number)
-        ).all()
-
-        if not pages:
-            if not feeds_notes(document) or (
-                document.note_id and document.status == DocumentStatus.PENDING
-            ):
-                # A note's file switched off, or waiting for its recording to
-                # stop, was never parsed: nothing to embed.
-                continue
-            # Parsed before pages were stored, so there is no text to re-embed.
-            # Structural only: a silent re-run of visual parsing on upgrade
-            # would spend the user's provider quota without being asked.
-            document.parse_mode = DocumentParseMode.STRUCTURAL
-            session.add(document)
-            session.commit()
-            celery_app.send_task(  # noqa: F405
-                "backend.worker.tasks.process_document_task",
-                args=[document.id, True],
-            )
-            continue
-
-        for chunk in session.exec(
-            select(ContextChunk).where(  # noqa: F405
-                ContextChunk.document_id == document.id
-            )
-        ).all():
-            session.delete(chunk)
-        session.commit()
-
-        for page in pages:
-            _index_page(session, document, page)
-        session.commit()
-
-    logger.info("Rebuilt RAG index for recording %s", recording_id)
-
-
-def recordings_with_outdated_documents():
-    """Recordings with a parsed document that search holds no current vectors of."""
-    current = (
-        select(ContextChunk.id)
-        .where(ContextChunk.document_id == Document.id)
-        .where(ContextChunk.embedding_version == TEXT_EMBEDDING_VERSION)
-        .exists()
-    )
-    pages = select(DocumentPage.id).where(DocumentPage.document_id == Document.id)
-    with_text = pages.where(
-        func.length(func.btrim(func.coalesce(DocumentPage.content, ""))) > 0
-    )
-    return (
-        select(Document.recording_id)
-        .where(Document.status == DocumentStatus.READY)
-        .where(
-            or_(
-                with_text.exists() & ~current,
-                # Parsed before pages were stored: parsed again structurally.
-                ~pages.exists() & feeds_notes_clause(),
-            )
-        )
-    )
-
-
-@celery_app.task(  # noqa: F405
-    name="backend.worker.tasks.rebuild_text_embeddings_task",
-    base=DatabaseTask,  # noqa: F405
-    bind=True,
-)
-def rebuild_text_embeddings_task(self):
-    """Re-index the documents left without current-version vectors.
-
-    Each corpus is judged on its own (#1316). A recording counts while one of
-    its parsed documents has text but no chunk at ``TEXT_EMBEDDING_VERSION``,
-    or was parsed before pages were stored, whatever its transcript and notes
-    already hold: their own sweeps (``index_missing_transcripts_task``,
-    ``index_outdated_notes_task``) can index those first after a model change.
-    Only parsed documents count, and one whose rebuild finds no text leaves the
-    list, so repeated ticks converge and a partial sweep resumes where it left
-    off. ``rebuild_recording_index_task`` queues the transcript too.
-    """
-    session = self.session
-
-    pending = session.exec(
-        select(Recording.id)  # noqa: F405
-        .where(Recording.id.in_(recordings_with_outdated_documents()))  # noqa: F405
-        .order_by(Recording.id)  # noqa: F405
-        .limit(REBUILD_BATCH_LIMIT)
-    ).all()
-
-    for recording_id in pending:
-        celery_app.send_task(  # noqa: F405
-            "backend.worker.tasks.rebuild_recording_index_task", args=[recording_id]
-        )
-
-    logger.info(
-        "Text embedding rebuild: dispatched %s recording(s)%s",
-        len(pending),
-        " (more remain)" if len(pending) == REBUILD_BATCH_LIMIT else "",
-    )
-    return len(pending)

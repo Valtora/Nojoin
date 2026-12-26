@@ -22,6 +22,7 @@ from backend.tests.test_nginx_security_headers import (
     _locations,
     _parse,
 )
+from backend.utils.import_batch import MAX_UPLOAD_PART_BYTES
 from backend.utils.upload_limit import (
     UPLOAD_LIMIT_DOCUMENT,
     UPLOAD_LIMIT_LEGACY_RECORDING,
@@ -29,15 +30,12 @@ from backend.utils.upload_limit import (
 )
 
 MB = 1024 * 1024
-# The parts the web app cuts an import or a backup into (IMPORT_PART_SIZE in
-# frontend/src/lib/importBatch.ts, CHUNK_SIZE in frontend/src/lib/api/backup.ts).
-PART = 10 * MB
 
 # The largest file each upload route has to take through the proxy.
 LARGEST_FILE = {
     "/api/v1/recordings/{recording_id}/segment": UPLOAD_LIMIT_SEGMENT,
-    "/api/v1/recordings/import/chunked/segment": PART,
-    "/api/v1/backup/upload/{upload_id}/chunk": PART,
+    "/api/v1/recordings/import/chunked/segment": MAX_UPLOAD_PART_BYTES,
+    "/api/v1/backup/upload/{upload_id}/chunk": MAX_UPLOAD_PART_BYTES,
     "/api/v1/recordings/{recording_id}/documents": UPLOAD_LIMIT_DOCUMENT,
     "/api/v1/transcripts/{recording_id}/timeline-notes/{note_id}/attachment": (
         UPLOAD_LIMIT_DOCUMENT

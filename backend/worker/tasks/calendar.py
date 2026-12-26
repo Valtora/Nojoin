@@ -78,21 +78,27 @@ def prune_mcp_write_audit_task(self):
     """
     Daily: delete assistant change-log rows older than 12 months, expire the
     calendar sends left waiting past their 24 hours, and delete requests
-    asked for over 30 days ago.
+    asked for over 30 days ago and the assistants' expired refresh tokens.
     """
     from backend.core.db import async_session_maker
     from backend.services.calendar_service.send_approvals import prune_approvals
     from backend.services.calendar_service.write_audit import prune_audit
+    from backend.services.jwt_revocation_service import prune_expired_refresh_tokens
 
-    async def _prune() -> tuple[int, int]:
+    async def _prune() -> tuple[int, int, int]:
         async with async_session_maker() as db:
-            return await prune_audit(db), await prune_approvals(db)
+            return (
+                await prune_audit(db),
+                await prune_approvals(db),
+                await prune_expired_refresh_tokens(db),
+            )
 
-    removed, approvals_removed = _run_calendar_async(_prune())
+    removed, approvals_removed, tokens_removed = _run_calendar_async(_prune())
     return {
         "status": "success",
         "removed": removed,
         "approvals_removed": approvals_removed,
+        "refresh_tokens_removed": tokens_removed,
     }
 
 

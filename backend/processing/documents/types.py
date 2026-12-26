@@ -25,13 +25,15 @@ class PageSource:
     and the fallback whenever visual analysis is unavailable or fails.
     ``images`` are what would be sent to a vision model for this page: a
     rendered page for a PDF, the embedded pictures for a slide, the file itself
-    for an image upload.
+    for an image upload. ``tables_left_out`` says that finding this page's
+    tables took too long; its text is in ``text`` as usual.
     """
 
     page_number: int
     title: Optional[str] = None
     text: str = ""
     images: List[VisionImage] = field(default_factory=list)
+    tables_left_out: bool = False
 
 
 @dataclass

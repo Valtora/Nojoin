@@ -165,7 +165,7 @@ def rate_limits_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(rate_limit, "_get_redis", no_redis)
     rate_limit._fallback_windows.clear()
-    rate_limit._fallback_concurrency.clear()
+    rate_limit._fallback_slots.clear()
 
 
 @pytest.fixture(autouse=True)

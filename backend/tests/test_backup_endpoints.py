@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +29,7 @@ from backend.core.backup.format import (
     RESTORE_LOCK_KEY,
 )
 from backend.tests.shared_app import shared_api_app
+from backend.utils.import_batch import MAX_UPLOAD_PART_BYTES
 
 
 class FakeRedis:
@@ -234,6 +236,27 @@ def test_no_restore_upload_starts_during_a_backup(harness: Harness) -> None:
     )
 
     assert response.status_code == 409
+
+
+def test_a_restore_part_is_limited_and_replaces_the_one_before(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parts = SimpleNamespace(
+        get_chunk_path=lambda upload_id, index: tmp_path / f"{index}.part"
+    )
+    monkeypatch.setattr(backup_endpoints, "PathManager", lambda: parts)
+
+    answers = [
+        harness.client.post(
+            f"/backup/upload/{uuid.uuid4()}/chunk",
+            params={"chunk_index": 0},
+            files={"file": ("blob", body)},
+        ).status_code
+        for body in (b"first", b"again", b"x" * (MAX_UPLOAD_PART_BYTES + 1))
+    ]
+
+    assert answers == [200, 200, 413]
+    assert (tmp_path / "0.part").read_bytes() == b"again"
 
 
 def test_the_cached_backup_downloads_under_the_time_it_was_made(

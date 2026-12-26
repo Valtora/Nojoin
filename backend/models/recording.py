@@ -369,66 +369,6 @@ def import_looks_stalled(
     return (now or utc_now()) - last_activity > STALLED_IMPORT_AFTER
 
 
-# Read Models
-# Safe to import here; speaker.py only references Recording under TYPE_CHECKING.
-from .speaker import GlobalSpeakerRead
-
-
-class RecordingSpeakerRead(BaseDBModel):
-    recording_id: int
-    diarization_label: str
-    global_speaker_id: Optional[int] = None
-    local_name: Optional[str] = None
-    name: Optional[str] = None
-    color: Optional[str] = None
-    has_voiceprint: bool = False
-    global_speaker: Optional[GlobalSpeakerRead] = None
-
-
-class TranscriptRead(BaseDBModel):
-    change_sequence: int = 0
-    text: Optional[str] = None
-    segments: List[Dict[str, Any]] = []
-    notes: Optional[str] = None
-    meeting_edge_focus: Optional[str] = None
-    meeting_edge_payload: Optional[Dict[str, Any]] = None
-    meeting_edge_status: str = "idle"
-    meeting_edge_error_message: Optional[str] = None
-    notes_status: str = "pending"
-    transcript_status: str = "pending"
-    error_message: Optional[str] = None
-
-
-class TagRead(BaseDBModel):
-    name: str
-    color: Optional[str] = None
-
-
-class RecordingRead(BaseDBModel):
-    name: str
-    gist: Optional[str] = None
-    gist_live: bool = False
-    meeting_uid: str
-    audio_path: str
-    has_proxy: bool = False
-    duration_seconds: Optional[float] = None
-    file_size_bytes: Optional[int] = None
-    status: RecordingStatus
-    client_status: Optional[ClientStatus] = None
-    upload_progress: int = 0
-    processing_progress: int = 0
-    processing_step: Optional[str] = None
-    processing_eta_seconds: Optional[int] = None
-    processing_eta_learning: bool = False
-    processing_eta_sample_size: int = 0
-    is_archived: bool = False
-    is_deleted: bool = False
-
-    transcript: Optional[TranscriptRead] = None
-    speakers: List[RecordingSpeakerRead] = []
-    tags: List[TagRead] = []
-
-
 class RecordingUpdate(SQLModel):
     name: Optional[str] = None
     # Three states, told apart by model_fields_set: absent leaves the

@@ -18,6 +18,7 @@ from backend.models.revoked_jwt import RevokedJwt
 from backend.models.user import User
 from backend.services.jwt_revocation_service import (
     bump_user_token_version,
+    prune_expired_refresh_tokens,
     prune_expired_revoked_jwts,
     revoke_jwt_by_payload,
 )
@@ -67,6 +68,7 @@ SCHEMA_STATEMENTS = [
         revoked_at DATETIME
     )
     """,
+    "CREATE TABLE mcp_write_audit (id INTEGER PRIMARY KEY, grant_id VARCHAR(64))",
 ]
 
 
@@ -257,3 +259,46 @@ async def test_prune_expired_revoked_jwts_deletes_only_past_entries(session_make
     async with session_maker() as session:
         remaining = (await session.execute(select(RevokedJwt))).scalars().all()
         assert [row.jti for row in remaining] == ["active"]
+
+
+@pytest.mark.anyio
+async def test_only_refresh_tokens_nothing_needs_are_pruned(session_maker):
+    """Each grant is written as its tokens' expiry in days from now."""
+    now = utc_now()
+    grants = {
+        # Rotated an hour ago: presented again, it still revokes the grant.
+        "in-use": (179, 180),
+        "rotated-long-ago": (-5, 10),
+        "lapsed": (-9, -8),
+        # Expired, but the change log still says which app wrote.
+        "in-change-log": (-9, -8),
+    }
+    async with session_maker() as session:
+        session.add(User(id=1, username="alice", hashed_password="x"))
+        await session.flush()
+        for grant, expiries in grants.items():
+            for days in expiries:
+                session.add(
+                    OAuthRefreshToken(
+                        token_hash=f"{grant}{days}",
+                        grant_id=grant,
+                        client_id="client",
+                        user_id=1,
+                        scope="mcp:read",
+                        expires_at=now + timedelta(days=days),
+                    )
+                )
+        await session.execute(
+            text("INSERT INTO mcp_write_audit (grant_id) VALUES ('in-change-log')")
+        )
+        await session.commit()
+
+        assert await prune_expired_refresh_tokens(session) == 4
+
+        kept = (await session.execute(select(OAuthRefreshToken.token_hash))).scalars()
+        assert sorted(kept) == [
+            "in-change-log-8",
+            "in-use179",
+            "in-use180",
+            "rotated-long-ago10",
+        ]

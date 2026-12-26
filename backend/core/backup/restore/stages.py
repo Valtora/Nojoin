@@ -14,13 +14,14 @@ import zipfile
 from pathlib import Path
 from typing import Any, List, Tuple
 
-from sqlmodel import delete, select
+from sqlmodel import and_, delete, not_, select, update
 
 from backend.core.backup import runtime
 from backend.core.backup.format import (
     BACKUP_FORMAT_VERSION,
     LEGACY_BACKUP_FORMAT_VERSION,
     RESTORE_DISK_HEADROOM_BYTES,
+    RESTORED_DOCUMENT_INTERRUPTED_MESSAGE,
     RESTORED_RECORDING_INTERRUPTED_MESSAGE,
     RESTORED_RECORDING_INTERRUPTED_STATUS,
     RESTORED_RECORDING_TERMINAL_STATUS,
@@ -667,6 +668,36 @@ def _normalise_restored_recording_state(session: Any, state: "_RestoreState") ->
             recording.status,
         )
         session.add(recording)
+
+
+def _settle_restored_documents(session: Any, state: "_RestoreState") -> None:
+    """Finalization stage: fail each document whose parse was queued or under way.
+
+    The message and the worker for it stayed behind, so nothing here would ever
+    finish it. A failed one can be read again by its user, and
+    ``rebuild_recording_index_task`` reads by itself one with no pages stored. A
+    note's file that nobody had asked to read yet is left as it is: an image
+    waiting for its recording to stop, or a file switched off.
+    """
+    document = runtime.Document
+    never_asked_for = and_(
+        document.note_id.is_not(None),
+        document.status == "PENDING",
+        document.parse_stage.is_(None),
+    )
+    for recording_id in sorted(state.restored_recording_ids):
+        session.execute(
+            update(document)
+            .where(document.recording_id == recording_id)
+            .where(document.status.in_(("PENDING", "PROCESSING")))
+            .where(not_(never_asked_for))
+            .values(
+                status="ERROR",
+                error_message=RESTORED_DOCUMENT_INTERRUPTED_MESSAGE,
+                parse_stage=None,
+            )
+            .execution_options(synchronize_session=False)
+        )
 
 
 def _restore_enqueue_finalization(state: "_RestoreState") -> None:

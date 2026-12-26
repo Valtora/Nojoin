@@ -4,7 +4,8 @@ Provides utilities to:
 - bump a user's ``token_version`` (kill-switch for all that user's revocable JWTs
   and MCP connector grants),
 - record a single ``jti`` in the revoked JWT denylist (surgical revocation),
-- prune expired revoked JWT rows opportunistically.
+- prune expired revoked JWT rows opportunistically,
+- prune expired refresh tokens of the MCP connector.
 """
 
 from __future__ import annotations
@@ -12,11 +13,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, exists, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
+from sqlmodel import col, select
 
+from backend.models.mcp_write_audit import McpWriteAudit
 from backend.models.oauth import OAuthRefreshToken
 from backend.models.revoked_jwt import RevokedJwt
 from backend.models.user import User
@@ -172,6 +174,38 @@ async def prune_expired_revoked_jwts(
     )
     if commit:
         await db.commit()
+    return int(result.rowcount or 0)
+
+
+async def prune_expired_refresh_tokens(db: AsyncSession) -> int:
+    """Delete refresh tokens past their own expiry. Returns row count.
+
+    A rotated token stays until then, since presenting it again revokes the
+    grant. The last token of a grant stays longer while the assistants' change
+    log names the grant: the app is looked up through it.
+    """
+    tokens = select(
+        OAuthRefreshToken.token_hash,
+        OAuthRefreshToken.grant_id,
+        OAuthRefreshToken.expires_at,
+        # Worked out once for each grant: comparing every pair of a grant's
+        # tokens takes half a minute on one with 20,000.
+        func.max(OAuthRefreshToken.expires_at)
+        .over(partition_by=col(OAuthRefreshToken.grant_id))
+        .label("last_expiry"),
+    ).subquery()
+    logged = exists().where(col(McpWriteAudit.grant_id) == tokens.c.grant_id)
+    not_needed = (
+        select(tokens.c.token_hash)
+        .where(tokens.c.expires_at < utc_now())
+        .where(or_(tokens.c.expires_at < tokens.c.last_expiry, ~logged))
+    )
+    result = await db.execute(
+        delete(OAuthRefreshToken)
+        .where(col(OAuthRefreshToken.token_hash).in_(not_needed))
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
     return int(result.rowcount or 0)
 
 

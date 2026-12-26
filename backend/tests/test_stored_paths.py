@@ -290,6 +290,7 @@ def test_a_document_outside_its_directory_is_not_parsed(
     )
     errors: list[Exception] = []
     monkeypatch.setattr(document_tasks, "_claim_read", lambda session, row_id: True)
+    monkeypatch.setattr(document_tasks, "_clear_previous_parse", lambda *_: None)
     monkeypatch.setattr(
         document_tasks,
         "_parse_document",

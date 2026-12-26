@@ -74,7 +74,7 @@ NOTES_LINE = "Meeting notes could not be generated."
 EDGE_LINE = "Meeting Edge could not be updated."
 ANALYSIS_LINE = "This meeting could not be analysed."
 PROCESSING_LINE = "This meeting could not be processed."
-WARNING_LINE = "Visual analysis did not read all of this file."
+WARNING_LINE = "Nojoin did not read all of this file."
 FAILED_FILE_LINE = "This file could not be read."
 
 # The live captions' endpoint, as an administrator set it up.

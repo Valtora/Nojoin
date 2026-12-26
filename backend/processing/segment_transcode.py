@@ -18,6 +18,9 @@ from backend.processing.live_transcribe import transcribe_segment_live_task
 from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.utils.browser_capture_audio import (
     BROWSER_FLAC_SEGMENT_SUFFIX,
+    MAX_SEGMENT_SECONDS,
+    PCM_SAMPLE_WIDTH_BYTES,
+    BrowserAudioFormatError,
     decode_browser_flac_segment,
 )
 from backend.utils.config_manager import config_manager
@@ -104,6 +107,9 @@ def _run_ffmpeg_transcode(input_path: Path, output_path: Path) -> None:
         str(BROWSER_LIVE_SAMPLE_RATE_HZ),
         "-ac",
         str(BROWSER_LIVE_CHANNEL_COUNT),
+        # A second past the limit, so _refuse_long_segment can tell.
+        "-t",
+        str(MAX_SEGMENT_SECONDS + 1),
         "-f",
         "wav",
         "-y",
@@ -124,6 +130,18 @@ def _run_ffmpeg_transcode(input_path: Path, output_path: Path) -> None:
     raise RuntimeError(error_output)
 
 
+def _refuse_long_segment(wav_path: Path) -> None:
+    """Remove a transcoded segment longer than a segment may be, and raise."""
+    second = BROWSER_LIVE_SAMPLE_RATE_HZ * BROWSER_LIVE_CHANNEL_COUNT
+    second *= PCM_SAMPLE_WIDTH_BYTES
+    # Half a second of allowance covers the WAV header.
+    if wav_path.stat().st_size > (MAX_SEGMENT_SECONDS + 0.5) * second:
+        wav_path.unlink()
+        raise BrowserAudioFormatError(
+            f"The segment holds more than {MAX_SEGMENT_SECONDS} seconds of audio."
+        )
+
+
 def transcode_staged_browser_segment(recording_id: int, sequence: int) -> Path:
     failure_marker = _transcode_failed_marker_path(recording_id, sequence)
     wav_path = _wav_segment_path(recording_id, sequence)
@@ -141,6 +159,7 @@ def transcode_staged_browser_segment(recording_id: int, sequence: int) -> Path:
         raw_segment_path.unlink(missing_ok=True)
     else:
         _run_ffmpeg_transcode(raw_segment_path, wav_path)
+        _refuse_long_segment(wav_path)
     try:
         failure_marker.unlink()
     except FileNotFoundError:
