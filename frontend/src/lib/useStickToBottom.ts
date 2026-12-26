@@ -20,14 +20,15 @@ export const NEAR_BOTTOM_PX = 32;
  *
  * `content` is the element itself rather than a ref, so a new one (a new
  * recording's history, the first message after a clear) lands at the bottom
- * afresh. Call the returned function when the reader sends a message: it
- * sticks the list again, even if they had scrolled up, and lets what follows
- * glide in.
+ * afresh. Call `follow` when the reader sends a message: it sticks the list
+ * again, even if they had scrolled up, and lets what follows glide in. Call
+ * `release` when they open something in the list, which then grows in place
+ * instead of moving on to its end.
  */
 export function useStickToBottom(
   listRef: RefObject<HTMLElement | null>,
   content: HTMLElement | null,
-): () => void {
+): { follow: () => void; release: () => void } {
   const stuck = useRef(true);
   const glides = useRef(false);
 
@@ -69,8 +70,12 @@ export function useStickToBottom(
     };
   }, [listRef, content]);
 
-  return useCallback(() => {
+  const follow = useCallback(() => {
     stuck.current = true;
     glides.current = true;
   }, []);
+  const release = useCallback(() => {
+    stuck.current = false;
+  }, []);
+  return { follow, release };
 }

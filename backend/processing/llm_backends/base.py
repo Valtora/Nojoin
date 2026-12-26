@@ -6,7 +6,6 @@ from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
 from backend.utils.capture_placement import (
     capture_text_guard,
     captures_prompt_section,
-    keep_known_captures,
 )
 from backend.utils.chat_prompt import (
     ChatTranscript,
@@ -102,15 +101,9 @@ NOTES_MAX_OUTPUT_TOKEN_LADDER = (128_000, 64_000, 8_192, 4_096)
 NOTES_MAX_OUTPUT_TOKENS = NOTES_MAX_OUTPUT_TOKEN_LADDER[0]
 
 # Meeting Chat uses the same ladder. Most chat answers are short, but the chat
-# tool `update_meeting_notes` rewrites the *entire* notes document, so a low cap
+# tool `propose_meeting_notes` writes the *entire* notes document, so a low cap
 # would truncate a rewrite of any real length.
 CHAT_MAX_OUTPUT_TOKEN_LADDER = NOTES_MAX_OUTPUT_TOKEN_LADDER
-
-# Chat's reply when its notes tool wrote from notes someone has since changed.
-NOTES_CHANGED_DURING_CHAT = (
-    "The meeting notes changed while I was answering, so I left them as they "
-    "are. Ask me again to change the current notes."
-)
 
 
 def is_output_ceiling_error(exc: Exception) -> bool:
@@ -245,7 +238,7 @@ class LLMBackend:
     def for_notes_editor(self) -> "LLMBackend":
         """This backend for a chat whose asker may edit the meeting notes.
 
-        Only such a chat offers ``update_meeting_notes`` and saves what it
+        Only such a chat offers ``propose_meeting_notes`` and proposes what it
         writes. The caller decides with the level ``PUT /notes`` needs, so a
         viewer, or an editor of a meeting its owner put away, is never offered
         the tool.
@@ -541,11 +534,11 @@ class LLMBackend:
         )
 
     def _offers_notes_tool(self, diarized_transcript: ChatTranscript) -> bool:
-        """Whether a chat request may carry ``update_meeting_notes``.
+        """Whether a chat request may carry ``propose_meeting_notes``.
 
         Only for someone who may edit the notes (``for_notes_editor``). Not
         while the recording is in flight: the pass still running writes the
-        notes when it finishes, over anything the tool saved.
+        notes when it finishes, over anything saved from a proposal.
         """
         return self._notes_editor and not isinstance(
             diarized_transcript, LiveChatTranscript
@@ -931,23 +924,29 @@ Preserve the same schema and do not invent facts not supported by the original t
         with get_sync_session() as session:
             return render_transcript_for_llm(session, recording_id, live=live)
 
-    def _save_chat_notes(
-        self, recording_id: int, new_notes: str, meeting_notes: str
+    def _propose_chat_notes(
+        self, recording_id: int, written: list[str | None], meeting_notes: str
     ) -> Generator[Any, None, None]:
-        """Save what the notes tool wrote, and yield what the chat shows.
+        """Yield what the notes tool wrote as a proposal, and what the chat says.
 
-        The save is ``PUT /notes``'s (``save_notes``), from the revision of
-        ``meeting_notes``, the notes this chat was given, so notes someone
-        saved since are kept and the reply says so. Nothing is saved unless
-        the backend was set up with ``for_notes_editor``.
+        ``written`` is the notes from each call of the tool in one answer, None
+        for a call the output limit cut off. An answer makes one proposal, of
+        the last notes written in full.
+
+        Nothing is saved here, whatever the model sent: the caller keeps the
+        proposal on the answer, and ``PUT /notes``'s save runs only once the
+        asker accepts it (``backend.utils.notes_proposal``). No proposal is
+        made unless the backend was set up with ``for_notes_editor``.
         """
-        from backend.core.db import get_sync_session
-        from backend.utils.notes_revision import (
-            NotesConflict,
-            notes_revision,
-            save_notes,
+        from backend.utils.notes_proposal import (
+            NOTES_PROPOSED,
+            NOTES_UNCHANGED,
+            NOTES_UNFINISHED,
+            propose_notes,
         )
 
+        if not written or not recording_id:
+            return
         if not self._notes_editor:
             logger.warning(
                 "Ignored a notes tool call on recording %s from a chat that may "
@@ -955,28 +954,15 @@ Preserve the same schema and do not invent facts not supported by the original t
                 recording_id,
             )
             return
-        try:
-            with get_sync_session() as session:
-                saved = save_notes(
-                    session,
-                    recording_id,
-                    # The model's tool arguments: a NUL there cannot be stored,
-                    # and a capture it made up is no capture of this meeting.
-                    keep_known_captures(strip_nul(new_notes), meeting_notes),
-                    notes_revision(meeting_notes),
-                )
-                session.commit()
-        except NotesConflict:
-            yield NOTES_CHANGED_DURING_CHAT
-            return
-        if saved is None:
-            logger.error(
-                f"Could not find transcript for recording {recording_id} to update notes"
-            )
-            return
-        logger.info(f"Updated notes for recording {recording_id}")
-        yield {"type": "notes_update"}
-        yield "I have updated the meeting notes."
+        complete = [notes for notes in written if notes]
+        proposal = propose_notes(complete[-1], meeting_notes) if complete else None
+        if proposal is not None:
+            yield {"notes_proposal": proposal}
+            says = NOTES_PROPOSED
+        else:
+            says = NOTES_UNCHANGED if complete else NOTES_UNFINISHED
+        # A paragraph of its own, after any text the model wrote.
+        yield f"\n\n{says}"
 
 
 def live_call_backend(backend: Any) -> Any:

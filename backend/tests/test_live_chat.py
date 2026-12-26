@@ -235,7 +235,7 @@ def test_cli_live_overflow_uses_current_names_notes_and_persists_once(
             text(
                 "CREATE TABLE chat_messages (id INTEGER PRIMARY KEY, created_at DATETIME NOT NULL, "
                 "updated_at DATETIME NOT NULL, recording_id INTEGER NOT NULL, user_id INTEGER NOT NULL, "
-                "role VARCHAR NOT NULL, content TEXT NOT NULL)"
+                "role VARCHAR NOT NULL, content TEXT NOT NULL, notes_proposal JSON)"
             )
         )
     _insert_transcript(engine, [])
@@ -309,7 +309,7 @@ def test_cli_chat_reads_a_finished_transcript_whole_as_the_api_does(
             text(
                 "CREATE TABLE chat_messages (id INTEGER PRIMARY KEY, created_at DATETIME NOT NULL, "
                 "updated_at DATETIME NOT NULL, recording_id INTEGER NOT NULL, user_id INTEGER NOT NULL, "
-                "role VARCHAR NOT NULL, content TEXT NOT NULL)"
+                "role VARCHAR NOT NULL, content TEXT NOT NULL, notes_proposal JSON)"
             )
         )
     _insert_transcript(engine, [])

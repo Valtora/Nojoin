@@ -71,6 +71,7 @@ describe("api public surface", () => {
         "createTimelineNote",
         "createUser",
         "createUserTask",
+        "decideNotesProposal",
         "declineCalendarSendApproval",
         "deleteDocument",
         "deleteGlobalSpeaker",

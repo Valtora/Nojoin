@@ -2,6 +2,7 @@ import copy
 import logging
 from typing import Any, Dict, Generator, List, Optional, Sequence
 
+from backend.utils.chat_prompt import NOTES_TOOL, NOTES_TOOL_DESCRIPTION
 from backend.utils.config_manager import config_manager
 from backend.utils.meeting_analysis import (
     MeetingAnalysisRequest,
@@ -517,11 +518,13 @@ class GeminiLLMBackend(LLMBackend):
                 "No Gemini model configured. Please select a model in Settings."
             )
 
-        def update_meeting_notes(content: str):
-            """Overwrites the current meeting notes with new content. Use this whenever the user asks to modify, edit, add to, or delete parts of the meeting notes. The input should be the fully updated Markdown content of the notes."""
+        # Named and described as NOTES_TOOL: the SDK reads both off the function.
+        def propose_meeting_notes(content: str):
             pass
 
-        tools = [update_meeting_notes] if notes_tool else None
+        propose_meeting_notes.__doc__ = NOTES_TOOL_DESCRIPTION
+        tools = [propose_meeting_notes] if notes_tool else None
+        written: list[str | None] = []
 
         try:
             # Automatic function calling is disabled to allow manual handling and event streaming.
@@ -539,12 +542,8 @@ class GeminiLLMBackend(LLMBackend):
             for chunk in response_stream:
                 if chunk.function_calls:
                     for fc in chunk.function_calls:
-                        if fc.name == "update_meeting_notes":
-                            new_notes = fc.args.get("content")
-                            if new_notes and recording_id:
-                                yield from self._save_chat_notes(
-                                    recording_id, new_notes, meeting_notes
-                                )
+                        if fc.name == NOTES_TOOL:
+                            written.append(fc.args.get("content"))
 
                 # Safely extract text to avoid warnings about non-text parts
                 try:
@@ -580,6 +579,7 @@ class GeminiLLMBackend(LLMBackend):
                 )
             else:
                 raise self._call_error("streaming chat", e) from e
+        yield from self._propose_chat_notes(recording_id, written, meeting_notes)
 
     def infer_meeting_title(
         self,

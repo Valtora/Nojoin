@@ -115,6 +115,23 @@ def test_publisher_skips_empty_tokens(monkeypatch):
 # --- relay framing (must stay byte-identical to the inline generator) ---
 
 
+def test_a_notes_proposal_reaches_the_browser_with_its_answer(monkeypatch):
+    store = _FakeStore()
+    monkeypatch.setattr(
+        chat_relay.redis, "from_url", lambda *a, **k: _FakeSyncRedis(store)
+    )
+    _use_async_store(monkeypatch, store)
+    pub = ChatStreamPublisher("t1")
+    pub.publish_proposal(7, {"status": "pending"})
+    pub.publish_done()
+
+    assert _collect("t1") == [
+        "event: notes_proposal\n"
+        'data: {"message_id": 7, "notes_proposal": {"status": "pending"}}\n\n',
+        "data: [DONE]\n\n",
+    ]
+
+
 def test_relay_streams_tokens_then_done(monkeypatch):
     store = _FakeStore()
     store.lists["nojoin:cli_chat:t1"] = [
