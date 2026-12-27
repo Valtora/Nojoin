@@ -8,7 +8,7 @@ from fastapi import Depends, Header, HTTPException, Query, Request, Response, st
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, selectinload
+from sqlalchemy.orm import aliased, defer, selectinload
 from sqlmodel import col, select
 from starlette.concurrency import run_in_threadpool
 
@@ -88,12 +88,14 @@ from backend.utils.timezones import (
     utc_naive_to_timezone,
 )
 
+from .conditional_reads import ContentETagRoute, conditional_headers, holds_etag
 from .helpers import (
     _get_owned_recording,
     _recording_has_audio,
     _recording_has_proxy,
     _should_hide_in_flight_transcript_content,
 )
+from .lines_summary import LinesSummary, summarise_lines
 from .router import router
 
 logger = logging.getLogger(__name__)
@@ -111,7 +113,6 @@ RecordingScope = Literal["all", "mine", "shared"]
 _CAPTURE_IN_PROGRESS_STATUSES = {RecordingStatus.UPLOADING, RecordingStatus.PAUSED}
 
 
-@router.get("", response_model=List[RecordingPublicRead])
 async def list_recordings_root(
     skip: PageOffset = 0,
     limit: PageLimit = 100,
@@ -153,7 +154,6 @@ async def list_recordings_root(
     )
 
 
-@router.get("/", response_model=List[RecordingPublicRead])
 async def list_recordings(
     skip: PageOffset = 0,
     limit: PageLimit = 100,
@@ -287,6 +287,17 @@ async def list_recordings(
     return reads
 
 
+# The web app reads the list every 15 seconds, so it asks only for a changed one.
+for _path, _read in (("", list_recordings_root), ("/", list_recordings)):
+    router.add_api_route(
+        _path,
+        _read,
+        methods=["GET"],
+        response_model=List[RecordingPublicRead],
+        route_class_override=ContentETagRoute,
+    )
+
+
 @router.get(
     "/{recording_id}/calendar-event/candidates",
     response_model=List[CalendarEventLinkRead],
@@ -406,6 +417,12 @@ async def get_recordings_calendar(
 _LIVE_AI_STATUSES = frozenset({RecordingStatus.UPLOADING, RecordingStatus.PAUSED})
 
 
+# A read without lines never loads them; raiseload makes a stray use of them
+# an error here instead of a second query.
+_WITHOUT_LINES = tuple(
+    defer(column, raiseload=True) for column in (Transcript.segments, Transcript.text)
+)
+
 # A retry waits in the queue, then runs.
 _RETRY_RUN_STATUSES = frozenset({RecordingStatus.QUEUED, RecordingStatus.PROCESSING})
 
@@ -448,6 +465,8 @@ def _recording_etag(
     notes_status: str | None,
     notes_updated_at: datetime | None,
     has_proxy: bool,
+    *,
+    lines: bool = True,
 ) -> str:
     # Carries the reported notes status, so a lost claim's expiry reaches pollers.
     notes = (
@@ -456,11 +475,13 @@ def _recording_etag(
         else ""
     )
     proxy = "p" if has_proxy else ""
-    return f'W/"{status.value}-{change_sequence or 0}-{notes}-{proxy}"'
+    # The read without lines is a different reply, so it has its own tag.
+    form = "" if lines else "-nolines"
+    return f'W/"{status.value}-{change_sequence or 0}-{notes}-{proxy}{form}"'
 
 
 async def _unchanged_since(
-    db: AsyncSession, recording_id: str, user: User, if_none_match: str
+    db: AsyncSession, recording_id: str, user: User, if_none_match: str, *, lines: bool
 ) -> str | None:
     """The current ETag when the caller already holds it, read without the body."""
     statement = (
@@ -492,15 +513,22 @@ async def _unchanged_since(
         notes_status,
         notes_updated_at,
         bool(proxy and os.path.exists(proxy)),
+        lines=lines,
     )
-    held = {tag.strip() for tag in if_none_match.split(",")}
-    return etag if etag in held else None
+    return etag if holds_etag(if_none_match, etag) else None
 
 
 @router.get("/{recording_id}", response_model=RecordingPublicRead)
 async def get_recording(
     recording_id: str,
     response: Response,
+    lines: Annotated[
+        bool,
+        Query(
+            description="Set to false to leave out the transcript's lines and "
+            "text, when they are read from the utterances route."
+        ),
+    ] = True,
     if_none_match: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -513,21 +541,27 @@ async def get_recording(
     notes status and whether the playback proxy exists: a finished recording's
     page sends it back as If-None-Match and gets a 304 until one of them moves.
     no-store keeps browsers from revalidating ordinary reads with it.
+
+    With ``lines=false`` a finished recording's transcript comes without its
+    lines and text, says in ``has_lines`` and ``lines_revision`` what the
+    utterances route holds, and keeps ``text`` only where there is no line.
     """
     grant = await resolve_grant(
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     if if_none_match is not None:
-        etag = await _unchanged_since(db, recording_id, current_user, if_none_match)
+        etag = await _unchanged_since(
+            db, recording_id, current_user, if_none_match, lines=lines
+        )
         if etag is not None:
-            return Response(
-                status_code=304, headers={"ETag": etag, "Cache-Control": "no-store"}
-            )
+            return Response(status_code=304, headers=conditional_headers(etag))
     statement = (
         select(Recording)
         .where(Recording.id == grant.recording.id)
         .options(
-            selectinload(Recording.transcript),
+            selectinload(Recording.transcript).options(
+                *(() if lines else _WITHOUT_LINES)
+            ),
             selectinload(Recording.speakers).options(
                 selectinload(RecordingSpeaker.global_speaker)
             ),
@@ -624,6 +658,7 @@ async def get_recording(
 
     transcript_segments_override: list[dict] | None = None
     transcript_text_override: str | None = None
+    lines_summary: LinesSummary | None = None
     speakers_override = None
     if recording.transcript is not None:
         if _should_hide_in_flight_transcript_content(recording):
@@ -631,6 +666,12 @@ async def get_recording(
             # reads the lines from the utterances endpoint, so none is built.
             transcript_segments_override = []
             transcript_text_override = ""
+        elif not lines:
+            lines_summary = await db.run_sync(
+                lambda sync_session: summarise_lines(sync_session, recording.id)
+            )
+            transcript_segments_override = []
+            transcript_text_override = lines_summary.text
         else:
             # The transcript view offers "Show background", so it reads every line.
             transcript_segments_override = await db.run_sync(
@@ -657,14 +698,18 @@ async def get_recording(
 
     transcript = recording.transcript
     has_proxy = _recording_has_proxy(recording)
-    response.headers["ETag"] = _recording_etag(
-        recording.status,
-        transcript.change_sequence if transcript else None,
-        transcript.notes_status if transcript else None,
-        transcript.updated_at if transcript else None,
-        has_proxy,
+    response.headers.update(
+        conditional_headers(
+            _recording_etag(
+                recording.status,
+                transcript.change_sequence if transcript else None,
+                transcript.notes_status if transcript else None,
+                transcript.updated_at if transcript else None,
+                has_proxy,
+                lines=lines,
+            )
+        )
     )
-    response.headers["Cache-Control"] = "no-store"
     read = serialize_recording(
         recording,
         has_proxy=has_proxy,
@@ -699,6 +744,9 @@ async def get_recording(
         can_leave=not grant.is_owner
         and recording.id in await directly_shared(db, [recording.id], current_user),
     )
+    if read.transcript is not None and lines_summary is not None:
+        read.transcript.has_lines = lines_summary.has_lines
+        read.transcript.lines_revision = lines_summary.revision
     # A notice names the provider and model of the owner's AI settings, and
     # who can fix them. Someone who can only view can fix none of it, and the
     # Meeting Edge tab already tells them it could not be updated (#1289).

@@ -8,6 +8,7 @@ import type {
 } from "@/types";
 import { discardRecordingCapture } from "./capture";
 import api, { API_BASE_URL } from "./client";
+import { rememberRecordingEtag } from "./recordingEtags";
 import { appendImportOptions, type ImportInitOptions, sendImportParts } from "./importParts";
 
 export interface RecordingFilters {
@@ -27,6 +28,29 @@ export interface RecordingFilters {
   only_deleted?: boolean;
 }
 
+/** The last reply to one list request, kept for as long as its ETag answers 304. */
+interface HeldList {
+  etag: string;
+  rows: Recording[];
+}
+
+// By query string, oldest first. Enough for the rail's list and the dashboard's,
+// with a search or a longer range beside them.
+const heldLists = new Map<string, HeldList>();
+const MAX_HELD_LISTS = 4;
+
+const holdList = (query: string, held: HeldList) => {
+  heldLists.delete(query);
+  heldLists.set(query, held);
+  if (heldLists.size > MAX_HELD_LISTS) {
+    heldLists.delete(heldLists.keys().next().value!);
+  }
+};
+
+/**
+ * The meetings a query lists. The rows of a repeated query are sent again only
+ * when something they show has changed; the caller gets them either way.
+ */
 export const getRecordings = async (
   filters?: RecordingFilters,
 ): Promise<Recording[]> => {
@@ -52,28 +76,48 @@ export const getRecordings = async (
     if (filters.only_deleted) params.append("only_deleted", "true");
   }
 
+  const query = params.toString();
+  const held = heldLists.get(query);
   const response = await api.get<Recording[]>(
-    `/recordings/?${params.toString()}`,
+    `/recordings/?${query}`,
+    held && ifChangedSince(held.etag),
   );
+  if (held && response.status === 304) return held.rows;
+  const etag = response.headers?.etag;
+  if (etag) holdList(query, { etag, rows: response.data });
   return response.data;
 };
 
-export const getRecording = async (id: RecordingId): Promise<Recording> => {
-  const response = await api.get<Recording>(`/recordings/${id}`);
-  return response.data;
-};
+/** A request that takes 304 for an answer: nothing has changed since `etag`. */
+const ifChangedSince = (etag: string) => ({
+  headers: { "If-None-Match": etag },
+  validateStatus: (status: number) => (status >= 200 && status < 300) || status === 304,
+});
 
 /**
- * The recording and its ETag, or null when the server answers 304: neither its
- * status nor its transcript has changed since `etag` was read.
+ * A recording without its transcript's lines: `has_lines` says whether there are
+ * any, and {@link getTranscriptUtterances} reads them.
+ */
+export const getRecording = async (id: RecordingId): Promise<Recording> => {
+  const response = await api.get<Recording>(`/recordings/${id}`, WITHOUT_LINES);
+  rememberRecordingEtag(response.data, response.headers?.etag);
+  return response.data;
+};
+
+const WITHOUT_LINES = { params: { lines: false } };
+
+/**
+ * The recording as {@link getRecording} reads it and its ETag, or null when the
+ * server answers 304: neither its status nor its transcript has changed since
+ * `etag` was read.
  */
 export const getRecordingIfChanged = async (
   id: RecordingId,
   etag: string | null,
 ): Promise<{ recording: Recording; etag: string | null } | null> => {
   const response = await api.get<Recording>(`/recordings/${id}`, {
-    headers: etag ? { "If-None-Match": etag } : undefined,
-    validateStatus: (status) => (status >= 200 && status < 300) || status === 304,
+    ...WITHOUT_LINES,
+    ...(etag && ifChangedSince(etag)),
   });
   if (response.status === 304) return null;
   return { recording: response.data, etag: response.headers.etag ?? null };

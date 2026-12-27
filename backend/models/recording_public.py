@@ -161,6 +161,15 @@ class TranscriptPublicRead(PublicModel):
     )
     text: Optional[str] = None
     segments: list[dict[str, Any]] = Field(default_factory=list)
+    # Only on a recording read asked to leave the lines out: whether there are
+    # any, and the revision the utterances read would answer with
+    # (recordings/lines_summary.py).
+    has_lines: Optional[bool] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    lines_revision: Optional[int] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     notes: Optional[str] = None
     # A token for the notes' content (backend/utils/notes_revision.py). A
     # client editing them sends it back with its save, to be told about a
