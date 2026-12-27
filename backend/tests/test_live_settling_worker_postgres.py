@@ -23,6 +23,7 @@ from backend.tests.test_live_settling_publication import (
 from backend.tests.test_live_settling_publication import (
     settling_engine as settling_engine,
 )
+from backend.utils.canonical_pipeline import build_transcript_segments_for_read
 from backend.utils.canonical_pipeline.live_settling import close_live_settling
 from backend.utils.canonical_pipeline.live_settling_projection import row_words
 from backend.utils.transcript_settling import (
@@ -262,10 +263,14 @@ def test_tail_uploaded_before_pause_lands_locked_while_paused(
             select(Transcript).where(Transcript.recording_id == worker_db.recording_id)
         ).one()
         assert transcript.settling_state["phase"] == "paused"
-        # The compatibility snapshot holds the tail too, as at any closure.
-        assert [segment["text"] for segment in transcript.segments] == [
-            word.strip() for word in expected
-        ]
+        # Every reader is shown the tail, from the rows: a pause stores no copy.
+        assert transcript.segments == []
+        assert [
+            line["text"]
+            for line in build_transcript_segments_for_read(
+                session, worker_db.recording_id
+            )
+        ] == [word.strip() for word in expected]
 
     # Resume starts a new episode after the tail, which no later decode repeats.
     token = _lifecycle(settling_engine, worker_db.recording_id, "live")

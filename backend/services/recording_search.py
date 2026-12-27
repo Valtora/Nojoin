@@ -62,11 +62,14 @@ def _contains(
 
 
 def _settling_marked() -> ColumnElement[bool]:
-    """A capture whose canonical lines, not the snapshot, are its transcript."""
+    """A capture whose canonical lines, not the snapshot, are its transcript.
+
+    One just resumed has yet to say which, and has no snapshot either.
+    """
     state = col(Transcript.settling_state)
     return and_(
         state["eligible"].as_boolean().is_(True),
-        state["policy"]["enabled"].as_boolean().is_(True),
+        state["policy"]["enabled"].as_boolean().is_not(False),
     )
 
 

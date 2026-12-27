@@ -1,4 +1,4 @@
-"""The stored copy of the lines, and when a running capture goes without one."""
+"""The stored copy of the lines, and when a capture under way goes without one."""
 
 from typing import Any
 from uuid import uuid4
@@ -21,25 +21,41 @@ def has_deferred_live_projection(transcript: Transcript) -> bool:
 def lines_kept_in_rows_only(transcript: Transcript) -> bool:
     """Whether a capture settling its words is under way, whose lines are the rows.
 
-    Every live step takes the publication fence, which reads the transcript row
-    whole, so a stored copy of the lines there, with their evidence, would make
-    each step decode the meeting so far. Pause and Stop store the copy.
+    Every live step and every edit takes the publication fence, which reads the
+    transcript row whole, so a stored copy of the lines there, with their
+    evidence, would make each decode the meeting so far, and each edit write it
+    again. Stop stores the copy. Pause does not: the audio sent before it can
+    still add and label lines after it, which a copy would not show.
+
+    A resumed capture counts from the start, before its first step says how its
+    words are transcribed (``enabled`` None). One transcribed a whole line at a
+    time (False) stores the copy at each step.
     """
-    state = transcript.settling_state or {}
-    policy = state.get("policy") or {}
-    return bool(
-        state.get("eligible")
-        and policy.get("enabled") is True
-        and state.get("phase") == "live"
+    policy = (transcript.settling_state or {}).get("policy") or {}
+    return (
+        has_deferred_live_projection(transcript)
+        and policy.get("enabled", False) is not False
     )
 
 
 def drop_stored_lines(session: Session, transcript: Transcript) -> None:
-    """Drop the copy a Pause left in the row, once the capture runs again."""
+    """Drop a copy stored before the capture kept its lines in the rows alone."""
     if lines_kept_in_rows_only(transcript) and (transcript.segments or transcript.text):
         transcript.segments = []
         transcript.text = ""
         session.add(transcript)
+
+
+def store_missing_lines(session: Session, transcript: Transcript) -> None:
+    """Store the copy once a capture begins to keep one, its lines being the rows."""
+    from .core import refresh_transcript_projection_from_canonical
+
+    if (
+        not lines_kept_in_rows_only(transcript)
+        and not transcript.segments
+        and has_active_utterances(session, transcript.recording_id)
+    ):
+        refresh_transcript_projection_from_canonical(session, transcript.recording_id)
 
 
 def store_projection(

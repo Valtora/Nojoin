@@ -60,7 +60,8 @@ def project_live_transcript_rows(session: Session, rows: list[dict[str, Any]]) -
                 row[ARCHIVED_NAME_ANCHORS_KEY] = anchors
         if (
             not state.get("eligible")
-            or state.get("policy", {}).get("enabled") is not True
+            # None: resumed, with no stored copy of the lines yet.
+            or state.get("policy", {}).get("enabled", False) is False
         ):
             continue
         segments = serialize_canonical_utterances(

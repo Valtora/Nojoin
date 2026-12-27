@@ -30,6 +30,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - In a long meeting, new lines reach the live transcript sooner, and the database work of each live transcription step takes about half the time it did after three hours (#1375).
 - Correcting a line during a long recording no longer makes the live transcript fall behind for the rest of the meeting (#1377).
+- Correcting a line while a long recording is paused takes effect at once instead of after several seconds, and pausing is quicker (#1383).
 
 ### Transcription and speakers
 

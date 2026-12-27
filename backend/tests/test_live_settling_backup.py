@@ -33,10 +33,16 @@ from backend.worker.tasks import finalize_restored_recording_task
 
 
 @pytest.mark.usefixtures("stub_celery_dispatch")
-@pytest.mark.parametrize("retracted", [False, True])
+@pytest.mark.parametrize(
+    ("retracted", "enabled"), [(False, True), (True, True), (False, None)]
+)
 def test_live_backup_projects_current_words_without_writing_snapshot(
-    engine: Engine, monkeypatch: pytest.MonkeyPatch, retracted: bool
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    retracted: bool,
+    enabled: bool | None,
 ) -> None:
+    """``enabled`` is None from a resume to the first step after it."""
     monkeypatch.setattr(config_manager, "get", lambda key, default=None: default)
     recording_id = _seed(engine)
     with Session(engine) as session:
@@ -55,6 +61,11 @@ def test_live_backup_projects_current_words_without_writing_snapshot(
             session.exec(select(Transcript)).one().segments = stale
             session.commit()
         transcript = session.exec(select(Transcript)).one()
+        transcript.settling_state = {
+            **transcript.settling_state,
+            "policy": {"enabled": enabled},
+        }
+        session.commit()
         snapshot = transcript.segments
         assert bool(snapshot) is retracted
         assert build_transcript_text_for_read(session, recording_id) == (

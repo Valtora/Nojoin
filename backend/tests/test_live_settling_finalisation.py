@@ -54,6 +54,8 @@ def _closed_line(session: Session) -> tuple[int, dict[str, Any]]:
     ).accepted
     session.commit()
     assert close_live_settling(session, recording_id=recording_id)
+    # Stop stores the copy of the lines in the same transaction.
+    refresh_transcript_projection_from_canonical(session, recording_id)
     session.commit()
     return recording_id, serialize_canonical_utterances(session, recording_id)[0]
 

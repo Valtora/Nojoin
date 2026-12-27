@@ -17,7 +17,10 @@ from backend.models.transcript import Transcript
 from backend.processing.live_diarization.lines import LabelTimeline
 from backend.tests.postgres_setup import fresh_schema
 from backend.tests.storage_hygiene_harness import add_recording
-from backend.utils.canonical_pipeline import serialize_canonical_delta
+from backend.utils.canonical_pipeline import (
+    build_transcript_segments_for_read,
+    serialize_canonical_delta,
+)
 from backend.utils.canonical_pipeline.live_labels import (
     LiveLabelDecision,
     apply_live_speaker_labels,
@@ -261,7 +264,7 @@ def test_duplicate_and_sealed_results_make_no_public_change(
         ).accepted
 
 
-def test_expiry_and_closure_lock_without_decode_and_snapshot_only_on_closure(
+def test_expiry_and_closure_lock_without_decode_and_store_no_copy(
     settling_engine: Engine,
 ) -> None:
     recording_id = _seed(settling_engine)
@@ -282,9 +285,16 @@ def test_expiry_and_closure_lock_without_decode_and_snapshot_only_on_closure(
         assert all(word["unchanged_count"] == 0 for word in words)
         assert close_live_settling(session, recording_id=recording_id)
         session.commit()
+        assert all(
+            word["locked"]
+            for row in _active(session, recording_id)
+            for word in row_words(row)
+        )
+        [line] = build_transcript_segments_for_read(session, recording_id)
+        assert line["text"] == "Hello world"
+        # Stop stores the copy, in the same transaction (seal_live_settling).
         transcript, _ = load_capture_publication(session, recording_id, lock=False)
-        assert transcript.text == "Hello world"
-        assert len(transcript.segments) == 1
+        assert not transcript.segments and not transcript.text
 
 
 def test_order_does_not_restart_after_a_silent_gap(

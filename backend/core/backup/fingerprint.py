@@ -180,7 +180,7 @@ def _carried_row_digests(session: Session, dialect: str) -> Dict[str, List[Any]]
     state = transcript.settling_state
     settling_recordings = select(transcript.recording_id).where(
         state["eligible"].as_boolean().is_(True),
-        state["policy"]["enabled"].as_boolean().is_(True),
+        state["policy"]["enabled"].as_boolean().is_not(False),
     )
     return {
         "speaker_name_events": _table_digest(
