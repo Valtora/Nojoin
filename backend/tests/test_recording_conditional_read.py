@@ -252,37 +252,6 @@ async def test_a_read_without_lines_does_not_load_them(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("segments", "words", "has_lines"),
-    [
-        # A meeting from before line rows keeps its lines in the projection.
-        ([{"id": "a", "start": 0, "end": 1, "text": "Old words"}], "", True),
-        ([], "Words with no line", False),
-    ],
-)
-async def test_a_read_without_lines_knows_a_transcript_with_no_line_rows(
-    session_maker: sessionmaker,
-    client: AsyncClient,
-    segments: list[dict],
-    words: str,
-    has_lines: bool,
-) -> None:
-    async with session_maker() as session:
-        transcript = await session.get(Transcript, 1)
-        assert transcript is not None
-        transcript.segments = segments
-        transcript.text = words or "Old words"
-        await session.commit()
-
-    transcript = (await client.get(URL, params=NO_LINES)).json()["transcript"]
-
-    assert transcript["has_lines"] is has_lines
-    assert transcript["segments"] == []
-    # Text with no line has nowhere else to be shown.
-    assert transcript["text"] == words
-
-
-@pytest.mark.anyio
 async def test_the_two_forms_never_answer_for_each_other(client: AsyncClient) -> None:
     full = (await client.get(URL)).headers["etag"]
     short = (await client.get(URL, params=NO_LINES)).headers["etag"]

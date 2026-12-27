@@ -169,6 +169,8 @@ def test_no_reply_that_holds_a_secret_is_compressed() -> None:
                 undeclared.add(route)
     assert ("POST", "/api/v1/recordings/init") in secret
     assert not {route for route in secret if _compressed(route[1])}
-    compressed = {f"{method} {path}" for method, path in undeclared if _compressed(path)}
+    compressed = {
+        f"{method} {path}" for method, path in undeclared if _compressed(path)
+    }
     unread = compressed - set(READ_BY_HAND.split("\n"))
     assert not unread
