@@ -1097,8 +1097,8 @@ describe("RecordingPage (detail)", () => {
     await waitFor(() => expect(updateTranscriptUtteranceText).toHaveBeenCalledTimes(2));
     await act(async () => {});
     expect(updateTranscriptUtteranceText.mock.calls).toEqual([
-      ["rec-1", "u0", "Edited", 1],
-      ["rec-1", "u0", "Hello there", 2],
+      ["rec-1", "u0", "Edited", 1, 1],
+      ["rec-1", "u0", "Hello there", 2, 3],
     ]);
   });
 
