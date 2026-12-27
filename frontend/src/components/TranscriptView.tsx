@@ -18,6 +18,7 @@ import { useTranscriptScroll } from "./transcript/_hooks/useTranscriptScroll";
 import { useTranscriptEditing } from "./transcript/_hooks/useTranscriptEditing";
 import { useStableCallback } from "./transcript/_hooks/useStableCallback";
 import { useContentStable } from "./transcript/_hooks/useContentStable";
+import { useDrawnGroups } from "./transcript/_hooks/useDrawnGroups";
 import { useRecentSegmentKeys } from "./transcript/_hooks/useRecentSegmentKeys";
 import {
   buildTranscriptGroups,
@@ -25,6 +26,7 @@ import {
   LINE_KEY_SEPARATOR,
   type IndexedTranscriptSegment,
 } from "./transcript/transcriptGroups";
+import { drawingLines } from "./transcript/drawnLines";
 import { formatTime } from "./transcript/transcriptDisplay";
 import TranscriptGroup, { type TranscriptLineShared } from "./transcript/TranscriptGroup";
 import TranscriptSelectionNotes from "./transcript/TranscriptSelectionToolbar";
@@ -426,6 +428,8 @@ export default function TranscriptView({
     [displaySegments, notesAmongLines, keepLineGroups,
       editing.editingTextId, editing.editingSpeakerLineId, editing.activePopover],
   );
+  // The live view follows its last line, so it draws them all.
+  const { drawnGroups, allDrawn } = useDrawnGroups(trackGroups, isLive);
 
   // Groups and lines are memoised: everything handed to them is a value, or
   // keeps its identity until it means something new, so a playback tick
@@ -563,6 +567,7 @@ export default function TranscriptView({
         className="relative px-2 md:px-4 pt-3 pb-clear-floating-3 overflow-y-auto flex-1 min-h-0"
         onScroll={updateScrollAnchor}
         onClick={editNoteFromText}
+        {...drawingLines(!allDrawn)}
       >
         {/* First, so the region's spacing between the lines stays as it is. */}
         {moves.drag?.bar ? (
@@ -596,7 +601,7 @@ export default function TranscriptView({
         ) : <LineList className="space-y-4">{[
           ...headNotes.map(renderNote),
           ...notesAmongLines.opening.map(renderNote),
-          ...trackGroups.map((group, groupIndex) => {
+          ...drawnGroups.map((group, groupIndex) => {
             const first = group.items[0];
             const last = group.items[group.items.length - 1];
             const noteLineId = liveRenderIdentity(last.segment, last.index);
@@ -652,7 +657,7 @@ export default function TranscriptView({
               </Fragment>
             );
           }),
-          ...tailNotes.map(renderNote),
+          ...(allDrawn ? tailNotes.map(renderNote) : []),
         ]}</LineList>}
       </div>
       {live && !isFollowingLatest ? <div className="pointer-events-none absolute bottom-4 left-0 right-0 flex justify-center">

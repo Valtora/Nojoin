@@ -1,3 +1,5 @@
+import { jumpOnceDrawn } from "../transcript/drawnLines";
+
 const TRANSCRIPT_REGION =
   '#transcript-view [data-testid="transcript-scroll-region"], #panel-transcript [data-testid="live-transcript-scroll"]';
 
@@ -14,15 +16,14 @@ export function scrollTranscriptToNote(noteId: string, afterIndex: number): void
   const region = document.querySelector<HTMLElement>(TRANSCRIPT_REGION);
   if (!region) return;
   const id = CSS.escape(noteId);
-  const target =
+  const drawnNote = () =>
     region.querySelector<HTMLElement>(`[data-testid="timeline-note"][data-note-id="${id}"]`) ??
-    region.querySelector<HTMLElement>(`mark[data-note-id="${id}"]`) ??
-    lineAtOrBefore(region, afterIndex);
-  if (!target) {
-    region.scrollTo({ top: 0, behavior: "smooth" });
-    return;
-  }
-  centre(region, target);
+    region.querySelector<HTMLElement>(`mark[data-note-id="${id}"]`);
+  jumpOnceDrawn(region, drawnNote() !== null, () => {
+    const target = drawnNote() ?? lineAtOrBefore(region, afterIndex);
+    if (target) centre(region, target);
+    else region.scrollTo({ top: 0, behavior: "smooth" });
+  });
 }
 
 /**

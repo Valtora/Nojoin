@@ -11,6 +11,8 @@ import {
 
 import { TranscriptSegment } from "@/types";
 
+import { jumpOnceDrawn } from "../drawnLines";
+
 /**
  * A line's row. Its text paragraph names the same line in `data-segment-id`
  * too; the row alone carries `data-order-index`, and anchors the scroll.
@@ -61,25 +63,27 @@ export function useTranscriptScroll(
   const scrollSegmentIntoView = useCallback(
     (segmentKey: string, behavior: ScrollBehavior = "smooth") => {
       const container = scrollContainerRef.current;
-      const element = document.getElementById(`segment-${segmentKey}`);
-      if (!container || !element) {
-        return;
-      }
+      if (!container) return;
+      const line = () => document.getElementById(`segment-${segmentKey}`);
 
-      const elementTop = element.offsetTop;
-      const elementBottom = elementTop + element.offsetHeight;
-      const visibleTop = container.scrollTop;
-      const visibleBottom = visibleTop + container.clientHeight;
+      jumpOnceDrawn(container, line() !== null, () => {
+        const element = line();
+        if (!element) return;
+        const elementTop = element.offsetTop;
+        const elementBottom = elementTop + element.offsetHeight;
+        const visibleTop = container.scrollTop;
+        const visibleBottom = visibleTop + container.clientHeight;
 
-      if (elementTop >= visibleTop && elementBottom <= visibleBottom) {
-        return;
-      }
+        if (elementTop >= visibleTop && elementBottom <= visibleBottom) {
+          return;
+        }
 
-      const centeredTop = Math.max(
-        0,
-        elementTop - container.clientHeight / 2 + element.offsetHeight / 2,
-      );
-      container.scrollTo({ top: centeredTop, behavior });
+        const centeredTop = Math.max(
+          0,
+          elementTop - container.clientHeight / 2 + element.offsetHeight / 2,
+        );
+        container.scrollTo({ top: centeredTop, behavior });
+      });
     },
     [],
   );
@@ -104,11 +108,17 @@ export function useTranscriptScroll(
       return;
     }
 
-    const firstVisible =
-      segmentElements.find(
-        (element) =>
-          element.offsetTop + element.offsetHeight > container.scrollTop,
-      ) || segmentElements[segmentElements.length - 1];
+    // The rows run down the page in order, so halving finds the first one in
+    // view: measuring each in turn is slow far down a long meeting.
+    let low = 0;
+    let high = segmentElements.length - 1;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      const row = segmentElements[middle];
+      if (row.offsetTop + row.offsetHeight > container.scrollTop) high = middle;
+      else low = middle + 1;
+    }
+    const firstVisible = segmentElements[low];
     const segmentId = firstVisible?.dataset.segmentId;
     if (!firstVisible || !segmentId) {
       return;

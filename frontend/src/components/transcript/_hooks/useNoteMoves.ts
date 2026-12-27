@@ -8,6 +8,7 @@ import { shownLineAt, type NotePlacement, type PlacementNote, type PlacementSegm
 import type { EditableNote, NoteEditRefusal } from "@/lib/notes/useNoteEdits";
 
 import type { NoteLineMove } from "../../notes/TimelineNoteLine";
+import { isDrawingLines } from "../drawnLines";
 import { formatTime } from "../transcriptDisplay";
 
 import { useNoteDrag } from "./useNoteDrag";
@@ -80,10 +81,12 @@ export function useNoteMoves<N extends MovableNote>({
     const next = pending.current;
     const region = regionRef.current;
     if (!next || !region) return;
-    pending.current = null;
     const line = region.querySelector<HTMLElement>(
       `[data-testid="timeline-note"][data-note-id="${CSS.escape(next.noteId)}"]`,
     );
+    // A note moved past the last line drawn so far shows once the rest are.
+    if (!line && isDrawingLines(region)) return;
+    pending.current = null;
     if (next.from === "editor") {
       // Focus is in the editor, so nothing else brings the note into view: a
       // few steps would take it off screen with the editor pinned to the edge.
