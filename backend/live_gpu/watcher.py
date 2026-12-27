@@ -1,0 +1,277 @@
+"""The live process while nobody records: a few megabytes, watching for a chunk.
+
+    python -m backend.live_gpu BOARD_FD CALL_FD UPLOAD_FOLDERS
+
+It reads the upload folders itself, five times a second, and does not wait to be told:
+the worker may be deep in a native call that holds Python's lock, and that is
+when a meeting that starts needs it most. When a capture starts, a chunk arrives
+or the worker calls because it was handed a live task, it decides whose the live
+work is (``fit``). If it is this process's, it goes on to ``drain`` and does the
+work until the meetings are over. Then it executes its own command line again,
+which is the only way to hand back GPU memory and what the ML libraries keep.
+
+It must not import torch, SQLAlchemy or a model before that, but for one case.
+While the worker keeps its libraries imported (until its idle restart), this
+process does too, so a meeting that starts soon after other work starts as fast.
+"""
+
+import contextlib
+import ctypes
+import importlib
+import logging
+import os
+import select
+import signal
+import sys
+import time
+from pathlib import Path
+
+from backend.live_gpu.board import LIVE_PROCESS, OPEN, WORKER, Board
+from backend.live_gpu.fit import (
+    LIVE_MIB,
+    Verdict,
+    engine_of,
+    final_need_mib,
+    final_ram_mib,
+    fits,
+    left_to_take,
+    read_free_gpu_mib,
+)
+from backend.utils.config_manager import config_manager
+from backend.utils.transcription_endpoint import endpoint_enabled
+
+logger = logging.getLogger(__name__)
+
+WATCH_EVERY_S = 0.2
+# What the first steps of live work import, which takes some seven seconds. The
+# speech model loads beside everything from torch on.
+FIRST_STEPS_IMPORT = (
+    "backend.celery_app",
+    "backend.processing.live_drain_lock",
+    "backend.processing.live_transcribe",
+    "onnx_asr",
+    "huggingface_hub",
+    "torch",
+    "backend.processing.embedding_core",
+    "transformers.models.nemotron3_diarization.modeling_nemotron3_diarization",
+    "pyannote.audio",
+)
+# With no chunk for this long, the live work is open for a new decision.
+QUIET_S = 60.0
+# How far back a chunk or a new folder counts as new when the watch begins, so
+# that one which landed while this process was starting is not left for the next.
+LOOK_BACK_S = 20.0
+# A chunk is written and then renamed into its folder, so it is a little older
+# than the change to the folder.
+RENAME_S = 2.0
+_PR_SET_PDEATHSIG = 1
+
+
+class WorkerGone(Exception):
+    """The worker's end of the pipe is closed: it has exited."""
+
+
+def wait_for_call(call_fd: int, timeout_s: float) -> bool:
+    """Sleep until the worker calls or the time is up. True when it called."""
+    ready, _, _ = select.select([call_fd], [], [], timeout_s)
+    if not ready:
+        return False
+    if not os.read(call_fd, 4096):
+        raise WorkerGone
+    return True
+
+
+def upload_folders(root: Path) -> dict[Path, int]:
+    """Each recording's upload folder and when something in it last changed."""
+    found = {}
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if entry.name.isdigit() and entry.is_dir():
+                    found[Path(entry.path)] = entry.stat().st_mtime_ns
+    except OSError:
+        pass  # no upload yet, or a folder went while it was read
+    return found
+
+
+def has_chunk_since(folder: Path, since_ns: int) -> bool:
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                name, extension = os.path.splitext(entry.name)
+                if name.isdigit() and extension == ".wav":
+                    if entry.stat().st_mtime_ns > since_ns:
+                        return True
+    except OSError:
+        pass
+    return False
+
+
+def is_empty(folder: Path) -> bool:
+    try:
+        with os.scandir(folder) as entries:
+            return next(entries, None) is None
+    except OSError:
+        return False
+
+
+def model_on_disk(config: dict) -> bool:
+    """Whether the engine's model is there. The worker alone downloads one."""
+    from backend.processing.live_endpoint import local_model_on_disk
+
+    return local_model_on_disk(config)
+
+
+def import_library(name: str) -> None:
+    with contextlib.suppress(ImportError):  # the step that needs it says so
+        importlib.import_module(name)
+
+
+class Warmth:
+    """Imports the libraries while the worker has them, one at each look."""
+
+    def __init__(self) -> None:
+        self.left = list(FIRST_STEPS_IMPORT)
+        self.asked_at: float | None = None
+
+    def look(self, board: Board) -> None:
+        if not self.left or not board.warm:
+            return
+        if len(self.left) == len(FIRST_STEPS_IMPORT):
+            now = time.monotonic()
+            if self.asked_at is not None and now - self.asked_at < QUIET_S:
+                return
+            self.asked_at = now
+            config_manager.reload()
+            if not room_for_two(board)[0].two:
+                return
+        import_library(self.left.pop(0))
+
+
+def room_for_two(board: Board) -> tuple[Verdict, int | None]:
+    """Whether both processes fit now, and what the card has free without them.
+
+    Room is kept for a final pass on the engine set now, and for one that is
+    running. That one is judged by what was free before it loaded anything.
+    """
+    config = config_manager.get_all()
+    live = engine_of(config)
+    final_mib = final_need_mib(None if endpoint_enabled(config) else live)
+    final_ram = final_ram_mib()
+    free_now = free_before = read_free_gpu_mib()
+    running = board.running_pass()
+    if running is not None:
+        pass_mib, free_before, final_ram = running
+        known = final_mib is not None and pass_mib is not None
+        final_mib = max(final_mib, pass_mib) if known else None
+    verdict = fits(
+        config, final_mib, free_before, left_to_take(final_ram, os.getppid())
+    )
+    if verdict.two and (free_now is None or free_now < LIVE_MIB[live]):
+        left = f"final processing leaves {free_now} MiB of the card"
+        verdict = Verdict(False, left)
+    elif verdict.two and not model_on_disk(config):
+        verdict = Verdict(False, f"{' '.join(live)} is not downloaded yet")
+    return verdict, free_before
+
+
+def decide(board: Board) -> Verdict:
+    """Whether this process may take the live work, on what is free now."""
+    running = board.running_pass()
+    verdict, free_before = room_for_two(board)
+    if not verdict.two or free_before is None:
+        return verdict
+    board.begin_loading(free_before)
+    if board.running_pass() != running:
+        # One began or ended meanwhile, and may not have seen the line above.
+        board.unload()
+        return decide(board)
+    return verdict
+
+
+def watch(board: Board, call_fd: int, root: Path) -> None:
+    """Return once this process has taken the live work."""
+    started_ns = time.time_ns() - int(LOOK_BACK_S * 1e9)
+    seen = {
+        folder: started_ns
+        for folder, changed_at in upload_folders(root).items()
+        if changed_at < started_ns or not is_empty(folder)
+    }
+    changed_at = time.monotonic()
+    warmth = Warmth()
+    while True:
+        called = wait_for_call(call_fd, WATCH_EVERY_S)
+        board.beat()
+        warmth.look(board)
+        folders = upload_folders(root)
+        # Starting a capture makes its folder, two seconds before its first chunk.
+        starting = any(f not in seen and is_empty(f) for f in folders)
+        changed = {
+            f: seen.get(f, 0) for f, at in folders.items() if at > seen.get(f, 0)
+        }
+        seen = {f: max(at, seen.get(f, 0)) for f, at in folders.items()}
+        if changed or called:
+            changed_at = time.monotonic()
+        if board.owner == WORKER:
+            if time.monotonic() - changed_at >= QUIET_S:
+                board.swap(WORKER, OPEN)
+            continue
+        if not (called or starting) and not any(
+            has_chunk_since(folder, since - int(RENAME_S * 1e9))
+            for folder, since in changed.items()
+        ):
+            continue
+        config_manager.reload()
+        if not config_manager.get("enable_live_transcription"):
+            board.swap(OPEN, WORKER)
+            continue
+        verdict = decide(board)
+        taken = board.swap(OPEN, LIVE_PROCESS if verdict.two else WORKER)
+        if taken and board.is_news(verdict.two):
+            logger.info(
+                "Live transcription %s: %s.",
+                "has a GPU process of its own"
+                if verdict.two
+                else "shares one GPU process with final processing",
+                verdict.reason,
+            )
+        if taken and verdict.two:
+            return
+        board.unload()
+
+
+def die_with_the_worker() -> None:
+    """Have the kernel end this process when the worker ends, however it does."""
+    ctypes.CDLL(None).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+
+
+def start_again(*keep: int) -> None:
+    """Run this command line again, with no file open but the worker's two."""
+    for name in os.listdir("/proc/self/fd"):
+        fd = int(name)
+        if fd > 2 and fd not in keep:
+            try:
+                os.set_inheritable(fd, False)
+            except OSError:
+                pass  # the one that listed the folder
+    os.execv(sys.executable, sys.orig_argv)
+
+
+def main(argv: list[str]) -> None:
+    board, call_fd, root = Board(int(argv[0])), int(argv[1]), Path(argv[2])
+    die_with_the_worker()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    logging.basicConfig(
+        level=logging.INFO, format="(%(levelname)s) %(name)s: %(message)s"
+    )
+    logging.getLogger("backend.utils").setLevel(logging.WARNING)
+    board.unload()
+    board.beat()
+    try:
+        watch(board, call_fd, root)
+        from backend.live_gpu.drain import serve
+
+        serve(board, call_fd, root)
+    except WorkerGone:
+        return
+    start_again(board.fd, call_fd)

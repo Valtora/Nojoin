@@ -186,9 +186,12 @@ def test_probe_reports_unwritable_storage(storage_root: Path) -> None:
     assert "not writable" in detail
 
 
+@pytest.mark.parametrize("folder", [False, True], ids=["no folder", "empty folder"])
 def test_reaper_soft_deletes_orphan_that_never_received_audio(
-    storage_root: Path,
+    storage_root: Path, folder: bool
 ) -> None:
+    # Starting a capture makes its upload folder, before any audio.
+    recording_upload_temp_dir(1, create=folder)
     engine = _make_engine()
     with engine.begin() as connection:
         _insert_recording(connection, recording_id=1)

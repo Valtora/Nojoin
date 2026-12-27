@@ -24,6 +24,7 @@ from concurrent.futures import CancelledError
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from backend.live_gpu.worker import live_process_owns_live_work
 from backend.processing.engines.errors import is_task_interruption
 from backend.processing.live_gap import find_gap_skip
 from backend.processing.live_state import (
@@ -63,7 +64,7 @@ def newest_waiting_chunk(temp_dir: Path) -> int | None:
     return max(waiting)
 
 
-def _uploads_with_waiting_chunks(processing_id: int) -> dict[int, int]:
+def uploads_with_waiting_chunks(processing_id: int | None = None) -> dict[int, int]:
     """Each other recording's newest waiting chunk, read from upload folders.
 
     Reads no database, so a worker with no live work waiting does nothing
@@ -150,12 +151,16 @@ def run_waiting_live_work(ctx: "_PipelineRunContext", before: str) -> None:
 
     ``before`` names the stage about to start, for the metric. Does nothing
     with live transcription off, and nothing beyond reading the upload
-    folders when no other capture has a chunk waiting.
+    folders when no other capture has a chunk waiting. Nor does it do anything
+    while live work has a process of its own (backend/live_gpu).
     """
-    if not config_manager.get("enable_live_transcription"):
+    if (
+        not config_manager.get("enable_live_transcription")
+        or live_process_owns_live_work()
+    ):
         return
     try:
-        waiting = _uploads_with_waiting_chunks(ctx.recording_id)
+        waiting = uploads_with_waiting_chunks(ctx.recording_id)
         drain = captures_to_drain(sorted(waiting)) if waiting else []
     except Exception as exc:  # noqa: BLE001 -- boundary: looking for live work must not fail this recording's final processing
         if is_task_interruption(exc) or isinstance(exc, CancelledError):

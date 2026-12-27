@@ -7,7 +7,11 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.celery_app import celery_app
-from backend.processing.engines.errors import TranscriptionError, is_task_interruption
+from backend.processing.engines.errors import (
+    TranscriptionError,
+    is_task_interruption,
+    leaves_live_run_undone,
+)
 from backend.processing.live_asr_payload import (
     _build_live_confidence_payload,
     _build_live_utterance_public_id,
@@ -450,7 +454,9 @@ def _transcribe_live_regions(
                         live_config["_settling_device"] = device
                     metric["payload"]["text_chars"] = len(result.get("text") or "")
 
-            except TranscriptionError:
+            except TranscriptionError as exc:
+                if leaves_live_run_undone(exc):
+                    raise
                 # The engine failed on this region, and the failure is logged.
                 # Lose this region only so the lane keeps moving: the final pass
                 # transcribes the whole recording again.
@@ -501,9 +507,11 @@ def _transcribe_live_regions(
 @celery_app.task(bind=True, max_retries=None)
 def transcribe_segment_live_task(self, recording_id: int, sequence: int) -> None:
     """Serialise drains across workers sharing the recording's audio."""
+    from backend.live_gpu.worker import live_process_takes
     from backend.processing.live_drain_lock import drain_live_recording
 
-    drain_live_recording(self, recording_id, sequence)
+    if not live_process_takes(recording_id):
+        drain_live_recording(self, recording_id, sequence)
 
 
 def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
@@ -928,7 +936,7 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
     except Exception as exc:  # noqa: BLE001 -- boundary: live failures are non-fatal
         # A time limit or a termination is not a failed run, so it is not
         # recorded as one: the lane is left as a lost worker leaves it.
-        if is_task_interruption(exc):
+        if leaves_live_run_undone(exc):
             # A stopped task does no further model work, the labels included.
             stopped = True
             raise

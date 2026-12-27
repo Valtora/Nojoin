@@ -131,3 +131,18 @@ def is_task_interruption(exc: BaseException) -> bool:
     from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
 
     return isinstance(exc, (SoftTimeLimitExceeded, TimeLimitExceeded, Terminated))
+
+
+# Set in the live process (backend/live_gpu). When the card is too full for it,
+# the GPU worker takes its work over.
+another_process_takes_over = False
+
+
+def leaves_live_run_undone(exc: BaseException) -> bool:
+    """Whether a live run that ``exc`` ended is still to be done, from the start.
+
+    Otherwise its audio counts as spent and only the final transcript has it.
+    """
+    if is_task_interruption(exc):
+        return True
+    return another_process_takes_over and is_out_of_memory(exc)

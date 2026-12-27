@@ -29,6 +29,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Recording and capture
 
 - In a long meeting, new lines reach the live transcript sooner, and the database work of each live transcription step takes about half the time it did after three hours (#1375).
+- While one recording is processed, the live transcript of another meeting keeps up instead of falling minutes behind, on a GPU with room for both: an 8 GB card with Parakeet, or one with more than 12 GB with Whisper Turbo. Other hosts work as before (#NEW).
 - Correcting a line during a long recording no longer makes the live transcript fall behind for the rest of the meeting (#1377).
 - Correcting a line while a long recording is paused takes effect at once instead of after several seconds, and pausing is quicker (#1383).
 - Live text shows about a second sooner after it is spoken. Three hours into a meeting, an open page downloads under 1 MB a minute instead of about 14 MB, and audio uploads no longer wait while pages read the whole transcript again (#1381).
