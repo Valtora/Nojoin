@@ -32,6 +32,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
+- A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
+
 ### Meetings, tags and search
 
 - A long meeting opens much faster: its first lines appear without waiting for the rest, and the page no longer freezes while it loads (#1376).
@@ -51,6 +53,10 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Deployment and dependencies
 
 - The bundled nginx compresses the API's replies, except those that can hold a password, token or code (#1376).
+- The database grows by less than 4 MB for each hour recorded live, down from about 20 MB: once a meeting is processed, the working data of the lines live transcription replaced is cleared (#1378).
+- Starting Nojoin no longer loads every speech model to check it. A model that has not changed since it last loaded is ready at once, which leaves the GPU worker about 500 MB smaller until its first task. **Download** and **Retry** still check in full (#1378).
+- The six-hourly voiceprint check no longer loads the speech libraries when there is nothing to rebuild (#1378).
+- An idle Nojoin uses about half the CPU it did, and health checks that succeed no longer fill the api's log (#1378).
 
 ## Upgrade
 
@@ -58,18 +64,22 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - If you keep your own `nginx.conf`, copy the `gzip` lines and the `gzip off` location from `location /api/` in the new one to have replies compressed. Nothing breaks without them (#1376).
 - Only if you put PgBouncer between Nojoin and PostgreSQL yourself: add `jit,options` to its `ignore_startup_parameters` before upgrading, or it refuses Nojoin's connections. The bundled Compose file has no PgBouncer and needs no change (#1375).
+- Your own `docker-compose.yml` keeps the old health checks, which work as before but use more CPU at rest. To change them, copy the `healthcheck` blocks of `db`, `redis`, `api` and `nginx` from `docker-compose.example.yml` (#1378).
+- Optional: the migration below frees space inside the database, which PostgreSQL reuses but does not give back to the disk. To shrink it once, run the three commands under [Upgrading From Before 4.4.0](../DEPLOYMENT.md#upgrading-from-before-440) (#1378).
 
 ## Migration
 
 <!-- Each Alembic revision by id and what it adds or changes, new or retired config keys and environment variables, and the backup format. -->
 
 - Alembic revision `b7c2f9d41e85` adds four database indexes for transcripts and search and removes the one they replace. No row changes. It takes seconds, even with more than a thousand meetings, and needs no action (#1375).
+- Alembic revision `c4e7a1d95b30` clears the word evidence (`transcript_utterances.confidence_payload`) of lines that processed meetings have replaced. No line is removed and nothing you can see changes. The api's first start took about 6 seconds longer with 155 meetings and under two minutes longer with 1,550. It works in batches, so an interrupted upgrade carries on where it stopped. In a larger library `docker compose up -d` may call the api unhealthy while it still works: wait until `docker compose ps` shows it healthy, then run the command again (#1378).
 
 ## Rollback
 
 <!-- The revision a downgrade goes back to, the order to roll back in, and what a downgrade loses. -->
 
 - Downgrading `b7c2f9d41e85` goes back to `a94d3b7e1c60`: it puts the old index back, drops the four new ones and loses no data (#1375).
+- Downgrading `c4e7a1d95b30` goes back to `b7c2f9d41e85` and changes nothing: the cleared evidence cannot be brought back, and earlier versions work without it. Only a copy of the database made before the upgrade still holds it (#1378).
 
 ## Known issues
 
