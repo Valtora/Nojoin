@@ -351,6 +351,14 @@ def _fake_onnx_model(calls, recognized=None):
     return _Model()
 
 
+def _write_tone(path, seconds, sample_rate=16000):
+    import numpy as np
+    import soundfile
+
+    tone = np.sin(np.arange(seconds * sample_rate) * 0.1).astype(np.float32) * 0.1
+    soundfile.write(path, tone, sample_rate)
+
+
 def _write_silence(path, seconds, sample_rate=16000):
     """Write `seconds` of 16kHz mono silence to `path`."""
     import numpy as np
@@ -612,6 +620,9 @@ def _onnx_engine_loading(monkeypatch, recognize_outcomes, *, sessions_on_cuda=Tr
             return outcome
 
     class _Model:
+        def recognize(self, waveform):
+            """The silent window of the longest length."""
+
         def with_timestamps(self):
             return _Recognizer()
 
@@ -715,6 +726,57 @@ def test_whisper_missing_audio_raises():
 
     with pytest.raises(TranscriptionError, match="audio file is missing"):
         WhisperEngine().transcribe("/nonexistent/meeting.wav", {})
+
+
+@pytest.mark.parametrize(
+    ("on_cuda", "steps", "decoded"),
+    [
+        (True, [2, 3, 4], ["file", "longest", "file", "file"]),
+        (True, [40], ["longest", "file", "file"]),
+        (True, ["load", 2, 3], ["longest", "file", "file"]),
+        (False, ["load", 2, 3], ["file", "file"]),
+    ],
+    ids=["words-wait", "long-file", "loaded-ahead", "on-the-cpu"],
+)
+def test_onnx_asr_takes_memory_for_the_longest_window_once(
+    on_cuda, steps, decoded, tmp_path, monkeypatch
+):
+    """The GPU's memory grows with each window longer than all before it, so a
+    silent one of the longest length goes early. A meeting's first words do not
+    wait for it."""
+    import onnx_asr
+
+    from backend.processing.engines import onnx_asr_engine
+    from backend.processing.engines.parakeet_engine import ParakeetEngine
+
+    order: list[str] = []
+
+    class _Recognizer:
+        def recognize(self, audio, **kwargs):
+            order.append("file")
+            return _FakeRecognized()
+
+    class _Model:
+        def recognize(self, audio):
+            assert len(audio) == 30 * 16_000 and not audio.any()
+            order.append("longest")
+
+        def with_timestamps(self):
+            return _Recognizer()
+
+    monkeypatch.setattr(onnx_asr, "load_model", lambda *a, **k: _Model())
+    monkeypatch.setattr(onnx_asr_engine, "verify_gpu_providers", lambda *a, **k: True)
+    monkeypatch.setattr(onnx_asr_engine, "sessions_use_cuda", lambda *a, **k: on_cuda)
+    monkeypatch.setattr(onnx_asr_engine, "gpu_is_present", lambda: True)
+    engine = ParakeetEngine()
+    for step in steps:
+        if step == "load":
+            engine.load({})
+            continue
+        path = tmp_path / f"{step}.wav"
+        _write_tone(path, step)
+        engine.transcribe(str(path), {})
+    assert order == decoded
 
 
 @pytest.mark.parametrize(

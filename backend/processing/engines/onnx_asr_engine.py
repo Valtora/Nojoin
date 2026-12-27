@@ -4,6 +4,7 @@
 import gc
 import logging
 import os
+import threading
 from collections.abc import Sequence
 from typing import Literal, NamedTuple, Protocol
 
@@ -62,6 +63,11 @@ MAX_CHUNK_DURATION_S = 30.0
 # (onnx_asr_backstop). A longer hole is split like a window, so the retry
 # cannot itself run long enough to skip speech.
 HOLE_REDECODE_WINDOW_S = 20.0
+
+# By default onnxruntime takes GPU memory in doubling steps and keeps it. This
+# takes what the windows need, about 650 MB less with Parakeet, once the two
+# functions below have kept it from growing with every new window.
+CUDA_OPTIONS = {"arena_extend_strategy": "kSameAsRequested"}
 
 
 class Recognition(Protocol):
@@ -474,6 +480,31 @@ def onnx_asr_quantization(onnx_asr_id: str, on_gpu: bool) -> str | None:
     return model.cpu_quantization if model else "int8"
 
 
+def _gpu_session_options():
+    """Session options that keep no block of GPU memory for each window length.
+
+    By default onnxruntime plans one block for a length it meets again, and keeps
+    it beside the others: 5.3 GB of the card after 29 lengths.
+    """
+    import onnxruntime as rt
+
+    options = onnx_session_options() or rt.SessionOptions()
+    options.enable_mem_pattern = False
+    return options
+
+
+def _take_memory_for_the_longest_window(model) -> None:
+    """Decode a silent window of the longest length.
+
+    onnxruntime cannot join the blocks it has, so each window longer than all
+    before it takes new ones: 6.2 GB of the card after 29 lengths. After the
+    longest one every other fits in its 2.9 GB.
+    """
+    import numpy as np
+
+    model.recognize(np.zeros(int(MAX_CHUNK_DURATION_S * 16_000), dtype=np.float32))
+
+
 class OnnxAsrEngine(TranscriptionEngine):
     """Shared transcription engine backed by onnx-asr.
 
@@ -501,6 +532,11 @@ class OnnxAsrEngine(TranscriptionEngine):
         self._model_on_gpu: dict[str, bool] = {}
         # The weight precision each cached model was loaded with, by onnx-asr id.
         self._model_precision: dict[str, str] = {}
+        # Models on the GPU still to decode the longest window, by onnx-asr id,
+        # and whether a short window may go before it (_take_memory).
+        self._longest_window_due: dict[str, bool] = {}
+        # The live process loads the model in a thread while it imports the rest.
+        self._load_lock = threading.RLock()
 
     def _to_onnx_asr_id(self, nojoin_id: str) -> str:
         """Resolve a Nojoin model id to its onnx-asr equivalent."""
@@ -556,8 +592,17 @@ class OnnxAsrEngine(TranscriptionEngine):
             "window_s": MAX_CHUNK_DURATION_S,
         }
 
+    def load(self, config: dict) -> None:
+        with self._load_lock:
+            self._get_model(config)
+            self._take_memory(config, short=False)
+
     def _get_model(self, config: dict):
         """Load (once, lazily) and return the onnx-asr model for the given config."""
+        with self._load_lock:
+            return self._load_model(config)
+
+    def _load_model(self, config: dict):
         onnx_id = self._onnx_id_for(config)
         if onnx_id not in self._model_cache:
             import onnx_asr
@@ -584,8 +629,13 @@ class OnnxAsrEngine(TranscriptionEngine):
                 model = onnx_asr.load_model(
                     onnx_id,
                     quantization=quantization,
-                    providers=providers,
-                    sess_options=onnx_session_options(),
+                    providers=[
+                        (name, CUDA_OPTIONS) if name == CUDA_PROVIDER else name
+                        for name in providers
+                    ],
+                    sess_options=_gpu_session_options()
+                    if on_gpu
+                    else onnx_session_options(),
                 )
             # onnxruntime silently drops a provider it cannot load, so confirm the
             # session actually landed on the GPU instead of assuming it did.
@@ -594,9 +644,24 @@ class OnnxAsrEngine(TranscriptionEngine):
             )
             self._model_on_gpu[onnx_id] = sessions_use_cuda(model, requested=providers)
             self._model_precision[onnx_id] = quantization or "fp32"
+            if self._model_on_gpu[onnx_id]:
+                self._longest_window_due[onnx_id] = True
             self._model_cache[onnx_id] = model
             logger.info(f"{self.name} model {onnx_id} loaded successfully.")
         return self._model_cache[onnx_id]
+
+    def _take_memory(self, config: dict, *, short: bool) -> None:
+        """Decode the longest window once, before any other but a first short one.
+
+        That one may be the first words of a meeting, which somebody waits for.
+        """
+        onnx_id = self._onnx_id_for(config)
+        with self._load_lock:
+            may_wait = self._longest_window_due.pop(onnx_id, None)
+            if may_wait and short:
+                self._longest_window_due[onnx_id] = False
+            elif may_wait is not None:
+                _take_memory_for_the_longest_window(self._model_cache[onnx_id])
 
     def transcribe(self, audio_path: str, config: dict) -> dict:
         """Transcribe the given audio file using onnx-asr.
@@ -642,6 +707,11 @@ class OnnxAsrEngine(TranscriptionEngine):
                 audio_duration = soundfile.info(audio_path).duration
             except Exception as e:  # noqa: BLE001 -- boundary: the duration only enables chunking; without it the audio is transcribed in one pass
                 logger.warning(f"Could not read audio duration for {audio_path}: {e}")
+            self._take_memory(
+                config or {},
+                short=audio_duration is not None
+                and audio_duration <= MAX_CHUNK_DURATION_S,
+            )
 
             logger.info(f"Starting {self.name} transcription for {audio_path}")
             word_length_cap_s = resolve_tuning(config, ASR_WORD_LENGTH_CAP_KEY)
@@ -787,3 +857,4 @@ class OnnxAsrEngine(TranscriptionEngine):
             self._model_cache.clear()
         self._model_on_gpu.clear()
         self._model_precision.clear()
+        self._longest_window_due.clear()

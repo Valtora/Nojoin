@@ -214,6 +214,9 @@ def test_asr_engine_requests_cuda_only_when_a_gpu_is_present(monkeypatch):
     SIGSEGV. A native fault cannot be caught, so this has to be prevented rather
     than handled. The CPU-only deployment in docs/DEPLOYMENT.md runs the GPU lane
     on this image with no device, which is that shape exactly.
+
+    On a GPU no block is planned for a window length met again. Each length would
+    otherwise keep one, gigabytes in the end.
     """
     import sys
     import types
@@ -221,8 +224,9 @@ def test_asr_engine_requests_cuda_only_when_a_gpu_is_present(monkeypatch):
     from backend.processing.engines import onnx_asr_engine
 
     captured: dict = {}
+    model = ModelStub(_encoder=cuda_session())
     stub = types.ModuleType("onnx_asr")
-    stub.load_model = lambda onnx_id, **kw: captured.update(kw) or ModelStub()
+    stub.load_model = lambda onnx_id, **kw: captured.update(kw) or model
     monkeypatch.setitem(sys.modules, "onnx_asr", stub)
 
     class Engine(onnx_asr_engine.OnnxAsrEngine):
@@ -240,7 +244,11 @@ def test_asr_engine_requests_cuda_only_when_a_gpu_is_present(monkeypatch):
     monkeypatch.setattr(onnx_asr_engine, "gpu_is_present", lambda: True)
     engine._model_cache = {}
     engine._get_model({})
-    assert captured["providers"] == [CUDA_PROVIDER, CPU_PROVIDER]
+    assert captured["providers"] == [
+        (CUDA_PROVIDER, {"arena_extend_strategy": "kSameAsRequested"}),
+        CPU_PROVIDER,
+    ]
+    assert captured["sess_options"].enable_mem_pattern is False
 
 
 def test_text_embedding_requests_cuda_only_when_a_gpu_is_present(monkeypatch):
