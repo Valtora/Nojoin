@@ -19,6 +19,7 @@ import { useTranscriptEditing } from "./transcript/_hooks/useTranscriptEditing";
 import { useStableCallback } from "./transcript/_hooks/useStableCallback";
 import { useContentStable } from "./transcript/_hooks/useContentStable";
 import { useDrawnGroups } from "./transcript/_hooks/useDrawnGroups";
+import { useLiveLineKeys } from "./transcript/_hooks/useLiveLineKeys";
 import { useRecentSegmentKeys } from "./transcript/_hooks/useRecentSegmentKeys";
 import {
   buildTranscriptGroups,
@@ -183,6 +184,7 @@ export default function TranscriptView({
   const isLive = live !== undefined;
   const hasPendingDiarisation = segments.some(isDiarisationPending);
   const keepLineGroups = isLive || hasPendingDiarisation;
+  const liveLineKeys = useLiveLineKeys(segments, keepLineGroups);
   const LineList = isLive ? "ol" : "div";
   const LineItem = isLive ? "li" : "div";
   const suggestions = live?.liveSpeakerSuggestions;
@@ -605,7 +607,8 @@ export default function TranscriptView({
             const first = group.items[0];
             const last = group.items[group.items.length - 1];
             const noteLineId = liveRenderIdentity(last.segment, last.index);
-            const groupKey = keepLineGroups ? liveRenderIdentity(first.segment, first.index)
+            const groupKey = keepLineGroups
+              ? liveLineKeys.get(first.segmentId) ?? liveRenderIdentity(first.segment, first.index)
               : group.items.map((item) => item.segmentId).join("|");
             const notesAfterGroup = notesAmongLines.afterLine.get(last.index) ?? [];
             const isGroupActive = currentTime >= group.start && currentTime < group.end;

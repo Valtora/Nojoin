@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, text, update
+from sqlalchemy import Engine, event, text, update
 from sqlmodel import Session, select
 
 from backend.models.pipeline import (
@@ -44,6 +45,10 @@ from backend.utils.canonical_pipeline.constants import (
     TOMBSTONE_UTTERANCE_STATES,
     ProcessingRunKind,
     _load_transcript,
+)
+from backend.utils.canonical_pipeline.live_labels import (
+    LiveLabelDecision,
+    apply_live_speaker_labels,
 )
 
 
@@ -176,6 +181,84 @@ def test_a_poll_loads_the_lines_that_changed_and_no_other(
 
     assert poll(newest - 1) == (1, 1)
     assert poll(newest) == (0, 0)
+
+
+def _give_the_last_line_a_speaker(session: Session, recording_id: int) -> None:
+    update_utterance_speaker(
+        session,
+        recording_id=recording_id,
+        utterance_public_id="fence-c",
+        new_speaker_name="LIVE_PROVISIONAL_1",
+    )
+
+
+def _label_the_lines(session: Session, recording_id: int) -> None:
+    apply_live_speaker_labels(
+        session,
+        recording_id=recording_id,
+        settled_ms=0,
+        decide=lambda _start_ms, _end_ms: LiveLabelDecision(
+            "LIVE_PROVISIONAL_1", locked=True, share=1.0
+        ),
+    )
+
+
+@pytest.mark.parametrize("write", [_give_the_last_line_a_speaker, _label_the_lines])
+def test_a_change_that_commits_late_reaches_a_page_that_polled_meanwhile(
+    publication_database: Database, write: Callable[[Session, int], None]
+) -> None:
+    """Why a page can poll with its cursor alone, and no regular full read.
+
+    An edit has numbered its event but not committed when somebody else, or a
+    live step, writes too and the page polls. Were the second write to commit
+    first, the page's cursor would pass the edit, and no poll would return it.
+    """
+    engine, recording_id, _ = publication_database
+    shown: dict[str, dict[str, Any]] = {}
+    cursor = 0
+
+    def poll() -> None:
+        nonlocal cursor
+        with Session(engine) as session:
+            cursor, lines, _ = serialize_canonical_delta(
+                session, recording_id, after_revision=cursor
+            )
+        shown.update({line["id"]: line for line in lines})
+
+    def write_and_commit() -> None:
+        with Session(engine) as session:
+            write(session, recording_id)
+            session.commit()
+
+    # A line's first correction also locks it, with an event of its own.
+    _elsewhere(engine, recording_id, "fence-a", "first correction")
+    poll()
+    with ThreadPoolExecutor(max_workers=1) as executor, Session(engine) as session:
+        others: list[Future[None]] = []
+
+        def once_numbered(_c: Any, _cur: Any, statement: str, *_: Any) -> None:
+            if "INSERT INTO transcript_utterance_events" in statement and not others:
+                others.append(executor.submit(write_and_commit))
+                wait(others, timeout=1)
+                poll()
+
+        event.listen(session.connection(), "after_cursor_execute", once_numbered)
+        update_utterance_text(
+            session,
+            recording_id=recording_id,
+            utterance_public_id="fence-a",
+            text="second correction",
+        )
+        session.commit()
+        poll()
+        others[0].result(timeout=10)
+    poll()
+
+    assert shown["fence-a"]["text"] == "second correction"
+    assert shown["fence-c"]["speaker"] not in {"UNKNOWN", None}
+    with Session(engine) as session:
+        whole = serialize_canonical_utterances(session, recording_id)
+    assert shown == {line["id"]: line for line in whole}
 
 
 @pytest.mark.anyio
