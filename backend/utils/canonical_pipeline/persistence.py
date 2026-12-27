@@ -18,6 +18,7 @@ from .queries import (
 from .scope import _lock_active_lines
 from .segmentation import *
 from .speaker import *
+from .speaker_matching import SpeakerAliases
 
 
 def _segment_background_override(segment: dict[str, Any]) -> bool | None:
@@ -288,6 +289,7 @@ def apply_compatibility_segment_replace(
     ):
         recording = session.get(Recording, recording_id)
         recording_speakers = ensure_recording_speaker_aliases(session, recording_id)
+        aliases = SpeakerAliases()
         utterances: list[TranscriptUtterance] = []
         projection_segments: list[dict[str, Any]] = []
         for index, segment in enumerate(segments):
@@ -339,6 +341,7 @@ def apply_compatibility_segment_replace(
                     recording_speakers=recording_speakers,
                     source_run_id=None,
                     source_segment=segment,
+                    aliases=aliases,
                 )
                 effective_segment["speaker"] = (
                     recording_speaker.diarization_label
