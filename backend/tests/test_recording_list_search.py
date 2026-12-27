@@ -52,7 +52,12 @@ pytestmark = pytest.mark.anyio
 ALICE = 1
 BOB = 2
 START = datetime(2026, 10, 1, 9, 0)
-SETTLING = {"eligible": True, "policy": {"enabled": True}, "phase": "final"}
+SETTLING = {
+    "eligible": True,
+    "policy": {"enabled": True},
+    "phase": "final",
+    "settled": True,
+}
 
 
 async def _sqlite_engine() -> AsyncEngine:

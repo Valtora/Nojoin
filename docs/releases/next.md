@@ -45,6 +45,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - A long meeting opens much faster: its first lines appear without waiting for the rest, and the page no longer freezes while it loads (#1376).
 - Opening a meeting downloads far less, and a recordings list left open downloads next to nothing while no meeting changes. A browser tab in the background stops checking for changes unless a recording it shows is in progress, and catches up when you return to it (#1376).
 - Searching your meetings and opening a transcript are faster, most of all in a large library (#1375).
+- The words of a recording in which live transcription heard no speech no longer go missing from search, backups and the page if its final processing ends in an error after transcribing (#1384).
 
 ### Notes and AI providers
 

@@ -457,7 +457,8 @@ def _fingerprint() -> str:
 
 
 @pytest.mark.parametrize(
-    ("enabled", "phase"), [("true", "sealed"), ("null", "live"), ("null", "paused")]
+    ("enabled", "phase"),
+    [("true", "sealed"), ("null", "live"), ("null", "paused")],
 )
 def test_the_fingerprint_follows_what_the_archive_carries(
     engine: Engine, enabled: str, phase: str
@@ -496,7 +497,7 @@ def test_the_fingerprint_follows_what_the_archive_carries(
             ),
             {
                 "id": settled.id,
-                "state": f'{{"eligible": true, "phase": "{phase}",'
+                "state": f'{{"eligible": true, "settled": true, "phase": "{phase}",'
                 f' "policy": {{"enabled": {enabled}}}}}',
             },
         )

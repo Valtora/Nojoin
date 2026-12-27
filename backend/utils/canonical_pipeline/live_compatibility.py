@@ -23,27 +23,35 @@ def has_deferred_live_projection(transcript: Transcript) -> bool:
     return bool(state.get("eligible") and state.get("phase") in CAPTURE_PHASES)
 
 
-def rows_are_the_transcript(state: Mapping[str, Any]) -> bool:
-    """Whether a reader of many meetings takes this one's words from its rows.
+def rows_are_the_transcript(state: Mapping[str, Any] | None) -> bool:
+    """Whether a reader takes a meeting's words from its rows even if it has none.
 
-    ``enabled`` stays None after Stop when no live step ever ran, as with live
-    transcription off. Final processing then stores the words in the copy before
-    it writes any row, so None counts only while the capture is under way.
+    A capture under way that settles its words has no copy, before its first
+    step says so (``enabled`` None) too. After Stop there is always one, and it
+    is the first to hold the final words, in a commit of its own before any row
+    does. Only settled words stage those behind the rows, so only they make the
+    rows the transcript from then on: a capture that settles words but heard
+    none has its final words in the copy alone until they are published.
     """
+    state = state or {}
     enabled = (state.get("policy") or {}).get("enabled", False)
+    live = state.get("phase") in CAPTURE_PHASES
     return bool(state.get("eligible")) and (
-        enabled is True or (enabled is None and state.get("phase") in CAPTURE_PHASES)
+        live
+        if enabled is None
+        else enabled is True and (live or bool(state.get("settled")))
     )
 
 
 def rows_are_the_transcript_clause(state: Any) -> ColumnElement[bool]:
     """``rows_are_the_transcript`` in SQL, over a ``settling_state`` column."""
     enabled = state["policy"]["enabled"].as_boolean()
+    live = state["phase"].as_string().in_(CAPTURE_PHASES)
     return and_(
         state["eligible"].as_boolean().is_(True),
         or_(
-            enabled.is_(True),
-            and_(enabled.is_(None), state["phase"].as_string().in_(CAPTURE_PHASES)),
+            and_(enabled.is_(None), live),
+            and_(enabled.is_(True), or_(live, state["settled"].as_boolean().is_(True))),
         ),
     )
 
