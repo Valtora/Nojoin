@@ -118,9 +118,9 @@ async def get_transcript_utterances(
         _read_delta
     )
     if not utterances and transcript.segments and not settling_enabled(transcript):
-        utterances = build_transient_utterance_payloads_from_segments(transcript)
-        if after_revision is not None and after_revision >= 0:
-            utterances = []
+        # A poll holds the lines already, so only a whole read is given them.
+        if after_revision is None:
+            utterances = build_transient_utterance_payloads_from_segments(transcript)
     elif after_revision is not None and revision and after_revision >= revision:
         utterances = []
         tombstones = []

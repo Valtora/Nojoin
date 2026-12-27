@@ -7,10 +7,10 @@ from collections import defaultdict
 from typing import Any, Iterable, Sequence
 from uuid import uuid4
 
-from sqlalchemy import func, inspect, or_
+from sqlalchemy import ColumnElement, bindparam, func, inspect, or_
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import flag_modified
-from sqlmodel import select
+from sqlmodel import col, select
 
 from backend.models.pipeline import (
     ProcessingRun,
@@ -218,6 +218,34 @@ def _get_utterance(
     return session.execute(statement).scalar_one_or_none()
 
 
+def active_line_clause() -> ColumnElement[bool]:
+    """The line is one the transcript shows now, not one that was replaced.
+
+    The states are written into the statement. Bound, they are unknown to
+    PostgreSQL once it reuses one plan for every meeting, and it then passes
+    over the index that leaves the replaced lines out.
+    """
+    return col(TranscriptUtterance.state).in_(
+        bindparam(
+            None,
+            sorted(ACTIVE_UTTERANCE_STATES),
+            unique=True,
+            expanding=True,
+            literal_execute=True,
+        )
+    )
+
+
+def _held_transcript(session: Session, transcript_id: int) -> Transcript | None:
+    """The transcript row this session already holds whole, else None."""
+    held = session.identity_map.get(session.identity_key(Transcript, transcript_id))
+    if held is None:
+        return None
+    state = inspect(held)
+    columns = {column.key for column in state.mapper.column_attrs}
+    return None if state.unloaded & columns else held
+
+
 def _load_transcript(
     session: Session, recording_id: int, *, lock: bool = False
 ) -> Transcript | None:
@@ -226,10 +254,22 @@ def _load_transcript(
     A first acquisition refreshes clean fields after waiting for the row lock.
     Dirty fields belong to this transaction and must survive nested writers.
     The transaction token includes savepoints, whose rollback releases locks.
+
+    A plain read returns the row the session holds, if it holds all of it. A
+    query would leave what is loaded as it is anyway, after fetching and
+    decoding every line of the meeting to throw them away.
     """
-    statement = select(Transcript).where(Transcript.recording_id == recording_id)
+    identity = select(Transcript.id).where(Transcript.recording_id == recording_id)
     if not lock:
-        return session.execute(statement).scalar_one_or_none()
+        transcript_id = session.execute(identity).scalar_one_or_none()
+        if transcript_id is None:
+            return None
+        return (
+            _held_transcript(session, transcript_id)
+            or session.execute(
+                select(Transcript).where(Transcript.recording_id == recording_id)
+            ).scalar_one_or_none()
+        )
 
     with session.no_autoflush:
         transaction = session.get_nested_transaction() or session.get_transaction()
@@ -241,7 +281,6 @@ def _load_transcript(
 
         # Lock scalar identity first: selecting the ORM row then refreshing it
         # would transfer the entire growing projection twice on every run.
-        identity = select(Transcript.id).where(Transcript.recording_id == recording_id)
         transcript_id = session.execute(identity.with_for_update()).scalar_one_or_none()
         if transcript_id is None:
             pending = next(

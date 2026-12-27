@@ -22,9 +22,7 @@ from backend.models.tag import RecordingTag, Tag
 from backend.models.transcript import Transcript
 from backend.services.person_meetings import counted_speaker
 from backend.utils.canonical_pipeline.background import foreground_line_clause
-from backend.utils.canonical_pipeline.constants import ACTIVE_UTTERANCE_STATES
-
-_ACTIVE_STATES = sorted(ACTIVE_UTTERANCE_STATES)
+from backend.utils.canonical_pipeline.constants import active_line_clause
 
 LIKE_ESCAPE = "\\"
 # A phrase's words each have to be on some line before the joined transcript
@@ -76,7 +74,7 @@ def _active_line_contains(term: str) -> ColumnElement[bool]:
     return exists(
         select(col(TranscriptUtterance.id))
         .where(col(TranscriptUtterance.recording_id) == col(Recording.id))
-        .where(col(TranscriptUtterance.state).in_(_ACTIVE_STATES))
+        .where(active_line_clause())
         .where(foreground_line_clause())
         .where(_contains(col(TranscriptUtterance.text), term))
         .correlate(Recording)
@@ -88,7 +86,7 @@ def _joined_lines_contain(term: str) -> ColumnElement[bool]:
     ordered = (
         select(col(TranscriptUtterance.text))
         .where(col(TranscriptUtterance.recording_id) == col(Recording.id))
-        .where(col(TranscriptUtterance.state).in_(_ACTIVE_STATES))
+        .where(active_line_clause())
         .where(foreground_line_clause())
         .order_by(col(TranscriptUtterance.sort_key), col(TranscriptUtterance.id))
         .correlate(Recording)
