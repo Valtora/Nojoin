@@ -33,6 +33,28 @@ from backend.utils.version import get_installed_version
 logger = logging.getLogger(__name__)
 
 SAFE_HTTP_METHODS = {"GET", "HEAD", "OPTIONS"}
+HEALTH_PATHS = frozenset({"/health", "/api/health"})
+
+
+class AnsweredHealthCheckFilter(logging.Filter):
+    """Drop the health checks that succeeded from uvicorn's access log.
+
+    Docker and the bundled proxy check the API every few seconds for as long as
+    it runs, which was nearly every line in its log. One that fails is kept.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        match record.args:
+            case (_, _, str(path), _, int(status_code)):
+                answered = status_code < status.HTTP_400_BAD_REQUEST
+                return not (answered and path.partition("?")[0] in HEALTH_PATHS)
+        return True
+
+
+def drop_answered_health_checks() -> None:
+    access_log = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, AnsweredHealthCheckFilter) for f in access_log.filters):
+        access_log.addFilter(AnsweredHealthCheckFilter())
 
 
 def _normalise_forwarded_header(value: str | None) -> str | None:
@@ -68,14 +90,13 @@ def _is_private_client_address(host: str | None) -> bool:
 
 
 class EnforceCanonicalHttpsMiddleware(BaseHTTPMiddleware):
-    # Liveness endpoints must answer over plain HTTP: container/orchestrator
-    # health checks and internal uptime monitors call them directly, without the
-    # X-Forwarded-Proto headers that browser traffic carries. Redirecting them
-    # breaks those checks and, for the frontend probe, defeats the fallback.
-    _HEALTH_PATHS = frozenset({"/health", "/api/health"})
-
     async def dispatch(self, request: Request, call_next):
-        if request.url.path in self._HEALTH_PATHS:
+        # Liveness endpoints must answer over plain HTTP: container/orchestrator
+        # health checks and internal uptime monitors call them directly, without
+        # the X-Forwarded-Proto headers that browser traffic carries. Redirecting
+        # them breaks those checks and, for the frontend probe, defeats the
+        # fallback.
+        if request.url.path in HEALTH_PATHS:
             return await call_next(request)
 
         if self._is_request_https(request):
@@ -480,6 +501,7 @@ def create_app(*, app_lifespan=lifespan) -> FastAPI:
 # than left to setup_logging, which the API runs only as a side effect of
 # importing backend.preload_models.
 install_log_redaction()
+drop_answered_health_checks()
 
 app = create_app()
 
