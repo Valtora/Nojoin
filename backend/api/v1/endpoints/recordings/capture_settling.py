@@ -7,7 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import backend.api.v1.endpoints.recordings as recordings_module
 from backend.models.recording import Recording
 from backend.models.transcript import Transcript
+from backend.utils.canonical_pipeline import (
+    refresh_transcript_projection_from_canonical,
+)
 from backend.utils.canonical_pipeline.constants import _load_transcript
+from backend.utils.canonical_pipeline.live_compatibility import lines_kept_in_rows_only
 from backend.utils.capture_resume import move_capture_resume
 from backend.utils.transcript_settling import update_capture_settling_state
 
@@ -39,7 +43,15 @@ async def close_live_words(
     labels them before it locks them. The API runs no model to label them.
     """
     state = getattr(transcript, "settling_state", None) or {}
-    if not state.get("last_decode_id") or state.get("phase") != "live":
+    if transcript is None or state.get("phase") != "live":
+        return
+    if not state.get("last_decode_id"):
+        # Nothing was heard since the last Resume, so there is nothing to lock.
+        # A silent step can still have dropped the lines the pause stored.
+        if lines_kept_in_rows_only(transcript):
+            await db.run_sync(
+                refresh_transcript_projection_from_canonical, recording_id
+            )
         return
     from backend.utils.canonical_pipeline.live_settling import close_live_settling
 

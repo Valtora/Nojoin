@@ -13,6 +13,7 @@ from backend.utils.word_text import reconstruct_text_from_words
 
 from .constants import _append_utterance_event, _get_utterance, _load_transcript
 from .guards import line_still_settling
+from .live_compatibility import refresh_projection_after_edit
 from .live_settling_projection import row_words
 
 
@@ -104,8 +105,6 @@ def split_utterance(
     session: Session, command: SplitCommand
 ) -> list[TranscriptUtterance]:
     """Reject a stale source before superseding it or minting children."""
-    from .core import refresh_transcript_projection_from_canonical
-
     transcript = _load_transcript(session, command.recording_id, lock=True)
     parent = _get_utterance(
         session, command.recording_id, command.utterance_public_id, lock=True
@@ -162,5 +161,5 @@ def split_utterance(
             old_values=None,
             new_values={"source_public_id": parent.public_id},
         )
-    refresh_transcript_projection_from_canonical(session, command.recording_id)
+    refresh_projection_after_edit(session, command.recording_id)
     return children

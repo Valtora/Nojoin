@@ -411,6 +411,13 @@ export interface TranscriptUtteranceList {
   live_speaker_suggestion_starts?: Record<string, number>;
 }
 
+/** What an edit answers with: the lines it changed, for a page that holds the rest. */
+export interface TranscriptEdit extends TranscriptUtteranceList {
+  /** The transcript's change counter after the edit, and just before it. */
+  change_sequence: number;
+  previous_change_sequence: number;
+}
+
 /** The answer to naming or merging a live speaker, as the live read gives it. */
 export interface LiveSpeakerNames {
   live_speaker_names: Record<string, string>;

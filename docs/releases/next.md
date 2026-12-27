@@ -29,9 +29,11 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Recording and capture
 
 - In a long meeting, new lines reach the live transcript sooner, and the database work of each live transcription step takes about half the time it did after three hours (#1375).
+- Correcting a line during a long recording no longer makes the live transcript fall behind for the rest of the meeting (#1377).
 
 ### Transcription and speakers
 
+- Changing a line's text or speaker, and **Replace All**, are about three times as fast in a long meeting (#1377).
 - The final transcript of a long meeting is ready sooner: about 17 seconds sooner after 90 minutes (#1379).
 - A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
 
@@ -49,6 +51,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### API and MCP
 
+- The routes that edit a line, split it, release its locks, move it to the background or replace text take `changes_only=true`, which answers with the lines that changed instead of the whole transcript, and `after_revision` to include every change since then. The default replies are unchanged (#1377).
 - `GET /api/v1/recordings/{id}` takes `lines=false`, which leaves the transcript's lines out of the reply. The recordings lists send an `ETag` and answer `If-None-Match` with a 304 while nothing in them has changed (#1376).
 
 ### Deployment and dependencies

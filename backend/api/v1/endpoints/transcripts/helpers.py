@@ -22,9 +22,6 @@ from backend.models.recording_public import (
 from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.services.recording_identity_service import get_recording_by_public_id
-from backend.utils.canonical_pipeline.live_compatibility import (
-    prepare_live_compatibility_mutation,
-)
 from backend.utils.capture_markers import edit_around_capture_markers
 from backend.utils.live_speaker_labels import speaker_prompt_name
 from backend.utils.notes_save import NOTES_BUSY_CODE, NOTES_BUSY_MESSAGE
@@ -103,14 +100,6 @@ def _refuse_while_reprocess_runs(transcript: Transcript | None) -> None:
     """
     if reprocess_replacement_running(transcript):
         raise HTTPException(status_code=409, detail=REPROCESS_RUNNING_MESSAGE)
-
-
-async def _prepare_live_transcript_mutation(
-    db: AsyncSession, recording_id: int
-) -> bool:
-    transcript = await _get_recording_transcript(db, recording_id)
-    _refuse_while_reprocess_runs(transcript)
-    return await db.run_sync(prepare_live_compatibility_mutation, recording_id)
 
 
 def _require_recording_transcript_mutations_supported(recording: Recording) -> None:

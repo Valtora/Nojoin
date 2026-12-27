@@ -1,10 +1,11 @@
 import type {
   RecordingId,
-  Transcript,
+  TranscriptEdit,
   TranscriptSegment,
   TranscriptSpeakerAssignment,
   TranscriptUtteranceList,
 } from "@/types";
+import { changesOnly } from "./changesOnly";
 import api from "./client";
 
 export const updateTranscriptSegmentSpeaker = async (
@@ -24,14 +25,20 @@ export const updateTranscriptUtteranceSpeaker = async (
   utteranceId: string,
   assignment: TranscriptSpeakerAssignment,
   expectedRevision?: number,
-): Promise<void> => {
-  await api.patch(`/transcripts/${recordingId}/utterances/${utteranceId}/speaker`, {
-    new_speaker_name: assignment.name,
-    global_speaker_id: assignment.globalSpeakerId,
-    diarization_label: assignment.diarizationLabel,
-    scope: assignment.scope,
-    ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
-  });
+  heldRevision?: number,
+): Promise<TranscriptEdit> => {
+  const response = await api.patch<TranscriptEdit>(
+    `/transcripts/${recordingId}/utterances/${utteranceId}/speaker`,
+    {
+      new_speaker_name: assignment.name,
+      global_speaker_id: assignment.globalSpeakerId,
+      diarization_label: assignment.diarizationLabel,
+      scope: assignment.scope,
+      ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+    },
+    changesOnly(heldRevision),
+  );
+  return response.data;
 };
 
 export const getTranscriptUtterances = async (
@@ -68,11 +75,14 @@ export const updateTranscriptUtteranceText = async (
   utteranceId: string,
   text: string,
   expectedRevision?: number,
-): Promise<void> => {
-  await api.patch(`/transcripts/${recordingId}/utterances/${utteranceId}/text`, {
-    text,
-    expected_revision: expectedRevision,
-  });
+  heldRevision?: number,
+): Promise<TranscriptEdit> => {
+  const response = await api.patch<TranscriptEdit>(
+    `/transcripts/${recordingId}/utterances/${utteranceId}/text`,
+    { text, expected_revision: expectedRevision },
+    changesOnly(heldRevision),
+  );
+  return response.data;
 };
 
 export const findAndReplace = async (
@@ -80,13 +90,19 @@ export const findAndReplace = async (
   find: string,
   replace: string,
   options: { caseSensitive?: boolean; useRegex?: boolean } = {},
-): Promise<void> => {
-  await api.post(`/transcripts/${recordingId}/replace`, {
-    find_text: find,
-    replace_text: replace,
-    case_sensitive: options.caseSensitive ?? false,
-    use_regex: options.useRegex ?? false,
-  });
+  heldRevision?: number,
+): Promise<TranscriptEdit> => {
+  const response = await api.post<TranscriptEdit>(
+    `/transcripts/${recordingId}/replace`,
+    {
+      find_text: find,
+      replace_text: replace,
+      case_sensitive: options.caseSensitive ?? false,
+      use_regex: options.useRegex ?? false,
+    },
+    changesOnly(heldRevision),
+  );
+  return response.data;
 };
 
 export const updateTranscriptSegments = async (
@@ -105,12 +121,12 @@ export const setSpeakersBackground = async (
   recordingId: RecordingId,
   diarizationLabels: string[],
   background: boolean,
-): Promise<Transcript> => {
-  const response = await api.post<Transcript>(`/transcripts/${recordingId}/speakers/background`, {
-    diarization_labels: diarizationLabels,
-    background,
-  });
-  return response.data;
+): Promise<void> => {
+  await api.post(
+    `/transcripts/${recordingId}/speakers/background`,
+    { diarization_labels: diarizationLabels, background },
+    changesOnly(),
+  );
 };
 
 /** Moves one line to the background, or restores it, whatever its speaker. */
@@ -119,13 +135,13 @@ export const setUtteranceBackground = async (
   utteranceId: string,
   background: boolean,
   expectedRevision?: number,
-): Promise<Transcript> => {
-  const response = await api.patch<Transcript>(
+): Promise<void> => {
+  await api.patch(
     `/transcripts/${recordingId}/utterances/${utteranceId}/background`,
     {
       background,
       ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
     },
+    changesOnly(),
   );
-  return response.data;
 };

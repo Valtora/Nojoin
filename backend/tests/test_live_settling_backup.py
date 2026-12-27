@@ -45,11 +45,14 @@ def test_live_backup_projects_current_words_without_writing_snapshot(
         ).accepted
         session.commit()
         if retracted:
-            refresh_transcript_projection_from_canonical(session, recording_id)
+            stale = refresh_transcript_projection_from_canonical(session, recording_id)
             session.commit()
             assert publish_live_settling(
                 session, request=_request(session, recording_id, 1), words=[]
             ).accepted
+            # The publication drops the stored copy. A backup must not trust one
+            # that was left behind either.
+            session.exec(select(Transcript)).one().segments = stale
             session.commit()
         transcript = session.exec(select(Transcript)).one()
         snapshot = transcript.segments
