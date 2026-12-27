@@ -36,7 +36,7 @@ from backend.utils.transcript_settling import (
     publication_is_current,
 )
 
-from .live_compatibility import drop_stored_lines
+from .live_compatibility import drop_stored_lines, refresh_projection_after_edit
 from .live_sentence_start import LivePass, correct_sentence_starts
 from .live_settling_flags import (
     flags_readable,
@@ -633,15 +633,13 @@ def close_live_settling(
     decide: DecideSpeaker | None = None,
     hold_pending: bool = False,
 ) -> bool:
-    """Lock the last accepted hypothesis and materialise one compatibility snapshot.
+    """Lock the last accepted hypothesis. Stop then stores the copy of the lines.
 
     ``decide`` labels the words still open first (the paused tail's
     look-ahead, ``close_paused_tail``). ``hold_pending`` is Pause's: the
     trailing words with no label decision stay pending on an open line for
     the paused tail's run to label and seal.
     """
-    from .core import refresh_transcript_projection_from_canonical
-
     transcript, _ = load_capture_publication(session, recording_id)
     if transcript is None or not transcript.settling_state:
         return False
@@ -659,5 +657,5 @@ def close_live_settling(
         ),
         words,
     )
-    refresh_transcript_projection_from_canonical(session, recording_id)
+    refresh_projection_after_edit(session, recording_id)
     return True

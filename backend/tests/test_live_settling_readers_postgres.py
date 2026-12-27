@@ -142,6 +142,17 @@ async def test_library_search_reads_live_text_in_canonical_order_and_keeps_legac
     )
     await _line(reader_sessions, live, "deleted", "d", TranscriptUtteranceState.DELETED)
     await _recording(reader_sessions, "legacy", snapshot="Current budget decision")
+    # Just resumed: no step has said yet how its words are transcribed.
+    unresolved = {**POLICY, "policy": {"enabled": None}}
+    resumed = await _recording(reader_sessions, "resumed", state=unresolved)
+    await _line(reader_sessions, resumed, "Current budget decision", "a")
+    # Stopped with no live step: the final words are in the copy before any row.
+    await _recording(
+        reader_sessions,
+        "stopped",
+        state={**unresolved, "phase": "sealed"},
+        snapshot="Current budget decision",
+    )
     disabled = {**POLICY, "policy": {"enabled": False}}
     off = await _recording(
         reader_sessions, "off", state=disabled, snapshot="Current budget decision"
@@ -155,7 +166,13 @@ async def test_library_search_reads_live_text_in_canonical_order_and_keeps_legac
     )
 
     assert response.status_code == 200, response.text
-    assert {row["id"] for row in response.json()} == {"live", "legacy", "off"}
+    assert {row["id"] for row in response.json()} == {
+        "live",
+        "resumed",
+        "stopped",
+        "legacy",
+        "off",
+    }
     for absent in ("obsolete", "superseded", "deleted", "not the legacy contract"):
         response = await reader_client.get("/api/v1/recordings/", params={"q": absent})
         assert response.status_code == 200, response.text

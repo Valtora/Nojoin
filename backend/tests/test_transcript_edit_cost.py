@@ -32,6 +32,7 @@ from backend.utils.canonical_pipeline import (
     refresh_transcript_projection_from_canonical,
     update_utterance_text,
 )
+from backend.utils.canonical_pipeline.live_compatibility import drop_stored_lines
 from backend.utils.canonical_pipeline.live_settling import publish_live_settling
 from backend.utils.config_manager import config_manager
 
@@ -39,10 +40,20 @@ LINES = 6
 URL = f"/api/v1/transcripts/{REC}"
 
 
+KINDS = {
+    # The recording's status, and what its capture says of its lines.
+    "finished": ("PROCESSED", None),
+    "live": ("UPLOADING", {"phase": "live"}),
+    "paused": ("PAUSED", {"phase": "paused"}),
+    # Before its first step says how the words are transcribed from now on.
+    "resumed": ("UPLOADING", {"phase": "live", "policy": {"enabled": None}}),
+}
+
+
 async def _meeting(session_maker: Any, kind: str) -> dict[str, str]:
     """Six lines of two words; returns the word each can be split before."""
-    live = kind != "finished"
-    status = {"finished": "PROCESSED", "live": "UPLOADING", "paused": "PAUSED"}[kind]
+    status, state = KINDS[kind]
+    live = state is not None
     await _seed(session_maker, status=status, lines=[])
     segments = [
         {**_line(index, locked=True, marked=live), "speaker": "SPEAKER_00"}
@@ -52,7 +63,7 @@ async def _meeting(session_maker: Any, kind: str) -> dict[str, str]:
         for schema in (PEOPLE_TAGS_SCHEMA, P_TAGS_SCHEMA):
             await session.execute(text(schema))
         transcript = await session.get(Transcript, 1)
-        transcript.settling_state = {**SETTLING_STATE, "phase": kind} if live else None
+        transcript.settling_state = {**SETTLING_STATE, **state} if state else None
         await session.commit()
 
         def write(sync: Session) -> None:
@@ -63,7 +74,9 @@ async def _meeting(session_maker: Any, kind: str) -> dict[str, str]:
                 source="live",
                 run_kind=ProcessingRunKind.LIVE,
             )
-            if kind != "live":
+            if live:
+                drop_stored_lines(sync, sync.get(Transcript, 1))
+            else:
                 refresh_transcript_projection_from_canonical(sync, 1)
 
         await session.run_sync(write)
@@ -154,7 +167,7 @@ async def _ready_for(client: Any, session_maker: Any, edit: Edit, kind: str) -> 
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["finished", "live", "paused"])
+@pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("edit", EDITS, ids=lambda edit: edit.__name__.strip("_"))
 async def test_an_edits_changes_bring_a_page_to_what_a_full_read_shows(
     client: Any, session_maker: Any, edit: Edit, kind: str
@@ -178,12 +191,12 @@ async def test_an_edits_changes_bring_a_page_to_what_a_full_read_shows(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["finished", "live"])
+@pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("edit", EDITS, ids=lambda edit: edit.__name__.strip("_"))
 async def test_an_edit_reads_the_stored_lines_once_and_stores_them_once(
     client: Any, session_maker: Any, edit: Edit, kind: str
 ) -> None:
-    """During a capture it stores none: a live step reads that row ten times."""
+    """During a capture, paused or not, it stores none: Stop stores them."""
     words = await _ready_for(client, session_maker, edit, kind)
 
     with _watch() as sent:
@@ -203,7 +216,7 @@ async def test_an_edit_reads_the_stored_lines_once_and_stores_them_once(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["finished", "live"])
+@pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("edit", EDITS, ids=lambda edit: edit.__name__.strip("_"))
 async def test_an_edit_answers_with_the_whole_transcript_unless_asked_otherwise(
     client: Any, session_maker: Any, edit: Edit, kind: str

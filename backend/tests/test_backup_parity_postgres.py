@@ -456,7 +456,12 @@ def _fingerprint() -> str:
     return backup_export.current_fingerprint(False, ARCHIVE_QUALITY_COMPRESSED)
 
 
-def test_the_fingerprint_follows_what_the_archive_carries(engine: Engine) -> None:
+@pytest.mark.parametrize(
+    ("enabled", "phase"), [("true", "sealed"), ("null", "live"), ("null", "paused")]
+)
+def test_the_fingerprint_follows_what_the_archive_carries(
+    engine: Engine, enabled: str, phase: str
+) -> None:
     with Session(engine) as session:
         owner, settled = _owner_and_meeting(session)
         uploaded = Recording(
@@ -486,11 +491,14 @@ def test_the_fingerprint_follows_what_the_archive_carries(engine: Engine) -> Non
         session.commit()
         session.execute(
             text(
-                "UPDATE transcripts SET settling_state ="
-                ' \'{"eligible": true, "policy": {"enabled": true}}\''
+                "UPDATE transcripts SET settling_state = CAST(:state AS json)"
                 " WHERE recording_id = :id"
             ),
-            {"id": settled.id},
+            {
+                "id": settled.id,
+                "state": f'{{"eligible": true, "phase": "{phase}",'
+                f' "policy": {{"enabled": {enabled}}}}}',
+            },
         )
         session.commit()
         ids = {"settled": settled.id, "uploaded": uploaded.id, "owner": owner.id}

@@ -26,7 +26,15 @@ from backend.tests.test_canonical_publication_fence import (
 )
 from backend.tests.test_live_settling_publication import _request as _settling_pass
 from backend.utils.browser_capture_audio import BrowserAudioFormatError
+from backend.utils.canonical_pipeline import (
+    serialize_canonical_utterances,
+    update_utterance_text,
+)
 from backend.utils.canonical_pipeline.constants import _load_transcript
+from backend.utils.canonical_pipeline.live_compatibility import (
+    drop_stored_lines,
+    prepare_live_compatibility_mutation,
+)
 from backend.utils.canonical_pipeline.live_settling import expire_live_settling
 from backend.utils.config_manager import config_manager
 from backend.utils.recording_audio_sync import (
@@ -303,47 +311,109 @@ def test_stop_waits_for_a_publisher_before_touching_the_window_rows(
     assert asyncio.run(overlap()).status == RecordingStatus.QUEUED
 
 
-def test_stop_stores_the_lines_a_silent_step_dropped_after_a_resume(
-    capture_harness: CaptureHarness, monkeypatch: pytest.MonkeyPatch
+def _resume_route(db: AsyncSession, public_id: str, user: User) -> Any:
+    return routes_capture.resume_upload(
+        public_id,
+        epoch=0,
+        reclaim_epoch=None,
+        next_sequence=None,
+        db=db,
+        current_user=user,
+    )
+
+
+def _pause_a_settling_capture(
+    harness: CaptureHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The resumed capture's first decode failed, so Stop has no words to lock."""
-    engine, recording_id, _, _, _ = capture_harness
-    _capture_token(capture_harness, monkeypatch, True)
-
-    def settled_on(session: Session, **state: Any) -> Transcript:
+    """Pause a capture whose steps keep its three lines in the rows alone."""
+    engine, _, _, _, _ = harness
+    _capture_token(harness, monkeypatch, True)
+    with Session(engine) as session:
         transcript = session.exec(select(Transcript)).one()
-        transcript.settling_state = {**transcript.settling_state, **state}
+        transcript.settling_state = {
+            **transcript.settling_state,
+            "last_decode_id": "before-the-pause",
+        }
         resolve_capture_settling_policy(transcript, device="cuda")
-        session.add(transcript)
+        drop_stored_lines(session, transcript)
         session.commit()
-        return transcript
+    asyncio.run(_request(harness, _pause_route, "first-tab"))
 
-    def resume(db: AsyncSession, public_id: str, user: User) -> Any:
-        return routes_capture.resume_upload(
-            public_id,
-            epoch=0,
-            reclaim_epoch=None,
-            next_sequence=None,
-            db=db,
-            current_user=user,
-        )
 
+def _stored_and_canonical(engine: Engine) -> tuple[list[Any], list[Any]]:
+    """The lines as the stored copy has them, and as the rows do."""
     with Session(engine) as session:
-        settled_on(session, last_decode_id="before-the-pause")
-    asyncio.run(_request(capture_harness, _pause_route, "first-tab"))
-    asyncio.run(_request(capture_harness, resume, "first-tab"))
-    with Session(engine) as session:
-        transcript = settled_on(session)
-        paused_with = [line["id"] for line in transcript.segments]
-        assert len(paused_with) == 3
-        silence = _settling_pass(session, recording_id, 0)
-        assert expire_live_settling(session, request=silence).accepted
-        session.commit()
-        assert transcript.segments == []
+        transcript = session.exec(select(Transcript)).one()
+        rows = serialize_canonical_utterances(session, transcript.recording_id)
+        stored = transcript.segments
+        assert (transcript.text or "") == " ".join(line["text"] for line in stored)
+    return (
+        [(line["id"], line["text"]) for line in stored],
+        [(line["id"], line["text"]) for line in rows],
+    )
+
+
+@pytest.mark.parametrize("since_the_pause", ["nothing", "an edit", "a silent resume"])
+def test_stop_stores_the_lines_a_pause_kept_in_the_rows(
+    capture_harness: CaptureHarness,
+    monkeypatch: pytest.MonkeyPatch,
+    since_the_pause: str,
+) -> None:
+    engine, recording_id, _, _, _ = capture_harness
+    _pause_a_settling_capture(capture_harness, monkeypatch)
+    if since_the_pause == "an edit":
+        with Session(engine) as session:
+            assert prepare_live_compatibility_mutation(session, recording_id)
+            update_utterance_text(
+                session,
+                recording_id=recording_id,
+                utterance_public_id="fence-c",
+                text="corrected",
+            )
+            session.commit()
+    elif since_the_pause == "a silent resume":
+        # Its first decode failed, so Stop has no words to lock.
+        asyncio.run(_request(capture_harness, _resume_route, "first-tab"))
+        with Session(engine) as session:
+            transcript = session.exec(select(Transcript)).one()
+            resolve_capture_settling_policy(transcript, device="cuda")
+            session.commit()
+            silence = _settling_pass(session, recording_id, 0)
+            assert expire_live_settling(session, request=silence).accepted
+            session.commit()
+    stored, rows = _stored_and_canonical(engine)
+    assert (len(stored), len(rows)) == (0, 3)
 
     _stop(capture_harness)
 
+    stored, canonical = _stored_and_canonical(engine)
+    assert stored == canonical == rows
+    assert ("corrected" in dict(stored).values()) == (since_the_pause == "an edit")
+
+
+@pytest.mark.parametrize("reason", ["setting off", "worker on the CPU"])
+def test_a_resume_that_transcribes_whole_lines_stores_those_already_there(
+    capture_harness: CaptureHarness, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """Its steps add to the stored copy, which a pause no longer leaves behind."""
+    engine, recording_id, _, _, _ = capture_harness
+    _pause_a_settling_capture(capture_harness, monkeypatch)
+    setting = "off" if reason == "setting off" else "auto"
+    monkeypatch.setattr(
+        config_manager,
+        "get",
+        lambda key, default=None: {"live_text_settling": setting}.get(key, default),
+    )
+    asyncio.run(_request(capture_harness, _resume_route, "first-tab"))
     with Session(engine) as session:
         transcript = session.exec(select(Transcript)).one()
-        assert [line["id"] for line in transcript.segments] == paused_with
-        assert transcript.text
+        token = capture_publication_token(
+            session.get(Recording, recording_id), transcript
+        )
+        resumed = [line["id"] for line in transcript.segments]
+    assert len(resumed) == (3 if reason == "setting off" else 0)
+
+    assert _publish(recording_id, token)
+
+    stored, rows = _stored_and_canonical(engine)
+    assert stored == rows and len(rows) == 3
