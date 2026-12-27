@@ -171,7 +171,7 @@ describe("the page after an edit's reply", () => {
   it.each(["the read after a speaker action", "the page's first read"] as const)(
     "keeps an edit that lands before %s, and reads again for the rest", async (slow) => {
       const held = await mocks.getTranscript();
-      let answer = (_lines: typeof held) => {};
+      let answer!: (lines: typeof held) => void;
       const slowRead = new Promise<typeof held>((resolve) => { answer = resolve; });
       mocks.getRecording.mockResolvedValue({
         ...recording(1), transcript: { ...recording(1).transcript!, has_lines: true, lines_revision: 7 },
