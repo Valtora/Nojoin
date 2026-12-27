@@ -32,6 +32,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
+- The final transcript of a long meeting is ready sooner: about 17 seconds sooner after 90 minutes (#1379).
 - A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
 
 ### Meetings, tags and search

@@ -7,6 +7,7 @@ import pytest
 from pyannote.core import Segment
 
 from backend.processing.processing_tuning import TUNING_SPECS
+from backend.utils.speaker_turns import SpeakerTurns
 from backend.utils.transcript_utils import (
     GAP_WORD_TURN_TOLERANCE_S,
     combine_transcription_diarization,
@@ -749,6 +750,75 @@ def test_zero_length_word_takes_the_speaker_of_the_turn_containing_it(
     result = combine_transcription_diarization(transcription, FakeDiarization(turns))
 
     assert [(seg["speaker"], seg["text"]) for seg in result] == [(speaker, "ship")]
+
+
+TURN_SHAPES = {
+    "overlapping": [(0.0, 2.0, "S0"), (1.0, 3.0, "S1"), (1.5, 2.5, "S0")],
+    "equal": [(1.0, 2.0, "S1"), (1.0, 2.0, "S0"), (1.0, 2.0, "S1")],
+    "nested": [(0.0, 5.0, "S0"), (1.0, 1.5, "S1"), (2.0, 4.0, "S2")],
+    "unsorted": [
+        (3.0, 4.0, "S2"),
+        (0.0, 3.5, "S0"),
+        (4.5, 5.0, "S2"),
+        (1.0, 2.0, "S1"),
+    ],
+    "empty": [(1.0, 1.0, "S0"), (1.0, 2.0, "S1"), (3.0, 3.0, "S2")],
+    "none": [],
+}
+
+
+@pytest.mark.parametrize("shape", TURN_SHAPES)
+def test_turn_lookups_answer_as_a_scan_of_every_turn_does(shape):
+    turns = [(Segment(start, end), label) for start, end, label in TURN_SHAPES[shape]]
+    lookup = SpeakerTurns(FakeDiarization(TURN_SHAPES[shape]))
+    instants = [step / 4 for step in range(-1, 22)]
+
+    for start in instants:
+        holding = [label for turn, label in turns if turn.start <= start < turn.end]
+        ending = [label for turn, label in turns if turn.end == start]
+        assert lookup.speaker_at(start) == [*holding, *ending, "UNKNOWN"][0]
+        for end in instants:
+            seconds = {}
+            for turn, label in turns:
+                shared = min(turn.end, end) - max(turn.start, start)
+                if shared > 0:
+                    seconds[label] = seconds.get(label, 0.0) + shared
+            longest_first = sorted(seconds.items(), key=lambda item: -item[1])
+            assert lookup.overlaps(start, end) == longest_first
+
+
+@pytest.mark.parametrize("words_per_segment", [0, 4])
+def test_the_merge_reads_the_turns_no_more_often_for_a_longer_meeting(
+    words_per_segment,
+):
+    class Counted(FakeDiarization):
+        reads = 0
+
+        def itertracks(self, yield_label=False):
+            self.reads += 1
+            return super().itertracks(yield_label)
+
+    def reads(segment_count):
+        diarization = Counted(
+            [(float(n), n + 1.0, f"S{n % 3}") for n in range(segment_count)]
+        )
+        segments = [
+            {
+                "start": float(n),
+                "end": n + 1.0,
+                "text": " word" * 4,
+                "words": [
+                    # The last word has no duration, so it is looked up as an instant.
+                    {"start": n + k / 4, "end": n + min(k + 1, 3) / 4, "word": " word"}
+                    for k in range(words_per_segment)
+                ],
+            }
+            for n in range(segment_count)
+        ]
+        combine_transcription_diarization({"segments": segments}, diarization)
+        return diarization.reads
+
+    assert reads(60) == reads(3)
 
 
 def test_zero_length_word_mid_sentence_survives_consolidation():
