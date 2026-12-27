@@ -38,6 +38,8 @@ from backend.models.recording import Recording, RecordingStatus
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
+from backend.processing.embedding import is_drift_refused, refuse_drift
+from backend.processing.embedding_version import EMBEDDING_METHOD_VERSION
 from backend.tests.test_canonical_publication_fence import Database
 from backend.tests.test_canonical_publication_fence import (
     publication_database as publication_database,
@@ -48,14 +50,33 @@ from backend.utils.canonical_pipeline import (
     append_utterances_from_segments,
     update_utterance_speaker,
 )
+from backend.utils.canonical_pipeline.background import (
+    LineChoice,
+    set_utterance_background,
+)
 from backend.utils.canonical_pipeline.constants import _load_transcript
+from backend.utils.canonical_pipeline.live_labels import LiveLabelDecision
+from backend.utils.canonical_pipeline.live_settling import (
+    SettlingPass,
+    publish_live_settling,
+)
 from backend.utils.canonical_pipeline.queries import list_active_utterances
+from backend.utils.canonical_pipeline.speaker import merge_recording_speakers_by_label
 from backend.utils.reprocess_publication import clear_previous_reprocess_state
+from backend.utils.transcript_settling import (
+    capture_publication_token,
+    load_capture_publication,
+)
 
 ALICE, BLAIR, CAROL = "Alice Example", "Blair Example", "Carol Example"
 VOICE, OTHER_VOICE = [1.0, 0.0], [0.0, 1.0]
 SPEAKER = "SPEAKER_00"
-LIVE = {"eligible": True, "phase": "live", "policy": {"enabled": True}}
+LIVE = {
+    "eligible": True,
+    "generation": "episode-a",
+    "phase": "live",
+    "policy": {"enabled": True},
+}
 
 Edit = Callable[[AsyncSession, User], Awaitable[Any]]
 
@@ -226,8 +247,10 @@ class Worker:
     def __init__(self) -> None:
         self.meanwhile: Callable[[], None] = lambda: None
         self.extractions = 0
+        self.spans: list[Any] = []
 
-    async def dispatch(self, *_args: Any, **_kwargs: Any) -> Worker:
+    async def dispatch(self, _task: str, *, args: list[Any]) -> Worker:
+        self.spans.append(args[1])
         return self
 
     def get(self, timeout: int) -> dict[str, Any]:
@@ -407,13 +430,32 @@ def _publish_reprocess(
         _add_lines(session, meeting.id, *lines)
 
 
+@pytest.mark.parametrize("change", ["replaced", "merged"])
 @pytest.mark.parametrize("route", ["extract", "extract all"])
-def test_a_voiceprint_whose_speaker_a_reprocess_replaced_is_refused(
-    publication_database: Database, worker: Worker, route: str
+def test_a_voiceprint_whose_speaker_is_gone_by_then_is_refused(
+    publication_database: Database, worker: Worker, route: str, change: str
 ) -> None:
+    """A reprocess replaced the speaker, or somebody merged it into another."""
     library = _library(publication_database)
     meeting = library.meetings[0]
-    worker.meanwhile = lambda: _publish_reprocess(library, meeting, (0, 5, "new"))
+    with Session(library.engine) as session:
+        _add_speaker(session, meeting.id, diarization_label="SPEAKER_01")
+        session.commit()
+
+    def merge() -> None:
+        with _meanwhile(library) as session:
+            merge_recording_speakers_by_label(
+                session,
+                recording_id=meeting.id,
+                source_diarization_label=SPEAKER,
+                target_diarization_label="SPEAKER_01",
+            )
+
+    worker.meanwhile = (
+        merge
+        if change == "merged"
+        else lambda: _publish_reprocess(library, meeting, (0, 5, "new"))
+    )
 
     refused = asyncio.run(_run(library, _extraction(library, route)))
 
@@ -425,7 +467,7 @@ def test_a_voiceprint_whose_speaker_a_reprocess_replaced_is_refused(
         voices = select(RecordingSpeaker.embedding).where(
             RecordingSpeaker.recording_id == meeting.id
         )
-        assert session.exec(voices).all() == [None]
+        assert set(session.exec(voices).all()) == {None}
 
 
 def test_extracting_every_voiceprint_leaves_out_a_speaker_who_changed(
@@ -519,7 +561,145 @@ def test_a_split_moves_the_lines_it_finds_once_the_voices_are_extracted(
     )
 
 
-@pytest.mark.parametrize("change", ["other lines", "chosen line", "remaining line"])
+def _go_on_talking(library: Library, meeting: Meeting) -> Callable[[], None]:
+    """Alice's open line, which each step of the capture's live text adds a word to."""
+    spoken = ["still"]
+
+    def step() -> None:
+        with _meanwhile(library) as session:
+            transcript, recording = load_capture_publication(session, meeting.id)
+            count = len(spoken)
+            assert publish_live_settling(
+                session,
+                request=SettlingPass(
+                    meeting.id,
+                    capture_publication_token(recording, transcript),
+                    f"step-{count}",
+                    count,
+                    15_000,
+                    15_000 + count * 500,
+                ),
+                words=[
+                    {
+                        "word": f" {word}",
+                        "start_ms": 15_000 + index * 500,
+                        "end_ms": 15_400 + index * 500,
+                    }
+                    for index, word in enumerate(spoken)
+                ],
+                decide_speaker=lambda _start, _end: LiveLabelDecision(
+                    SPEAKER, locked=False, share=1.0
+                ),
+            ).accepted
+        spoken.append("talking")
+
+    return step
+
+
+def test_a_split_of_a_capture_goes_through_while_the_original_talks(
+    publication_database: Database, worker: Worker
+) -> None:
+    """Their open line has another span at every step, so none is learned from it."""
+    library = _library(publication_database, live=True)
+    meeting = library.meetings[0]
+    worker.meanwhile = _go_on_talking(library, meeting)
+    worker.meanwhile()
+
+    result = asyncio.run(_run(library, _split(library, meeting)))
+
+    assert not isinstance(result, HTTPException), result.detail
+    assert worker.spans == [[(0.0, 5.0)], [(5.0, 10.0), (10.0, 15.0)]]
+    with Session(library.engine) as session:
+        lines = list_active_utterances(session, meeting.id)
+        assert [(line.text, line.speaker_label == SPEAKER) for line in lines] == [
+            ("old one", False),
+            ("old two", True),
+            ("old 3", True),
+            ("still talking talking", True),
+        ]
+
+
+def test_a_split_leaves_a_line_set_by_hand_and_its_voice_with_the_original(
+    publication_database: Database, worker: Worker
+) -> None:
+    library = _library(publication_database)
+    meeting = library.meetings[0]
+    with Session(library.engine) as session:
+        update_utterance_speaker(
+            session,
+            recording_id=meeting.id,
+            utterance_public_id=list_active_utterances(session, meeting.id)[
+                0
+            ].public_id,
+            new_speaker_name=ALICE,
+        )
+        session.commit()
+
+    asyncio.run(_run(library, _split(library, meeting)))
+
+    assert _words_by_person(library, meeting)["old one"] == ALICE
+    assert worker.spans[1] == [(0.0, 5.0), (5.0, 10.0), (10.0, 15.0)]
+
+
+def test_a_split_adds_to_the_voice_the_new_person_has_by_then(
+    publication_database: Database,
+) -> None:
+    """Another meeting taught Blair's voice while the split waited for him."""
+    library = _library(publication_database)
+    request = SpeakerSplitRequest(
+        new_speaker_name=BLAIR,
+        segments=[
+            SegmentSelection(recording_id=library.meetings[0].public_id, start=0, end=5)
+        ],
+    )
+
+    def teach(session: Session) -> None:
+        blair = session.get_one(GlobalSpeaker, library.blair)
+        blair.embedding = OTHER_VOICE
+        blair.embedding_version = EMBEDDING_METHOD_VERSION
+
+    _race(
+        library,
+        lambda db, user: routes_global.split_speaker(library.alice, request, db, user),
+        teach,
+    )
+
+    with Session(library.engine) as session:
+        # The drift guard keeps so different a voice from being folded in.
+        assert session.get_one(GlobalSpeaker, library.blair).embedding == OTHER_VOICE
+
+
+def test_a_split_drops_a_refusal_made_while_it_extracted(
+    publication_database: Database, worker: Worker
+) -> None:
+    """The guard judged the speaker's old voice, which held the moved line too."""
+    library = _library(publication_database)
+    meeting = library.meetings[0]
+
+    def refuse() -> None:
+        with _meanwhile(library) as session:
+            refuse_drift(
+                session.get_one(RecordingSpeaker, meeting.speaker), library.alice
+            )
+
+    worker.meanwhile = _once(refuse)
+
+    asyncio.run(_run(library, _split(library, meeting)))
+
+    with Session(library.engine) as session:
+        assert not is_drift_refused(session.get_one(RecordingSpeaker, meeting.speaker))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "other lines",
+        "chosen line",
+        "remaining line",
+        "chosen line to the background",
+        "remaining line to the background",
+    ],
+)
 def test_a_split_of_a_meeting_that_changed_meanwhile_is_refused(
     publication_database: Database, worker: Worker, change: str
 ) -> None:
@@ -533,13 +713,22 @@ def test_a_split_of_a_meeting_that_changed_meanwhile_is_refused(
             _publish_reprocess(library, meeting, (0, 12, "new one"), (12, 15, "new"))
         else:
             with _meanwhile(library) as session:
-                lines = list_active_utterances(session, meeting.id)
-                update_utterance_speaker(
-                    session,
-                    recording_id=meeting.id,
-                    utterance_public_id=lines[change == "remaining line"].public_id,
-                    new_speaker_name=BLAIR,
-                )
+                line = list_active_utterances(session, meeting.id)[
+                    change.startswith("remaining")
+                ]
+                if change.endswith("background"):
+                    set_utterance_background(
+                        session,
+                        recording_id=meeting.id,
+                        choice=LineChoice(line.public_id, background=True),
+                    )
+                else:
+                    update_utterance_speaker(
+                        session,
+                        recording_id=meeting.id,
+                        utterance_public_id=line.public_id,
+                        new_speaker_name=BLAIR,
+                    )
         before.append(_snapshot(library.engine, meeting.id))
 
     worker.meanwhile = _once(edit)

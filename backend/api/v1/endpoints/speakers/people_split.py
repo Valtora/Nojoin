@@ -22,7 +22,6 @@ from backend.services.person_meetings import counted_speaker
 from .helpers import (
     SegmentSelection,
     _canonical_lines_lead,
-    _load_segments_for_speaker_work,
     _read_segments_for_speaker_work,
     _recording_transcript,
 )
@@ -65,7 +64,9 @@ class MeetingSplit:
         """Whether what was extracted for this is right for the meeting as it is now.
 
         A line the original gained meanwhile, as in a capture under way, refuses
-        nothing. Their voiceprint only does without it.
+        nothing. Their voiceprint only does without it, as it does without their
+        lines still settling (``_still_settling``), which are in neither read. A
+        chosen line still settling refuses the split if it changed.
         """
         return (self.moved, self.taught) == (now.moved, now.taught) and set(
             self.remaining
@@ -76,19 +77,28 @@ def _selected(selections: list[SegmentSelection], line: dict[str, Any]) -> bool:
     return any(span_selects(span, line) for span in selections)
 
 
+def _still_settling(line: dict[str, Any]) -> bool:
+    """Whether live text can still change the line's span or its speaker.
+
+    The line a person is speaking grows at every step of a capture, so its span
+    would be out of date before a voiceprint could be extracted from it. Once a
+    line is locked only a person changes it.
+    """
+    return line.get("provisional") is True and line.get("locked") is False
+
+
 async def read_meeting_split(
     db: AsyncSession,
     recording: Recording,
     selections: list[SegmentSelection],
     person: GlobalSpeaker,
-    *,
-    held: bool = False,
 ) -> MeetingSplit:
-    """Work out a split of ``person`` in one meeting; ``held`` says under its fence."""
+    """Work out a split of ``person`` in one meeting, as it is now."""
     assert recording.id is not None
     transcript = await _recording_transcript(db, recording.id)
-    read = _load_segments_for_speaker_work if held else _read_segments_for_speaker_work
-    lines = await read(db, recording=recording, transcript=transcript)
+    lines = await _read_segments_for_speaker_work(
+        db, recording=recording, transcript=transcript
+    )
     originals: list[RecordingSpeaker] = []
     if transcript is not None:
         rows = await db.execute(
@@ -135,7 +145,10 @@ async def read_meeting_split(
         remaining=[
             (line["start"], line["end"])
             for line in lines
-            if stays(line) and is_the_originals(line) and line_teaches(line, background)
+            if stays(line)
+            and is_the_originals(line)
+            and line_teaches(line, background)
+            and not _still_settling(line)
         ],
         lines=lines,
         selections=selections,

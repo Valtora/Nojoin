@@ -674,7 +674,7 @@ async def split_speaker(
     )
     splits = {
         rec.id: await read_meeting_split(
-            db, rec, recording_segments[rec.public_id], original_speaker, held=True
+            db, rec, recording_segments[rec.public_id], original_speaker
         )
         for rec in meetings
     }
