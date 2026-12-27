@@ -28,7 +28,6 @@ from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.canonical_pipeline.live_compatibility import (
     compatibility_segments,
     has_deferred_live_projection,
-    lines_kept_in_rows_only,
     prepare_live_compatibility_mutation,
 )
 
@@ -198,7 +197,7 @@ async def whole_transcript(
 ) -> TranscriptPublicRead:
     """The edited transcript with every line, an edit's reply unless asked otherwise."""
     recording, transcript = edit.recording, edit.transcript
-    if not lines_kept_in_rows_only(transcript):
+    if not has_deferred_live_projection(transcript):
         return serialize_transcript(transcript, recording_public_id=recording.public_id)
     lines = await db.run_sync(compatibility_segments, transcript)
     return serialize_transcript(

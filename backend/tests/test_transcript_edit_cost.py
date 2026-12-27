@@ -40,13 +40,19 @@ LINES = 6
 URL = f"/api/v1/transcripts/{REC}"
 
 
-KINDS = {
+KINDS: dict[str, tuple[str, dict[str, Any] | None]] = {
     # The recording's status, and what its capture says of its lines.
     "finished": ("PROCESSED", None),
-    "live": ("UPLOADING", {"phase": "live"}),
-    "paused": ("PAUSED", {"phase": "paused"}),
+    "live": ("UPLOADING", SETTLING_STATE),
+    "paused": ("PAUSED", {**SETTLING_STATE, "phase": "paused"}),
     # Before its first step says how the words are transcribed from now on.
-    "resumed": ("UPLOADING", {"phase": "live", "policy": {"enabled": None}}),
+    "resumed": ("UPLOADING", {**SETTLING_STATE, "policy": {"enabled": None}}),
+    # Transcribed a whole line at a time, by a CPU worker or with settling off.
+    "whole lines": (
+        "UPLOADING",
+        {**SETTLING_STATE, "policy": {"enabled": False}, "settled": False},
+    ),
+    "settling off": ("UPLOADING", {"phase": "live"}),
 }
 
 
@@ -54,16 +60,17 @@ async def _meeting(session_maker: Any, kind: str) -> dict[str, str]:
     """Six lines of two words; returns the word each can be split before."""
     status, state = KINDS[kind]
     live = state is not None
+    settles = live and state.get("settled") is True
     await _seed(session_maker, status=status, lines=[])
     segments = [
-        {**_line(index, locked=True, marked=live), "speaker": "SPEAKER_00"}
+        {**_line(index, locked=True, marked=settles), "speaker": "SPEAKER_00"}
         for index in range(LINES)
     ]
     async with session_maker() as session:
         for schema in (PEOPLE_TAGS_SCHEMA, P_TAGS_SCHEMA):
             await session.execute(text(schema))
         transcript = await session.get(Transcript, 1)
-        transcript.settling_state = {**SETTLING_STATE, **state} if state else None
+        transcript.settling_state = dict(state) if state else None
         await session.commit()
 
         def write(sync: Session) -> None:

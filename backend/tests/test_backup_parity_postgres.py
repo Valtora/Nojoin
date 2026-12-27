@@ -458,7 +458,7 @@ def _fingerprint() -> str:
 
 @pytest.mark.parametrize(
     ("enabled", "phase"),
-    [("true", "sealed"), ("null", "live"), ("null", "paused")],
+    [("true", "sealed"), ("null", "live"), ("null", "paused"), ("false", "live")],
 )
 def test_the_fingerprint_follows_what_the_archive_carries(
     engine: Engine, enabled: str, phase: str

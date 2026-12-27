@@ -168,6 +168,12 @@ async def test_library_search_reads_live_text_in_canonical_order_and_keeps_legac
         snapshot="Current budget decision",
     )
     await _line(reader_sessions, off, "not the legacy contract", "a")
+    # Under way, a capture's rows are its transcript, whole lines too.
+    for name, state in (("cpu", whole_lines), ("settling-off", {"phase": "paused"})):
+        capture = await _recording(
+            reader_sessions, name, state=state, snapshot="obsolete"
+        )
+        await _line(reader_sessions, capture, "Current budget decision", "a")
     other = await _recording(reader_sessions, "private", state=POLICY, owner=2)
     await _line(reader_sessions, other, "Current budget decision", "a")
 
@@ -183,6 +189,8 @@ async def test_library_search_reads_live_text_in_canonical_order_and_keeps_legac
         "legacy",
         "heard-nothing",
         "off",
+        "cpu",
+        "settling-off",
     }
     for absent in ("obsolete", "superseded", "deleted", "not the legacy contract"):
         response = await reader_client.get("/api/v1/recordings/", params={"q": absent})

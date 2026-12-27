@@ -13,6 +13,7 @@ from .finalization import finalize_utterances_from_segments
 from .guards import freeze_live_line, protect_text_replacement, settling_required
 from .live_compatibility import (
     capture_segment_sort_key,
+    refresh_projection_after_edit,
     rows_are_the_transcript,
 )
 from .persistence import (
@@ -191,7 +192,7 @@ def append_utterances_from_segments(
         )
         utterances.append(utterance)
 
-    refresh_transcript_projection_from_canonical(session, recording_id)
+    refresh_projection_after_edit(session, recording_id)
     return utterances
 
 

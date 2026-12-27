@@ -510,11 +510,13 @@ async def test_capture_eligibility_policy_and_lifecycle_are_persisted(
 
     initial = await state()
     if requested == "off":
-        assert initial is None
-        return
-    assert initial["policy"] == {"enabled": None}
-    assert initial["capture_epoch"] == 0
-    assert not initial["sealed"]
+        # Its phase and no more, so turning settling on cannot reach it.
+        assert initial == {"phase": "live"}
+        settings["live_text_settling"] = "auto"
+    else:
+        assert initial["policy"] == {"enabled": None}
+        assert initial["capture_epoch"] == 0
+        assert not initial["sealed"]
     response = await client.post(
         f"/api/v1/recordings/{public_id}/pause", headers={"Origin": TRUSTED_ORIGIN}
     )
@@ -525,9 +527,12 @@ async def test_capture_eligibility_policy_and_lifecycle_are_persisted(
     )
     assert response.status_code == 200
     resumed = await state()
-    assert resumed["capture_epoch"] == 1
-    assert resumed["generation"] != initial["generation"]
-    assert resumed["policy"] == {"enabled": None}
+    if requested == "off":
+        assert resumed == {"phase": "live"}
+    else:
+        assert resumed["capture_epoch"] == 1
+        assert resumed["generation"] != initial["generation"]
+        assert resumed["policy"] == {"enabled": None}
     response = await client.post(
         f"/api/v1/recordings/{public_id}/segment",
         params={"sequence": 0, "epoch": 1},
@@ -542,6 +547,9 @@ async def test_capture_eligibility_policy_and_lifecycle_are_persisted(
     )
     assert response.status_code == 200
     sealed = await state()
+    if requested == "off":
+        assert sealed == {"phase": "sealed"}
+        return
     assert sealed["sealed"]
     assert sealed["phase"] == "sealed"
     assert sealed["generation"] == resumed["generation"]
