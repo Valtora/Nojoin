@@ -41,8 +41,9 @@ URL = f"/api/v1/transcripts/{REC}"
 
 async def _meeting(session_maker: Any, kind: str) -> dict[str, str]:
     """Six lines of two words; returns the word each can be split before."""
-    live = kind == "live"
-    await _seed(session_maker, status="UPLOADING" if live else "PROCESSED", lines=[])
+    live = kind != "finished"
+    status = {"finished": "PROCESSED", "live": "UPLOADING", "paused": "PAUSED"}[kind]
+    await _seed(session_maker, status=status, lines=[])
     segments = [
         {**_line(index, locked=True, marked=live), "speaker": "SPEAKER_00"}
         for index in range(LINES)
@@ -51,7 +52,7 @@ async def _meeting(session_maker: Any, kind: str) -> dict[str, str]:
         for schema in (PEOPLE_TAGS_SCHEMA, P_TAGS_SCHEMA):
             await session.execute(text(schema))
         transcript = await session.get(Transcript, 1)
-        transcript.settling_state = dict(SETTLING_STATE) if live else None
+        transcript.settling_state = {**SETTLING_STATE, "phase": kind} if live else None
         await session.commit()
 
         def write(sync: Session) -> None:
@@ -62,7 +63,7 @@ async def _meeting(session_maker: Any, kind: str) -> dict[str, str]:
                 source="live",
                 run_kind=ProcessingRunKind.LIVE,
             )
-            if not live:
+            if kind != "live":
                 refresh_transcript_projection_from_canonical(sync, 1)
 
         await session.run_sync(write)
@@ -105,7 +106,6 @@ async def _text(client: Any, _words: Any, query: dict[str, Any]) -> Any:
 
 async def _undo(client: Any, _words: Any, query: dict[str, Any]) -> Any:
     """Undo and redo write a line's earlier or later text again."""
-    assert (await _text(client, None, {})).status_code == 200
     return await client.patch(
         f"{URL}/utterances/line-2/text", json={"text": "First words."}, params=query
     )
@@ -128,7 +128,6 @@ async def _split(client: Any, words: dict[str, str], query: dict[str, Any]) -> A
 
 
 async def _unlock(client: Any, _words: Any, query: dict[str, Any]) -> Any:
-    assert (await _text(client, None, {})).status_code == 200
     return await client.request(
         "DELETE", f"{URL}/utterances/line-2/locks", params=query
     )
@@ -146,14 +145,22 @@ Edit = Callable[[Any, dict[str, str], dict[str, Any]], Awaitable[Any]]
 EDITS = [_text, _undo, _speaker, _split, _unlock, _replace]
 
 
+async def _ready_for(client: Any, session_maker: Any, edit: Edit, kind: str) -> Any:
+    """The meeting, its line already corrected for an edit that takes that back."""
+    words = await _meeting(session_maker, kind)
+    if edit in (_undo, _unlock):
+        assert (await _text(client, None, {})).status_code == 200
+    return words
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["finished", "live"])
+@pytest.mark.parametrize("kind", ["finished", "live", "paused"])
 @pytest.mark.parametrize("edit", EDITS, ids=lambda edit: edit.__name__.strip("_"))
 async def test_an_edits_changes_bring_a_page_to_what_a_full_read_shows(
     client: Any, session_maker: Any, edit: Edit, kind: str
 ) -> None:
-    words = await _meeting(session_maker, kind)
-    held = await _read(client)
+    words = await _ready_for(client, session_maker, edit, kind)
+    held, counter = await _read(client), await _counter(session_maker)
 
     response = await edit(
         client, words, {"changes_only": True, "after_revision": held["revision"]}
@@ -166,9 +173,8 @@ async def test_an_edits_changes_bring_a_page_to_what_a_full_read_shows(
     assert reply["revision"] == now["revision"]
     assert reply["speakers"] == now["speakers"]
     assert len(reply["utterances"]) == {_replace: LINES, _split: 2}.get(edit, 1)
-    # The counter as this edit found it and as it left it.
-    assert reply["change_sequence"] == await _counter(session_maker)
-    assert reply["previous_change_sequence"] < reply["change_sequence"]
+    assert reply["previous_change_sequence"] == counter
+    assert reply["change_sequence"] == await _counter(session_maker) > counter
 
 
 @pytest.mark.anyio
@@ -178,8 +184,7 @@ async def test_an_edit_reads_the_stored_lines_once_and_stores_them_once(
     client: Any, session_maker: Any, edit: Edit, kind: str
 ) -> None:
     """During a capture it stores none: a live step reads that row ten times."""
-    words = await _meeting(session_maker, kind)
-    edits = 2 if edit in (_undo, _unlock) else 1
+    words = await _ready_for(client, session_maker, edit, kind)
 
     with _watch() as sent:
         response = await edit(client, words, {"changes_only": True})
@@ -189,9 +194,9 @@ async def test_an_edit_reads_the_stored_lines_once_and_stores_them_once(
     writes = [
         s for s in sent.statements if re.match(r"UPDATE transcripts SET .*segments=", s)
     ]
-    assert len(reads) == edits
+    assert len(reads) == 1
     if kind == "finished":
-        assert len(writes) == edits
+        assert len(writes) == 1
     async with session_maker() as session:
         stored = (await session.get(Transcript, 1)).segments
     assert bool(stored) is (kind == "finished")
@@ -203,7 +208,7 @@ async def test_an_edit_reads_the_stored_lines_once_and_stores_them_once(
 async def test_an_edit_answers_with_the_whole_transcript_unless_asked_otherwise(
     client: Any, session_maker: Any, edit: Edit, kind: str
 ) -> None:
-    words = await _meeting(session_maker, kind)
+    words = await _ready_for(client, session_maker, edit, kind)
 
     response = await edit(client, words, {})
 
@@ -235,6 +240,32 @@ async def test_a_reply_brings_what_changed_elsewhere_and_its_counter_says_so(
         "From another tab",
     ]
     assert reply["previous_change_sequence"] != counter
+
+
+async def _text_by_index(client: Any, _words: Any, query: dict[str, Any]) -> Any:
+    return await client.put(
+        f"{URL}/segments/2/text", json={"text": "Changed"}, params=query
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("edit", [_text, _text_by_index, _replace])
+async def test_an_edit_keeps_every_line_when_their_stored_copy_is_empty(
+    client: Any, session_maker: Any, edit: Edit
+) -> None:
+    await _meeting(session_maker, "finished")
+    async with session_maker() as session:
+        await session.execute(text("UPDATE transcripts SET segments='[]', text=''"))
+        await session.commit()
+
+    response = await edit(client, {}, {})
+
+    assert response.status_code == 200, response.text
+    now = (await _read(client))["utterances"]
+    assert len(now) == LINES
+    async with session_maker() as session:
+        stored = (await session.get(Transcript, 1)).segments
+    assert [line["text"] for line in stored] == [line["text"] for line in now]
 
 
 @pytest.mark.anyio

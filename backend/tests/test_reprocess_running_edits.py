@@ -15,9 +15,10 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import Engine
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlmodel import Session, select
 
+from backend.api.v1.endpoints.recordings import helpers as recordings_helpers
 from backend.api.v1.endpoints.speakers import (
     routes_name_review,
     routes_recording,
@@ -32,6 +33,7 @@ from backend.api.v1.endpoints.speakers.helpers import (
     VoiceprintAction,
 )
 from backend.api.v1.endpoints.transcripts import (
+    routes_background,
     routes_line_split,
     routes_segments,
     routes_utterances,
@@ -54,6 +56,7 @@ from backend.tests.test_canonical_publication_fence import SCHEMA, Database
 from backend.tests.test_canonical_publication_fence import (
     publication_database as publication_database,
 )
+from backend.tests.test_capture_stop_publication import _wait_for_lock_wait
 from backend.tests.test_reprocess_retention_api import _reset, _seed_previous
 from backend.utils.reprocess_publication import REPROCESS_RUNNING_MESSAGE
 
@@ -61,6 +64,7 @@ Edit = Callable[[str, AsyncSession, User], Awaitable[Any]]
 
 LINE = "fence-a"
 SPEAKER = "SPEAKER_00"
+EDITOR = "editing-tab"
 
 EDITS: dict[str, Edit] = {
     # MCP's correct_utterance_text and correct_utterance_speaker share these.
@@ -110,6 +114,25 @@ EDITS: dict[str, Edit] = {
     ),
     "bulk segments": lambda rid, db, user: routes_segments.update_transcript_segments(
         rid, TranscriptSegmentsUpdate(segments=[]), db, user
+    ),
+    "line background": lambda rid, db, user: (
+        routes_background.set_transcript_utterance_background(
+            rid,
+            LINE,
+            routes_background.UtteranceBackgroundUpdate(background=True),
+            db=db,
+            current_user=user,
+        )
+    ),
+    "speaker background": lambda rid, db, user: (
+        routes_background.set_recording_speakers_background(
+            rid,
+            routes_background.SpeakersBackgroundUpdate(
+                diarization_labels=[SPEAKER], background=True
+            ),
+            db=db,
+            current_user=user,
+        )
     ),
     # Every per-recording speaker route shares one guard. MCP's
     # set_speaker_name calls the first.
@@ -199,11 +222,20 @@ def _snapshot(engine: Engine, recording_id: int) -> dict[str, Any]:
         }
 
 
-async def _attempt(engine: Engine, recording_id: int, edit: Edit) -> HTTPException:
-    async_engine = create_async_engine(
+LINE_EDITS = list(EDITS)[: list(EDITS).index("speaker background") + 1]
+
+
+def _api_engine(engine: Engine, tab: str) -> AsyncEngine:
+    return create_async_engine(
         engine.url.set(drivername="postgresql+asyncpg"),
-        connect_args={"server_settings": {"search_path": SCHEMA}},
+        connect_args={
+            "server_settings": {"search_path": SCHEMA, "application_name": tab}
+        },
     )
+
+
+async def _attempt(engine: Engine, recording_id: int, edit: Edit) -> HTTPException:
+    async_engine = _api_engine(engine, EDITOR)
     try:
         async with AsyncSession(async_engine, expire_on_commit=False) as session:
             recording = await session.get(Recording, recording_id)
@@ -230,3 +262,32 @@ def test_edits_wait_for_a_running_reprocess(
 
     assert (refused.status_code, refused.detail) == (409, REPROCESS_RUNNING_MESSAGE)
     assert _snapshot(engine, recording_id) == before
+
+
+@pytest.mark.parametrize("edit", LINE_EDITS)
+def test_a_line_edit_that_waited_for_a_reprocess_to_start_is_refused(
+    publication_database: Database, edit: str
+) -> None:
+    """It read "not running" before the row lock that the reprocess held."""
+    engine, recording_id, _ = publication_database
+    _seed_previous(engine, recording_id)
+
+    async def race() -> HTTPException:
+        async_engine = _api_engine(engine, "reprocess")
+        try:
+            async with AsyncSession(async_engine) as starting:
+                await recordings_helpers._reset_generated_recording_state(
+                    starting, recording_id
+                )
+                attempt = asyncio.create_task(
+                    _attempt(engine, recording_id, EDITS[edit])
+                )
+                await asyncio.to_thread(_wait_for_lock_wait, engine, EDITOR)
+                await starting.commit()
+            return await attempt
+        finally:
+            await async_engine.dispose()
+
+    refused = asyncio.run(race())
+
+    assert (refused.status_code, refused.detail) == (409, REPROCESS_RUNNING_MESSAGE)

@@ -9,6 +9,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from backend.models.transcript import Transcript
 
 from .constants import _load_transcript, _sort_key_for_index
+from .queries import has_active_utterances
 
 
 def has_deferred_live_projection(transcript: Transcript) -> bool:
@@ -92,10 +93,16 @@ def prepare_live_compatibility_mutation(session: Session, recording_id: int) -> 
     """Take the publication fence for an edit; whether the capture is still under way.
 
     A capture whose lines settle keeps no stored copy to bring up to date
-    (``compatibility_segments`` reads its rows); any other one does.
+    (``compatibility_segments`` reads its rows); any other one does. Outside a
+    capture the copy is up to date already, but one found empty beside lines is
+    stored again: an edit made from it would write its emptiness over them.
     """
     transcript = _load_transcript(session, recording_id, lock=True)
-    if transcript is None or not has_deferred_live_projection(transcript):
+    if transcript is None:
         return False
-    refresh_projection_after_edit(session, recording_id)
-    return True
+    live = has_deferred_live_projection(transcript)
+    if live or (
+        not transcript.segments and has_active_utterances(session, recording_id)
+    ):
+        refresh_projection_after_edit(session, recording_id)
+    return live

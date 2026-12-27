@@ -110,21 +110,25 @@ async def begin_edit(
     A change that stores every line itself, as a split does, needs no stored
     copy brought up to date first.
     """
+    # Refused at once if it can be, and again below: whatever held the row while
+    # this waited for it may have been a reprocess starting.
     _refuse_while_reprocess_runs(transcript)
     if db.get_bind().dialect.name == "postgresql":
         await db.execute(_COMPRESS_WITH_LZ4)
-    if stores_every_line:
-        await db.run_sync(_load_transcript, recording.id, lock=True)
-        live = has_deferred_live_projection(transcript)
-    else:
-        live = await db.run_sync(prepare_live_compatibility_mutation, recording.id)
-    return TranscriptEdit(
+    if await db.run_sync(_load_transcript, recording.id, lock=True) is None:
+        raise HTTPException(status_code=404, detail="Transcript not found")
+    _refuse_while_reprocess_runs(transcript)
+    edit = TranscriptEdit(
         recording=recording,
         transcript=transcript,
         revision=await db.run_sync(get_canonical_transcript_revision, recording.id),
+        # Before the stored copy is brought up to date, which advances it too.
         change_sequence=transcript.change_sequence,
-        live=live,
+        live=has_deferred_live_projection(transcript),
     )
+    if not stores_every_line:
+        await db.run_sync(prepare_live_compatibility_mutation, recording.id)
+    return edit
 
 
 async def run_change(db: AsyncSession, change: Callable[[Session], Any]) -> Any:
