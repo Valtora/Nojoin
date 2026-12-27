@@ -51,7 +51,7 @@ from backend.core.security import (
     validate_password_policy,
 )
 from backend.core.task_dispatch import dispatch_task
-from backend.models.system_public import ModelStatusInfo
+from backend.models.system_public import ModelStatusInfo, UnusedModelInfo
 from backend.models.user import User
 from backend.preload_models import check_model_status
 from backend.seed_demo import seed_demo_data
@@ -60,6 +60,7 @@ from backend.services.model_preparation import (
     preparation_request,
 )
 from backend.services.model_status import add_nemotron_preparation_status
+from backend.services.unused_models import UNUSED_MODEL_IDS, list_unused_models
 from backend.services.usernames import valid_username
 from backend.utils.config_defaults import DEFAULT_SYSTEM_CONFIG
 from backend.utils.config_manager import (
@@ -73,6 +74,7 @@ from backend.utils.download_progress import (
     is_download_in_progress,
 )
 from backend.utils.model_utils import WHISPER_MODEL_SIZES_MB
+from backend.utils.primary_owner import get_primary_owner_async
 from backend.utils.time import utc_now
 
 router = APIRouter()
@@ -711,32 +713,31 @@ async def prepare_models_endpoint(
     return {"task_id": task_id, "target": target, "status": "queued"}
 
 
-@router.delete("/models/{model_name}")
-async def delete_model_endpoint(
-    model_name: str,
-    variant: Optional[str] = None,
+@router.get("/models/unused", response_model=list[UnusedModelInfo])
+async def get_unused_models(
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_admin_user),
 ) -> Any:
     """
-    Delete a specific model from the cache.
+    List the speech models on disk that nothing on this installation loads.
 
-    Dispatched to a worker: the API mounts the shared model volume read-only, so
-    deleting from this process fails with EROFS. The call still waits for the
-    result, because the UI refreshes model status as soon as it returns.
+    Separate from the status above, which the UI polls: this one reads the size
+    of each file it lists. Admins only.
     """
     del current_user
+    owner = await get_primary_owner_async(db)
+    return await asyncio.to_thread(list_unused_models, owner)
 
-    if model_name not in [
-        "whisper",
-        "pyannote",
-        "embedding",
-        "segmentation",
-        "parakeet",
-        "nemotron",
-        "forced_aligner",
-    ]:
-        raise HTTPException(status_code=400, detail="Invalid model name")
 
+async def _delete_on_worker(
+    name: str, *, model_name: str, variant: str | None, refusal_status: int
+) -> dict[str, str]:
+    """Have a worker delete a model, and map its answer to a response.
+
+    The API mounts the shared model volume read-only, so deleting from this
+    process fails with EROFS. The call still waits for the result, because the
+    UI refreshes model status as soon as it returns.
+    """
     try:
         task = await dispatch_task(
             MODEL_DELETION_TASK,
@@ -752,25 +753,71 @@ async def delete_model_endpoint(
             ),
         )
     except Exception as e:  # noqa: BLE001 -- boundary: task.get re-raises whatever the worker raised; all of it is a 503 here
-        logger.error("Model deletion task failed for %s: %s", model_name, e)
+        logger.error("Model deletion task failed for %s: %s", name, e)
         raise HTTPException(
             status_code=503,
             detail="Could not reach the worker to delete the model.",
         )
 
     status = (result or {}).get("status")
-    message = (result or {}).get("message") or f"Model {model_name} deleted."
+    message = (result or {}).get("message") or f"Model {name} deleted."
 
     if status == "deleted":
         return {"message": message}
     if status == "not_found":
         raise HTTPException(
             status_code=404,
-            detail=f"Model {model_name} not found or could not be deleted",
+            detail=f"Model {name} not found or could not be deleted",
         )
     if status == "forbidden":
-        raise HTTPException(status_code=400, detail=message)
+        raise HTTPException(status_code=refusal_status, detail=message)
     raise HTTPException(status_code=500, detail=message)
+
+
+@router.delete("/models/unused/{model_id}", status_code=204)
+async def delete_unused_model_endpoint(
+    model_id: str,
+    current_user: User = Depends(get_current_admin_user),
+) -> None:
+    """
+    Delete one of the models listed as unused.
+
+    409 when it came into use since, or while a download or a processing run
+    may be reading it. The worker checks, just before it deletes.
+    """
+    del current_user
+    if model_id not in UNUSED_MODEL_IDS:
+        raise HTTPException(status_code=400, detail="Invalid model name")
+    await _delete_on_worker(
+        model_id, model_name="unused", variant=model_id, refusal_status=409
+    )
+
+
+@router.delete("/models/{model_name}")
+async def delete_model_endpoint(
+    model_name: str,
+    variant: Optional[str] = None,
+    current_user: User = Depends(get_current_admin_user),
+) -> Any:
+    """
+    Delete a specific model from the cache.
+    """
+    del current_user
+
+    if model_name not in [
+        "whisper",
+        "pyannote",
+        "embedding",
+        "segmentation",
+        "parakeet",
+        "nemotron",
+        "forced_aligner",
+    ]:
+        raise HTTPException(status_code=400, detail="Invalid model name")
+
+    return await _delete_on_worker(
+        model_name, model_name=model_name, variant=variant, refusal_status=400
+    )
 
 
 @router.post("/seed-demo")

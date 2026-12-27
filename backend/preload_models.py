@@ -2,8 +2,6 @@ import logging
 import os
 import shutil
 import sys
-import time
-import urllib.request
 import warnings
 from functools import partial
 from pathlib import Path
@@ -11,7 +9,12 @@ from typing import Callable
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backend.services.model_preparation import request_stale_nemotron_preparation
+from backend.core.single_flight import single_flight
+from backend.services.model_preparation import (
+    PREPARATION_RUN_CLAIM,
+    PREPARATION_RUN_TTL_S,
+    request_stale_nemotron_preparation,
+)
 from backend.utils import model_receipts
 from backend.utils.config_manager import (
     config_manager,
@@ -29,6 +32,7 @@ from backend.utils.forced_aligner_model_utils import (
     inspect_forced_aligner_model,
     prepare_forced_aligner_model,
 )
+from backend.utils.hub_cache_deletion import delete_hub_repo
 from backend.utils.logging_config import setup_logging
 from backend.utils.model_cache_paths import (
     hf_hub_cache_root,
@@ -93,162 +97,6 @@ def _suppress_whisper_timing_warnings():
         message=r".*Failed to launch Triton kernels.*",
         category=UserWarning,
     )
-
-
-def _download_file(
-    url, dest_path, progress_callback, description, retries=3, stage=None
-):
-    for attempt in range(retries):
-        try:
-            logger.info(
-                f"Downloading {url} to {dest_path} (Attempt {attempt + 1}/{retries})"
-            )
-
-            downloaded = 0
-            file_mode = "wb"
-            resume_header = {}
-            part_path = dest_path + ".part"
-
-            if os.path.exists(dest_path):
-                downloaded = os.path.getsize(dest_path)
-
-                req = urllib.request.Request(url, method="HEAD")
-                try:
-                    with urllib.request.urlopen(req) as response:
-                        total_size = int(response.info().get("Content-Length"))
-                        if downloaded == total_size:
-                            logger.info("File already fully downloaded.")
-                            return
-                        if downloaded > total_size:
-                            logger.warning(
-                                "Local file larger than remote. Restarting download."
-                            )
-                            os.remove(dest_path)
-                            downloaded = 0
-                        else:
-                            # A partial download left under the final name,
-                            # which whisper itself can produce. Move it to the
-                            # part path so the transfer resumes rather than
-                            # restarting.
-                            os.rename(dest_path, part_path)
-                            resume_header = {"Range": f"bytes={downloaded}-"}
-                            file_mode = "ab"
-                            logger.info(f"Resuming download from byte {downloaded}")
-                except Exception as e:  # noqa: BLE001 -- boundary: any failure to inspect the partial download restarts it
-                    logger.warning(
-                        f"Could not check file size: {e}. Restarting download."
-                    )
-                    if os.path.exists(dest_path):
-                        os.remove(dest_path)
-                    downloaded = 0
-
-            elif os.path.exists(part_path):
-                downloaded = os.path.getsize(part_path)
-
-                req = urllib.request.Request(url, method="HEAD")
-                try:
-                    with urllib.request.urlopen(req) as response:
-                        total_size = int(response.info().get("Content-Length"))
-                        if downloaded == total_size:
-                            logger.info(
-                                "Part file already fully downloaded. Renaming to complete."
-                            )
-                            os.rename(part_path, dest_path)
-                            return
-                        elif response.headers.get("Accept-Ranges") == "bytes":
-                            resume_header = {"Range": f"bytes={downloaded}-"}
-                            file_mode = "ab"
-                            logger.info(
-                                f"Resuming part file download from byte {downloaded}"
-                            )
-                        else:
-                            logger.warning(
-                                "Server does not support resume. Restarting download."
-                            )
-                            os.remove(part_path)
-                            downloaded = 0
-                except Exception as e:  # noqa: BLE001 -- boundary: any failure to inspect the partial download restarts it
-                    logger.warning(
-                        f"Could not check file size: {e}. Restarting download."
-                    )
-                    os.remove(part_path)
-                    downloaded = 0
-
-            req = urllib.request.Request(url, headers=resume_header)
-            with (
-                urllib.request.urlopen(req) as source,
-                open(part_path, file_mode) as output,
-            ):
-                if "Content-Length" in source.info():
-                    total_size = int(source.info().get("Content-Length")) + downloaded
-                else:
-                    total_size = None
-
-                start_time = time.time()
-                chunk_size = 1024 * 1024
-
-                last_report_time = 0
-
-                while True:
-                    buffer = source.read(chunk_size)
-                    if not buffer:
-                        break
-
-                    downloaded += len(buffer)
-                    output.write(buffer)
-
-                    current_time = time.time()
-                    if current_time - last_report_time > 0.5 or (
-                        total_size and downloaded == total_size
-                    ):
-                        last_report_time = current_time
-
-                        percent = (
-                            int(downloaded * 100 / total_size) if total_size else 0
-                        )
-
-                        elapsed_time = current_time - start_time
-                        if elapsed_time > 0:
-                            # Speed based on this session's download
-                            session_downloaded = downloaded - (
-                                int(
-                                    resume_header.get("Range", "bytes=0-")
-                                    .split("=")[1]
-                                    .split("-")[0]
-                                )
-                                if resume_header
-                                else 0
-                            )
-                            speed_bps = session_downloaded / elapsed_time
-                            speed_mbps = speed_bps / (1024 * 1024)
-
-                            if total_size:
-                                remaining_bytes = total_size - downloaded
-                                eta_seconds = (
-                                    remaining_bytes / speed_bps if speed_bps > 0 else 0
-                                )
-                                eta_str = f"{int(eta_seconds)}s"
-                            else:
-                                eta_str = "?"
-
-                            speed_str = f"{speed_mbps:.2f} MB/s"
-                        else:
-                            speed_str = "..."
-                            eta_str = "..."
-
-                        progress_callback(
-                            f"{description}", percent, speed_str, eta_str, stage=stage
-                        )
-
-            if os.path.exists(part_path):
-                os.rename(part_path, dest_path)
-            return
-
-        except Exception as e:
-            logger.error(f"Download failed (Attempt {attempt + 1}): {e}")
-            if attempt == retries - 1:
-                raise e
-            time.sleep(2)
 
 
 def _default_device_for_validation() -> str:
@@ -439,7 +287,7 @@ def _discard_unloadable_onnx_asr_copy(model_id: str, quantization: str | None) -
         model_id,
         repo_dir,
     )
-    _delete_hub_repo(os.path.realpath(repo_dir))
+    delete_hub_repo(os.path.realpath(repo_dir))
 
 
 def _resolve_onnx_asr_id(backend: str, model_id: str | None) -> str | None:
@@ -503,6 +351,31 @@ def download_models(
     if pinned_model is not None:
         _download_pinned_only(pinned_model, progress_callback)
         return
+    # A stage writes its progress once and then downloads in silence, and the
+    # record expires after an hour. The claim is renewed for as long as this runs.
+    with single_flight(PREPARATION_RUN_CLAIM, ttl_seconds=PREPARATION_RUN_TTL_S):
+        _download_core(
+            progress_callback,
+            hf_token,
+            whisper_model_size,
+            transcription_backend,
+            parakeet_model,
+            include_core=include_core,
+            trust_receipts=trust_receipts,
+        )
+
+
+def _download_core(
+    progress_callback,
+    hf_token,
+    whisper_model_size,
+    transcription_backend,
+    parakeet_model,
+    *,
+    include_core: bool,
+    trust_receipts: bool,
+):
+    """Prepare the chosen speech model and, with ``include_core``, the speaker models."""
     clear_download_progress()
 
     stage_reached: str | None = None
@@ -776,93 +649,23 @@ def _deletion_target(model_name: str, found_path: str) -> tuple[str, str]:
     directory: blobs, snapshots and refs together. Removing only the snapshot
     a Pyannote status points at would delete symlinks and leave the weights
     behind, with refs/main naming a revision that is gone. Where those weights
-    live, and how they are freed, is up to _delete_hub_repo.
+    live, and how they are freed, is up to delete_hub_repo.
     """
     if model_name == "whisper":
         return whisper_cache_root(), os.path.basename(found_path)
     return hf_hub_cache_root(), _hub_repo_dirname(model_name)
 
 
-def _delete_hub_repo(repo_dir: str) -> None:
-    """Delete one repo from its hub cache, with the weights only it links to.
-
-    ``repo_dir`` is the repo's real path. huggingface_hub keeps a file
-    downloaded through Xet once per cache, in ``<hub cache>/blobs/<xx>/<hash>``,
-    and makes the repo's own ``blobs/<etag>`` a symlink to it, so a second repo
-    with the same file links to the same copy. Removing the repo directory
-    leaves that copy on disk, and a later download links it back without
-    fetching anything. huggingface_hub's cache deletion unlinks the repo's
-    files and frees each copy that no other repo still links to; the rest of
-    the repo directory is then removed.
-
-    The files are chosen from this repo alone. ``delete_revisions`` would be
-    shorter, but it takes commit hashes, not a repo, and removes each hash from
-    the first repo it comes across holding it, in no fixed order. When another
-    repo holds the same commit (a mirror), only one of the two loses that
-    snapshot, and it can be the mirror instead of this repo.
-
-    A repo huggingface_hub cannot list is only removed as a directory: a
-    download cut off before its first file started, which has no snapshots
-    directory yet, or a repo left inconsistent, such as a snapshot link to a
-    blob that is gone. Unfinished files are in the repo's own ``blobs/``. A
-    finished file such a repo shared stays in the cache until ``hf cache
-    prune`` collects it. So is any repo when another repo in the cache cannot
-    be read, and ``hf cache prune`` fails on that repo too until it is fixed.
-    """
-    # Imported here: the API process imports this module for model status, and
-    # only the worker image installs huggingface_hub.
-    from huggingface_hub import scan_cache_dir
-
-    def inside_repo(path: os.PathLike[str]) -> bool:
-        real = os.path.realpath(path)
-        return os.path.commonpath([real, repo_dir]) == repo_dir
-
-    # scan_cache_dir reads every repo in the cache, so an unrelated one it
-    # cannot read (root-owned files left by a sudo run in a personal cache, or
-    # a ref torn into bytes that are not text) would otherwise make every
-    # model undeletable. Nothing is deleted until the plan is made, so
-    # catching here cannot hide a partial deletion.
-    try:
-        cache_info = scan_cache_dir(cache_dir=os.path.dirname(repo_dir))
-        # delete_files unlinks each snapshot entry and removes the first place
-        # its symlink points (blob_path), wherever that is. A snapshot entry,
-        # or a whole snapshot directory, linked to files outside the repo
-        # (weights kept on another disk, another repo's blob) would take those
-        # files with it. Both removals act on the entry in its real parent
-        # directory without following the entry itself, so a file is handed
-        # over only when both parents resolve inside the repo. The rest are
-        # links that rmtree below unlinks without following.
-        files = [
-            file
-            for repo in cache_info.repos
-            if str(repo.repo_path) == repo_dir
-            for revision in repo.revisions
-            for file in revision.files
-            if inside_repo(file.file_path.parent) and inside_repo(file.blob_path.parent)
-        ]
-        strategy = cache_info.delete_files(*files) if files else None
-    except (OSError, UnicodeError) as e:
-        logger.warning(
-            f"Could not read the hub cache to delete {repo_dir} ({e}). Removing it "
-            "as a directory only: a file it shared with another repo stays on "
-            "disk. `hf cache prune` fails on the same unreadable repo, so fix it "
-            "(usually its permissions) first, then run `hf cache prune`."
-        )
-        strategy = None
-    if strategy is not None:
-        strategy.execute()
-    # Refs, snapshot directories and unfinished downloads are left by
-    # delete_files. huggingface_hub also logs a repo path it could not remove
-    # and carries on; removing what is left here raises instead, so a failure
-    # inside the repo reaches the UI. A shared copy it could not free (a lock
-    # or a store directory it may not write) is logged only at debug level and
-    # stays until `hf cache prune`: execute() discards the sweep's result, so
-    # there is nothing here to report it from.
-    shutil.rmtree(repo_dir)
-
-
 def delete_model(model_name: str, whisper_model_size: str | None = None) -> bool:
-    """Delete managed assets, coordinating native preparation on its local lock."""
+    """Delete managed assets, coordinating native preparation on its local lock.
+
+    ``unused`` stands for the model on the unused list whose id is given in
+    ``whisper_model_size``, the deletion task's one free argument.
+    """
+    if model_name == "unused":
+        from backend.services.unused_models import delete_unused_model
+
+        return delete_unused_model(whisper_model_size or "")
     if model_name not in {"nemotron", "forced_aligner"}:
         return _delete_model(model_name, whisper_model_size)
     from backend.utils.nemotron_lock import clear_pending, model_lock
@@ -959,7 +762,7 @@ def _delete_model(model_name: str, whisper_model_size: str | None = None) -> boo
         os.remove(target)
         logger.info(f"Deleted file: {target}")
     elif os.path.isdir(target) and model_name != "whisper":
-        _delete_hub_repo(real_target)
+        delete_hub_repo(real_target)
         logger.info(f"Deleted repo: {target}")
     elif os.path.isdir(target):
         shutil.rmtree(target)

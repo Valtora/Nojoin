@@ -10,10 +10,16 @@ import SettingsAdvancedSection from "@/components/settings/SettingsAdvancedSecti
 import SettingsCategoryLayout from "@/components/settings/SettingsCategoryLayout";
 import { useSettingsContext } from "@/components/settings/SettingsProvider";
 import { useAISettingsModels } from "@/components/settings/useAISettingsModels";
+import { useUnusedModels } from "@/components/settings/useUnusedModels";
 
 export default function AiProvidersSettingsPage() {
   const { settings, updateSetting, persistNow, isAdmin } = useSettingsContext();
   const models = useAISettingsModels({ settings, isAdmin });
+  const unused = useUnusedModels({
+    isAdmin,
+    busy: models.preparationRunning || models.deleting !== null,
+    refreshStatus: models.refreshStatus,
+  });
 
   return (
     <SettingsCategoryLayout categoryId="ai-providers">
@@ -48,6 +54,7 @@ export default function AiProvidersSettingsPage() {
           downloadProgress={models.downloadProgress}
           preparationRunning={models.preparationRunning}
           startPreparation={models.startPreparation}
+          unused={unused}
         />
 
         <CliUsageTab />

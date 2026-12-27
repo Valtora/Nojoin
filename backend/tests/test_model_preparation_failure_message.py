@@ -20,7 +20,7 @@ OFFLINE = urllib.error.URLError("[Errno -3] Temporary failure in name resolution
 
 
 @pytest.fixture
-def progress(monkeypatch) -> list[dict]:
+def progress(monkeypatch, fake_single_flight) -> list[dict]:
     reports: list[dict] = []
 
     def _record(progress, message, *args, status="downloading", stage=None):

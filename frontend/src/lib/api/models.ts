@@ -3,6 +3,7 @@ import type {
   ModelPreparationResponse,
   ModelPreparationTarget,
   SystemModelStatus,
+  UnusedModel,
 } from "@/types";
 import api, { buildFirstRunRequestConfig } from "./client";
 
@@ -97,4 +98,15 @@ export const deleteModel = async (
   const params = new URLSearchParams();
   if (whisperModelSize) params.append("variant", whisperModelSize);
   await api.delete(`/system/models/${modelId}?${params.toString()}`);
+};
+
+/** Administrators only. */
+export const getUnusedModels = async (): Promise<UnusedModel[]> => {
+  const response = await api.get<UnusedModel[]>("/system/models/unused");
+  return response.data;
+};
+
+/** Refused with a 409 when the model came into use or may be being read. */
+export const deleteUnusedModel = async (id: string): Promise<void> => {
+  await api.delete(`/system/models/unused/${id}`);
 };

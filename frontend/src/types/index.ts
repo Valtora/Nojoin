@@ -1628,6 +1628,21 @@ export interface SystemModelStatus {
   [key: string]: ModelStatusInfo;
 }
 
+/** A speech model on disk that nothing on this installation loads. */
+export interface UnusedModel {
+  id: string;
+  label: string;
+  /** `retired`: its engine was removed. `precision`: no device loads these
+   * weights. `engine`, `size`: transcription uses another one. */
+  reason: "retired" | "precision" | "engine" | "size";
+  /** What deleting it frees. */
+  size_bytes: number;
+  /** What choosing it again downloads, where that is known. */
+  download_bytes: number | null;
+  /** The entry of {@link SystemModelStatus} that reports the same files. */
+  status_key: string | null;
+}
+
 /** Which local model assets a preparation request should fetch. `active` covers
  * whatever the saved transcription settings need. */
 export type ModelPreparationTarget = "active" | "core" | "parakeet" | "nemotron" | "forced_aligner";

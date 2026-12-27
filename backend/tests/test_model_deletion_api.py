@@ -131,6 +131,52 @@ def test_an_unknown_model_name_is_rejected_before_dispatch(delete_app, model):
     assert sent == []
 
 
+def test_an_unused_model_is_dispatched_by_its_id(delete_app):
+    app, sent, _ = delete_app
+
+    response = asyncio.run(_delete(app, "unused/canary"))
+
+    assert response.status_code == 204
+    assert sent == [(DELETE_TASK, {"model_name": "unused", "variant": "canary"})]
+
+
+@pytest.mark.parametrize("model", ["nemotron", "..%2F..%2Fetc", "models--a--b"])
+def test_an_id_outside_the_unused_list_is_rejected_before_dispatch(delete_app, model):
+    app, sent, _ = delete_app
+
+    response = asyncio.run(_delete(app, f"unused/{model}"))
+
+    assert response.status_code in (400, 404)
+    assert sent == []
+
+
+def test_an_unused_model_that_came_into_use_is_a_conflict(delete_app):
+    app, _, box = delete_app
+    box.task = _FakeTask({"status": "forbidden", "message": "in use now"})
+
+    response = asyncio.run(_delete(app, "unused/whisper-turbo"))
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "in use now"
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE"])
+def test_a_member_neither_sees_nor_deletes_unused_models(delete_app, method):
+    app, sent, _ = delete_app
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=2, role="user", is_superuser=False, settings={}
+    )
+    path = "/system/models/unused" + ("/canary" if method == "DELETE" else "")
+
+    async def call():
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://t") as client:
+            return await client.request(method, path)
+
+    assert asyncio.run(call()).status_code == 403
+    assert sent == []
+
+
 def test_a_non_admin_cannot_delete_a_model(delete_app):
     app, sent, _ = delete_app
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(

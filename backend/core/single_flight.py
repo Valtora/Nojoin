@@ -218,6 +218,24 @@ def single_flight(name: str, *, ttl_seconds: int) -> Iterator[bool]:
             _close(client)
 
 
+def is_held(name: str) -> bool:
+    """Whether someone holds `name`, for a caller that leaves the work alone then.
+
+    True as well when Redis cannot say. The guard itself fails open, but a
+    caller that only asks has nothing to lose by waiting.
+    """
+    client = None
+    try:
+        client = _open_client()
+        return client.get(f"{KEY_PREFIX}{name}") is not None
+    except redis.RedisError as exc:
+        logger.warning("Could not read whether %s is held: %s", name, exc)
+        return True
+    finally:
+        if client is not None:
+            _close(client)
+
+
 # What every claim stored before each got a token of its own (#1011). A task
 # queued by that code carries no token and releases with this one, which can
 # free only a claim the same code made.
