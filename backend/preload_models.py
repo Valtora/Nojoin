@@ -5,11 +5,14 @@ import sys
 import time
 import urllib.request
 import warnings
+from functools import partial
+from pathlib import Path
 from typing import Callable
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.services.model_preparation import request_stale_nemotron_preparation
+from backend.utils import model_receipts
 from backend.utils.config_manager import (
     config_manager,
     current_transcription_backend,
@@ -288,6 +291,61 @@ def _release_validation_caches() -> None:
             logger.debug("CUDA cache cleanup skipped after model preparation: %s", exc)
 
 
+def _prepare_unless_unchanged(
+    models: dict[str, Callable[[], dict | None]],
+    prepare: Callable[[], None],
+    *,
+    trust_receipts: bool,
+) -> None:
+    """Run a full check, unless each model is as it was when it last passed one.
+
+    ``models`` holds, by model, what describes it for its receipt. ``prepare``
+    downloads what is missing and loads the models on the CPU.
+    """
+    if trust_receipts and all(
+        model_receipts.is_current(model, describe())
+        for model, describe in models.items()
+    ):
+        logger.info("Unchanged since they last loaded: %s.", ", ".join(models))
+        return
+    for model in models:
+        model_receipts.clear(model)
+    prepare()
+    for model, describe in models.items():
+        model_receipts.record(model, describe())
+
+
+def _describe_whisper_model(model_size: str) -> dict | None:
+    # A size outside the table is the path of a checkpoint: always checked.
+    filename = WHISPER_FILENAMES.get(model_size)
+    path = os.path.join(whisper_cache_root(), filename) if filename else None
+    return model_receipts.describe(path, ("openai-whisper", "torch"))
+
+
+def _describe_pyannote_model(model_id: str) -> dict | None:
+    return model_receipts.describe(
+        resolve_local_pyannote_model(model_id).path,
+        ("pyannote-audio", "torch", "torchaudio", "lightning"),
+    )
+
+
+def _describe_onnx_asr_model(model_id: str) -> dict | None:
+    from backend.processing.engines.onnx_asr_engine import onnx_asr_quantization
+    from backend.processing.onnx_providers import gpu_is_present
+
+    model = onnx_asr_model(model_id)
+    # None while a file of it is missing or part-way through downloading.
+    repo_dir = find_cached_onnx_asr_model(model) if model else None
+    if repo_dir is None:
+        return None
+    revision = Path(repo_dir, "refs", "main").read_text(encoding="utf-8")
+    return model_receipts.describe(
+        os.path.join(repo_dir, "snapshots", revision),
+        ("onnx-asr", "onnxruntime-gpu", "onnxruntime"),
+        quantization=onnx_asr_quantization(model_id, gpu_is_present()),
+    )
+
+
 def _prepare_whisper_model(model_size: str) -> None:
     _suppress_whisper_timing_warnings()
     import whisper
@@ -427,9 +485,13 @@ def download_models(
     *,
     nemotron_only: bool = False,
     pinned_model: str | None = None,
+    trust_receipts: bool = False,
 ):
     """
     Prepare required model assets on disk without retaining models in memory.
+
+    With ``trust_receipts``, which only the API's start asks for, models
+    unchanged since they last loaded are not loaded again (``model_receipts``).
 
     Warmup intentionally runs in the worker process. It may instantiate a model
     on CPU to validate that downloads completed, then releases all caches and
@@ -481,7 +543,15 @@ def download_models(
                 stage="whisper",
                 status="downloading",
             )
-            _prepare_whisper_model(whisper_model_size)
+            _prepare_unless_unchanged(
+                {
+                    model_receipts.whisper_receipt(whisper_model_size): partial(
+                        _describe_whisper_model, whisper_model_size
+                    )
+                },
+                partial(_prepare_whisper_model, whisper_model_size),
+                trust_receipts=trust_receipts,
+            )
             report(
                 f"Whisper {whisper_model_size} is ready.",
                 35,
@@ -497,7 +567,14 @@ def download_models(
                 stage="pyannote",
                 status="downloading",
             )
-            _prepare_pyannote_models(hf_token)
+            _prepare_unless_unchanged(
+                {
+                    model_id: partial(_describe_pyannote_model, model_id)
+                    for model_id in PYANNOTE_STATUS_MODELS.values()
+                },
+                partial(_prepare_pyannote_models, hf_token),
+                trust_receipts=trust_receipts,
+            )
             report(
                 "Pyannote diarization, voice embedding, and segmentation "
                 "(overlap detection) models are ready.",
@@ -517,7 +594,11 @@ def download_models(
                 stage=transcription_backend,
                 status="downloading",
             )
-            _prepare_onnx_asr_model(onnx_model_id)
+            _prepare_unless_unchanged(
+                {onnx_model_id: partial(_describe_onnx_asr_model, onnx_model_id)},
+                partial(_prepare_onnx_asr_model, onnx_model_id),
+                trust_receipts=trust_receipts,
+            )
 
         # A Nemotron copy prepared under an earlier manifest reads as invalid
         # after an upgrade. Re-queue it on the CPU lane, so live labels do not
@@ -811,6 +892,17 @@ def delete_model(model_name: str, whisper_model_size: str | None = None) -> bool
         return deleted
 
 
+def _receipt_name(model_name: str, whisper_model_size: str | None) -> str:
+    """The name preparation keeps a model's receipt under, from its status key."""
+    if model_name == "whisper":
+        return model_receipts.whisper_receipt(
+            whisper_model_size or str(config_manager.get("whisper_model_size", "base"))
+        )
+    if model_name in ONNX_ASR_MODELS:
+        return ONNX_ASR_MODELS[model_name].onnx_asr_id
+    return PYANNOTE_STATUS_MODELS.get(model_name, model_name)
+
+
 def _delete_model(model_name: str, whisper_model_size: str | None = None) -> bool:
     """Delete one model from the cache its loader downloads into.
 
@@ -874,6 +966,7 @@ def _delete_model(model_name: str, whisper_model_size: str | None = None) -> boo
         logger.info(f"Deleted directory: {target}")
     else:
         return False
+    model_receipts.clear(_receipt_name(model_name, whisper_model_size))
     return True
 
 

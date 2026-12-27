@@ -198,7 +198,7 @@ async def test_startup_prepares_models_once_an_account_exists(monkeypatch) -> No
     await backend_main.queue_startup_model_preparation()
 
     # The same core preparation startup queued before it learned to wait.
-    assert calls == [{"target": "core"}]
+    assert calls == [{"target": "core", "trust_receipts": True}]
 
 
 @pytest.mark.anyio

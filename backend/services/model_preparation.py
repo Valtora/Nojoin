@@ -41,6 +41,7 @@ async def enqueue_model_preparation(
     transcription_backend: str | None = None,
     parakeet_model: str | None = None,
     target: Literal["core", "active", "nemotron", "forced_aligner"] = "core",
+    trust_receipts: bool = False,
 ) -> str:
     """Queue worker-side model preparation without importing inference code.
 
@@ -50,6 +51,8 @@ async def enqueue_model_preparation(
     value; progress is reported through the download-progress key instead.
     `core` includes shared assets; `active` prepares only the selected ASR.
     `nemotron` exclusively prepares the native speaker model.
+    `trust_receipts` skips the models unchanged since they last loaded. Only
+    the API's start asks for it: a request from a person checks in full.
     """
     kwargs: dict[str, Any] = {
         "whisper_model_size": whisper_model_size
@@ -60,6 +63,8 @@ async def enqueue_model_preparation(
         or str(config_manager.get("parakeet_model", "parakeet-tdt-0.6b-v3")),
         "include_core": target == "core",
     }
+    if trust_receipts:
+        kwargs["trust_receipts"] = True
     options: dict[str, Any] = {}
     if target in _PINNED_TASK_KWARGS:
         kwargs = dict(_PINNED_TASK_KWARGS[target])

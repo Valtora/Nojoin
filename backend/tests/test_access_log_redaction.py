@@ -30,7 +30,8 @@ import uvicorn
 from uvicorn.config import LOGGING_CONFIG
 from uvicorn.logging import AccessFormatter, DefaultFormatter
 
-import backend.main  # noqa: F401 -- the API installs the access log filter at import
+# Importing it installs the redaction filter, as the API does.
+from backend.main import drop_answered_health_checks
 from backend.utils.logging_config import (
     SensitiveDataFilter,
     install_log_redaction,
@@ -108,16 +109,16 @@ async def _redirecting_app(scope, receive, send) -> None:
     await send({"type": "http.response.body", "body": b""})
 
 
-def _serve_one_request(path_and_query: str) -> None:
+def _serve_one_request(
+    path_and_query: str, app=_redirecting_app, status_code: int = 303
+) -> None:
     """Send one request through a real uvicorn server, as the API container does."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     # log_config=None keeps uvicorn from reconfiguring the test process's logging.
-    server = uvicorn.Server(
-        uvicorn.Config(_redirecting_app, lifespan="off", log_config=None)
-    )
+    server = uvicorn.Server(uvicorn.Config(app, lifespan="off", log_config=None))
     thread = threading.Thread(
         target=server.run, kwargs={"sockets": [sock]}, daemon=True
     )
@@ -128,7 +129,7 @@ def _serve_one_request(path_and_query: str) -> None:
             assert time.monotonic() < deadline, "uvicorn did not start"
             time.sleep(0.01)
         response = httpx.get(f"http://127.0.0.1:{port}{path_and_query}")
-        assert response.status_code == 303
+        assert response.status_code == status_code
     finally:
         server.should_exit = True
         thread.join(10)
@@ -159,6 +160,32 @@ def test_uvicorn_access_line_without_secrets_is_unchanged(capture_logger) -> Non
 
     (line,) = access.lines
     assert line.endswith(f'"GET {path} HTTP/1.1" 303 See Other'), line
+
+
+@pytest.mark.parametrize(
+    ("path", "status_code", "kept"),
+    [
+        ("/api/health", 200, False),
+        ("/health", 200, False),
+        ("/api/health", 503, True),
+        ("/api/v1/system/health", 200, True),
+    ],
+)
+def test_only_an_answered_health_check_leaves_the_access_log(
+    capture_logger, path: str, status_code: int, kept: bool
+) -> None:
+    access = capture_logger("uvicorn.access", _access_formatter())
+    drop_answered_health_checks()
+
+    async def _answer(scope, receive, send) -> None:
+        await send(
+            {"type": "http.response.start", "status": status_code, "headers": []}
+        )
+        await send({"type": "http.response.body", "body": b""})
+
+    _serve_one_request(path, _answer, status_code)
+
+    assert len(access.lines) == kept
 
 
 def test_uvicorn_websocket_line_masks_a_token(capture_logger) -> None:

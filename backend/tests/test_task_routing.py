@@ -88,7 +88,7 @@ def test_no_memory_based_recycle_limit_is_configured() -> None:
     Billiard reads `resource.getrusage(RUSAGE_SELF).ru_maxrss`, which on Linux
     is a peak high-water mark that never falls. A child that once exceeded the
     threshold therefore recycles after every subsequent task, and the per-task
-    `malloc_trim` in this module cannot bring the reading back down. Setting one
+    memory purge in this module cannot bring the reading back down. Setting one
     needs a measured per-lane peak to calibrate against; none exists yet.
     """
     assert celery_app.conf.worker_max_memory_per_child is None

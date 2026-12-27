@@ -270,8 +270,12 @@ def _stale_speakers_by_recording(
         query = query.join(
             Recording, Recording.id == RecordingSpeaker.recording_id
         ).where(Recording.user_id == user_id)
-    query = query.where(RecordingSpeaker.embedding.isnot(None)).where(
-        RecordingSpeaker.merged_into_id.is_(None)
+    # The version is asked for here as well as below, so that a library with
+    # nothing stale never sends its voiceprints.
+    query = query.where(
+        RecordingSpeaker.embedding.isnot(None),
+        RecordingSpeaker.merged_into_id.is_(None),
+        RecordingSpeaker.embedding_version.is_distinct_from(method_version),
     )
 
     by_recording: dict[int, list] = {}
@@ -432,7 +436,8 @@ def rebuild_voiceprints_task(self, user_id: int | None = None, limit: int = 500)
         limit: Maximum number of recordings to touch in one run, so a large
             library degrades into repeated runs rather than one unbounded job.
     """
-    from backend.processing.embedding_core import EMBEDDING_METHOD_VERSION
+    # Not from embedding_core, which imports torch: most runs find nothing stale.
+    from backend.processing.embedding_version import EMBEDDING_METHOD_VERSION
     from backend.utils.embedding_audio import select_recording_audio_for_embedding
 
     session = self.session

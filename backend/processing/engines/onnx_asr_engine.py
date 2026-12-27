@@ -8,6 +8,7 @@ import traceback
 from collections.abc import Sequence
 from typing import Literal, NamedTuple, Protocol
 
+from ...utils.model_receipts import loading
 from ...utils.onnx_asr_cache import onnx_asr_model
 from ...utils.word_times import exceeds
 from ..final_run_record import note_asr_backstop
@@ -579,12 +580,13 @@ class OnnxAsrEngine(TranscriptionEngine):
                 f"Loading {self.name} model: {onnx_id} "
                 f"(quantization={quantization or 'none'})"
             )
-            model = onnx_asr.load_model(
-                onnx_id,
-                quantization=quantization,
-                providers=providers,
-                sess_options=onnx_session_options(),
-            )
+            with loading(onnx_id):
+                model = onnx_asr.load_model(
+                    onnx_id,
+                    quantization=quantization,
+                    providers=providers,
+                    sess_options=onnx_session_options(),
+                )
             # onnxruntime silently drops a provider it cannot load, so confirm the
             # session actually landed on the GPU instead of assuming it did.
             verify_gpu_providers(

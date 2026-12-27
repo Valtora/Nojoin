@@ -12,6 +12,7 @@ from backend.processing.engines.errors import is_task_interruption
 from backend.processing.second_listen import FirstListen, listen_again
 from backend.processing.speaker_cap import normalize_speaker_cap
 from backend.utils.config_manager import config_manager
+from backend.utils.model_receipts import loading
 from backend.utils.pyannote_model_utils import resolve_local_pyannote_model
 
 # Add safe globals for Pyannote
@@ -105,7 +106,8 @@ def load_diarization_pipeline(device_str: str, hf_token: str = None):
                 resolved_model.source,
                 resolved_model.load_ref,
             )
-            pipeline = Pipeline.from_pretrained(resolved_model.load_ref)
+            with loading(DEFAULT_PIPELINE):
+                pipeline = Pipeline.from_pretrained(resolved_model.load_ref)
         pipeline.to(torch.device(device_str))
         return pipeline
     except OSError as e:
