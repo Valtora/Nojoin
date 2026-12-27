@@ -139,7 +139,9 @@ class RecordingSpeaker(BaseDBModel, table=True):
     )
 
     recording_id: int = Field(
-        sa_column=Column(BigInteger, ForeignKey("recordings.id", ondelete="CASCADE"))
+        sa_column=Column(
+            BigInteger, ForeignKey("recordings.id", ondelete="CASCADE"), index=True
+        )
     )
     global_speaker_id: Optional[int] = Field(
         default=None,
