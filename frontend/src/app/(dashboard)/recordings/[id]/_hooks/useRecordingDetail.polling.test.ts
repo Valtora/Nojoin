@@ -241,14 +241,14 @@ describe("recording detail polling", () => {
   it.each([
     [RecordingStatus.UPLOADING, ClientStatus.RECORDING],
     [RecordingStatus.PAUSED, ClientStatus.PAUSED],
-  ])("reads live transcript deltas every three seconds during %s and applies tombstones", async (status, clientStatus) => {
+  ])("reads live transcript deltas every second during %s and applies tombstones", async (status, clientStatus) => {
     mocks.getRecording.mockResolvedValue(recording({ status, client_status: clientStatus }));
     const { result } = mount();
     await advance(0);
     expect(result.current.live.segments.map((segment) => segment.id)).toEqual(["line"]);
     mocks.getTranscript.mockReset().mockResolvedValue(delta(5, ["line"]));
-    await advance(2_999);
-    expect(mocks.getRecording).toHaveBeenCalledTimes(3);
+    await advance(999);
+    expect(mocks.getRecording).toHaveBeenCalledTimes(1);
     expect(mocks.getTranscript).not.toHaveBeenCalled();
     await advance(1);
     expect(mocks.getTranscript).toHaveBeenLastCalledWith("rec-1", 4, expect.any(AbortSignal));

@@ -1,6 +1,6 @@
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 
-import { useLiveTranscript, LIVE_TRANSCRIPT_POLL_INTERVAL_MS } from "@/components/transcript/_hooks/useLiveTranscript";
+import { useLiveTranscript } from "@/components/transcript/_hooks/useLiveTranscript";
 import { useOnDepsChange } from "@/lib/useOnDepsChange";
 import { pollWhileVisible } from "@/lib/visiblePoll";
 import type { Recording } from "@/types";
@@ -8,6 +8,9 @@ import type { Recording } from "@/types";
 import type { FirstTranscriptRead } from "./firstTranscriptRead";
 import { hasInFlightTranscriptFeed, isRecordingInFlight } from "./recordingDetailUtils";
 import { useDetailTranscript } from "./useDetailTranscript";
+
+/** How often the settled transcript is asked for again until its first read succeeds. */
+const HANDOFF_RETRY_MS = 3000;
 
 /** Owns the independent readers and switches their complete presentation snapshot. */
 export function useRecordingTranscript(
@@ -92,7 +95,7 @@ export function useRecordingTranscript(
       syncTranscriptState("full").catch((error) => {
         console.error("Transcript handoff failed", error);
       });
-    }, LIVE_TRANSCRIPT_POLL_INTERVAL_MS, () => handoffRequired || hasRetainedPublication);
+    }, HANDOFF_RETRY_MS, () => handoffRequired || hasRetainedPublication);
   }, [inFlight, handoffRequired, hasRetainedPublication, isSettledTranscriptReady, needsAnotherFirstRead,
     syncTranscriptState]);
 

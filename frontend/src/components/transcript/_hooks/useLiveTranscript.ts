@@ -9,37 +9,47 @@ import {
   applyTranscriptDelta,
   LocalTranscriptState,
 } from "@/lib/transcriptState";
-import { Recording, RecordingSpeaker, SpeakerNameSource, TranscriptSegment } from "@/types";
+import {
+  Recording, RecordingSpeaker, SpeakerNameSource, TranscriptSegment, TranscriptUtteranceList,
+} from "@/types";
 
 /**
- * Poll interval while a capture is running.
+ * How often the feed asks for what changed, while its tab is on screen.
  *
- * Deliberately slower than the recording poll's 1000ms. End-to-end latency is
- * already several seconds -- 2s upload segments, then waiting for the speech
- * region to complete or hit the forced cut, then queue and ASR time -- so a
- * faster poll cannot make text appear sooner. It only adds requests to a box
- * that is simultaneously running transcription.
+ * The server has the words about 0.2 s after a segment of audio is stored, so
+ * this wait is most of what the page adds to the time between speech and its
+ * text. A poll reads and sends only the lines that changed (#1375), so asking
+ * three times as often costs less than the regular full read it replaced.
  */
-export const LIVE_TRANSCRIPT_POLL_INTERVAL_MS = 3000;
+export const LIVE_TRANSCRIPT_POLL_INTERVAL_MS = 1000;
+
+/** How often it asks while the tab is hidden, where nobody is reading the text. */
+export const LIVE_TRANSCRIPT_HIDDEN_POLL_INTERVAL_MS = 3000;
 
 /**
- * Every this many reads the feed reads the whole transcript, not the delta.
+ * How old the last read of the whole transcript may grow before the next poll
+ * repeats it.
  *
- * The delta cursor is the highest event id seen. An edit that commits after a
- * later-numbered one, such as a live speaker label written while a person edits
- * another line, falls behind the cursor and no delta returns it. Every 10th read
- * picks it up: 30 s while each read answers within a poll, longer when slow
- * reads make ticks skip, since a skipped tick is not a read.
+ * A net for faults, since a poll misses nothing. Its cursor is the highest
+ * event id it has seen, and everything that writes an event holds the
+ * recording's publication fence until it commits, so ids commit in order and
+ * none turns up behind the cursor. A full read of a three-hour meeting is 6 MB
+ * and most of a second of the API, which every upload waits for, so it is rare.
  */
-export const LIVE_TRANSCRIPT_FULL_READ_EVERY_POLLS = 10;
+export const LIVE_TRANSCRIPT_FULL_READ_INTERVAL_MS = 15 * 60_000;
+
+/** The rest after a failed read, doubled each time the next one fails too. */
+export const LIVE_TRANSCRIPT_RETRY_MS = 2000;
+
+/** The longest rest between reads of a server that keeps failing. */
+export const LIVE_TRANSCRIPT_RETRY_MAX_MS = 16_000;
 
 /**
  * A read that has not answered by now is abandoned and aborted.
  *
  * Only one read runs at a time, so a request that never answers (a dropped
  * connection; the API client sets no timeout) would otherwise stop the feed for
- * the rest of the capture. Five poll intervals: a full read of a long meeting
- * on a busy box still fits, and a stall costs at most five skipped ticks.
+ * the rest of the capture. A full read of a long meeting on a busy box fits.
  */
 export const LIVE_TRANSCRIPT_READ_TIMEOUT_MS = 15_000;
 
@@ -102,6 +112,28 @@ function sameOrNext<T extends string | number>(
     entries.length === Object.keys(previous).length &&
     entries.every(([label, name]) => previous[label] === name);
   return unchanged ? previous : (next as Readonly<Record<string, T>>);
+}
+
+const retryRestMs = (failures: number): number =>
+  Math.min(LIVE_TRANSCRIPT_RETRY_MS * 2 ** (failures - 1), LIVE_TRANSCRIPT_RETRY_MAX_MS);
+
+/**
+ * Whether `delta` gives a line another speaker while a held line still lists
+ * its old one as talking over it. The server relabels those overlaps without
+ * an event, so only a full read brings them.
+ */
+function movesOverlapLabels(
+  held: readonly TranscriptSegment[],
+  delta: Pick<TranscriptUtteranceList, "utterances">,
+): boolean {
+  if (delta.utterances.length === 0) return false;
+  const overlapping = new Set(held.flatMap((segment) => segment.overlapping_speakers ?? []));
+  if (overlapping.size === 0) return false;
+  const changed = new Map(delta.utterances.map((utterance) => [utterance.id, utterance.speaker]));
+  return held.some(({ id, speaker }) => {
+    const now = id ? changed.get(id) : undefined;
+    return now !== undefined && now !== speaker && overlapping.has(speaker);
+  });
 }
 
 /**
@@ -171,39 +203,56 @@ export function useLiveTranscript(
     stateRef.current = null;
     // When the first of the reads in a row that found the lane caught up came.
     let caughtUpSince: number | null = null;
+    // One read at a time, so no answer can land over a newer one. A change made
+    // here while one runs asks for another straight after it.
+    let inFlight = false;
+    let readAgain = false;
+    let failures = 0;
+    let fullReadDue = true;
+    let lastFullReadAt = 0;
+    let endedAt = 0;
+    let tookMs = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const sync = async (mode: "full" | "delta") => {
-      const current = stateRef.current;
-      const afterRevision =
-        mode === "delta" && current?.recordingId === recordingId
-          ? current.revision
-          : undefined;
-
+    const fetchLines = async (afterRevision: number | undefined) => {
       const controller = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
       const timedOut = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
+        timeout = setTimeout(() => {
           controller.abort();
           reject(new Error("Live transcript read timed out"));
         }, LIVE_TRANSCRIPT_READ_TIMEOUT_MS);
       });
-      let delta;
       try {
         // Raced as well as aborted: an answer that comes after the timeout is
         // dropped, so it cannot land over a newer read.
-        delta = await Promise.race([
+        return await Promise.race([
           getTranscriptUtterances(recordingId, afterRevision, controller.signal),
           timedOut,
         ]);
       } finally {
-        clearTimeout(timer);
+        clearTimeout(timeout);
       }
-      if (cancelled) {
+    };
+
+    const show = (mode: "full" | "delta", delta: TranscriptUtteranceList, askedAt: number) => {
+      const held = stateRef.current;
+      if (mode === "delta" && held && delta.revision < held.revision) {
+        // The events the cursor counted are gone, so it no longer says what
+        // changed: the lines were replaced as a whole.
+        fullReadDue = true;
+        readAgain = true;
         return;
+      }
+      if (mode === "full") {
+        fullReadDue = false;
+        lastFullReadAt = askedAt;
+      } else if (held && movesOverlapLabels(held.segments, delta)) {
+        fullReadDue = true;
       }
 
       const nextState = applyTranscriptDelta({
-        currentState: stateRef.current,
+        currentState: held,
         recordingId,
         fallbackSegments: [],
         delta,
@@ -213,12 +262,6 @@ export function useLiveTranscript(
       stateRef.current = nextState;
       setSegments(nextState.segments);
       setSpeakers((previous) => JSON.stringify(previous) === JSON.stringify(delta.speakers) ? previous : delta.speakers);
-      setLiveSpeakerNames((previous) =>
-        sameOrNext(previous, delta.live_speaker_names),
-      );
-      setLiveSpeakerMerges((previous) =>
-        sameOrNext(previous, delta.live_speaker_merges),
-      );
       if (delta.live_behind === true) {
         caughtUpSince = null;
         setLiveBehind(true);
@@ -227,6 +270,16 @@ export function useLiveTranscript(
         caughtUpSince ??= now;
         if (now - caughtUpSince >= LIVE_BEHIND_CLEAR_MS) setLiveBehind(false);
       }
+      setHasLoaded(true);
+      // A name given here since this read was sent is on screen already, and
+      // the read that follows this one carries it.
+      if (readAgain) return;
+      setLiveSpeakerNames((previous) =>
+        sameOrNext(previous, delta.live_speaker_names),
+      );
+      setLiveSpeakerMerges((previous) =>
+        sameOrNext(previous, delta.live_speaker_merges),
+      );
       setLiveSpeakerSuggestions((previous) =>
         sameOrNext(previous, delta.live_speaker_suggestions),
       );
@@ -236,49 +289,64 @@ export function useLiveTranscript(
       setLiveSpeakerSuggestionStarts((previous) =>
         sameOrNext(previous, delta.live_speaker_suggestion_starts),
       );
-      setHasLoaded(true);
     };
 
-    // One read at a time: a slow full read landing after a newer delta would
-    // put the older transcript back. A tick that finds one running is skipped.
-    let inFlight = false;
-    let pendingFullRead = false;
-    // A poll failure is not worth surfacing over a running meeting: it does not
-    // affect the capture or the final transcript, and the next tick retries.
-    const poll = (mode: "full" | "delta") => {
+    // An interval runs from the start of one read to the start of the next. A
+    // slow server rests at least as long as it took to answer, and a failing
+    // one longer each time.
+    const scheduleNext = () => {
+      clearTimeout(timer);
+      const interval = document.visibilityState === "hidden"
+        ? LIVE_TRANSCRIPT_HIDDEN_POLL_INTERVAL_MS : LIVE_TRANSCRIPT_POLL_INTERVAL_MS;
+      const rest = failures > 0 ? retryRestMs(failures) : Math.max(interval - tookMs, tookMs);
+      timer = setTimeout(() => void read(), Math.max(0, endedAt + rest - performance.now()));
+    };
+
+    const read = async () => {
+      clearTimeout(timer);
       inFlight = true;
-      sync(mode)
-        .catch((error) => {
-          console.error("Live transcript poll failed", error);
-        })
-        .finally(() => {
-          inFlight = false;
-          if (!cancelled && pendingFullRead) {
-            pendingFullRead = false;
-            poll("full");
-          }
-        });
+      readAgain = false;
+      const startedAt = performance.now();
+      const mode = fullReadDue || startedAt - lastFullReadAt >= LIVE_TRANSCRIPT_FULL_READ_INTERVAL_MS
+        ? "full" : "delta";
+      try {
+        const delta = await fetchLines(mode === "delta" ? stateRef.current?.revision : undefined);
+        if (cancelled) return;
+        failures = 0;
+        show(mode, delta, startedAt);
+      } catch (error) {
+        if (cancelled) return;
+        // A poll failure is not worth surfacing over a running meeting: it does
+        // not affect the capture or the final transcript, and a later read
+        // makes up for it.
+        console.error("Live transcript poll failed", error);
+        failures += 1;
+        fullReadDue = true;
+      }
+      inFlight = false;
+      endedAt = performance.now();
+      tookMs = endedAt - startedAt;
+      if (readAgain) void read();
+      else scheduleNext();
     };
 
     refreshRef.current = () => {
-      if (inFlight) pendingFullRead = true;
-      else poll("full");
+      if (inFlight) readAgain = true;
+      else void read();
+    };
+    // Shown again, the tab reads at once unless it has just done so.
+    const onVisibilityChange = () => {
+      if (!inFlight) scheduleNext();
     };
 
-    poll("full");
-    let polls = 0;
-    const interval = setInterval(() => {
-      if (inFlight) {
-        return;
-      }
-      polls += 1;
-      poll(polls % LIVE_TRANSCRIPT_FULL_READ_EVERY_POLLS === 0 ? "full" : "delta");
-    }, LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
+    void read();
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       cancelled = true;
       refreshRef.current = null;
-      clearInterval(interval);
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [recordingId, enabled]);
 

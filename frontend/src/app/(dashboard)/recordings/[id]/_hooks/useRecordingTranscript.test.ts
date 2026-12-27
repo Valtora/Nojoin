@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { LIVE_TRANSCRIPT_POLL_INTERVAL_MS } from "@/components/transcript/_hooks/useLiveTranscript";
 import { ClientStatus, RecordingStatus, type Recording, type TranscriptUtteranceList } from "@/types";
 import { useRecordingTranscript } from "./useRecordingTranscript";
 
@@ -89,7 +90,7 @@ describe("recording transcript handoff", () => {
       mocks.live.mockResolvedValue(snapshot("Still arriving"));
       await advance(3_000);
       expect(mocks.settled).toHaveBeenCalledTimes(2);
-      expect(mocks.live).toHaveBeenCalledTimes(liveReads + 1);
+      expect(mocks.live).toHaveBeenCalledTimes(liveReads + 3_000 / LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
       expect(mocks.live).toHaveBeenLastCalledWith("rec-1", 4, expect.any(AbortSignal));
       expect(result.current.transcriptSegments[0].text).toBe("Still arriving");
       expect(result.current.usesInFlightTranscript).toBe(true);
