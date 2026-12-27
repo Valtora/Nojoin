@@ -28,7 +28,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Recording and capture
 
-- In a long meeting, new lines reach the live transcript sooner, and each step of live transcription takes about half the time it did after three hours (#1375).
+- In a long meeting, new lines reach the live transcript sooner, and the database work of each live transcription step takes about half the time it did after three hours (#1375).
 
 ### Transcription and speakers
 
@@ -49,6 +49,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ## Upgrade
 
 <!-- Steps beyond the usual upgrade commands, which the release body and DEPLOYMENT.md give. -->
+
+- Only if you put PgBouncer between Nojoin and PostgreSQL yourself: add `jit,options` to its `ignore_startup_parameters` before upgrading, or it refuses Nojoin's connections. The bundled Compose file has no PgBouncer and needs no change (#1375).
 
 ## Migration
 

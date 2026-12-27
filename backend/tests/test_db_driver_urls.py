@@ -56,10 +56,20 @@ def test_a_url_that_is_not_postgres_gets_no_postgres_setting():
     assert engine_connect_args("sqlite:///./test.db") == {}
 
 
-def test_the_options_a_url_already_has_are_kept():
+def test_the_options_a_url_already_has_are_kept(monkeypatch):
+    # libpq passes over the variable when the URL has options, and so does this.
+    monkeypatch.setenv("PGOPTIONS", "-c statement_timeout=5000")
     _, sync_url = driver_urls(f"{COMPOSE_URL}?options=-csearch_path%3Dnojoin")
     assert engine_connect_args(sync_url) == {
         "options": "-c jit=off -csearch_path=nojoin"
+    }
+
+
+def test_the_options_in_the_environment_are_kept(monkeypatch):
+    monkeypatch.setenv("PGOPTIONS", "-c statement_timeout=5000")
+    _, sync_url = driver_urls(COMPOSE_URL)
+    assert engine_connect_args(sync_url) == {
+        "options": "-c jit=off -c statement_timeout=5000"
     }
 
 

@@ -50,7 +50,8 @@ def engine_connect_args(driver_url: str) -> dict[str, Any]:
     whole library, so a search spent longer compiling than reading. It is
     turned off here, not in Compose, because an install keeps its own Compose
     file. Sent as the connection starts, it also outlives a rollback. What the
-    URL sets itself is kept, and wins.
+    URL sets itself is kept, and wins. So is ``PGOPTIONS``, which libpq reads
+    only when it is given no options.
     """
     url = make_url(driver_url)
     if url.drivername == "postgresql+asyncpg":
@@ -58,6 +59,7 @@ def engine_connect_args(driver_url: str) -> dict[str, Any]:
     if url.drivername == "postgresql+psycopg":
         own = url.query.get("options", "")
         own = own if isinstance(own, str) else " ".join(own)
+        own = own or os.getenv("PGOPTIONS", "")
         return {"options": f"-c jit=off {own}".rstrip()}
     return {}
 
