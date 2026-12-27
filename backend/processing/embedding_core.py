@@ -12,6 +12,7 @@ from backend.processing.embedding_version import (
 )
 from backend.processing.engines.errors import is_task_interruption
 from backend.utils.config_manager import config_manager
+from backend.utils.model_receipts import loading
 from backend.utils.pyannote_model_utils import resolve_local_pyannote_model
 
 logger = logging.getLogger(__name__)
@@ -106,7 +107,8 @@ def load_embedding_model(device_str: str, hf_token: str = None):
                 resolved_model.load_ref, token=hf_token
             )
         else:
-            loaded_model = Model.from_pretrained(resolved_model.load_ref)
+            with loading(DEFAULT_EMBEDDING_MODEL):
+                loaded_model = Model.from_pretrained(resolved_model.load_ref)
 
         # window="whole" pools over the entire crop in a single forward pass,
         # which is what a speaker embedding model is designed for. Averaging

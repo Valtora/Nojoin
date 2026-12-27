@@ -80,9 +80,25 @@ def _should_release_model_caches() -> bool:
     return not _has_active_live_capture()
 
 
+def _return_freed_memory() -> None:
+    """Give the pages the task freed back to the system.
+
+    The worker image preloads jemalloc, which keeps them for the process until
+    it is told to purge. glibc's malloc_trim does nothing there.
+    """
+    import ctypes
+
+    mallctl = getattr(ctypes.CDLL(None), "mallctl", None)
+    if mallctl is None:
+        return
+    all_arenas = b"arena.4096.purge"  # MALLCTL_ARENAS_ALL
+    error = mallctl(all_arenas, None, None, None, ctypes.c_size_t(0))
+    if error:
+        logger.debug("jemalloc did not purge its freed pages: error %d", error)
+
+
 def release_worker_model_caches() -> None:
     try:
-        import ctypes
         import sys
 
         if not _should_release_model_caches():
@@ -121,13 +137,7 @@ def release_worker_model_caches() -> None:
             except Exception as exc:  # noqa: BLE001 -- boundary: CUDA cache release is housekeeping; a torch error must not fail the task
                 logger.debug("CUDA cache cleanup skipped: %s", exc)
 
-        # Force glibc allocator to release freed pages back to OS
-        try:
-            ctypes.CDLL("libc.so.6").malloc_trim(0)
-            logger.info("Forced glibc malloc_trim cleanup successfully.")
-        except Exception as trim_exc:  # noqa: BLE001 -- boundary: malloc_trim only exists on glibc Linux
-            logger.debug("malloc_trim skipped or failed: %s", trim_exc)
-
+        _return_freed_memory()
         logger.info("Worker model caches released.")
     except Exception as exc:  # noqa: BLE001 -- boundary: cache release is housekeeping and must never fail the task
         logger.warning("Failed to release worker model caches: %s", exc)

@@ -236,7 +236,9 @@ A trip is logged as a warning naming its rules, or as an error where noted above
 
 ## Worker Container Startup
 
-Once an account exists, the API queues model preparation at startup for Pyannote diarisation, voice embeddings and the install's transcription engine (**Settings > Transcription**). Whisper is prepared only when the engine is Whisper. A new install downloads nothing until the setup wizard creates the Owner account, which queues preparation for the transcription model chosen in the wizard. Preparation validates each model, caches it on disk and releases it, so the GPU stays idle until there is work.
+Once an account exists, the API queues model preparation at startup for Pyannote diarisation, voice embeddings and the install's transcription engine (**Settings > Transcription**). Whisper is prepared only when the engine is Whisper. A new install downloads nothing until the setup wizard creates the Owner account, which queues preparation for the transcription model chosen in the wizard. Preparation loads each model once to check it, caches it on disk and releases it, so the GPU stays idle until there is work.
+
+A later start skips that load while nothing about a model has changed: its files, the choice of model, the precision, Nojoin's version and the libraries that load it. A record of the last check that passed is kept beside the models, in `$HF_HOME/hub/.locks/nojoin-checked`. **Download** and **Retry** in **Model downloads** always check in full. A model file damaged without a change in its size or date is found when the model is first used: the worker's log names the model, and the next start checks it in full.
 
 Models live in the `model_cache` volume (`XDG_CACHE_HOME` and `HF_HOME` on the workers), so they survive container recreation. The text embedding model is cached in `$XDG_CACHE_HOME/fastembed`. Set `FASTEMBED_CACHE_PATH` on the workers to keep it elsewhere.
 
@@ -809,6 +811,16 @@ These run on the first start after the upgrade and need no action unless a note 
 
 #### Upgrading From Before 4.4.0
 
+- **The working data of live transcription is cleared.** Every line live transcription replaced kept the words and timings it was decided from, about 20 MB for each hour recorded live, and nothing read them once the final transcript was there. Processing now clears them as it finishes, and Alembic revision `c4e7a1d95b30` clears them for the meetings already processed. No line, word, speaker or edit you can see changes, and a meeting whose processing failed or is waiting to run again keeps its data until a run succeeds. The api's first start took about 6 seconds longer with 155 meetings and under two minutes longer with 1,550, and an interrupted upgrade carries on where it stopped. If your library is larger or your disk slow, `docker compose up -d` may stop waiting and call the api unhealthy while it still works: wait until `docker compose ps` shows it healthy, then run the command again to start the web app. A downgrade cannot bring the data back, and earlier versions work without it.
+
+  PostgreSQL reuses the freed space for new meetings but does not give it back to the disk by itself. To shrink the database once, after the upgrade, stop everything that uses it and rewrite the table. It needs as much free disk as the table takes afterwards, and took about a second in a library of 155 meetings, where it brought the table from 500 MB to 75 MB. Use your own user and database names if you changed `POSTGRES_USER` or `POSTGRES_DB`:
+
+  ```bash
+  docker compose stop api worker-gpu worker-cpu worker-io worker-parse
+  docker compose exec db vacuumdb -U postgres --full --table=transcript_utterances nojoin
+  docker compose up -d
+  ```
+- **Health checks cost less.** The api's check no longer starts Python, and `db`, `redis` and `nginx` are checked less often once they are healthy, which about halves what an idle Nojoin uses of the CPU. Your own `docker-compose.yml` keeps the old checks, and nothing breaks without the new ones. To take them, copy the `healthcheck` blocks of `db`, `redis`, `api` and `nginx` from `docker-compose.example.yml`.
 - **nginx compresses the API's JSON.** The change arrives in `nginx/nginx.conf` with `git pull`, and the usual upgrade commands restart nginx with it. If you keep your own `nginx.conf`, everything works as before without it, and long meetings open more slowly over a slow connection. To add it, copy the `gzip` lines and the `gzip off` location from `location /api/`, and keep that location above the upload ones ([Compression](#compression)).
 
 #### Upgrading From Before 4.3.0

@@ -56,6 +56,7 @@ def download_models_task(
     *,
     nemotron_only: bool = False,
     pinned_model: str | None = None,
+    trust_receipts: bool = False,
 ):
     """Prepare required assets on disk without retaining models in memory.
 
@@ -99,9 +100,11 @@ def download_models_task(
         if control is not None:
             with control.model_lock():
                 control.write_pending(self.request.id)
-        kwargs = {"nemotron_only": True} if nemotron_only else {}
-        if pinned_model is not None:
-            kwargs["pinned_model"] = pinned_model
+        asked_for = {
+            "nemotron_only": nemotron_only,
+            "pinned_model": pinned_model,
+            "trust_receipts": trust_receipts,
+        }
         download_models(
             progress_callback=progress_callback,
             hf_token=hf_token,
@@ -109,7 +112,7 @@ def download_models_task(
             transcription_backend=transcription_backend,
             parakeet_model=parakeet_model,
             include_core=include_core,
-            **kwargs,
+            **{name: value for name, value in asked_for.items() if value},
         )
     except Exception:
         if control is not None:
