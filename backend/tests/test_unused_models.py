@@ -347,18 +347,18 @@ def _recording(
 
 
 @pytest.mark.parametrize(
-    "recording",
+    "state",
     [
-        _recording(RecordingStatus.QUEUED),
-        _recording(RecordingStatus.PROCESSING),
-        _recording(RecordingStatus.UPLOADING, ClientStatus.RECORDING),
+        (RecordingStatus.QUEUED,),
+        (RecordingStatus.PROCESSING,),
+        (RecordingStatus.UPLOADING, ClientStatus.RECORDING),
     ],
     ids=["queued", "processing", "captured"],
 )
-def test_a_model_a_run_may_be_reading_is_kept(config, database, cache, recording):
+def test_a_model_a_run_may_be_reading_is_kept(config, database, cache, state):
     """A reprocess can pick the engine the settings do not. Canary has no reader."""
     with Session(database) as session:
-        session.add(recording.model_copy())
+        session.add(_recording(*state))
         session.commit()
 
     with pytest.raises(ValueError, match="captured or processed"):
