@@ -1,9 +1,9 @@
 import logging
-import time
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import List, Optional
+from uuid import uuid4
 
 from fastapi import Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -31,7 +31,6 @@ from backend.models.speaker import (
     GlobalSpeakerWithCount,
     RecordingSpeaker,
 )
-from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing.embedding import (
     LIBRARY_VOICEPRINT_MIN_SPEECH_S,
@@ -74,8 +73,8 @@ from .helpers import (
     SpeakerSplitRequest,
     _carry_drift_refusals,
     _lift_drift_refusals,
-    _load_segments_for_speaker_work,
     _persist_segments_for_speaker_work,
+    _recording_transcript,
     _require_recordings_support_speaker_mutations,
     _spans_to_learn_from,
 )
@@ -86,18 +85,18 @@ from .people_changes import (
     move_links_to_person,
     rename_person,
 )
+from .people_split import (
+    hold_split_people,
+    read_meeting_split,
+    split_meeting_changed,
+)
 from .router import router
 from .split_voiceprints import (
     apply_split_to_new_person,
     apply_split_to_original,
     apply_split_to_original_speaker,
-    background_speaker_ids,
-    line_teaches,
     original_links_elsewhere,
     other_recording_voiceprints,
-    span_selects,
-    spans_that_teach,
-    speakers_uncounted_before_split,
     split_extraction_failed,
 )
 
@@ -580,6 +579,26 @@ async def delete_global_speaker_embedding(
     return {"ok": True}
 
 
+async def _extract_for_split(
+    recording: Recording, spans: List[tuple[float, float]], hf_token: Optional[str]
+) -> Optional[RecordingVoiceprint]:
+    """The voiceprint of a meeting's spans, or the 504 that refuses the split."""
+    if not spans:
+        return None
+    device_str = speakers_module.config_manager.get("processing_device", "cpu")
+    target_audio = select_recording_audio_for_embedding(recording)
+    task = await dispatch_task(
+        MEASURED_EXTRACTION_TASK, args=[target_audio, spans, device_str, hf_token]
+    )
+    try:
+        return RecordingVoiceprint.from_task_result(
+            await run_in_threadpool(task.get, timeout=60)
+        )
+    except Exception as e:  # noqa: BLE001 -- boundary: task.get re-raises whatever the worker raised; all of it refuses the split
+        logger.error(f"Failed embedding extract during split (Rec {recording.id}): {e}")
+        raise split_extraction_failed() from e
+
+
 @router.post("/{speaker_id}/split", response_model=SpeakerSplitRead)
 async def split_speaker(
     speaker_id: RowId,
@@ -604,27 +623,6 @@ async def split_speaker(
             status_code=400, detail="No segments provided for splitting"
         )
 
-    stmt = select(GlobalSpeaker).where(
-        GlobalSpeaker.name == request.new_speaker_name,
-        GlobalSpeaker.user_id == current_user.id,
-    )
-    result = await db.execute(stmt)
-    existing_new = result.scalar_one_or_none()
-
-    new_speaker = None
-    if existing_new:
-        new_speaker = existing_new
-    else:
-        # Locked only once the split gives them a voiceprint (see
-        # apply_split_to_new_person); a lock on none would only stop an
-        # auto-applied name suggestion from founding one later.
-        new_speaker = GlobalSpeaker(
-            name=request.new_speaker_name,
-            user_id=current_user.id,
-        )
-        db.add(new_speaker)
-        await db.flush()
-
     recording_segments = defaultdict(list)
     for s in request.segments:
         recording_segments[s.recording_id].append(s)
@@ -637,187 +635,92 @@ async def split_speaker(
     recordings_by_public_id = {
         recording.public_id: recording for recording in recordings
     }
+    meetings = [
+        recordings_by_public_id[public_id]
+        for public_id in recording_segments
+        if public_id in recordings_by_public_id
+    ]
+    split_recording_ids = [rec.id for rec in meetings]
 
-    await _require_recordings_support_speaker_mutations(
-        db,
-        [recording.id for recording in recordings],
-    )
+    await _require_recordings_support_speaker_mutations(db, split_recording_ids)
 
-    timestamp_suffix = int(time.time())
-    device_str = speakers_module.config_manager.get("processing_device", "cpu")
+    planned = {
+        rec.id: await read_meeting_split(
+            db, rec, recording_segments[rec.public_id], original_speaker
+        )
+        for rec in meetings
+    }
     user_settings = current_user.settings or {}
     hf_token = user_settings.get("hf_token") or speakers_module.config_manager.get(
         "hf_token"
     )
+    # Both rounds come before anything is written or held: a lock held while the
+    # worker extracts would keep every other edit of these meetings waiting.
+    moved_voices = {
+        rec.id: await _extract_for_split(rec, planned[rec.id].taught, hf_token)
+        for rec in meetings
+    }
+    remaining_voices = {
+        rec.id: await _extract_for_split(rec, planned[rec.id].remaining, hf_token)
+        for rec in meetings
+    }
 
-    new_speaker_voiceprints: list[RecordingVoiceprint] = []
+    # By id, the order a person's rename or merge locks the transcripts in.
+    for rec in sorted(meetings, key=lambda recording: recording.id):
+        await hold_transcript_for_edit(db, rec)
+    forget_rows_read_before_the_fence(db)
+    original_speaker, new_speaker = await hold_split_people(
+        db, speaker_id, request.new_speaker_name, current_user.id
+    )
+    splits = {
+        rec.id: await read_meeting_split(
+            db, rec, recording_segments[rec.public_id], original_speaker, held=True
+        )
+        for rec in meetings
+    }
+    if not all(planned[rec.id].still_holds(splits[rec.id]) for rec in meetings):
+        raise split_meeting_changed()
+
+    split_label = f"SPLIT_{uuid4().hex[:8]}"
     new_speaker_links: list[RecordingSpeaker] = []
-    split_segments: list[tuple[Recording, Transcript, list[dict]]] = []
-
-    for recording_public_id, segments in recording_segments.items():
-        rec = recordings_by_public_id.get(recording_public_id)
-        if rec is None:
-            continue
-        rec_id = rec.id
-
-        split_label = f"SPLIT_{timestamp_suffix}_{new_speaker.id}"
-
-        stmt = select(Transcript).where(Transcript.recording_id == rec_id)
-        result = await db.execute(stmt)
-        transcript = result.scalar_one_or_none()
-
-        transcript_segments = await _load_segments_for_speaker_work(
-            db,
-            recording=rec,
-            transcript=transcript,
+    for rec in meetings:
+        voiceprint = moved_voices[rec.id]
+        rs = RecordingSpeaker(
+            recording_id=rec.id,
+            diarization_label=split_label,
+            name=new_speaker.name,
+            global_speaker_id=new_speaker.id,
+            embedding=voiceprint.embedding if voiceprint else None,
+            embedding_version=EMBEDDING_METHOD_VERSION if voiceprint else None,
+            embedding_speech_seconds=voiceprint.speech_seconds if voiceprint else None,
         )
-        if transcript and transcript_segments:
-            new_trans_segments = []
-            segments_modified = False
-
-            for t_seg in transcript_segments:
-                seg_copy = dict(t_seg)
-                if any(span_selects(sel, t_seg) for sel in segments):
-                    seg_copy["speaker"] = split_label
-                    segments_modified = True
-                new_trans_segments.append(seg_copy)
-
-            if segments_modified:
-                split_segments.append((rec, transcript, new_trans_segments))
-
-        stmt = select(RecordingSpeaker).where(
-            RecordingSpeaker.recording_id == rec_id,
-            RecordingSpeaker.diarization_label == split_label,
-        )
-        result = await db.execute(stmt)
-        existing_rs = result.scalar_one_or_none()
-
-        if not existing_rs:
-            # Only the spans that take no line in the background (#1283).
-            seg_tuples = spans_that_teach(
-                segments,
-                transcript_segments,
-                await background_speaker_ids(db, rec_id),
-            )
-            target_audio = select_recording_audio_for_embedding(rec)
-
-            voiceprint = None
-            if seg_tuples:
-                task = await dispatch_task(
-                    MEASURED_EXTRACTION_TASK,
-                    args=[target_audio, seg_tuples, device_str, hf_token],
-                )
-                try:
-                    voiceprint = RecordingVoiceprint.from_task_result(
-                        await run_in_threadpool(task.get, timeout=60)
-                    )
-                except Exception as e:  # noqa: BLE001 -- boundary: task.get re-raises whatever the worker raised; all of it refuses the split
-                    logger.error(
-                        f"Failed embedding extract during split (Rec {rec_id}): {e}"
-                    )
-                    raise split_extraction_failed() from e
-            if voiceprint:
-                new_speaker_voiceprints.append(voiceprint)
-
-            rs = RecordingSpeaker(
-                recording_id=rec_id,
-                diarization_label=split_label,
-                name=new_speaker.name,
-                global_speaker_id=new_speaker.id,
-                embedding=voiceprint.embedding if voiceprint else None,
-                embedding_version=EMBEDDING_METHOD_VERSION if voiceprint else None,
-                embedding_speech_seconds=(
-                    voiceprint.speech_seconds if voiceprint else None
-                ),
-            )
-            db.add(rs)
-            new_speaker_links.append(rs)
+        db.add(rs)
+        new_speaker_links.append(rs)
 
     new_update = apply_split_to_new_person(
-        new_speaker, new_speaker_voiceprints, new_speaker_links
+        new_speaker, [v for v in moved_voices.values() if v], new_speaker_links
     )
-    db.add(new_speaker)
-    # Only now, so that nothing waited for the extractions to end, and by id, the
-    # order a person's rename or merge locks the transcripts in.
-    for rec in sorted(recordings, key=lambda recording: recording.id):
-        await hold_transcript_for_edit(db, rec)
     # The split label's linked speaker must exist before canonical writes
     # resolve it, or they create an unlinked placeholder speaker instead.
     await db.flush()
-    split_recording_ids = [
-        recordings_by_public_id[public_id].id
-        for public_id in recording_segments
-        if public_id in recordings_by_public_id
-    ]
-    uncounted_before_split = await speakers_uncounted_before_split(
-        db, original_speaker.id, split_recording_ids
-    )
-    for rec, transcript, new_trans_segments in split_segments:
-        await _persist_segments_for_speaker_work(
-            db, recording=rec, transcript=transcript, segments=new_trans_segments
-        )
 
     original_speaker_voiceprints: list[RecordingVoiceprint] = []
-
-    for recording_public_id in recording_segments.keys():
-        rec = recordings_by_public_id.get(recording_public_id)
-        if rec is None:
-            continue
-        rec_id = rec.id
-
-        stmt = select(Transcript).where(Transcript.recording_id == rec_id)
-        result = await db.execute(stmt)
-        transcript = result.scalar_one_or_none()
-        if not transcript:
-            continue
-
-        # A row merged into another keeps its link but is not a speaker any
-        # more, and nor is one whose lines had all moved to someone else
-        # before the split (``speakers_uncounted_before_split``).
-        stmt = select(RecordingSpeaker).where(
-            RecordingSpeaker.recording_id == rec_id,
-            RecordingSpeaker.global_speaker_id == original_speaker.id,
-            RecordingSpeaker.merged_into_id.is_(None),
-            RecordingSpeaker.id.notin_(uncounted_before_split),
-        )
-        result = await db.execute(stmt)
-        original_rss = result.scalars().all()
-        valid_labels = {rs.diarization_label for rs in original_rss}
-
-        remaining_seg_tuples = []
-        transcript_segments = await _load_segments_for_speaker_work(
-            db,
-            recording=rec,
-            transcript=transcript,
-        )
-        background = await background_speaker_ids(db, rec_id)
-        for t_seg in transcript_segments:
-            if t_seg.get("speaker") in valid_labels and line_teaches(t_seg, background):
-                remaining_seg_tuples.append((t_seg["start"], t_seg["end"]))
-
-        voiceprint = None
-        if remaining_seg_tuples:
-            target_audio = select_recording_audio_for_embedding(rec)
-            task = await dispatch_task(
-                MEASURED_EXTRACTION_TASK,
-                args=[target_audio, remaining_seg_tuples, device_str, hf_token],
+    for rec in meetings:
+        split, voiceprint = splits[rec.id], remaining_voices[rec.id]
+        if split.moved:
+            await _persist_segments_for_speaker_work(
+                db,
+                recording=rec,
+                transcript=await _recording_transcript(db, rec.id),
+                segments=split.lines_moved_to(split_label),
             )
-            try:
-                voiceprint = RecordingVoiceprint.from_task_result(
-                    await run_in_threadpool(task.get, timeout=60)
-                )
-            except Exception as e:  # noqa: BLE001 -- boundary: task.get re-raises whatever the worker raised; all of it refuses the split
-                logger.error(
-                    f"Failed embedding extract for original (Rec {rec_id}): {e}"
-                )
-                raise split_extraction_failed() from e
-        if len(original_rss) == 1:
-            apply_split_to_original_speaker(original_rss[0], voiceprint)
-            db.add(original_rss[0])
+        if len(split.originals) == 1:
+            apply_split_to_original_speaker(split.originals[0], voiceprint)
+            db.add(split.originals[0])
         # A recording whose link the drift guard refused for the original
         # stays out of their voiceprint, as it does in the rebuild. A single
         # speaker's refusal went with its old voiceprint just above.
-        if voiceprint and not any(is_drift_refused(rs) for rs in original_rss):
+        if voiceprint and not any(is_drift_refused(rs) for rs in split.originals):
             original_speaker_voiceprints.append(voiceprint)
 
     other_links = await original_links_elsewhere(

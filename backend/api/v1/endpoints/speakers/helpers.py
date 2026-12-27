@@ -212,21 +212,30 @@ def _copy_transcript_segments(raw_segments) -> list[dict]:
     ]
 
 
-async def _load_segments_for_speaker_work(
+def _canonical_lines_lead(recording: Recording, transcript: Transcript) -> bool:
+    """Whether speaker work reads and writes the canonical lines, not the stored copy."""
+    return (
+        settling_required(transcript)
+        or has_deferred_live_projection(transcript)
+        or recording_ready_for_canonical_backfill(recording.status)
+    )
+
+
+async def _read_segments_for_speaker_work(
     db: AsyncSession,
     *,
     recording: Recording,
     transcript: Transcript | None,
 ) -> list[dict]:
+    """The lines a voiceprint is about to be extracted from, read without the fence.
+
+    The worker can take two minutes over them, and a capture under way takes the
+    fence for every step of its live text, so nothing may hold it meanwhile. A
+    route that saves takes it once the worker has answered.
+    """
     if transcript is None:
         return []
-    if has_deferred_live_projection(transcript):
-        await db.run_sync(prepare_live_compatibility_mutation, recording.id)
-    if (
-        settling_required(transcript)
-        or has_deferred_live_projection(transcript)
-        or recording_ready_for_canonical_backfill(recording.status)
-    ):
+    if _canonical_lines_lead(recording, transcript):
         # Speaker work writes every line back, those in the background too.
         return await db.run_sync(
             lambda sync_session: build_transcript_segments_for_read(
@@ -234,6 +243,20 @@ async def _load_segments_for_speaker_work(
             )
         )
     return _copy_transcript_segments(getattr(transcript, "segments", None))
+
+
+async def _load_segments_for_speaker_work(
+    db: AsyncSession,
+    *,
+    recording: Recording,
+    transcript: Transcript | None,
+) -> list[dict]:
+    """The lines as an edit is about to write them back, under the fence."""
+    if transcript is not None and has_deferred_live_projection(transcript):
+        await db.run_sync(prepare_live_compatibility_mutation, recording.id)
+    return await _read_segments_for_speaker_work(
+        db, recording=recording, transcript=transcript
+    )
 
 
 async def _persist_segments_for_speaker_work(
@@ -245,11 +268,7 @@ async def _persist_segments_for_speaker_work(
 ) -> None:
     if transcript is None:
         return
-    if (
-        settling_required(transcript)
-        or has_deferred_live_projection(transcript)
-        or recording_ready_for_canonical_backfill(recording.status)
-    ):
+    if _canonical_lines_lead(recording, transcript):
         try:
             await db.run_sync(
                 lambda sync_session: apply_compatibility_segment_replace(
@@ -500,12 +519,8 @@ async def _spans_to_learn_from(
     A voiceprint never learns from the background (#1283), however a span was
     chosen; the sample lists offer none, so this guards the server.
     """
-    transcript = (
-        await db.execute(
-            select(Transcript).where(Transcript.recording_id == recording.id)
-        )
-    ).scalar_one_or_none()
-    lines = await _load_segments_for_speaker_work(
+    transcript = await _recording_transcript(db, recording.id)
+    lines = await _read_segments_for_speaker_work(
         db, recording=recording, transcript=transcript
     )
     return spans_that_teach(
@@ -523,12 +538,8 @@ async def _sampled_speakers(
     speaker's id. Only a line that names none gives its speaker label, which
     on an older transcript can be a display name that several speakers carry.
     """
-    transcript = (
-        await db.execute(
-            select(Transcript).where(Transcript.recording_id == recording.id)
-        )
-    ).scalar_one_or_none()
-    lines = await _load_segments_for_speaker_work(
+    transcript = await _recording_transcript(db, recording.id)
+    lines = await _read_segments_for_speaker_work(
         db, recording=recording, transcript=transcript
     )
     ids: set[int] = set()
