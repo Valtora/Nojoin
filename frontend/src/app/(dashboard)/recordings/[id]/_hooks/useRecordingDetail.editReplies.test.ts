@@ -168,6 +168,46 @@ describe("the page after an edit's reply", () => {
     expect(hook.result.current.transcriptSegments[1].speaker).toBe("SPEAKER_00");
   });
 
+  it.each(["the read after a speaker action", "the page's first read"] as const)(
+    "keeps an edit that lands before %s, and reads again for the rest", async (slow) => {
+      const held = await mocks.getTranscript();
+      let answer = (_lines: typeof held) => {};
+      const slowRead = new Promise<typeof held>((resolve) => { answer = resolve; });
+      mocks.getRecording.mockResolvedValue({
+        ...recording(1), transcript: { ...recording(1).transcript!, has_lines: true, lines_revision: 7 },
+      });
+      if (slow === "the page's first read") mocks.getTranscript.mockReturnValueOnce(slowRead);
+      const hook = await mount();
+      if (slow === "the read after a speaker action") mocks.getTranscript.mockReturnValueOnce(slowRead);
+      // The panel stores the counter it reads, then waits for the lines.
+      let refreshed: Promise<void> | undefined;
+      await act(async () => { refreshed = hook.result.current.refreshRecordingView(); await vi.advanceTimersByTimeAsync(0); });
+      mocks.text.mockResolvedValueOnce(reply(8, [line("u2", "Edited", 2)], [1, 2]));
+      await edit(hook, 1, "Edited");
+      expect(lines(hook)).toEqual(["First", "Edited", "Third"]);
+      mocks.getTranscript.mockClear().mockResolvedValue({
+        ...held, revision: 8, utterances: [line("u1", "First", 1, "SPEAKER_01"), line("u2", "Edited", 2), line("u3", "Third")],
+      });
+
+      await act(async () => { answer(held); await refreshed; await vi.advanceTimersByTimeAsync(0); });
+
+      expect(lines(hook)).toEqual(["First", "Edited", "Third"]);
+      expect(hook.result.current.transcriptSegments[0].speaker).toBe("SPEAKER_01");
+      expect(mocks.getTranscript.mock.calls).toEqual([["rec-1", undefined]]);
+    });
+
+  it("takes a lower revision from a read sent after the lines it replaces", async () => {
+    const hook = await mount();
+    mocks.getTranscript.mockResolvedValue({
+      recording_id: "rec-1", revision: 3, speakers: [], tombstones: [], utterances: [line("u9", "Reprocessed")],
+    });
+
+    await nextCheckFinds(1);
+
+    expect(lines(hook)).toEqual(["Reprocessed"]);
+    expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
+  });
+
   it("reads the transcript when the server answers an edit in full", async () => {
     const hook = await mount();
     mocks.text.mockResolvedValueOnce({ id: 1, segments: [], text: "" });

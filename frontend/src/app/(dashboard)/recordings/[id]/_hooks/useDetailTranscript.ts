@@ -9,12 +9,14 @@ import {
 import {
   applyTranscriptDelta, createLocalTranscriptState, flushDeferredTranscriptState, type LocalTranscriptState,
 } from "@/lib/transcriptState";
-import { RecordingStatus, type Recording, type RecordingSpeaker, type TranscriptSegment } from "@/types";
+import {
+  RecordingStatus, type Recording, type RecordingSpeaker, type TranscriptSegment, type TranscriptUtteranceList,
+} from "@/types";
 import { useOnDepsChange } from "@/lib/useOnDepsChange";
 
 import type { FirstTranscriptRead } from "./firstTranscriptRead";
 import { isRecordingInFlight, shouldPollRecordingUpdates, type TranscriptHistoryItem } from "./recordingDetailUtils";
-import { usableEditReply, type HeldTranscript, type TranscriptEditReply } from "./transcriptEdits";
+import { fullReadOvertaken, usableEditReply, type HeldTranscript, type TranscriptEditReply } from "./transcriptEdits";
 
 /** Transcript state, edit deferral, history and polling for the detail editor. */
 export function useDetailTranscript(
@@ -167,18 +169,25 @@ export function useDetailTranscript(
         return null;
       }
       const generation = generationRef.current;
-      const currentTranscriptState = transcriptStateRef.current;
-      const afterRevision =
-        mode === "delta" && currentTranscriptState?.recordingId === recording.id
-          ? currentTranscriptState.revision
-          : undefined;
-      const editReply = usableEditReply(options.edit, currentTranscriptState, generation);
-      const early = mode === "full" && !editReply ? firstRead?.take(recording) : null;
-      const transcriptDelta = editReply || (early && await early) ||
-        await getTranscriptUtterances(recording.id, afterRevision);
-      if (generationRef.current !== generation || recordingRef.current?.id !== recording.id) return null;
+      const editReply = usableEditReply(options.edit, transcriptStateRef.current, generation);
+      let transcriptDelta: TranscriptUtteranceList;
+      let latestTranscriptState: LocalTranscriptState | null;
+      let overtaken: boolean;
+      do {
+        const heldWhenSent = transcriptStateRef.current;
+        const afterRevision =
+          mode === "delta" && heldWhenSent?.recordingId === recording.id
+            ? heldWhenSent.revision
+            : undefined;
+        const early = mode === "full" && !editReply ? firstRead?.take(recording) : null;
+        transcriptDelta = editReply || (early && await early) ||
+          await getTranscriptUtterances(recording.id, afterRevision);
+        if (generationRef.current !== generation || recordingRef.current?.id !== recording.id) return null;
 
-      const latestTranscriptState = transcriptStateRef.current;
+        latestTranscriptState = transcriptStateRef.current;
+        overtaken = mode === "full" && !editReply &&
+          fullReadOvertaken(transcriptDelta.revision, heldWhenSent, latestTranscriptState);
+      } while (overtaken);
       if (
         (mode === "delta" || editReply) &&
         latestTranscriptState?.recordingId === recording.id &&

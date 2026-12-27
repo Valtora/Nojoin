@@ -35,3 +35,19 @@ export const usableEditReply = (
     ? edit.reply
     : null;
 };
+
+/**
+ * Whether a full read answers for an older transcript than the page now shows:
+ * an edit's reply, or a newer read, landed while it was on its way. The page has
+ * taken that newer transcript's change counter, so with the older lines back on
+ * screen no later check would read them again. A lower revision than the page
+ * held when it asked is the server's answer, though: a reprocess can leave none.
+ */
+export const fullReadOvertaken = (
+  revision: number,
+  heldWhenSent: LocalTranscriptState | null,
+  shown: LocalTranscriptState | null,
+): boolean => {
+  if (!shown || revision >= shown.revision) return false;
+  return heldWhenSent?.recordingId !== shown.recordingId || heldWhenSent.revision < shown.revision;
+};
