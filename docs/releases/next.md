@@ -49,8 +49,11 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Settings and administration
 
+- **Model downloads**, under **Settings > AI providers > Advanced**, marks the speech models left on disk that nothing loads as **Unused**, with the space each takes: Canary, Parakeet's older int8 files, and the engine or Whisper size you did not choose. An administrator can delete each one. Nojoin asks first and never deletes one by itself (#1380).
+
 ### API and MCP
 
+- `GET /api/v1/system/models/unused` lists those unused models for an administrator, and `DELETE /api/v1/system/models/unused/{id}` deletes one, or answers 409 when it may be in use. `GET /api/v1/system/models/status` is unchanged (#1380).
 - The routes that edit a line, split it, release its locks, move it to the background or replace text take `changes_only=true`, which answers with the lines that changed instead of the whole transcript, and `after_revision` to include every change since then. The default replies are unchanged (#1377).
 - `GET /api/v1/recordings/{id}` takes `lines=false`, which leaves the transcript's lines out of the reply. The recordings lists send an `ETag` and answer `If-None-Match` with a 304 while nothing in them has changed (#1376).
 
