@@ -43,11 +43,11 @@ def _deletion_plan(repo_dir: str, names: tuple[str, ...]) -> DeleteCacheStrategy
     # (weights kept on another disk, another repo's blob) would take those
     # files with it. Both removals act on the entry in its real parent
     # directory without following the entry itself, so a file is handed
-    # over only when both parents resolve inside the repo.
+    # over only when both parents resolve inside the repo. That leaves out
+    # every other repo's files too.
     files = [
         file
         for repo in cache_info.repos
-        if str(repo.repo_path) == repo_dir
         for revision in repo.revisions
         for file in revision.files
         if any(fnmatch.fnmatchcase(file.file_name, name) for name in names)
