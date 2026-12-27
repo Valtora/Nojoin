@@ -275,6 +275,19 @@ def test_the_model_being_downloaded_cannot_be_deleted_however_long_it_takes(
     assert not arriving.exists()
 
 
+@pytest.mark.parametrize("model", ["nemotron", "forced_aligner", "unused"])
+def test_a_model_with_a_guard_of_its_own_need_not_wait_for_the_downloads(
+    model, monkeypatch, fake_single_flight
+):
+    """No preparation writes it without that guard, and one can run for hours."""
+    monkeypatch.setattr(
+        "backend.preload_models.delete_model", lambda *_args, **_kwargs: True
+    )
+
+    with single_flight(PREPARATION_RUN_CLAIM, ttl_seconds=PREPARATION_RUN_TTL_S):
+        assert system.delete_model_task.run(model_name=model)["status"] == "deleted"
+
+
 def test_what_a_killed_worker_left_can_be_cleared_within_a_minute(
     config, cache, fake_single_flight
 ):
