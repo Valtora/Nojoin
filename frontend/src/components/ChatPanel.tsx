@@ -2,7 +2,7 @@
 
 import { ButtonBase, TextareaBase } from '@/components/ui/nativeBases';
 import { SurfaceBase } from '@/components/ui/SurfaceBase';
-import { Fragment, useState, useEffect, useRef, useMemo } from "react";
+import { Fragment, startTransition, useState, useEffect, useRef, useMemo } from "react";
 import {
   MessageSquare,
   Send,
@@ -150,10 +150,17 @@ export default function ChatPanel({
     setIsStreaming(false);
     if (recordingId) {
       setMessages([]);
-      getChatHistory(recordingId).then((history) => {
-        if (current) setMessages(history);
-      }).catch(console.error).finally(() => {
-        if (current) setLoadedHistoryRecordingId(recordingId);
+      getChatHistory(recordingId).catch((error) => {
+        console.error(error);
+        return null;
+      }).then((history) => {
+        if (!current) return;
+        // Each message builds an editor to draw its Markdown, so the page
+        // draws the transcript, which arrives about now, before them.
+        startTransition(() => {
+          if (history) setMessages(history);
+          setLoadedHistoryRecordingId(recordingId);
+        });
       });
     } else {
       setMessages([]);

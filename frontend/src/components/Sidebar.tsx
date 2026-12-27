@@ -53,6 +53,7 @@ import {
 import MonthCalendar from "./MonthCalendar";
 import { localDayRangeToUtc } from "@/lib/timezone";
 import { useUserTimeZone } from "@/lib/useUserTimeZone";
+import { isRecordingUnderWay, useVisiblePoll } from "@/lib/visiblePoll";
 import { format, startOfMonth } from "date-fns";
 import { canEditRecording, ownsRecording } from "@/lib/sharing/access";
 import ContextMenu from "./ContextMenu";
@@ -287,10 +288,8 @@ export default function Sidebar() {
   });
 
 
-  useEffect(() => {
-    const interval = setInterval(() => refreshList("poll"), 15000);
-    return () => clearInterval(interval);
-  }, [refreshList]);
+  const pollList = useCallback(() => refreshList("poll"), [refreshList]);
+  useVisiblePoll(pollList, 15000, recordings.some(isRecordingUnderWay));
 
   useEffect(() => {
     getGlobalSpeakers().then(setGlobalSpeakers).catch(console.error);

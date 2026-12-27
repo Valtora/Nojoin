@@ -34,6 +34,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Meetings, tags and search
 
+- A long meeting opens much faster: its first lines appear without waiting for the rest, and the page no longer freezes while it loads (#1376).
+- Opening a meeting downloads far less, and a recordings list left open downloads next to nothing while no meeting changes. A browser tab in the background stops checking for changes unless a recording it shows is in progress, and catches up when you return to it (#1376).
 - Searching your meetings and opening a transcript are faster, most of all in a large library (#1375).
 
 ### Notes and AI providers
@@ -44,12 +46,17 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### API and MCP
 
+- `GET /api/v1/recordings/{id}` takes `lines=false`, which leaves the transcript's lines out of the reply. The recordings lists send an `ETag` and answer `If-None-Match` with a 304 while nothing in them has changed (#1376).
+
 ### Deployment and dependencies
+
+- The bundled nginx compresses the API's replies, except those that can hold a password, token or code (#1376).
 
 ## Upgrade
 
 <!-- Steps beyond the usual upgrade commands, which the release body and DEPLOYMENT.md give. -->
 
+- If you keep your own `nginx.conf`, copy the `gzip` lines and the `gzip off` location from `location /api/` in the new one to have replies compressed. Nothing breaks without them (#1376).
 - Only if you put PgBouncer between Nojoin and PostgreSQL yourself: add `jit,options` to its `ignore_startup_parameters` before upgrading, or it refuses Nojoin's connections. The bundled Compose file has no PgBouncer and needs no change (#1375).
 
 ## Migration

@@ -12,14 +12,16 @@ import {
 import { RecordingStatus, type Recording, type RecordingSpeaker, type TranscriptSegment } from "@/types";
 import { useOnDepsChange } from "@/lib/useOnDepsChange";
 
+import type { FirstTranscriptRead } from "./firstTranscriptRead";
 import { isRecordingInFlight, shouldPollRecordingUpdates, type TranscriptHistoryItem } from "./recordingDetailUtils";
 
 /** Transcript state, edit deferral, history and polling for the detail editor. */
 export function useDetailTranscript(
   recording: Recording | null,
   setRecording: Dispatch<SetStateAction<Recording | null>>,
-  { authoritativeEmpty = false, inFlight = isRecordingInFlight(recording), retainedPublication = false }:
-    { authoritativeEmpty?: boolean; inFlight?: boolean; retainedPublication?: boolean } = {},
+  { authoritativeEmpty = false, inFlight = isRecordingInFlight(recording), retainedPublication = false, firstRead }:
+    { authoritativeEmpty?: boolean; inFlight?: boolean; retainedPublication?: boolean;
+      firstRead?: FirstTranscriptRead } = {},
 ) {
   const transcriptStateRef = useRef<LocalTranscriptState | null>(null);
   const acceptedSnapshotRecordingIdRef = useRef<string | null>(null);
@@ -31,10 +33,12 @@ export function useDetailTranscript(
   const [fullReadReady, setFullReadReady] = useState<{
     recordingId: string; generation: number; publicationPending: boolean;
   } | null>(null);
+  const [firstReadFailed, setFirstReadFailed] = useState(false);
   const publicationPending = recording?.previous_publication_available === true;
   useOnDepsChange([recording?.id, isInFlightRecording, publicationPending], () => {
     setReaderGeneration((generation) => generation + 1);
     setFullReadReady(null);
+    setFirstReadFailed(false);
   });
   // Undo/Redo State
   const [history, setHistory] = useState<TranscriptHistoryItem[]>([]);
@@ -156,7 +160,9 @@ export function useDetailTranscript(
         mode === "delta" && currentTranscriptState?.recordingId === recording.id
           ? currentTranscriptState.revision
           : undefined;
-      const transcriptDelta = await getTranscriptUtterances(recording.id, afterRevision);
+      const early = mode === "full" ? firstRead?.take(recording) : null;
+      const transcriptDelta = (early && await early) ||
+        await getTranscriptUtterances(recording.id, afterRevision);
       if (generationRef.current !== generation || recordingRef.current?.id !== recording.id) return null;
 
       const latestTranscriptState = transcriptStateRef.current;
@@ -229,7 +235,7 @@ export function useDetailTranscript(
         speakers: transcriptDelta.speakers,
       };
     },
-    [setRecording, authoritativeEmpty],
+    [setRecording, authoritativeEmpty, firstRead],
   );
 
   useEffect(() => {
@@ -253,6 +259,7 @@ export function useDetailTranscript(
 
     syncTranscriptState("full").catch((e) => {
       console.error("Failed to load transcript utterances:", e);
+      setFirstReadFailed(true);
     });
     // syncTranscriptState intentionally runs once per recording load; later
     // delta polling and explicit mutation refreshes keep this state current.
@@ -378,5 +385,7 @@ export function useDetailTranscript(
       ? publicationSpeakers.speakers : undefined,
     setActiveTranscriptEditId, handleUndo, handleRedo,
     isSettledTranscriptReady,
+    // The recording's read says there are lines, and none could be read yet.
+    needsAnotherFirstRead: firstReadFailed && !isSettledTranscriptReady && recording?.transcript?.has_lines === true,
   };
 }

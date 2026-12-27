@@ -647,8 +647,14 @@ export interface Transcript extends BaseDBModel {
   recording_id: RecordingId;
   /** Moves when a writer changes what this transcript shows; idle pages poll it. */
   change_sequence?: number;
+  /** Only for a transcript with no lines, on the read the app makes (`getRecording`). */
   text?: string;
+  /** Empty on that read: the lines come from the utterances read. */
   segments: TranscriptSegment[];
+  /** Whether the utterances read has lines. Left out while a recording is in flight. */
+  has_lines?: boolean;
+  /** The revision the utterances read would answer with, sent beside `has_lines`. */
+  lines_revision?: number;
   notes?: string;
   /** Token for the notes' content; a save sends it back to detect a concurrent edit. */
   notes_revision?: string;

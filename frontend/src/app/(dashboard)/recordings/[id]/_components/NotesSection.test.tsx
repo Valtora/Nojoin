@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import type { UnsavedNotes } from "@/lib/notesSave";
 import { RecordingStatus, type Recording } from "@/types";
 import NotesSection from "./NotesSection";
 
@@ -106,5 +107,28 @@ describe("generated notes eligibility", () => {
     expect(screen.getByText(/Documents and background speakers or lines changed/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
     expect(onGenerateNotes).toHaveBeenCalledTimes(1);
+  });
+
+  it("builds the editor when its tab first opens, or for text typed before, and then keeps it", () => {
+    const recording = { id: "rec-1", status: RecordingStatus.PROCESSED,
+      transcript: { notes: "Old generated notes" } } as Recording;
+    const panel = (active: boolean, unsavedNotes: UnsavedNotes | null = null) => (
+      <NotesSection active={active} recording={recording} unsavedNotes={unsavedNotes} isGenerating={false}
+        canUndo={false} canRedo={false} onNotesChange={vi.fn()} onGenerateNotes={vi.fn()}
+        onFindAndReplace={vi.fn()} onUndo={vi.fn()} onRedo={vi.fn()} onExport={vi.fn()} />
+    );
+    const view = render(panel(false));
+    // The tab names its panel, so that is there from the start.
+    expect(document.getElementById("panel-notes")).not.toBeNull();
+    expect(screen.queryByText("Finished notes editor")).toBeNull();
+    view.rerender(panel(true));
+    const editor = screen.getByText("Finished notes editor");
+    view.rerender(panel(false));
+    expect(screen.getByText("Finished notes editor")).toBe(editor);
+    view.unmount();
+
+    const typed = { notes: "Typed", base: () => undefined, ended: Promise.resolve() } as unknown as UnsavedNotes;
+    render(panel(false, typed));
+    expect(screen.getByText("Finished notes editor")).toBeInTheDocument();
   });
 });

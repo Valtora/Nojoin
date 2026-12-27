@@ -77,8 +77,9 @@ describe("the side column's Speakers, Your notes, Captures and Meeting Edge tabs
     ]);
     expect(tab("Speakers")).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("speaker-panel")).toBeVisible();
-    expect(screen.getByTestId("my-notes-list")).not.toBeVisible();
-    expect(screen.getByTestId("captures-list")).not.toBeVisible();
+    // A panel nobody has opened is not built, but its tab still names it.
+    expect(screen.queryByTestId("my-notes-list")).toBeNull();
+    expect(screen.queryByTestId("captures-list")).toBeNull();
     for (const each of within(tablist()).getAllByRole("tab")) {
       const panel = document.getElementById(each.getAttribute("aria-controls") ?? "");
       expect(panel).toHaveAttribute("role", "tabpanel");
@@ -95,6 +96,11 @@ describe("the side column's Speakers, Your notes, Captures and Meeting Edge tabs
     expect(screen.getByTestId("my-notes-list")).toBeVisible();
     expect(screen.getByTestId("speaker-panel")).not.toBeVisible();
     expect(useNavigationStore.getState().sideTab).toBe("my-notes");
+
+    const list = screen.getByTestId("my-notes-list");
+    fireEvent.click(tab("Speakers"));
+    expect(screen.getByTestId("my-notes-list")).toBe(list);
+    expect(list).not.toBeVisible();
   });
 
   it("switches to Captures on a click, keeping the others mounted", () => {

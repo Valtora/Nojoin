@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setTabHidden } from "@/test/tabVisibility";
 import { ClientStatus, RecordingStatus, type Recording, type TranscriptUtteranceList } from "@/types";
 import { IDLE_RECORDING_POLL_INTERVAL_MS, useRecordingDetail } from "./useRecordingDetail";
 
@@ -50,6 +51,11 @@ const delta = (revision = 4, tombstones: string[] = []): TranscriptUtteranceList
   }],
 });
 
+// A finished recording as the page first reads it, with the line in delta().
+const settled = () => recording({
+  transcript: { has_lines: true, lines_revision: 4, segments: [] } as unknown as Recording["transcript"],
+});
+
 const params = Promise.resolve({ id: "rec-1" });
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const mount = () => renderHook(() => {
@@ -61,7 +67,7 @@ const mount = () => renderHook(() => {
 describe("recording detail polling", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    mocks.getRecording.mockReset().mockResolvedValue(recording());
+    mocks.getRecording.mockReset().mockResolvedValue(settled());
     mocks.getRecordingIfChanged.mockReset().mockResolvedValue(null);
     mocks.getTranscript.mockReset().mockResolvedValue(delta());
     mocks.notify.mockReset();
@@ -73,6 +79,7 @@ describe("recording detail polling", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("checks a finished recording with its ETag and re-reads the transcript only when it moved", async () => {
@@ -95,6 +102,40 @@ describe("recording detail polling", () => {
     expect(mocks.getTranscript).toHaveBeenCalledTimes(2);
     expect(mocks.getTranscript).toHaveBeenLastCalledWith("rec-1", undefined);
     expect(mocks.getRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a finished recording alone while the tab is hidden, and follows one being processed", async () => {
+    const view = mount();
+    await advance(0);
+    await setTabHidden(true);
+    await advance(10 * IDLE_RECORDING_POLL_INTERVAL_MS);
+    expect(mocks.getRecordingIfChanged).not.toHaveBeenCalled();
+    await setTabHidden(false);
+    expect(mocks.getRecordingIfChanged).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    mocks.getRecording.mockResolvedValue(recording({ status: RecordingStatus.PROCESSING }));
+    mount();
+    await advance(0);
+    await setTabHidden(true);
+    mocks.getRecording.mockClear();
+    await advance(9000);
+    expect(mocks.getRecording).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([1, 11])("finds audio a restore moved in during %i minutes in a hidden tab", async (minutes) => {
+    mocks.getRecording.mockResolvedValue({ ...settled(), has_audio: false, has_proxy: false });
+    const { result } = mount();
+    await advance(0);
+    await setTabHidden(true);
+    await advance(minutes * 60_000);
+    expect(mocks.getRecording).toHaveBeenCalledTimes(1);
+
+    mocks.getRecording.mockResolvedValue(settled());
+    await setTabHidden(false);
+    await advance(0);
+    expect(mocks.getRecording).toHaveBeenCalledTimes(2);
+    expect(result.current.detail.recording?.has_audio).toBe(true);
   });
 
   it("keeps the old ETag when the transcript re-read fails, so the next check tries again", async () => {
@@ -205,10 +246,10 @@ describe("recording detail polling", () => {
     const { result } = mount();
     await advance(0);
     expect(result.current.live.segments.map((segment) => segment.id)).toEqual(["line"]);
-    mocks.getTranscript.mockResolvedValue(delta(5, ["line"]));
+    mocks.getTranscript.mockReset().mockResolvedValue(delta(5, ["line"]));
     await advance(2_999);
     expect(mocks.getRecording).toHaveBeenCalledTimes(3);
-    expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
     await advance(1);
     expect(mocks.getTranscript).toHaveBeenLastCalledWith("rec-1", 4, expect.any(AbortSignal));
     expect(result.current.live.segments).toEqual([]);

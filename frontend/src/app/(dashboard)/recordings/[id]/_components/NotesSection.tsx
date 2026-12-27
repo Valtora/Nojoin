@@ -6,6 +6,7 @@ import { memo, useState } from "react";
 import { AlertCircle, FileText, Loader2, RefreshCw, X } from "lucide-react";
 
 import NotesView from "@/components/NotesView";
+import OnceShown from "@/components/OnceShown";
 import RichTextEditor from "@/components/RichTextEditor";
 import NotesGenerationControl from "@/components/NotesGenerationControl";
 import { canEditRecording } from "@/lib/sharing/access";
@@ -153,7 +154,8 @@ export default function NotesSection({
           )}
         </div>
       )}
-      {inFlight ? <>
+      {/* Text typed in an editor that has gone needs the next one, open or not. */}
+      <OnceShown shown={active || unsavedNotes !== null}>{inFlight ? <>
         {canGenerate && (recording.transcript?.transcript_status === "completed" ||
           (recording.transcript?.notes_status === "generating" && recording.transcript.notes_run_id)) &&
           <div className="flex justify-end border-b border-control-border px-3 py-3 md:px-6">
@@ -187,7 +189,7 @@ export default function NotesSection({
         disableExport={!canExport}
         canGenerate={canGenerate}
         readOnly={!canGenerate}
-      />}
+      />}</OnceShown>
     </div>
   );
 }

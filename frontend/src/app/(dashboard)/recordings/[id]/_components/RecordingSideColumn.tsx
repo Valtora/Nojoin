@@ -18,6 +18,7 @@ import {
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 
 import ChatPanel from "@/components/ChatPanel";
+import OnceShown from "@/components/OnceShown";
 import IconButton from "@/components/ui/IconButton";
 import { cn } from "@/lib/cn";
 import { useNavigationStore, type SideTab } from "@/lib/store";
@@ -80,8 +81,8 @@ interface RecordingSideColumnProps {
 /**
  * The top of the side column: Speakers, Your notes, Captures and Meeting Edge
  * as tabs (the WAI-ARIA tabs pattern), and the button that collapses it.
- * Every panel stays mounted, so switching tabs keeps a rename or an edit where
- * it was. Tasks is a main tab (#1336), so a remembered Tasks side tab opens on
+ * A panel stays mounted once opened, so switching tabs keeps a rename or an
+ * edit where it was. Tasks is a main tab (#1336), so a remembered Tasks side tab opens on
  * Speakers.
  *
  * A narrow column keeps what fits. Under 25rem, where the labels and the
@@ -189,7 +190,7 @@ function SideTabs({
           hidden={sideTab !== tab}
           className="min-h-0 flex-1"
         >
-          {panels[tab]}
+          <OnceShown shown={sideTab === tab}>{panels[tab]}</OnceShown>
         </div>
       ))}
     </div>

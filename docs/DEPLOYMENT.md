@@ -587,6 +587,10 @@ The bundled proxy sends `Strict-Transport-Security: max-age=31536000` on every H
 
 Do not add a second `Strict-Transport-Security` header at the edge, because a browser reads only the first. To set `includeSubDomains` or preload for your whole domain, set it at the edge and remove the upstream one with `header_down -Strict-Transport-Security` in Caddy or `proxy_hide_header Strict-Transport-Security;` in Nginx.
 
+### Compression
+
+The bundled proxy compresses the API's JSON with gzip, so a long transcript downloads at about a sixth of its size. It sends replies that can hold a password, token, code or private link uncompressed, because the size of a compressed reply can give a secret away ([SECURITY.md](SECURITY.md#browser-session-request-protection)). An edge proxy passes compressed replies on as they are, so it needs no setting. Leave its own compression off for `/api/`, or it compresses the replies the bundled proxy left alone.
+
 ### Streaming, WebSocket, and Upload Forwarding
 
 Browser capture uploads its segments as ordinary HTTP requests. Three things need proxy support:
@@ -803,6 +807,10 @@ If your `docker-compose.yml` has its own `build:` directives, run `docker compos
 
 These run on the first start after the upgrade and need no action unless a note says so.
 
+#### Upgrading From Before 4.4.0
+
+- **nginx compresses the API's JSON.** The change arrives in `nginx/nginx.conf` with `git pull`, and the usual upgrade commands restart nginx with it. If you keep your own `nginx.conf`, everything works as before without it, and long meetings open more slowly over a slow connection. To add it, copy the `gzip` lines and the `gzip off` location from `location /api/`, and keep that location above the upload ones ([Compression](#compression)).
+
 #### Upgrading From Before 4.3.0
 
 An install that keeps its old `docker-compose.yml` and `.env` works as before. The new request limits arrive with `git pull`, and the other changes need an edit by hand:
@@ -855,7 +863,7 @@ An install that keeps its old `docker-compose.yml` and `.env` works as before. T
 
 #### Upgrading From Before 3.0.0
 
-- **Live word settling (#735).** Alembic revision `f2a6e1d9c735` adds `transcripts.change_sequence`, `0` by default, which a finished recording's page checks every 15 s to notice edits made elsewhere, and the nullable `transcripts.settling_state`, with no backfill: existing recordings keep their usual behaviour. A downgrade drops both. A newer worker fails on the missing columns until the API has migrated, so upgrade the API and the workers together.
+- **Live word settling (#735).** Alembic revision `f2a6e1d9c735` adds `transcripts.change_sequence`, `0` by default, which a finished recording's page checks every 15 s, while its tab is visible, to notice edits made elsewhere, and the nullable `transcripts.settling_state`, with no backfill: existing recordings keep their usual behaviour. A downgrade drops both. A newer worker fails on the missing columns until the API has migrated, so upgrade the API and the workers together.
 - **Settling on by default on GPU (#735).** New `live_text_settling` (`off`, `auto` or `always`), `live_text_settling_k` (3) and `live_text_settling_window_s` (10) keys in `data/config.json` ([ADMIN.md](ADMIN.md#transcription)). An installation without a stored mode inherits `auto`, so from the next capture a CUDA worker settles live words, and a CPU worker keeps whole-line live transcription. A stored `off` stays off. `always` settles on a CPU worker too, decoding the recent audio again at every step, which needs a lot of CPU and RAM.
 - **Transcript lines (#735).** Final transcript lines now split at about 30 s rather than 10 s, and the `live_max_segment_s` default rises from 20 to 30 s. Lines by different speakers that overlap stay separate lines, each with its own words, instead of joining the first speaker's line. The new `line_break_pause_s` tuning setting (default 1 s, range 0.5 to 5 s) replaces the fixed 1 s pause that started a new line in diarised transcripts and limited short-segment folding, so at its default nothing changes there. Reprocess a recording to apply these changes to it.
 - **An empty `LLM_PROVIDER` follows a single key (#724).** With `LLM_PROVIDER` empty and exactly one of `GEMINI_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` set, the api and workers now use that key's provider. Until now they used `gemini`, so an install with only an OpenAI or Anthropic key sent every AI request to Gemini with no key, and each one failed. Such an install changes provider on the first start: choose a model for it in **Settings > AI providers** if the page reads **No model selected**. An install with no key, with a Gemini key alone or with several keys keeps `gemini`, and a set `LLM_PROVIDER` still decides. The rule needs the variable to reach the containers empty. A `docker-compose.yml` copied from an earlier example passes `${LLM_PROVIDER:-gemini}`, which turns an empty `LLM_PROVIDER=` into `gemini`, so on such an install set `LLM_PROVIDER` to the provider you want, or change that line to `${LLM_PROVIDER:-}` (#477, below).

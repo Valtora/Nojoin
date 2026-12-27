@@ -43,6 +43,7 @@ import {
   TranscriptSpeakerAssignment,
   NotesLifecycle,
 } from "@/types";
+import { recordingEtag } from "@/lib/api/recordingEtags";
 import { useNotificationStore } from "@/lib/notificationStore";
 import type { NotesPutResult, NotesSaveOutcome } from "@/lib/notesSave";
 import { useSessionStore } from "@/lib/session";
@@ -55,12 +56,10 @@ import {
   getRecordingSpeakerDisplayName,
   getResolvedGlobalSpeakerId,
 } from "@/lib/recordingSpeakerUtils";
-import {
-  buildRollingSpeakerCorrectionHistory,
-  sortTranscriptSegments,
-} from "@/lib/transcriptSegments";
+import { buildRollingSpeakerCorrectionHistory } from "@/lib/transcriptSegments";
 import { useDragSelectionLock } from "@/lib/useDragSelectionLock";
 import { useOnDepsChange } from "@/lib/useOnDepsChange";
+import { isRecordingUnderWay, pollWhileVisible } from "@/lib/visiblePoll";
 import { AudioClock } from "@/lib/notes/audioClock";
 import { isLiveCaptureInProgress } from "@/lib/liveCapture";
 import { useNoteEdits } from "@/lib/notes/useNoteEdits";
@@ -81,6 +80,7 @@ import {
   recordingPollIntervalMs,
   shouldPollRecordingUpdates,
 } from "./recordingDetailUtils";
+import { createFirstTranscriptRead } from "./firstTranscriptRead";
 import { useLiveAiNotices } from "./useLiveAiNotices";
 import { useRecordingNotFound } from "./useRecordingNotFound";
 import { useRecordingPanel } from "./useRecordingPanel";
@@ -214,6 +214,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   // page keeps re-checking for it.
   const audioUnavailableSinceRef = useRef<number | null>(null);
   const idleEtagRef = useRef<string | null>(null);
+  const [firstTranscriptRead] = useState(createFirstTranscriptRead);
   const isInFlightRecording = isRecordingInFlight(recording);
   const notesRunUnderWay =
     isInFlightRecording || isGeneratingNotes || recording?.transcript?.notes_status === "generating";
@@ -234,12 +235,12 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     (!isInFlightRecording || hasInFlightPlayback(recording));
   const canExport = !!recording && !isInFlightRecording && !localCaptureActive;
   const {
-    transcriptStateRef, setTranscriptState, transcriptSegments, deferredTranscriptUtteranceIds,
+    transcriptSegments, deferredTranscriptUtteranceIds,
     transcriptSpeakerNames, transcriptSpeakers, liveTranscript, usesInFlightTranscript, transcriptIsAuthoritative,
-    hasRetainedPublication,
+    hasRetainedPublication, transcriptLoading,
     history, future, isUndoing, syncTranscriptState, pushTranscriptHistory,
     setActiveTranscriptEditId, handleUndo, handleRedo,
-  } = useRecordingTranscript(recording, setRecording, localCaptureActive);
+  } = useRecordingTranscript(recording, setRecording, localCaptureActive, firstTranscriptRead);
   const { refresh: refreshInFlightTranscript } = liveTranscript;
   const compactChatPanelHeight = isCompact
     ? Math.min(chatPanelHeight, 42)
@@ -265,16 +266,21 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     [globalSpeakerById],
   );
 
-  const fetchRecording = useCallback(async () => {
+  const fetchRecording = useCallback(async ({ withTranscript = false } = {}) => {
     let id: string | null = null;
     try {
       ({ id } = await params);
+      if (withTranscript && metadataReader.isActive()) firstTranscriptRead.start(id);
       const speakersAndSettings = Promise.all([getGlobalSpeakers().catch(() => []), getSettings().catch(() => null)]);
       const recData = await metadataReader.read(id);
       if (!recData || !metadataReader.isCurrent(recData)) return null;
       recordingNotFound.loaded(id);
       recordingNotFound.found();
+      // In flight, the live feed reads the lines, or there are none to read.
+      if (isRecordingInFlight(recData)) firstTranscriptRead.drop();
       setRecording(recData);
+      // The counter just stored is the one this ETag covers.
+      idleEtagRef.current = recordingEtag(recData);
       // Someone the meeting is shared with picks from the owner's people in
       // it, not from their own library.
       const speakerChoices = ownsRecording(recData)
@@ -295,6 +301,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       return recData;
 
         } catch (e: unknown) {
+      firstTranscriptRead.drop();
       if (!metadataReader.isActive()) return null;
       console.error("Failed to fetch recording:", e);
       // A refresh of the recording on screen answered 404: checked as a
@@ -312,7 +319,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     } finally {
       if (metadataReader.isActive()) setLoading(false);
     }
-  }, [addNotification, metadataReader, params, router, recordingNotFound]);
+  }, [addNotification, firstTranscriptRead, metadataReader, params, router, recordingNotFound]);
 
   const refreshRecordingView = useCallback(async () => {
     const shown = recordingRef.current;
@@ -328,6 +335,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       // Not caught up, so the next poll loads it.
       if (!metadataReader.isCurrent(refreshedRecording)) return;
       setRecording((current) => current && keepTranscriptCounter(current, shown));
+      idleEtagRef.current = null;
     });
   }, [fetchRecording, syncTranscriptState, refreshInFlightTranscript, hasRetainedPublication, metadataReader]);
 
@@ -376,8 +384,9 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
   }, [metadataReader, params, storeRecordingRead]);
 
   useEffect(() => {
-    fetchRecording();
-  }, [fetchRecording]);
+    void fetchRecording({ withTranscript: true });
+    return firstTranscriptRead.drop;
+  }, [fetchRecording, firstTranscriptRead]);
 
   useEffect(() => {
     if (!isMobile) {
@@ -427,11 +436,10 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       return;
     }
 
-    const interval = setInterval(async () => {
-      if (!idle && currentPollIntervalMs() === null) {
-        clearInterval(interval);
-        return;
-      }
+    const stopPolling = pollWhileVisible(async () => {
+      // The wait for missing audio is over, perhaps while the tab was hidden
+      // and read nothing, so this read is the last rather than none.
+      const lastRead = !idle && currentPollIntervalMs() === null;
       try {
         const { id } = await params;
         let polled: { recording: Recording; etag: string | null } | null;
@@ -443,6 +451,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
         }
         recordingNotFound.found();
         if (!polled) return;
+        if (lastRead) stopPolling();
         const data = polled.recording;
 
         // A recording that changes by itself has its transcript polled as
@@ -473,9 +482,9 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
         const { id } = await params;
         await recordingNotFound.notFound(id);
       }
-    }, pollIntervalMs);
+    }, pollIntervalMs, () => isRecordingUnderWay(recording));
 
-    return () => clearInterval(interval);
+    return stopPolling;
   }, [params, recording, audioClock, metadataReader, recordingNotFound, filesBeingRead,
     syncTranscriptState]);
 
@@ -717,23 +726,17 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
         );
         accepted = true;
         const updated = await metadataReader.read(recording.id);
-        if (!updated || !metadataReader.isCurrent(updated)) return true;
+        if (!updated) return true;
+        const syncResult = await syncTranscriptState("full");
+        if (!metadataReader.isCurrent(updated)) return true;
         setRecording(updated);
-        const nextSegments = sortTranscriptSegments(updated.transcript?.segments || []);
-        setTranscriptState({
-          recordingId: updated.id,
-          revision:
-            transcriptStateRef.current?.recordingId === updated.id
-              ? transcriptStateRef.current.revision
-              : 0,
-          segments: nextSegments,
-          deferredById: {},
-        });
-        pushTranscriptHistory(
-          `Change speaker ${segmentIndex}`,
-          previousSegments,
-          nextSegments,
-        );
+        if (syncResult) {
+          pushTranscriptHistory(
+            `Change speaker ${segmentIndex}`,
+            previousSegments,
+            syncResult.segments,
+          );
+        }
       }
       return true;
     } catch (error: unknown) {
@@ -789,23 +792,17 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       await updateTranscriptSegmentText(recording.id, segmentIndex, text);
       accepted = true;
       const updated = await metadataReader.read(recording.id);
-      if (!updated || !metadataReader.isCurrent(updated)) return true;
+      if (!updated) return true;
+      const syncResult = await syncTranscriptState("full");
+      if (!metadataReader.isCurrent(updated)) return true;
       setRecording(updated);
-      const nextSegments = sortTranscriptSegments(updated.transcript?.segments || []);
-      setTranscriptState({
-        recordingId: updated.id,
-        revision:
-          transcriptStateRef.current?.recordingId === updated.id
-            ? transcriptStateRef.current.revision
-            : 0,
-        segments: nextSegments,
-        deferredById: {},
-      });
-      pushTranscriptHistory(
-        `Edit text ${segmentIndex}`,
-        previousSegments,
-        nextSegments,
-      );
+      if (syncResult) {
+        pushTranscriptHistory(
+          `Edit text ${segmentIndex}`,
+          previousSegments,
+          syncResult.segments,
+        );
+      }
       return true;
     } catch (error: unknown) {
       console.error("Failed to update segment text:", error);
@@ -1221,6 +1218,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     transcriptIsAuthoritative,
     hasRetainedPublication,
     transcriptSegments,
+    transcriptLoading,
     deferredTranscriptUtteranceIds,
     speakerMap,
     speakerColors,

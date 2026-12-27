@@ -68,11 +68,21 @@ def _max_body(block: Block) -> int:
     return int(size[:-1]) * MB
 
 
-def _upload_locations() -> dict[re.Pattern[str], Block]:
+def _api_locations() -> dict[re.Pattern[str], Block]:
+    """The regex locations inside /api/, in the order nginx tries them."""
     return {
         re.compile(b.name.removeprefix("location ~ ")): b
         for b in _locations()["/api/"].children
         if b.name.startswith("location ~ ")
+    }
+
+
+def _upload_locations() -> dict[re.Pattern[str], Block]:
+    """Those with a limit of their own; the others keep the server's."""
+    return {
+        pattern: b
+        for pattern, b in _api_locations().items()
+        if any(d.startswith("client_max_body_size ") for d in b.directives)
     }
 
 
