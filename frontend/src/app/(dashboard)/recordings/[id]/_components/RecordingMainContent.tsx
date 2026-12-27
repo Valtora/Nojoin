@@ -24,6 +24,7 @@ import {
 } from "@/types";
 
 import CapturesGallery from "@/components/notes/CapturesGallery";
+import OnceShown from "@/components/OnceShown";
 import type { NoteEdits } from "@/lib/notes/useNoteEdits";
 
 import RecordingHeader from "./RecordingHeader";
@@ -443,7 +444,7 @@ export default function RecordingMainContent({
             aria-labelledby="tab-my-notes"
             className={`absolute inset-0 flex flex-col ${activePanel === "my-notes" ? "z-10 visible" : "z-0 invisible"}`}
           >
-            {myNotesContent}
+            <OnceShown shown={activePanel === "my-notes"}>{myNotesContent}</OnceShown>
           </div>
         )}
 
@@ -454,14 +455,16 @@ export default function RecordingMainContent({
             aria-labelledby="tab-captures"
             className={`absolute inset-0 flex flex-col ${activePanel === "captures" ? "z-10 visible" : "z-0 invisible"}`}
           >
-            <CapturesGallery
-              recordingId={recording.id}
-              timelineNotes={timelineNotes}
-              segments={transcriptSegments}
-              noteEdits={noteEdits}
-              onShowTranscript={showTranscript}
-              className="flex-1"
-            />
+            <OnceShown shown={activePanel === "captures"}>
+              <CapturesGallery
+                recordingId={recording.id}
+                timelineNotes={timelineNotes}
+                segments={transcriptSegments}
+                noteEdits={noteEdits}
+                onShowTranscript={showTranscript}
+                className="flex-1"
+              />
+            </OnceShown>
           </div>
         )}
 
@@ -472,13 +475,13 @@ export default function RecordingMainContent({
             aria-labelledby="tab-speakers"
             className={`absolute inset-0 flex flex-col ${activePanel === "speakers" ? "z-10 visible" : "z-0 invisible"}`}
           >
-            {speakersContent}
+            <OnceShown shown={activePanel === "speakers"}>{speakersContent}</OnceShown>
           </div>
         )}
 
         {isMobile && meetingEdgeContent && <div role="tabpanel" id="panel-meeting-edge" aria-labelledby="tab-meeting-edge"
           className={`absolute inset-0 flex flex-col overflow-y-auto ${activePanel === "meeting-edge" ? "z-10 visible" : "z-0 invisible"}`}>
-          {meetingEdgeContent}
+          <OnceShown shown={activePanel === "meeting-edge"}>{meetingEdgeContent}</OnceShown>
         </div>}
       </SurfaceBase>
     </div>

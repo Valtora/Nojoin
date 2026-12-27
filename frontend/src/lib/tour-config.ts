@@ -35,7 +35,7 @@ const showPanel = (panel: TourPanel) => () => {
  * A side panel's selector: its tab panel in the desktop side column, or its
  * tab panel among a phone's tabs. Only one of them is ever on the page.
  */
-const sidePanel = (tab: Exclude<SideTab, "speakers">) => `#side-panel-${tab}, #panel-${tab}`;
+const sidePanel = (tab: SideTab) => `#side-panel-${tab}, #panel-${tab}`;
 export const restoreTourPanel = () => {
   window.dispatchEvent(new CustomEvent(TOUR_RESTORE_PANEL_EVENT));
 };
@@ -112,7 +112,8 @@ export const recordingsSteps: DriveStep[] = [
 ];
 
 // A step whose element is not on the page when the tour starts is left out:
-// the side column collapsed, Meeting Edge turned off, or Chat on a phone.
+// the side column collapsed, Meeting Edge turned off, or Chat on a phone. A
+// panel's step names its tab panel, since what fills it mounts when it opens.
 export const transcriptSteps: DriveStep[] = [
   {
     element: '#transcript-view',
@@ -132,7 +133,7 @@ export const transcriptSteps: DriveStep[] = [
     }
   },
   {
-    element: '#meeting-notes',
+    element: '#panel-notes',
     popover: {
       title: 'Meeting notes',
       description: 'Generate and edit AI-powered meeting notes, summaries, and action items.',
@@ -177,7 +178,7 @@ export const transcriptSteps: DriveStep[] = [
     onHighlightStarted: showPanel('tasks'),
   },
   {
-    element: '#speaker-panel',
+    element: sidePanel('speakers'),
     popover: {
       title: 'Speakers',
       description: 'Manage speakers here. You can rename them, merge them, or assign voiceprints for future recognition.',

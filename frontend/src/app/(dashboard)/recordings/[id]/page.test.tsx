@@ -563,6 +563,7 @@ describe("RecordingPage (detail)", () => {
   ] as const)("mounts one composer and all four side tabs in %s/%s", async (status, client_status) => {
     vi.stubGlobal("innerWidth", 1440);
     sidePanelsCollapsed = false;
+    sideTab = "speakers";
     getRecording.mockResolvedValue(buildRecording({ status, client_status }));
     renderPage();
     await screen.findByRole("heading", { name: /Quarterly sync/ });

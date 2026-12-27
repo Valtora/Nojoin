@@ -166,7 +166,7 @@ describe("recording page panels (#834)", () => {
   it("puts the panel back when the page goes in the middle of the tour", async () => {
     const { result, unmount } = open(finished);
     await advance();
-    const notesStep = transcriptSteps.find((step) => step.element === "#meeting-notes");
+    const notesStep = transcriptSteps.find((step) => step.element === "#panel-notes");
     act(() => notesStep?.onHighlightStarted?.(undefined, notesStep, {} as never));
     expect(result.current.activePanel).toBe("notes");
     unmount();
