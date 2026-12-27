@@ -36,6 +36,7 @@ from backend.utils.transcript_settling import (
     publication_is_current,
 )
 
+from .live_compatibility import drop_stored_lines
 from .live_sentence_start import LivePass, correct_sentence_starts
 from .live_settling_flags import (
     flags_readable,
@@ -430,6 +431,7 @@ def publish_live_settling(
     state = transcript.settling_state or {}
     if state.get("last_decode_id") == request.decode_id:
         return SettlingPublicationResult(False)
+    drop_stored_lines(session, transcript)
     rows = live_rows(
         session,
         request.recording_id,
@@ -547,6 +549,7 @@ def expire_live_settling(
         }
         session.add(transcript)
         return SettlingPublicationResult(True)
+    drop_stored_lines(session, transcript)
     state = {
         **(transcript.settling_state or {}),
         "trailing_silence_start_ms": request.silence_start_ms,

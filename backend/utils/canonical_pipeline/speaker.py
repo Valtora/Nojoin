@@ -3,6 +3,7 @@ from backend.utils.speaker_names.sources import SOURCE_USER
 
 from .constants import *
 from .identity_fields import apply_recording_speaker_identity_fields
+from .live_compatibility import refresh_projection_after_edit
 from .notes_propagation import propagate_speaker_rename_to_notes
 
 
@@ -740,7 +741,6 @@ def update_recording_speaker_identity(
     from .core import (
         list_active_utterances,
         recording_ready_for_canonical_backfill,
-        refresh_transcript_projection_from_canonical,
     )
     from .startup import ensure_canonical_backfill
 
@@ -845,7 +845,7 @@ def update_recording_speaker_identity(
             ),
         )
     if list_active_utterances(session, recording_id):
-        refresh_transcript_projection_from_canonical(session, recording_id)
+        refresh_projection_after_edit(session, recording_id)
 
     propagate_speaker_rename_to_notes(
         session,
@@ -870,7 +870,6 @@ def merge_recording_speakers_by_label(
     from .core import (
         list_active_utterances,
         recording_ready_for_canonical_backfill,
-        refresh_transcript_projection_from_canonical,
         update_utterance_speaker,
     )
     from .startup import ensure_canonical_backfill
@@ -992,7 +991,7 @@ def merge_recording_speakers_by_label(
     session.add(source_speaker)
 
     if list_active_utterances(session, recording_id):
-        refresh_transcript_projection_from_canonical(session, recording_id)
+        refresh_projection_after_edit(session, recording_id)
 
     return source_speaker, target_speaker
 

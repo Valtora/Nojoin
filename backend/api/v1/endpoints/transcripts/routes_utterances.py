@@ -1,22 +1,13 @@
 import logging
 from typing import Optional
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
-from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
 from backend.api.params import RevisionCursor
-from backend.models.recording import Recording, RecordingStatus
-from backend.models.recording_public import (
-    TranscriptPublicRead,
-    serialize_recording_speaker,
-    serialize_transcript,
-)
-from backend.models.speaker import RecordingSpeaker
+from backend.models.recording_public import TranscriptPublicRead
 from backend.models.user import User
-from backend.processing.live_state import LIVE_BEHIND_LAG_MS, live_lane_lag_ms
 from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.services.recording_access import (
     Access,
@@ -24,13 +15,6 @@ from backend.services.recording_access import (
     require_person_in_reach,
     require_recording,
     resolve_grant,
-)
-from backend.utils.canonical_pipeline import (
-    build_transient_utterance_payloads_from_segments,
-    ensure_canonical_backfill,
-    filter_recording_speakers_for_public_read,
-    list_active_utterances,
-    serialize_canonical_delta,
 )
 from backend.utils.canonical_pipeline import (
     clear_utterance_manual_locks as clear_canonical_utterance_manual_locks,
@@ -41,43 +25,30 @@ from backend.utils.canonical_pipeline import (
 from backend.utils.canonical_pipeline import (
     update_utterance_text as update_canonical_utterance_text,
 )
-from backend.utils.canonical_pipeline.guards import settling_required
-from backend.utils.canonical_pipeline.live_settling import settling_enabled
-from backend.utils.config_manager import config_manager, is_meeting_edge_enabled
-from backend.utils.speaker_names.live import live_speaker_groups, live_speaker_names
-from backend.utils.speaker_names.live_suggestions import (
-    live_speaker_suggestions,
-    live_suggestion_sources,
-    live_suggestion_starts,
-)
+from backend.utils.config_manager import is_meeting_edge_enabled
 
+from .edits import (
+    AfterRevision,
+    ChangesOnly,
+    begin_edit,
+    commit_edit,
+    edit_utterance,
+    get_transcript_to_edit,
+    whole_transcript,
+)
 from .helpers import (
     TranscriptUtteranceListRead,
-    TranscriptUtteranceRead,
     TranscriptUtteranceSpeakerPatch,
     TranscriptUtteranceTextPatch,
     _dispatch_meeting_edge_refresh,
     _get_owned_recording,
     _get_recording_transcript,
-    _prepare_live_transcript_mutation,
     _require_recording_transcript_mutations_supported,
 )
 from .router import router
+from .utterance_reads import read_utterances
 
 logger = logging.getLogger(__name__)
-
-
-async def _live_transcript_behind(db: AsyncSession, recording: Recording) -> bool:
-    """Whether a running capture's live lane is behind its uploads (issue #780).
-
-    A paused or stopped capture, or one with live transcription off, never is.
-    """
-    if recording.status != RecordingStatus.UPLOADING or not config_manager.get(
-        "enable_live_transcription"
-    ):
-        return False
-    lag_ms = await db.run_sync(lambda session: live_lane_lag_ms(session, recording.id))
-    return lag_ms >= LIVE_BEHIND_LAG_MS
 
 
 @router.get("/{recording_id}/utterances", response_model=TranscriptUtteranceListRead)
@@ -96,75 +67,10 @@ async def get_transcript_utterances(
 
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
-    live_behind = await _live_transcript_behind(db, recording)
-
-    def _read_delta(sync_session):
-        ensure_canonical_backfill(sync_session, recording.id)
-        delta = serialize_canonical_delta(
-            sync_session,
-            recording.id,
-            after_revision=after_revision,
-        )
-        names = live_speaker_names(sync_session, recording.id)
-        # Only while a current line carries the merged label, as for names.
-        merges = {
-            label: into
-            for label, into in live_speaker_groups(sync_session, recording.id).items()
-            if label in names
-        }
-        return delta, names, merges
-
-    (revision, utterances, tombstones), live_names, live_merges = await db.run_sync(
-        _read_delta
-    )
-    if not utterances and transcript.segments and not settling_enabled(transcript):
-        # A poll holds the lines already, so only a whole read is given them.
-        if after_revision is None:
-            utterances = build_transient_utterance_payloads_from_segments(transcript)
-    elif after_revision is not None and revision and after_revision >= revision:
-        utterances = []
-        tombstones = []
-
-    speakers_result = await db.execute(
-        select(RecordingSpeaker)
-        .where(RecordingSpeaker.recording_id == recording.id)
-        .options(selectinload(RecordingSpeaker.global_speaker))
-    )
-    speakers = speakers_result.scalars().all()
-    speakers = await db.run_sync(
-        lambda sync_session: filter_recording_speakers_for_public_read(
-            sync_session,
-            recording.id,
-            speakers,
-        )
-    )
-
-    suggestions = await db.run_sync(
-        lambda session: live_speaker_suggestions(session, recording, transcript)
-    )
     response = TranscriptUtteranceListRead(
-        recording_id=recording.public_id,
-        revision=revision,
-        settling_required=settling_required(transcript),
-        utterances=[TranscriptUtteranceRead(**payload) for payload in utterances],
-        tombstones=tombstones,
-        speakers=[
-            serialize_recording_speaker(
-                speaker,
-                recording_public_id=recording.public_id,
-            )
-            for speaker in speakers
-        ],
-        live_speaker_names=live_names,
-        live_speaker_merges=live_merges,
-        live_behind=live_behind,
-        live_speaker_suggestions=suggestions,
-        live_speaker_suggestion_sources=live_suggestion_sources(
-            transcript, list(suggestions)
-        ),
-        live_speaker_suggestion_starts=live_suggestion_starts(
-            transcript, list(suggestions)
-        ),
+        **await read_utterances(
+            db, recording, transcript, after_revision=after_revision
+        )
     )
     # Backfill can write, under the fence it takes itself; commit what it wrote.
     await db.commit()
@@ -179,6 +85,8 @@ async def update_transcript_utterance_text(  # noqa: PLR0913 - FastAPI dependenc
     recording_id: str,
     utterance_id: str,
     update: TranscriptUtteranceTextPatch,
+    changes_only: ChangesOnly = False,
+    after_revision: AfterRevision = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
@@ -187,7 +95,7 @@ async def update_transcript_utterance_text(  # noqa: PLR0913 - FastAPI dependenc
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    transcript = await _get_recording_transcript(db, recording.id)
+    transcript = await get_transcript_to_edit(db, recording.id)
 
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
@@ -204,6 +112,8 @@ async def update_transcript_utterance_text(  # noqa: PLR0913 - FastAPI dependenc
         meeting_edge_enabled=is_meeting_edge_enabled(
             getattr(current_user, "settings", None)
         ),
+        changes_only=changes_only,
+        after_revision=after_revision,
     )
 
 
@@ -217,44 +127,32 @@ async def apply_canonical_utterance_text_update(  # noqa: PLR0913 - one keyword 
     actor_user_id: int,
     meeting_edge_enabled: bool,
     source: str = "api",
-) -> TranscriptPublicRead:
+    changes_only: bool = False,
+    after_revision: int | None = None,
+) -> TranscriptPublicRead | Response:
     """Apply a canonical utterance text edit and its side effects.
 
     Shared by the REST handler (source="api") and the MCP correction tool
     (source="mcp"), so the event log records which surface authored the
     edit while everything else stays identical.
     """
-    await _prepare_live_transcript_mutation(db, recording.id)
-    await db.run_sync(
-        lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
+    edit = await begin_edit(db, recording, transcript)
+    await edit_utterance(
+        db,
+        edit,
+        lambda sync_session: update_canonical_utterance_text(
+            sync_session,
+            recording_id=recording.id,
+            utterance_public_id=utterance_id,
+            text=update.text,
+            actor_user_id=actor_user_id,
+            expected_revision=update.expected_revision,
+            source=source,
+        ),
     )
-    if not await db.run_sync(
-        lambda sync_session: bool(list_active_utterances(sync_session, recording.id))
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="Canonical utterances are not available for this recording",
-        )
-
-    try:
-        await db.run_sync(
-            lambda sync_session: update_canonical_utterance_text(
-                sync_session,
-                recording_id=recording.id,
-                utterance_public_id=utterance_id,
-                text=update.text,
-                actor_user_id=actor_user_id,
-                expected_revision=update.expected_revision,
-                source=source,
-            )
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    await db.commit()
-    await db.refresh(transcript)
+    changes = await commit_edit(
+        db, edit, changes_only=changes_only, after_revision=after_revision
+    )
     record_pipeline_metric(
         stage="transcript_text_correction_applied",
         recording_id=recording.id,
@@ -269,7 +167,7 @@ async def apply_canonical_utterance_text_update(  # noqa: PLR0913 - one keyword 
         recording.id,
         enabled=meeting_edge_enabled,
     )
-    return serialize_transcript(transcript, recording_public_id=recording.public_id)
+    return changes or await whole_transcript(db, edit)
 
 
 @router.patch(
@@ -280,6 +178,8 @@ async def update_transcript_utterance_speaker(  # noqa: PLR0913 - FastAPI depend
     recording_id: str,
     utterance_id: str,
     update: TranscriptUtteranceSpeakerPatch,
+    changes_only: ChangesOnly = False,
+    after_revision: AfterRevision = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
@@ -288,7 +188,7 @@ async def update_transcript_utterance_speaker(  # noqa: PLR0913 - FastAPI depend
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    transcript = await _get_recording_transcript(db, recording.id)
+    transcript = await get_transcript_to_edit(db, recording.id)
 
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
@@ -307,6 +207,8 @@ async def update_transcript_utterance_speaker(  # noqa: PLR0913 - FastAPI depend
         meeting_edge_enabled=is_meeting_edge_enabled(
             getattr(current_user, "settings", None)
         ),
+        changes_only=changes_only,
+        after_revision=after_revision,
     )
 
 
@@ -320,7 +222,9 @@ async def apply_canonical_utterance_speaker_update(  # noqa: PLR0913 - one keywo
     actor_user_id: int,
     meeting_edge_enabled: bool,
     source: str = "api",
-) -> TranscriptPublicRead:
+    changes_only: bool = False,
+    after_revision: int | None = None,
+) -> TranscriptPublicRead | Response:
     """Apply a canonical utterance speaker edit and its side effects.
 
     Shared by the REST handler (source="api") and the MCP correction tool
@@ -330,47 +234,25 @@ async def apply_canonical_utterance_speaker_update(  # noqa: PLR0913 - one keywo
     await require_person_in_reach(
         db, recording, actor_user_id, update.global_speaker_id
     )
-    await _prepare_live_transcript_mutation(db, recording.id)
-    await db.run_sync(
-        lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
-    )
-    if not await db.run_sync(
-        lambda sync_session: bool(list_active_utterances(sync_session, recording.id))
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="Canonical utterances are not available for this recording",
-        )
-
-    try:
-        await db.run_sync(
-            lambda sync_session: update_canonical_utterance_speaker(
-                sync_session,
-                recording_id=recording.id,
-                utterance_public_id=utterance_id,
-                new_speaker_name=update.new_speaker_name.strip(),
-                global_speaker_id=update.global_speaker_id,
-                diarization_label=update.diarization_label,
-                scope=update.scope,
-                actor_user_id=actor_user_id,
-                expected_revision=update.expected_revision,
-                source=source,
-            )
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    await db.commit()
-    await db.refresh(transcript)
-    updated_segment = next(
-        (
-            segment
-            for segment in (transcript.segments or [])
-            if str(segment.get("id")) == utterance_id
+    edit = await begin_edit(db, recording, transcript)
+    utterance, _ = await edit_utterance(
+        db,
+        edit,
+        lambda sync_session: update_canonical_utterance_speaker(
+            sync_session,
+            recording_id=recording.id,
+            utterance_public_id=utterance_id,
+            new_speaker_name=update.new_speaker_name.strip(),
+            global_speaker_id=update.global_speaker_id,
+            diarization_label=update.diarization_label,
+            scope=update.scope,
+            actor_user_id=actor_user_id,
+            expected_revision=update.expected_revision,
+            source=source,
         ),
-        None,
+    )
+    changes = await commit_edit(
+        db, edit, changes_only=changes_only, after_revision=after_revision
     )
     record_pipeline_metric(
         stage="speaker_correction_applied",
@@ -379,7 +261,7 @@ async def apply_canonical_utterance_speaker_update(  # noqa: PLR0913 - one keywo
             "correction_kind": "utterance_speaker",
             "utterance_id": utterance_id,
             "scope": update.scope.value,
-            "new_label": updated_segment.get("speaker") if updated_segment else None,
+            "new_label": utterance.speaker_label,
             "source": source,
         },
         log=logger,
@@ -388,7 +270,7 @@ async def apply_canonical_utterance_speaker_update(  # noqa: PLR0913 - one keywo
         recording.id,
         enabled=meeting_edge_enabled,
     )
-    return serialize_transcript(transcript, recording_public_id=recording.public_id)
+    return changes or await whole_transcript(db, edit)
 
 
 @router.delete(
@@ -399,6 +281,8 @@ async def clear_utterance_locks(  # noqa: PLR0913 - FastAPI dependencies are par
     recording_id: str,
     utterance_id: str,
     expected_revision: Optional[int] = Query(default=None, ge=0),
+    changes_only: ChangesOnly = False,
+    after_revision: AfterRevision = None,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
@@ -414,7 +298,7 @@ async def clear_utterance_locks(  # noqa: PLR0913 - FastAPI dependencies are par
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    transcript = await _get_recording_transcript(db, recording.id)
+    transcript = await get_transcript_to_edit(db, recording.id)
 
     if transcript is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
@@ -428,6 +312,8 @@ async def clear_utterance_locks(  # noqa: PLR0913 - FastAPI dependencies are par
         utterance_id=utterance_id,
         expected_revision=expected_revision,
         actor_user_id=current_user.id,
+        changes_only=changes_only,
+        after_revision=after_revision,
     )
 
 
@@ -440,47 +326,35 @@ async def apply_canonical_utterance_lock_clear(  # noqa: PLR0913 - one keyword p
     expected_revision: Optional[int],
     actor_user_id: int,
     source: str = "api",
-) -> TranscriptPublicRead:
+    changes_only: bool = False,
+    after_revision: int | None = None,
+) -> TranscriptPublicRead | Response:
     """Apply a manual-lock clear and its side effects.
 
     Shared by the REST handler (source="api") and the MCP unlock tool
     (source="mcp"), so the event log records which surface released the
     lock.
     """
-    await _prepare_live_transcript_mutation(db, recording.id)
-    await db.run_sync(
-        lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
+    edit = await begin_edit(db, recording, transcript)
+    await edit_utterance(
+        db,
+        edit,
+        lambda sync_session: clear_canonical_utterance_manual_locks(
+            sync_session,
+            recording_id=recording.id,
+            utterance_public_id=utterance_id,
+            actor_user_id=actor_user_id,
+            expected_revision=expected_revision,
+            source=source,
+        ),
     )
-    if not await db.run_sync(
-        lambda sync_session: bool(list_active_utterances(sync_session, recording.id))
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="Canonical utterances are not available for this recording",
-        )
-
-    try:
-        await db.run_sync(
-            lambda sync_session: clear_canonical_utterance_manual_locks(
-                sync_session,
-                recording_id=recording.id,
-                utterance_public_id=utterance_id,
-                actor_user_id=actor_user_id,
-                expected_revision=expected_revision,
-                source=source,
-            )
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    await db.commit()
-    await db.refresh(transcript)
+    changes = await commit_edit(
+        db, edit, changes_only=changes_only, after_revision=after_revision
+    )
     record_pipeline_metric(
         stage="transcript_locks_cleared",
         recording_id=recording.id,
         payload={"utterance_id": utterance_id, "source": source},
         log=logger,
     )
-    return serialize_transcript(transcript, recording_public_id=recording.public_id)
+    return changes or await whole_transcript(db, edit)

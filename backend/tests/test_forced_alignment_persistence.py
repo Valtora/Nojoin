@@ -342,6 +342,7 @@ def _http_utterances(
 ) -> list[dict[str, Any]]:
     from backend.api.deps import get_current_user, get_db
     from backend.api.v1.endpoints.transcripts import routes_utterances as routes
+    from backend.api.v1.endpoints.transcripts import utterance_reads
 
     recording = session.get(Recording, recording_id)
     transcript = session.exec(
@@ -356,7 +357,9 @@ def _http_utterances(
     if not canonical:
         # With no canonical lines to read, the route answers from the projection.
         monkeypatch.setattr(
-            routes, "serialize_canonical_delta", lambda *args, **kwargs: (0, [], [])
+            utterance_reads,
+            "serialize_canonical_delta",
+            lambda *args, **kwargs: (0, [], []),
         )
     db = SimpleNamespace(
         run_sync=AsyncMock(side_effect=lambda function: function(session)),

@@ -698,6 +698,17 @@ def build_transcript_text_for_read(
     return str(getattr(transcript, "text", "") or "") if transcript is not None else ""
 
 
+def serialize_projection_segments(session, recording_id: int) -> list[dict[str, Any]]:
+    """The current lines as the stored copy holds them, with their evidence."""
+    # Unresolved, so an unmerge finds the overlap labels as diarised.
+    return serialize_canonical_utterances(
+        session,
+        recording_id,
+        include_confidence_payload=True,
+        resolve_merged_overlaps=False,
+    )
+
+
 def refresh_transcript_projection_from_canonical(
     session,
     recording_id: int,
@@ -706,13 +717,7 @@ def refresh_transcript_projection_from_canonical(
     if transcript is None:
         return []
 
-    # Unresolved, so an unmerge finds the overlap labels as diarised.
-    projection_segments = serialize_canonical_utterances(
-        session,
-        recording_id,
-        include_confidence_payload=True,
-        resolve_merged_overlaps=False,
-    )
+    projection_segments = serialize_projection_segments(session, recording_id)
     transcript.segments = projection_segments
     transcript.text = " ".join(
         str(segment.get("text", "") or "") for segment in projection_segments
