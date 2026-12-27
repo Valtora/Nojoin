@@ -24,3 +24,20 @@ class ModelStatusInfo(BaseModel):
     state: ModelPreparationState | None = None
     size_bytes: int | None = None
     unused_reason: str | None = None
+
+
+class UnusedModelInfo(BaseModel):
+    """A speech model on disk that nothing on this installation loads."""
+
+    id: str
+    label: str
+    # retired: its engine was removed. precision: no device loads these weights.
+    # engine: transcription uses another engine. size: it uses another size.
+    reason: Literal["retired", "precision", "engine", "size"]
+    # What deleting it frees: a file something else still links to is left out.
+    size_bytes: int
+    # What choosing it again would download. None when that is not known, or
+    # when nothing can choose it.
+    download_bytes: int | None = None
+    # The entry of the model status that reports the same files, if one does.
+    status_key: str | None = None
