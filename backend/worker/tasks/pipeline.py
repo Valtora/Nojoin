@@ -39,6 +39,7 @@ from .side_runs import release_holds_among
 from .speaker_assignment import assign_and_identify_speakers
 from .stage_vram import release_asr_vram, release_diarization_vram
 from .stage_vram import release_every_model as _release_pipeline_vram
+from .superseded_evidence import clear_superseded_evidence_after_run
 from .vad_stage import (
     run_phantom_filter,
     run_vad_stage,
@@ -691,6 +692,7 @@ def process_recording_task(
             _release_pipeline_vram,
             # For an end without a notes step, where a local provider's are queued.
             partial(queue_waiting_captures, session, recording_id),
+            partial(clear_superseded_evidence_after_run, session, recording_id),
         )
 
     # Processing has committed its terminal state. Optional work must never
