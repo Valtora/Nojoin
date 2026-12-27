@@ -4,7 +4,6 @@
 import gc
 import logging
 import os
-import traceback
 from collections.abc import Sequence
 from typing import Literal, NamedTuple, Protocol
 
@@ -34,6 +33,7 @@ from .base import (
 )
 from .errors import (
     TranscriptionError,
+    forget_tracebacks,
     is_out_of_memory,
     is_task_interruption,
     transcription_error_from,
@@ -681,12 +681,11 @@ class OnnxAsrEngine(TranscriptionEngine):
                 # onnxruntime's arena grows to the largest window and never
                 # shrinks, so a session that ran out of memory would run out
                 # again on the next call. Drop every reference to it (the cache,
-                # this frame's locals, and the locals of the frames the
-                # traceback keeps alive) and collect, so its memory is freed
-                # before the next call reloads it.
+                # this frame's locals, and what the traceback keeps alive) and
+                # collect, so its memory is freed before the next call reloads it.
                 self.release()
                 model = recognizer = None
-                traceback.clear_frames(e.__traceback__)
+                forget_tracebacks(e)
                 gc.collect()
             raise failure from e
 

@@ -38,6 +38,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - Changing a line's text or speaker, and **Replace All**, are about three times as fast in a long meeting (#1377).
 - The final transcript of a long meeting is ready sooner: about 17 seconds sooner after 90 minutes (#1379).
+- When Parakeet or Whisper runs out of GPU memory in final processing, the second attempt starts with the first one's memory free. It used to start with that memory still taken, and could end in **Error** for want of it (#NEW).
 - A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
 
 ### Meetings, tags and search

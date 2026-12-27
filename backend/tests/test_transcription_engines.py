@@ -717,7 +717,14 @@ def test_whisper_missing_audio_raises():
         WhisperEngine().transcribe("/nonexistent/meeting.wav", {})
 
 
-def test_onnx_asr_oom_frees_the_session(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "message",
+    [
+        "CUDA failure 2: out of memory ; GPU=0",
+        "CUBLAS failure 3: the resource allocation failed ; GPU=0",
+    ],
+)
+def test_onnx_asr_oom_frees_the_session(message, tmp_path, monkeypatch):
     """After an OOM nothing keeps the session alive: not the engine's cache, not
     the engine's locals, and not the frames the raised error's traceback holds."""
     import weakref
@@ -735,7 +742,10 @@ def test_onnx_asr_oom_frees_the_session(tmp_path, monkeypatch):
             self.model = model
 
         def recognize(self, path, **kwargs):
-            raise RuntimeError("CUDA failure 2: out of memory ; GPU=0")
+            def recognize_batches():  # as in onnx-asr, a function over the model
+                raise RuntimeError(self.model and message)
+
+            recognize_batches()
 
     class _Model:
         def __init__(self):
@@ -755,6 +765,8 @@ def test_onnx_asr_oom_frees_the_session(tmp_path, monkeypatch):
     monkeypatch.setattr(onnx_asr_engine, "verify_gpu_providers", lambda *a, **k: True)
     monkeypatch.setattr(onnx_asr_engine, "sessions_use_cuda", lambda *a, **k: True)
     monkeypatch.setattr(onnx_asr_engine, "gpu_is_present", lambda: True)
+    # pytest keeps every log record, and with it the traceback.
+    monkeypatch.setattr(onnx_asr_engine.logger, "error", lambda *a, **k: None)
     audio_path = tmp_path / "meeting.wav"
     _write_silence(audio_path, 1)
 
@@ -775,7 +787,10 @@ def test_whisper_oom_frees_the_model(monkeypatch):
 
     class _OomModel:
         def transcribe(self, audio_path, **kwargs):
-            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+            def decode_with_fallback():  # as in Whisper, a function over the model
+                raise torch.cuda.OutOfMemoryError(self and "CUDA out of memory.")
+
+            decode_with_fallback()
 
     models = []
 
@@ -788,6 +803,8 @@ def test_whisper_oom_frees_the_model(monkeypatch):
     monkeypatch.setattr(whisper_engine.whisper, "load_model", _load_model)
     monkeypatch.setattr(whisper_engine.os.path, "exists", lambda p: True)
     monkeypatch.setattr(whisper_engine.torch.cuda, "empty_cache", lambda: None)
+    # pytest keeps every log record, and with it the traceback.
+    monkeypatch.setattr(whisper_engine.logger, "error", lambda *a, **k: None)
 
     with pytest.raises(TranscriptionError):
         WhisperEngine().transcribe("meeting.wav", {"processing_device": "cuda"})
