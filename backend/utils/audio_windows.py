@@ -278,8 +278,12 @@ def mark_audio_windows_processed(
 
 
 def infer_resume_state_from_manifests(
-    manifest_rows: Sequence[RecordingAudioWindowManifest],
+    manifest_rows: Sequence[Any],
 ) -> dict[str, float | int] | None:
+    """Where the live lane goes on from, or None before any window is processed.
+
+    ``manifest_rows`` are windows, or rows naming the furthest processed ones.
+    """
     processed_rows = [
         row
         for row in manifest_rows
