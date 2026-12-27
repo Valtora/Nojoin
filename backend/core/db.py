@@ -1,8 +1,9 @@
 import os
-from typing import AsyncGenerator
+from typing import Any, AsyncGenerator
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -41,11 +42,43 @@ def driver_urls(database_url: str) -> tuple[str, str]:
     return database_url, database_url
 
 
+def engine_connect_args(driver_url: str) -> dict[str, Any]:
+    """The connection settings an engine for ``driver_url`` opens with.
+
+    PostgreSQL compiles a query it expects to be expensive before running it.
+    Nojoin's queries are short, and the estimate that triggers it is of the
+    whole library, so a search spent longer compiling than reading. It is
+    turned off here, not in Compose, because an install keeps its own Compose
+    file. Sent as the connection starts, it also outlives a rollback. What the
+    URL sets itself is kept, and wins. So is ``PGOPTIONS``, which libpq reads
+    only when it is given no options.
+    """
+    url = make_url(driver_url)
+    if url.drivername == "postgresql+asyncpg":
+        return {"server_settings": {"jit": "off"}}
+    if url.drivername == "postgresql+psycopg":
+        own = url.query.get("options", "")
+        own = own if isinstance(own, str) else " ".join(own)
+        own = own or os.getenv("PGOPTIONS", "")
+        return {"options": f"-c jit=off {own}".rstrip()}
+    return {}
+
+
 ASYNC_DATABASE_URL, SYNC_DATABASE_URL = driver_urls(DATABASE_URL)
 
-engine = create_async_engine(ASYNC_DATABASE_URL, echo=False, future=True)
+engine = create_async_engine(
+    ASYNC_DATABASE_URL,
+    echo=False,
+    future=True,
+    connect_args=engine_connect_args(ASYNC_DATABASE_URL),
+)
 sync_engine = create_engine(
-    SYNC_DATABASE_URL, echo=False, future=True, pool_pre_ping=True, pool_recycle=3600
+    SYNC_DATABASE_URL,
+    echo=False,
+    future=True,
+    pool_pre_ping=True,
+    pool_recycle=3600,
+    connect_args=engine_connect_args(SYNC_DATABASE_URL),
 )
 
 async_session_maker: async_sessionmaker[AsyncSession] = async_sessionmaker(

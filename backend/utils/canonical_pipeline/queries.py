@@ -1,5 +1,9 @@
 """Canonical utterance queries and processing-run bookkeeping."""
 
+from collections.abc import Collection
+
+from backend.utils.db_batching import bind_batch_size
+
 from .constants import *
 
 
@@ -12,14 +16,50 @@ def recording_ready_for_canonical_backfill(
     return status_value not in IN_FLIGHT_RECORDING_STATUSES
 
 
-def list_active_utterances(session, recording_id: int) -> list[TranscriptUtterance]:
+def list_active_utterances(
+    session, recording_id: int, *, public_ids: Collection[str] | None = None
+) -> list[TranscriptUtterance]:
+    """The transcript's current lines in reading order, or those ``public_ids`` names."""
+    if public_ids is not None and not public_ids:
+        return []
     statement = (
         select(TranscriptUtterance)
         .where(TranscriptUtterance.recording_id == recording_id)
-        .where(TranscriptUtterance.state.in_(ACTIVE_UTTERANCE_STATES))
+        .where(active_line_clause())
         .order_by(TranscriptUtterance.sort_key, TranscriptUtterance.id)
     )
-    return list(session.execute(statement).scalars().all())
+    if public_ids is None:
+        return list(session.execute(statement).scalars().all())
+    # The database puts the lines in order, so they are read in one statement.
+    # A caller that is further behind than one can name reads them all.
+    if len(public_ids) <= bind_batch_size(1):
+        statement = statement.where(col(TranscriptUtterance.public_id).in_(public_ids))
+    return [
+        line
+        for line in session.execute(statement).scalars()
+        if line.public_id in public_ids
+    ]
+
+
+def has_active_utterances(session, recording_id: int) -> bool:
+    """Whether the transcript has any current line, without loading one."""
+    line = (
+        select(TranscriptUtterance.id)
+        .where(TranscriptUtterance.recording_id == recording_id)
+        .where(active_line_clause())
+        .limit(1)
+    )
+    return session.execute(line).first() is not None
+
+
+def count_active_utterances(session, recording_id: int) -> int:
+    """How many current lines the transcript has, without loading them."""
+    count = (
+        select(func.count(TranscriptUtterance.id))
+        .where(TranscriptUtterance.recording_id == recording_id)
+        .where(active_line_clause())
+    )
+    return int(session.execute(count).scalar_one())
 
 
 def list_utterances_for_processing_run(
@@ -130,6 +170,8 @@ def _processing_run_idempotency_key(
 __all__ = [
     "recording_ready_for_canonical_backfill",
     "list_active_utterances",
+    "has_active_utterances",
+    "count_active_utterances",
     "list_utterances_for_processing_run",
     "get_canonical_transcript_revision",
     "ensure_processing_run",

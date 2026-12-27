@@ -7,20 +7,24 @@ def ensure_canonical_backfill(
     *,
     force: bool = False,
 ) -> list[TranscriptUtterance]:
+    """Build the lines of a meeting that has none, and return the ones built.
+
+    Every read of a transcript asks first, and nearly always the lines are
+    there: that is settled without loading one, or the transcript.
+    """
     from .core import (
-        list_active_utterances,
         recording_ready_for_canonical_backfill,
         replace_utterances_from_segments,
     )
+    from .queries import has_active_utterances
+
+    if not force and has_active_utterances(session, recording_id):
+        return []
 
     recording = session.get(Recording, recording_id)
     transcript = _load_transcript(session, recording_id)
     if recording is None or transcript is None:
         return []
-
-    existing = list_active_utterances(session, recording_id)
-    if existing and not force:
-        return existing
 
     if not force and not recording_ready_for_canonical_backfill(recording.status):
         return []

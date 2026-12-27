@@ -1,9 +1,11 @@
 """Database queries and provisional transcript writes for live transcription."""
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
-from sqlmodel import select
+from sqlmodel import col, func, select
 
 from backend.models.pipeline import (
     ProcessingRunKind,
@@ -13,6 +15,8 @@ from backend.models.pipeline import (
 )
 from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.utils.audio_windows import (
+    PROCESSED_ASR_WINDOW_STATUSES,
+    WINDOW_ASR_STATUS_LIVE_PROCESSED,
     WINDOW_STATUS_LIVE_PROCESSED,
     mark_audio_windows_processed,
 )
@@ -47,17 +51,50 @@ class LivePublicationResult:
     live_title_delay_minutes: int = 0
 
 
-def _load_recording_audio_window_manifests(
-    session, recording_id: int
-) -> list[RecordingAudioWindowManifest]:
+def _load_open_audio_windows(
+    session, recording_id: int, up_to_sequence: int
+) -> Sequence[RecordingAudioWindowManifest]:
+    """The windows ending by ``up_to_sequence`` that the lane has not marked.
+
+    A capture has a window for every few seconds of it, and all but the last
+    few were marked by earlier runs. One that grew since is open again.
+    """
     if not hasattr(session, "exec"):
         return []
 
+    window = RecordingAudioWindowManifest
     try:
         return session.exec(
-            select(RecordingAudioWindowManifest)
-            .where(RecordingAudioWindowManifest.recording_id == recording_id)
-            .order_by(RecordingAudioWindowManifest.window_index)
+            select(window)
+            .where(window.recording_id == recording_id)
+            .where(window.asr_status != WINDOW_ASR_STATUS_LIVE_PROCESSED)
+            .where(window.chunk_end_sequence <= up_to_sequence)
+            .order_by(col(window.window_index))
+        ).all()
+    except Exception:  # noqa: BLE001 -- boundary: the live lane must keep transcribing when the manifest table is unreadable
+        return []
+
+
+def _load_processed_audio_reach(session, recording_id: int) -> Sequence[Any]:
+    """How far the processed windows go: one row for each processed status.
+
+    The database takes the furthest chunk and end, so a run does not load every
+    window of the capture to find them.
+    """
+    if not hasattr(session, "exec"):
+        return []
+
+    window = RecordingAudioWindowManifest
+    try:
+        return session.exec(
+            select(
+                window.asr_status,
+                func.max(window.chunk_end_sequence).label("chunk_end_sequence"),
+                func.max(window.window_end_ms).label("window_end_ms"),
+            )
+            .where(window.recording_id == recording_id)
+            .where(col(window.asr_status).in_(PROCESSED_ASR_WINDOW_STATUSES))
+            .group_by(col(window.asr_status))
         ).all()
     except Exception:  # noqa: BLE001 -- boundary: the live lane must keep transcribing when the manifest table is unreadable
         return []
@@ -177,11 +214,8 @@ def _persist_live_run(
                         user_settings
                     )
 
-            manifest_rows = _load_recording_audio_window_manifests(
-                session, recording_id
-            )
             updated_manifest_rows = mark_audio_windows_processed(
-                manifest_rows,
+                _load_open_audio_windows(session, recording_id, run[-1]),
                 up_to_sequence=run[-1],
                 status=WINDOW_STATUS_LIVE_PROCESSED,
             )
