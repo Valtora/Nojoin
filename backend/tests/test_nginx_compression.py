@@ -29,17 +29,83 @@ SECRET_FIELD = re.compile(
 )
 # Named like one: the writer's own mark on a note, chosen by the client.
 NOT_SECRET = {"last_write_token"}
-# Routes whose schema does not list the fields they return.
-UNLISTED = [
-    "/api/v1/login/access-token",
-    "/api/v1/login/session",
-    "/api/v1/oauth/register",
-    "/api/v1/oauth/token",
-    "/api/v1/settings",
-    "/api/v1/setup/initial-config",
-    "/api/v1/system/setup",
-    "/api/v1/users/me/password",
-]
+# Compressed routes that do not declare what they return, each read by a person
+# and found to return no secret. Give a new route a response model, or read what
+# it returns and add it here.
+READ_BY_HAND = """
+POST /api/v1/backup/export
+DELETE /api/v1/backup/export/latest
+GET /api/v1/backup/export/latest
+GET /api/v1/backup/export/{export_id}/download
+GET /api/v1/backup/export/{task_id}
+POST /api/v1/backup/import
+GET /api/v1/backup/import/{job_id}
+POST /api/v1/backup/upload/init
+POST /api/v1/backup/upload/{upload_id}/chunk
+POST /api/v1/backup/upload/{upload_id}/complete
+DELETE /api/v1/documents/{document_id}
+GET /api/v1/documents/{document_id}/download
+GET /api/v1/documents/{document_id}/preview
+GET /api/v1/llm/models
+GET /api/v1/notes-templates
+POST /api/v1/notes-templates
+POST /api/v1/notes-templates/generate
+GET /api/v1/notes-templates/generate/{job_id}
+POST /api/v1/notes-templates/preview
+DELETE /api/v1/notes-templates/{template_id}
+PUT /api/v1/notes-templates/{template_id}
+POST /api/v1/notes-templates/{template_id}/copy
+POST /api/v1/notes-templates/{template_id}/reset
+DELETE /api/v1/people-tags/{tag_id}
+POST /api/v1/recordings/import/chunked/segment
+DELETE /api/v1/recordings/{recording_id}
+POST /api/v1/recordings/{recording_id}/capture-source-report
+GET /api/v1/recordings/{recording_id}/capture-stream
+POST /api/v1/recordings/{recording_id}/discard
+POST /api/v1/recordings/{recording_id}/infer-speakers
+GET /api/v1/recordings/{recording_id}/info
+DELETE /api/v1/recordings/{recording_id}/permanent
+POST /api/v1/recordings/{recording_id}/segment
+GET /api/v1/recordings/{recording_id}/stream
+DELETE /api/v1/speakers/recordings/{recording_id}/speakers/{diarization_label}
+DELETE /api/v1/speakers/recordings/{recording_id}/speakers/{diarization_label}/voiceprint
+POST /api/v1/speakers/recordings/{recording_id}/speakers/{diarization_label}/voiceprint/apply
+POST /api/v1/speakers/recordings/{recording_id}/speakers/{diarization_label}/voiceprint/extract
+PUT /api/v1/speakers/recordings/{recording_id}/speakers/{label}/color
+POST /api/v1/speakers/recordings/{recording_id}/voiceprints/extract-all
+DELETE /api/v1/speakers/{speaker_id}
+DELETE /api/v1/speakers/{speaker_id}/embedding
+POST /api/v1/speakers/{speaker_id}/recalibrate
+POST /api/v1/speakers/{speaker_id}/scan-matches
+GET /api/v1/system/admin-health
+GET /api/v1/system/check-ffmpeg
+GET /api/v1/system/companion-releases
+GET /api/v1/system/demo-recording
+GET /api/v1/system/download-progress
+GET /api/v1/system/fingerprint
+GET /api/v1/system/health
+GET /api/v1/system/logs/download
+POST /api/v1/system/models/prepare
+DELETE /api/v1/system/models/{model_name}
+POST /api/v1/system/seed-demo
+GET /api/v1/system/status
+GET /api/v1/system/tasks/{task_id}
+GET /api/v1/system/telemetry
+POST /api/v1/system/telemetry
+POST /api/v1/system/telemetry/notice-shown
+POST /api/v1/tags/batch/add
+POST /api/v1/tags/batch/remove
+DELETE /api/v1/tags/recordings/{recording_id}/{tag_name}
+DELETE /api/v1/tags/{tag_id}
+DELETE /api/v1/tasks/{task_id}
+DELETE /api/v1/transcripts/{recording_id}/chat
+POST /api/v1/transcripts/{recording_id}/chat
+GET /api/v1/transcripts/{recording_id}/export
+PUT /api/v1/transcripts/{recording_id}/meeting-edge-focus
+GET /api/v1/transcripts/{recording_id}/notes
+PUT /api/v1/transcripts/{recording_id}/notes
+PUT /api/v1/transcripts/{recording_id}/segments/{segment_index}
+"""
 
 
 def _location_for(path: str) -> Block:
@@ -87,13 +153,22 @@ def test_only_the_api_s_json_is_compressed() -> None:
 
 def test_no_reply_that_holds_a_secret_is_compressed() -> None:
     schema = _api_schema()
-    assert set(UNLISTED) <= schema["paths"].keys()
-    holding = set(UNLISTED)
+    secret, undeclared = set(), set()
     for path, operations in schema["paths"].items():
-        for operation in operations.values():
-            replies = [r.get("content", {}) for r in operation["responses"].values()]
-            fields = set(_fields(schema, replies, frozenset())) - NOT_SECRET
-            if any(SECRET_FIELD.search(field) for field in fields):
-                holding.add(path)
-    assert "/api/v1/recordings/init" in holding
-    assert not {path for path in holding if _compressed(path)}
+        for method, operation in operations.items():
+            replies = [
+                reply["content"]
+                for status, reply in operation["responses"].items()
+                if status.startswith("2") and "content" in reply
+            ]
+            fields = set(_fields(schema, replies, frozenset()))
+            route = (method.upper(), path)
+            if any(SECRET_FIELD.search(field) for field in fields - NOT_SECRET):
+                secret.add(route)
+            elif replies and not fields:
+                undeclared.add(route)
+    assert ("POST", "/api/v1/recordings/init") in secret
+    assert not {route for route in secret if _compressed(route[1])}
+    compressed = {f"{method} {path}" for method, path in undeclared if _compressed(path)}
+    unread = compressed - set(READ_BY_HAND.split("\n"))
+    assert not unread
