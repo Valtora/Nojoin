@@ -27,16 +27,22 @@ export const LIVE_TRANSCRIPT_POLL_INTERVAL_MS = 1000;
 export const LIVE_TRANSCRIPT_HIDDEN_POLL_INTERVAL_MS = 3000;
 
 /**
- * How old the last read of the whole transcript may grow before the next poll
- * repeats it.
+ * How long after the last read of the whole transcript the next poll repeats it.
  *
- * A net for faults, since a poll misses nothing. Its cursor is the highest
+ * A net for faults, since a poll misses no event. Its cursor is the highest
  * event id it has seen, and everything that writes an event holds the
  * recording's publication fence until it commits, so ids commit in order and
  * none turns up behind the cursor. A full read of a three-hour meeting is 6 MB
  * and most of a second of the API, which every upload waits for, so it is rare.
  */
 export const LIVE_TRANSCRIPT_FULL_READ_INTERVAL_MS = 15 * 60_000;
+
+/**
+ * The same, once a poll shows that held lines changed without an event. A
+ * meeting where people keep talking over each other can show it every second.
+ * Doubled each time such a read fails, up to the interval above.
+ */
+export const LIVE_TRANSCRIPT_RELABEL_READ_INTERVAL_MS = 30_000;
 
 /** The rest after a failed read, doubled each time the next one fails too. */
 export const LIVE_TRANSCRIPT_RETRY_MS = 2000;
@@ -49,7 +55,8 @@ export const LIVE_TRANSCRIPT_RETRY_MAX_MS = 16_000;
  *
  * Only one read runs at a time, so a request that never answers (a dropped
  * connection; the API client sets no timeout) would otherwise stop the feed for
- * the rest of the capture. A full read of a long meeting on a busy box fits.
+ * the rest of the capture. A full read of a long meeting on a busy box fits;
+ * on one where it does not, the lines go on by cursor.
  */
 export const LIVE_TRANSCRIPT_READ_TIMEOUT_MS = 15_000;
 
@@ -118,21 +125,27 @@ const retryRestMs = (failures: number): number =>
   Math.min(LIVE_TRANSCRIPT_RETRY_MS * 2 ** (failures - 1), LIVE_TRANSCRIPT_RETRY_MAX_MS);
 
 /**
- * Whether `delta` gives a line another speaker while a held line still lists
- * its old one as talking over it. The server relabels those overlaps without
- * an event, so only a full read brings them.
+ * Whether `delta` changes lines it does not bring, which only a full read shows.
+ *
+ * - Settling turned on: a capture that ran without it resumed on a worker that
+ *   settles. The whole lines written before then read as locked, and until they
+ *   do the page takes them for lines still settling.
+ * - A line has another speaker, and a line spoken at the same time still lists
+ *   the old one as talking over it. The server relabels those overlaps too.
  */
-function movesOverlapLabels(
+function changesOtherLines(
   held: readonly TranscriptSegment[],
-  delta: Pick<TranscriptUtteranceList, "utterances">,
+  delta: Pick<TranscriptUtteranceList, "settling_required" | "utterances">,
 ): boolean {
+  if (delta.settling_required && held.some((line) => !line.settling_required)) return true;
   if (delta.utterances.length === 0) return false;
-  const overlapping = new Set(held.flatMap((segment) => segment.overlapping_speakers ?? []));
-  if (overlapping.size === 0) return false;
-  const changed = new Map(delta.utterances.map((utterance) => [utterance.id, utterance.speaker]));
-  return held.some(({ id, speaker }) => {
-    const now = id ? changed.get(id) : undefined;
-    return now !== undefined && now !== speaker && overlapping.has(speaker);
+  const brought = new Map(delta.utterances.map((utterance) => [utterance.id, utterance]));
+  const overlapped = held.filter((line) => line.overlapping_speakers?.length && !brought.has(line.id ?? ""));
+  if (overlapped.length === 0) return false;
+  return held.some(({ id, speaker: was }) => {
+    const now = id ? brought.get(id) : undefined;
+    return now !== undefined && now.speaker !== was && overlapped.some((line) =>
+      line.start < now.end && now.start < line.end && line.overlapping_speakers?.includes(was));
   });
 }
 
@@ -208,7 +221,13 @@ export function useLiveTranscript(
     let inFlight = false;
     let readAgain = false;
     let failures = 0;
-    let fullReadDue = true;
+    // Whether the lines held can go on by cursor. If not, only a full read
+    // helps, and one is tried until it succeeds. The other full reads are
+    // spaced by when the last one ended, whether or not it answered, so that
+    // one the server cannot finish does not hold up the text.
+    let cursorHolds = false;
+    let othersChanged = false;
+    let relabelReadAfter = LIVE_TRANSCRIPT_RELABEL_READ_INTERVAL_MS;
     let lastFullReadAt = 0;
     let endedAt = 0;
     let tookMs = 0;
@@ -235,20 +254,25 @@ export function useLiveTranscript(
       }
     };
 
-    const show = (mode: "full" | "delta", delta: TranscriptUtteranceList, askedAt: number) => {
+    const show = (asked: "full" | "delta", delta: TranscriptUtteranceList) => {
       const held = stateRef.current;
-      if (mode === "delta" && held && delta.revision < held.revision) {
+      if (asked === "delta" && held && delta.revision < held.revision) {
         // The events the cursor counted are gone, so it no longer says what
         // changed: the lines were replaced as a whole.
-        fullReadDue = true;
+        cursorHolds = false;
         readAgain = true;
         return;
       }
+      // Lines held at revision 0 are an import's saved words, which have no
+      // events and other ids than the lines that replace them. Those come all
+      // at once: an answer from 0 holds every line.
+      const mode = held?.revision === 0 && delta.utterances.length > 0 ? "full" : asked;
       if (mode === "full") {
-        fullReadDue = false;
-        lastFullReadAt = askedAt;
-      } else if (held && movesOverlapLabels(held.segments, delta)) {
-        fullReadDue = true;
+        cursorHolds = true;
+        othersChanged = false;
+        relabelReadAfter = LIVE_TRANSCRIPT_RELABEL_READ_INTERVAL_MS;
+      } else if (held && changesOtherLines(held.segments, delta)) {
+        othersChanged = true;
       }
 
       const nextState = applyTranscriptDelta({
@@ -307,13 +331,13 @@ export function useLiveTranscript(
       inFlight = true;
       readAgain = false;
       const startedAt = performance.now();
-      const mode = fullReadDue || startedAt - lastFullReadAt >= LIVE_TRANSCRIPT_FULL_READ_INTERVAL_MS
-        ? "full" : "delta";
+      const fullReadAfter = othersChanged ? relabelReadAfter : LIVE_TRANSCRIPT_FULL_READ_INTERVAL_MS;
+      const mode = !cursorHolds || startedAt - lastFullReadAt >= fullReadAfter ? "full" : "delta";
       try {
         const delta = await fetchLines(mode === "delta" ? stateRef.current?.revision : undefined);
         if (cancelled) return;
         failures = 0;
-        show(mode, delta, startedAt);
+        show(mode, delta);
       } catch (error) {
         if (cancelled) return;
         // A poll failure is not worth surfacing over a running meeting: it does
@@ -321,11 +345,12 @@ export function useLiveTranscript(
         // makes up for it.
         console.error("Live transcript poll failed", error);
         failures += 1;
-        fullReadDue = true;
+        if (mode === "full") relabelReadAfter = Math.min(2 * relabelReadAfter, LIVE_TRANSCRIPT_FULL_READ_INTERVAL_MS);
       }
       inFlight = false;
       endedAt = performance.now();
       tookMs = endedAt - startedAt;
+      if (mode === "full") lastFullReadAt = endedAt;
       if (readAgain) void read();
       else scheduleNext();
     };
