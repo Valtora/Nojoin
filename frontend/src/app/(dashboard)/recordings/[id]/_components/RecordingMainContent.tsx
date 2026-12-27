@@ -77,6 +77,7 @@ interface RecordingMainContentProps {
   onBack: () => void;
   // Transcript
   transcriptSegments: TranscriptSegment[];
+  transcriptLoading?: boolean;
   speakerMap: Record<string, string>;
   speakerColors: Record<string, string>;
   globalSpeakers: GlobalSpeaker[];
@@ -198,6 +199,7 @@ export default function RecordingMainContent({
   onTimeUpdate,
   onBack,
   transcriptSegments,
+  transcriptLoading,
   speakerMap,
   speakerColors,
   globalSpeakers,
@@ -360,6 +362,7 @@ export default function RecordingMainContent({
           timelineNotes={timelineNotes}
           noteEdits={noteEdits}
           transcriptSegments={transcriptSegments}
+          transcriptLoading={transcriptLoading}
           currentTime={currentTime}
           isPlaying={isPlaying}
           speakerMap={speakerMap}

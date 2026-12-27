@@ -50,6 +50,11 @@ const delta = (revision = 4, tombstones: string[] = []): TranscriptUtteranceList
   }],
 });
 
+// A finished recording as the page first reads it, with the line in delta().
+const settled = () => recording({
+  transcript: { has_lines: true, lines_revision: 4, segments: [] } as unknown as Recording["transcript"],
+});
+
 const params = Promise.resolve({ id: "rec-1" });
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const mount = () => renderHook(() => {
@@ -61,7 +66,7 @@ const mount = () => renderHook(() => {
 describe("recording detail polling", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    mocks.getRecording.mockReset().mockResolvedValue(recording());
+    mocks.getRecording.mockReset().mockResolvedValue(settled());
     mocks.getRecordingIfChanged.mockReset().mockResolvedValue(null);
     mocks.getTranscript.mockReset().mockResolvedValue(delta());
     mocks.notify.mockReset();
@@ -205,10 +210,10 @@ describe("recording detail polling", () => {
     const { result } = mount();
     await advance(0);
     expect(result.current.live.segments.map((segment) => segment.id)).toEqual(["line"]);
-    mocks.getTranscript.mockResolvedValue(delta(5, ["line"]));
+    mocks.getTranscript.mockReset().mockResolvedValue(delta(5, ["line"]));
     await advance(2_999);
     expect(mocks.getRecording).toHaveBeenCalledTimes(3);
-    expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
+    expect(mocks.getTranscript).not.toHaveBeenCalled();
     await advance(1);
     expect(mocks.getTranscript).toHaveBeenLastCalledWith("rec-1", 4, expect.any(AbortSignal));
     expect(result.current.live.segments).toEqual([]);

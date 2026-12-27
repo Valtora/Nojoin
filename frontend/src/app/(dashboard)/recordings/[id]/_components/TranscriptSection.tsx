@@ -122,6 +122,8 @@ interface TranscriptSectionProps {
   /** The page's note edits, which Your notes shares. */
   noteEdits: NoteEdits;
   transcriptSegments: TranscriptSegment[];
+  /** The recording has lines and the page is still reading them. */
+  transcriptLoading?: boolean;
   currentTime: number;
   isPlaying: boolean;
   speakerMap: Record<string, string>;
@@ -168,6 +170,7 @@ export default function TranscriptSection({
   timelineNotes,
   noteEdits,
   transcriptSegments,
+  transcriptLoading = false,
   currentTime,
   isPlaying,
   speakerMap,
@@ -359,7 +362,9 @@ export default function TranscriptSection({
   // An in-flight recording's polls carry no transcript, so a retained one
   // first paints from its utterances read.
   const loadingRetained = hasRetainedPublication && !transcriptIsAuthoritative;
-  const waitingText = loadingRetained ? "Loading the transcript." : "No transcript available yet.";
+  const waitingText = loadingRetained || transcriptLoading
+    ? "Loading the transcript." : "No transcript available yet.";
+  const hasLines = transcriptSegments.length > 0 || transcriptLoading;
 
   return (
     <div
@@ -390,22 +395,22 @@ export default function TranscriptSection({
         // before failing. The live lines a failed first pass left stay
         // through the retry (#1274).
         hasTranscript={recording.transcript?.retry_keeps_lines !== true &&
-          (transcriptSegments.length > 0 || Boolean(recording.transcript?.text))}
+          (hasLines || Boolean(recording.transcript?.text))}
       />
       {/* A note from the live note box that never saved, or text left in it,
           outlives processing: listed here until saved or discarded. */}
       <RecordingUnsavedNotes
         recordingId={recording.id}
         // With no lines to show a note on its line, every kind is listed here.
-        kinds={transcriptSegments.length > 0 ? LISTED_NOTES : undefined}
+        kinds={hasLines ? LISTED_NOTES : undefined}
         // Files show on their notes' lines, where there are lines.
-        listUploads={transcriptSegments.length === 0}
+        listUploads={!hasLines}
         composerOwnsDraft={inFlightContent !== undefined}
         readEndMs={readEndMs}
         onEmptied={focusSection}
         className="relative mx-4 mt-4 max-h-[40%] shrink-0 overflow-y-auto border-b border-surface-divider pb-3"
       />
-      {transcriptSegments.length > 0 || notes.length > 0 || liveTranscript ? (
+      {!transcriptLoading && (transcriptSegments.length > 0 || notes.length > 0 || liveTranscript) ? (
         <div className="min-h-0 flex-1">
           <TranscriptView
             live={live}
@@ -465,7 +470,7 @@ export default function TranscriptSection({
                 </p>
               )}
             </>
-          ) : failure ? null : transcriptStatus === "completed" ? (
+          ) : failure && !transcriptLoading ? null : transcriptStatus === "completed" && !transcriptLoading ? (
             // Transcription finished and heard nothing: a result, not a wait.
             <p className="text-contrast-helper italic">
               No speech was detected in this recording.

@@ -4,6 +4,7 @@ import { useLiveTranscript, LIVE_TRANSCRIPT_POLL_INTERVAL_MS } from "@/component
 import { useOnDepsChange } from "@/lib/useOnDepsChange";
 import type { Recording } from "@/types";
 
+import type { FirstTranscriptRead } from "./firstTranscriptRead";
 import { hasInFlightTranscriptFeed, isRecordingInFlight } from "./recordingDetailUtils";
 import { useDetailTranscript } from "./useDetailTranscript";
 
@@ -12,6 +13,7 @@ export function useRecordingTranscript(
   recording: Recording | null,
   setRecording: Dispatch<SetStateAction<Recording | null>>,
   localCaptureActive = false,
+  firstRead?: FirstTranscriptRead,
 ) {
   const recordingId = recording?.id ?? null;
   const previousPublicationAvailable = recording?.previous_publication_available === true;
@@ -36,8 +38,9 @@ export function useRecordingTranscript(
     authoritativeEmpty: handoffRequired || hasRetainedPublication,
     inFlight,
     retainedPublication: hasRetainedPublication,
+    firstRead,
   });
-  const { isSettledTranscriptReady, syncTranscriptState } = settled;
+  const { isSettledTranscriptReady, needsAnotherFirstRead, syncTranscriptState } = settled;
   // Once the run has ended and its result is on screen, the recording reads
   // as any other again, polled for later changes.
   const runEnded = hasRetainedPublication && !reprocessPublicationAvailable && !isRecordingInFlight(recording) &&
@@ -82,14 +85,16 @@ export function useRecordingTranscript(
   };
 
   useEffect(() => {
-    if (inFlight || (!handoffRequired && !hasRetainedPublication) || isSettledTranscriptReady) return;
+    if (inFlight || isSettledTranscriptReady) return;
+    if (!handoffRequired && !hasRetainedPublication && !needsAnotherFirstRead) return;
     const interval = setInterval(() => {
       syncTranscriptState("full").catch((error) => {
         console.error("Transcript handoff failed", error);
       });
     }, LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [inFlight, handoffRequired, hasRetainedPublication, isSettledTranscriptReady, syncTranscriptState]);
+  }, [inFlight, handoffRequired, hasRetainedPublication, isSettledTranscriptReady, needsAnotherFirstRead,
+    syncTranscriptState]);
 
   return {
     ...settled,
@@ -97,6 +102,9 @@ export function useRecordingTranscript(
     usesInFlightTranscript,
     hasRetainedPublication,
     transcriptIsAuthoritative: (handoffRequired || hasRetainedPublication) && !usesInFlightTranscript && isSettledTranscriptReady,
+    // The recording is on screen before its lines are.
+    transcriptLoading: !inFlight && !usesInFlightTranscript && !isSettledTranscriptReady &&
+      transcriptSegments.length === 0 && recording?.transcript?.has_lines === true,
     transcriptSegments,
     transcriptSpeakers,
     transcriptSpeakerNames,

@@ -71,6 +71,7 @@ export default function RecordingPage({ params }: PageProps) {
     canPlayback,
     canExport,
     transcriptSegments,
+    transcriptLoading,
     deferredTranscriptUtteranceIds,
     speakerMap,
     speakerColors,
@@ -247,6 +248,7 @@ export default function RecordingPage({ params }: PageProps) {
       onTimeUpdate={handleTimeUpdate}
       onBack={() => navigateToRecordings()}
       transcriptSegments={transcriptSegments}
+      transcriptLoading={transcriptLoading}
       speakerMap={speakerMap}
       speakerColors={speakerColors}
       globalSpeakers={globalSpeakers}

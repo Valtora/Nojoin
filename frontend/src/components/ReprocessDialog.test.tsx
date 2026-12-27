@@ -194,7 +194,7 @@ describe("ReprocessDialog for a failed recording", () => {
 
   it.each([
     ["a failed reprocess kept the transcript", { previous_publication_available: true }],
-    ["lines are left from a run", { transcript: { segments: [{ start: 0, end: 1, speaker: "A", text: "Hi" }] } }],
+    ["lines are left from a run", { transcript: { segments: [], has_lines: true } }],
     ["the recording cannot be read", null],
   ])("warns from the rail when %s", async (_, read) => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});

@@ -75,7 +75,7 @@ interface ReprocessDialogProps {
 const retryReplacesTranscript = (recording: Recording): boolean =>
   recording.transcript?.retry_keeps_lines !== true &&
   (recording.previous_publication_available === true ||
-    (recording.transcript?.segments?.length ?? 0) > 0 ||
+    recording.transcript?.has_lines === true ||
     Boolean(recording.transcript?.text?.trim()));
 
 const RETRY_NOTE =
