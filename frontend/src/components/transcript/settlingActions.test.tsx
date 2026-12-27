@@ -150,4 +150,29 @@ describe("settling line actions", () => {
     await waitFor(() => expect(rename).toHaveBeenCalledWith("LIVE_PROVISIONAL_1", "Alex"));
     expect(rename).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps a name being typed on the newest line while the server rewrites that line", async () => {
+    const rename = vi.fn().mockResolvedValue(undefined);
+    const at = (id: string, start: number, over: Partial<TranscriptSegment> = {}): TranscriptSegment =>
+      ({ ...line(false), id, start, end: start + 2, words: [], ...over });
+    const waiting = { speaker: "UNKNOWN", diarisation_pending: true };
+    const panel = (segments: TranscriptSegment[]) =>
+      <LiveTranscriptPanel hasLoaded onRenameLiveSpeaker={rename} segments={segments} />;
+    const said = at("said", 0, { locked: true, speaker: "LIVE_PROVISIONAL_2" });
+    const view = render(panel([said, at("a", 4), at("a-tail", 6, waiting)]));
+    fireEvent.click(screen.getByRole("button", { name: "Rename Speaker 1" }));
+    const input = within(screen.getByTestId("live-transcript-scroll")).getByRole("combobox");
+    fireEvent.change(input, { target: { value: "Al" } });
+
+    // Each piece of audio replaces the open line and its tail, under new ids.
+    view.rerender(panel([said, at("b", 4.1, { text: "Alpha beta gamma." }), at("b-tail", 7, waiting)]));
+    view.rerender(panel([said, at("c", 4, { text: "Alpha beta gamma delta." }), at("next", 9, { speaker: "LIVE_PROVISIONAL_3" })]));
+
+    expect(screen.getByText("Alpha beta gamma delta.")).toBeInTheDocument();
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveValue("Al");
+    fireEvent.change(input, { target: { value: "Alex" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(rename).toHaveBeenCalledExactlyOnceWith("LIVE_PROVISIONAL_1", "Alex"));
+  });
 });

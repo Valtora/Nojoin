@@ -104,7 +104,8 @@ describe("live transcript behind notice", () => {
   it("holds through several caught-up reads inside one lag cycle of 12 s runs (issue #812)", async () => {
     // Seconds of unread audio each read sees: about 12 s just after a run
     // ends, growing to 24 s before the next. Behind from 20 s.
-    const lags = [20, 12, 14, 18, 20, 12, 14, 18, 20, 12, 14, 18, 20, 12, 14, 18, 20];
+    const lags = Array.from({ length: 49 }, (_, index) =>
+      12 + (8 + index * LIVE_TRANSCRIPT_POLL_INTERVAL_MS / 1000) % 12);
     for (const lag of lags) getTranscriptUtterances.mockResolvedValueOnce(read(lag >= 20));
     render(<LiveTranscriptTab recording={recording()} />);
     await settle();
