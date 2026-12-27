@@ -1,13 +1,15 @@
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import List, Optional
 
 from fastapi import Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import Session, selectinload
 from sqlmodel import select
 
 import backend.api.v1.endpoints.speakers as speakers_module
@@ -59,7 +61,10 @@ from backend.utils.reprocess_publication import reprocess_replacement_running
 from backend.utils.speaker_names.preferences import library_learns_automatically
 from backend.utils.speaker_names.review import link_voice_match
 
-from ..edit_fence import hold_transcript_for_edit
+from ..edit_fence import (
+    forget_rows_read_before_the_fence,
+    hold_transcript_for_edit,
+)
 from .helpers import (
     MEASURED_EXTRACTION_TASK,
     MergeRequest,
@@ -76,6 +81,7 @@ from .helpers import (
 )
 from .people_changes import (
     keep_name_on_naming_acts,
+    lock_person,
     lock_person_and_meetings,
     move_links_to_person,
     rename_person,
@@ -839,6 +845,77 @@ async def split_speaker(
     )
 
 
+def _likeness(person: GlobalSpeaker, speaker: RecordingSpeaker) -> Optional[float]:
+    """How alike two voiceprints are, or None when they cannot be compared.
+
+    One from another extraction version scores on another scale.
+    """
+    if (
+        not person.embedding
+        or not speaker.embedding
+        or not embeddings_are_comparable(person, speaker)
+    ):
+        return None
+    return cosine_similarity(person.embedding, speaker.embedding)
+
+
+@dataclass(frozen=True)
+class _VoiceScan:
+    """A People scan: whose voice it looks for, and what counts as a match."""
+
+    person_id: int
+    others: Sequence[GlobalSpeaker]
+    threshold: float
+
+    def score(
+        self, person: GlobalSpeaker, speaker: RecordingSpeaker
+    ) -> Optional[float]:
+        """The voices' likeness, or None unless it is clearly the person's."""
+        score = _likeness(person, speaker)
+        if score is None or score < self.threshold:
+            return None
+        runner_up_score = max(
+            [0.0, *(_likeness(other, speaker) or 0.0 for other in self.others)]
+        )
+        return score if score - runner_up_score >= MARGIN_OF_VICTORY else None
+
+
+async def _link_scanned_speakers(
+    db: AsyncSession, scan: _VoiceScan, recording_id: int, matched_ids: List[int]
+) -> int:
+    """Link one meeting's matches that still hold once its fence is held.
+
+    Since the scan read them, a speaker may have been named, linked, merged or
+    replaced by a reprocess, and either voice extracted again. Returns how many
+    were linked. The caller commits, which lets go of the meeting and the person.
+    """
+    transcript = await db.run_sync(_load_transcript, recording_id, lock=True)
+    # The pass replacing this meeting's speakers matches the new ones itself.
+    if reprocess_replacement_running(transcript):
+        return 0
+    # A person deleted meanwhile took the links made so far with them.
+    person = await lock_person(db, scan.person_id)
+    forget_rows_read_before_the_fence(db)
+    rows = await db.execute(
+        select(RecordingSpeaker)
+        .where(
+            RecordingSpeaker.id.in_(matched_ids),
+            RecordingSpeaker.global_speaker_id == None,
+        )
+        .order_by(RecordingSpeaker.id)
+    )
+
+    def link(session: Session) -> int:
+        linked = 0
+        for speaker in rows.scalars().all():
+            score = scan.score(person, speaker)
+            if score is not None:
+                linked += link_voice_match(session, speaker, person, score)
+        return linked
+
+    return await db.run_sync(link)
+
+
 @router.post("/{speaker_id}/scan-matches")
 async def scan_for_matches(
     speaker_id: RowId,
@@ -865,7 +942,7 @@ async def scan_for_matches(
         GlobalSpeaker.id != speaker_id,
     )
     all_gs_result = await db.execute(all_gs_stmt)
-    other_global_speakers = all_gs_result.scalars().all()
+    scan = _VoiceScan(speaker_id, all_gs_result.scalars().all(), threshold)
 
     stmt = (
         select(RecordingSpeaker)
@@ -875,56 +952,32 @@ async def scan_for_matches(
             RecordingSpeaker.embedding != None,
             Recording.user_id == current_user.id,
         )
-        # The order a person's rename or merge locks the transcripts in.
         .order_by(RecordingSpeaker.recording_id, RecordingSpeaker.id)
     )
     result = await db.execute(stmt)
-    candidates = result.scalars().all()
+    matches = defaultdict(list)
+    for cand in result.scalars().all():
+        recording = await db.get(Recording, cand.recording_id)
+        if (
+            recording is not None
+            and recording_supports_unified_mutations(recording)
+            and scan.score(speaker, cand) is not None
+        ):
+            matches[cand.recording_id].append(cand.id)
 
     matches_found = 0
-    recordings_updated = set()
-
-    for cand in candidates:
-        recording = await db.get(Recording, cand.recording_id)
-        if recording is None or not recording_supports_unified_mutations(recording):
-            continue
-
-        # A voiceprint from another extraction version scores on another scale.
-        if not cand.embedding or not embeddings_are_comparable(speaker, cand):
-            continue
-
-        score = cosine_similarity(speaker.embedding, cand.embedding)
-        if score < threshold:
-            continue
-
-        runner_up_score = 0.0
-        for other_gs in other_global_speakers:
-            if not other_gs.embedding or not embeddings_are_comparable(other_gs, cand):
-                continue
-            other_score = cosine_similarity(other_gs.embedding, cand.embedding)
-            if other_score > runner_up_score:
-                runner_up_score = other_score
-
-        if (score - runner_up_score) < MARGIN_OF_VICTORY:
-            continue
-
-        # The pass replacing this meeting's speakers matches the new ones itself.
-        transcript = await db.run_sync(_load_transcript, cand.recording_id, lock=True)
-        if reprocess_replacement_running(transcript):
-            continue
-
-        if not await db.run_sync(
-            lambda session: link_voice_match(session, cand, speaker, score)
-        ):
-            continue
-        matches_found += 1
-        recordings_updated.add(cand.recording_id)
-
-    if matches_found > 0:
+    recordings_updated = 0
+    for recording_id, matched_ids in matches.items():
+        linked = await _link_scanned_speakers(db, scan, recording_id, matched_ids)
+        # One meeting at a time: a scan that waited for the next while it held
+        # this one could deadlock with a change to the same person. What is
+        # linked stays linked if a later meeting fails.
         await db.commit()
+        matches_found += linked
+        recordings_updated += bool(linked)
 
     return {
         "success": True,
         "matches_found": matches_found,
-        "recordings_updated": len(recordings_updated),
+        "recordings_updated": recordings_updated,
     }

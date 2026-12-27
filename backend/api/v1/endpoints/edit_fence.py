@@ -12,7 +12,9 @@ from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
+from backend.models.pipeline import TranscriptUtterance
 from backend.models.recording import Recording
+from backend.models.speaker import RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.reprocess_publication import (
@@ -59,3 +61,14 @@ async def hold_transcript_for_edit(
         if transcript is not None:
             await db.refresh(recording, attribute_names=["status"])
     return transcript
+
+
+def forget_rows_read_before_the_fence(db: AsyncSession) -> None:
+    """Have lines and speakers read afresh by an edit that read some earlier.
+
+    A query leaves a row the session still holds as it was first read. Call this
+    before changing any of them, as it drops changes not yet written.
+    """
+    for row in list(db.identity_map.values()):
+        if isinstance(row, (TranscriptUtterance, RecordingSpeaker)):
+            db.expire(row)
