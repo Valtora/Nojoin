@@ -29,8 +29,9 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 
-# What says a load failed for want of a GPU, whatever library says it.
-_GPU_FAULTS = ("cuda", "cudnn", "nvidia")
+# What says a load failed for want of a GPU or of memory, whatever library says
+# it: torch's CPU allocator, the system and C++ each word the second their own way.
+_FAULTS_ELSEWHERE = ("cuda", "cudnn", "nvidia", "allocate memory", "bad_alloc")
 # Models this process has reported as possibly damaged.
 _doubted: set[str] = set()
 
@@ -146,7 +147,9 @@ def _spares_the_files(exc: Exception) -> bool:
     while error is not None and error not in seen:
         seen.append(error)
         text = str(error).lower()
-        if isinstance(error, ImportError) or any(name in text for name in _GPU_FAULTS):
+        if isinstance(error, ImportError) or any(
+            fault in text for fault in _FAULTS_ELSEWHERE
+        ):
             return True
         error = error.__cause__ or error.__context__
     return False

@@ -320,6 +320,15 @@ def _with_evidence(url: str) -> tuple[set[str], set[str]]:
     return {name for name, old in rows if old}, {name for name, old in rows if not old}
 
 
+def _dates(url: str) -> list[str]:
+    """The days lines last changed, which clearing evidence must not move."""
+    with psycopg.connect(url) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT updated_at::date::text FROM transcript_utterances"
+        ).fetchall()
+    return [day for (day,) in rows]
+
+
 def test_the_upgrade_and_the_worker_clear_the_same_meetings(
     scratch_database: str,
 ) -> None:
@@ -333,11 +342,7 @@ def test_the_upgrade_and_the_worker_clear_the_same_meetings(
 
     _alembic(scratch_database, "upgrade", CLEARED)
     assert _with_evidence(scratch_database) == expected
-    with psycopg.connect(scratch_database) as conn:
-        # A new date would have the next restore take every line for a changed one.
-        assert conn.execute(
-            "SELECT DISTINCT updated_at::date::text FROM transcript_utterances"
-        ).fetchall() == [("2026-01-01",)]
+    assert _dates(scratch_database) == ["2026-01-01"]
     _alembic(scratch_database, "downgrade", BEFORE)
     _alembic(scratch_database, "upgrade", "head")
     assert _with_evidence(scratch_database) == expected
@@ -352,3 +357,4 @@ def test_the_upgrade_and_the_worker_clear_the_same_meetings(
     finally:
         engine.dispose()
     assert _with_evidence(scratch_database)[0] == expected[0]
+    assert _dates(scratch_database) == ["2026-01-01"]

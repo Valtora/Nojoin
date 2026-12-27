@@ -56,8 +56,12 @@ def clear_superseded_evidence(session: Session, recording_id: int) -> int:
             col(TranscriptUtterance.state) == TranscriptUtteranceState.SUPERSEDED,
             col(TranscriptUtterance.confidence_payload).is_not(None),
         )
-        # None would be stored as a JSON null, which is a value.
-        .values(confidence_payload=null())
+        .values(
+            # None would be stored as a JSON null, which is a value.
+            confidence_payload=null(),
+            # The line has not changed, so its date stays, as in the migration.
+            updated_at=col(TranscriptUtterance.updated_at),
+        )
     ).rowcount
     session.commit()
     return cleared

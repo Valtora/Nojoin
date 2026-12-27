@@ -6,6 +6,7 @@ the speaker models drop it when a model turns out damaged on first use.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import sys
@@ -271,11 +272,23 @@ def test_a_damaged_model_is_checked_at_the_next_start(loaded, caplog) -> None:
     [
         OutOfMemoryError("Tried to allocate 20.00 MiB"),
         RuntimeError("[ONNXRuntimeError] : Failed to allocate memory for buffer"),
+        RuntimeError("DefaultCPUAllocator: can't allocate memory: 64 bytes"),
+        OSError(errno.ENOMEM, "Cannot allocate memory"),
+        RuntimeError("std::bad_alloc"),
         RuntimeError("Found no NVIDIA driver on your system"),
         ImportError("libcudnn.so.9: cannot open shared object file"),
         None,
     ],
-    ids=["torch-memory", "onnx-memory", "no-gpu", "no-library", "loads"],
+    ids=[
+        "torch-memory",
+        "onnx-memory",
+        "torch-cpu-memory",
+        "system-memory",
+        "cpp-memory",
+        "no-gpu",
+        "no-library",
+        "loads",
+    ],
 )
 def test_a_load_the_files_did_not_fail_keeps_the_receipt(loaded, caplog, error) -> None:
     _start()
