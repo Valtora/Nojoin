@@ -29,10 +29,12 @@ from backend.utils.speaker_names.events import UserNameAct, record_user_link
 from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
 from backend.utils.transcript_change import change_sequence_bump
 
+from ..edit_fence import hold_transcript_for_edit
 from .helpers import (
     MEASURED_EXTRACTION_TASK,
     VoiceprintAction,
     VoiceprintResult,
+    _begin_speaker_edit,
     _get_owned_recording,
     _load_segments_for_speaker_work,
     _require_recording_speaker_mutations_supported,
@@ -177,6 +179,8 @@ async def extract_voiceprint(
             status_code=500, detail="Failed to extract voiceprint from audio segments"
         )
 
+    # Only now, so that nothing waited for the extraction to end.
+    await hold_transcript_for_edit(db, recording)
     embedding = voiceprint.embedding
     rec_speaker.embedding = embedding
     rec_speaker.embedding_version = EMBEDDING_METHOD_VERSION
@@ -248,7 +252,7 @@ async def apply_voiceprint_action(
     Apply a voiceprint action after extraction.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
 
     statement = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id,
@@ -294,8 +298,8 @@ async def apply_voiceprint_action(
         new_gs = GlobalSpeaker(name=action.new_speaker_name, user_id=current_user.id)
         library_update = offer_linked_voiceprint(new_gs, rec_speaker, alpha=0.3)
         db.add(new_gs)
-        await db.commit()
-        await db.refresh(new_gs)
+        # Not committed yet, which would let go of the fence before the link.
+        await db.flush()
 
         rec_speaker.global_speaker_id = new_gs.id
         rec_speaker.name = new_gs.name
@@ -367,7 +371,7 @@ async def delete_voiceprint(
     Delete the voiceprint (embedding) from a RecordingSpeaker.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
 
     statement = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id,
@@ -532,6 +536,8 @@ async def extract_all_voiceprints(
             }
         )
 
+    # Only now, so that nothing waited for the extractions to end.
+    await hold_transcript_for_edit(db, recording)
     await db.commit()
 
     all_speakers_list = [

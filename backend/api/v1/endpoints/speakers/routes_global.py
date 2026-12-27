@@ -53,10 +53,13 @@ from backend.services.person_meetings import (
 from backend.services.recording_identity_service import get_recordings_by_public_ids
 from backend.services.tag_ownership import require_own_tag_ids
 from backend.utils.canonical_pipeline import build_transcript_segments_for_read
+from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.embedding_audio import select_recording_audio_for_embedding
+from backend.utils.reprocess_publication import reprocess_replacement_running
 from backend.utils.speaker_names.preferences import library_learns_automatically
 from backend.utils.speaker_names.review import link_voice_match
 
+from ..edit_fence import hold_transcript_for_edit
 from .helpers import (
     MEASURED_EXTRACTION_TASK,
     MergeRequest,
@@ -728,6 +731,10 @@ async def split_speaker(
         new_speaker, new_speaker_voiceprints, new_speaker_links
     )
     db.add(new_speaker)
+    # Only now, so that nothing waited for the extractions to end, and by id, the
+    # order a person's rename or merge locks the transcripts in.
+    for rec in sorted(recordings, key=lambda recording: recording.id):
+        await hold_transcript_for_edit(db, rec)
     # The split label's linked speaker must exist before canonical writes
     # resolve it, or they create an unlinked placeholder speaker instead.
     await db.flush()
@@ -899,6 +906,11 @@ async def scan_for_matches(
                 runner_up_score = other_score
 
         if (score - runner_up_score) < MARGIN_OF_VICTORY:
+            continue
+
+        # The pass replacing this meeting's speakers matches the new ones itself.
+        transcript = await db.run_sync(_load_transcript, cand.recording_id, lock=True)
+        if reprocess_replacement_running(transcript):
             continue
 
         if not await db.run_sync(
