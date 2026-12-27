@@ -24,6 +24,7 @@ from backend.tests.sqlite_schemas import (
     RECORDING_IMPORT_FILES_SCHEMA,
     SHARING_SCHEMAS,
     TIMELINE_NOTES_SCHEMA,
+    TRANSCRIPT_UTTERANCES_SCHEMA,
 )
 
 TRUSTED_ORIGIN = "https://nojoin.example.com"
@@ -383,6 +384,7 @@ async def test_session_maker() -> sessionmaker:
         await connection.execute(text(DOCUMENTS_SCHEMA))
         await connection.execute(text(CONTEXT_CHUNKS_SCHEMA))
         await connection.execute(text(TIMELINE_NOTES_SCHEMA))
+        await connection.execute(text(TRANSCRIPT_UTTERANCES_SCHEMA))
 
     try:
         yield session_maker

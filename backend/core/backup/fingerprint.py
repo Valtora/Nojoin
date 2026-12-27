@@ -39,6 +39,9 @@ from backend.core.backup.plans import (
     _resolve_source_audio_path,
 )
 from backend.core.backup.records import _redact_sensitive_data
+from backend.utils.canonical_pipeline.live_compatibility import (
+    rows_are_the_transcript_clause,
+)
 
 FINGERPRINT_IGNORED_TABLES: Dict[str, str] = {
     "calendar_events": (
@@ -177,10 +180,8 @@ def _carried_row_digests(session: Session, dialect: str) -> Dict[str, List[Any]]
     event = runtime.SpeakerNameEvent
     utterance = runtime.TranscriptUtterance
     transcript = runtime.Transcript
-    state = transcript.settling_state
     settling_recordings = select(transcript.recording_id).where(
-        state["eligible"].as_boolean().is_(True),
-        state["policy"]["enabled"].as_boolean().is_(True),
+        rows_are_the_transcript_clause(transcript.settling_state)
     )
     return {
         "speaker_name_events": _table_digest(

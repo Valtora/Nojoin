@@ -17,6 +17,7 @@ from sqlmodel import Session, select
 from backend.core.backup import runtime
 from backend.models.transcript import Transcript
 from backend.utils.canonical_pipeline import serialize_canonical_utterances
+from backend.utils.canonical_pipeline.live_compatibility import rows_are_the_transcript
 from backend.utils.speaker_names.durability import (
     rebuild_name_anchor_rows,
     restore_name_anchors,
@@ -58,10 +59,7 @@ def project_live_transcript_rows(session: Session, rows: list[dict[str, Any]]) -
             anchors = snapshot_name_anchors(session, row["recording_id"])
             if anchors:
                 row[ARCHIVED_NAME_ANCHORS_KEY] = anchors
-        if (
-            not state.get("eligible")
-            or state.get("policy", {}).get("enabled") is not True
-        ):
+        if not rows_are_the_transcript(state):
             continue
         segments = serialize_canonical_utterances(
             session,

@@ -23,6 +23,9 @@ from backend.models.transcript import Transcript
 from backend.services.person_meetings import counted_speaker
 from backend.utils.canonical_pipeline.background import foreground_line_clause
 from backend.utils.canonical_pipeline.constants import active_line_clause
+from backend.utils.canonical_pipeline.live_compatibility import (
+    rows_are_the_transcript_clause,
+)
 
 LIKE_ESCAPE = "\\"
 # A phrase's words each have to be on some line before the joined transcript
@@ -59,15 +62,6 @@ def _contains(
     term: str,
 ) -> ColumnElement[bool]:
     return column.ilike(like_pattern(term), escape=LIKE_ESCAPE)
-
-
-def _settling_marked() -> ColumnElement[bool]:
-    """A capture whose canonical lines, not the snapshot, are its transcript."""
-    state = col(Transcript.settling_state)
-    return and_(
-        state["eligible"].as_boolean().is_(True),
-        state["policy"]["enabled"].as_boolean().is_(True),
-    )
 
 
 def _active_line_contains(term: str) -> ColumnElement[bool]:
@@ -151,7 +145,10 @@ def _transcript_contains(term: str) -> ColumnElement[bool]:
         .where(
             case(
                 (
-                    or_(_settling_marked(), _has_background()),
+                    or_(
+                        rows_are_the_transcript_clause(col(Transcript.settling_state)),
+                        _has_background(),
+                    ),
                     _canonical_text_contains(term),
                 ),
                 else_=_contains(col(Transcript.text), term),

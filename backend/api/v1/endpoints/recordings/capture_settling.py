@@ -47,11 +47,6 @@ async def close_live_words(
         return
     if not state.get("last_decode_id"):
         # Nothing was heard since the last Resume, so there is nothing to lock.
-        # A silent step can still have dropped the lines the pause stored.
-        if lines_kept_in_rows_only(transcript):
-            await db.run_sync(
-                refresh_transcript_projection_from_canonical, recording_id
-            )
         return
     from backend.utils.canonical_pipeline.live_settling import close_live_settling
 
@@ -69,12 +64,16 @@ async def seal_live_settling(
 
     Stop calls this under the audio lock it already holds, before it touches
     the chunk and window rows. Publishers hold Transcript only for their short
-    publication, so the wait is brief. Returns the locked transcript.
+    publication, so the wait is brief. A capture that kept its lines in the rows
+    alone has their copy stored here, paused or not. Returns the locked
+    transcript.
     """
     transcript = await db.run_sync(
         lambda session: _load_transcript(session, recording.id, lock=True)
     )
     await close_live_words(db, transcript, recording.id)
+    if transcript is not None and lines_kept_in_rows_only(transcript):
+        await db.run_sync(refresh_transcript_projection_from_canonical, recording.id)
     update_capture_settling_state(
         transcript,
         capture_epoch=recording.capture_epoch,

@@ -18,7 +18,11 @@ from sqlalchemy.orm import Session, sessionmaker
 from backend.api import deps
 from backend.api.deps import get_db
 from backend.tests.shared_app import shared_api_app
-from backend.tests.sqlite_schemas import RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA
+from backend.tests.sqlite_schemas import (
+    RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
+    RECORDING_SPEAKERS_SCHEMA,
+    TRANSCRIPT_UTTERANCES_SCHEMA,
+)
 
 TRUSTED_ORIGIN = "https://nojoin.example.com"
 BASE_URL = TRUSTED_ORIGIN
@@ -260,6 +264,9 @@ async def test_session_maker(sqlite_urls) -> sessionmaker:
         await connection.execute(text(RECORDING_AUDIO_CHUNKS_SCHEMA))
         await connection.execute(text(RECORDING_AUDIO_WINDOW_MANIFESTS_SCHEMA))
         await connection.execute(text(RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA))
+        # Stop stores the copy of the lines, and reads both to do so.
+        await connection.execute(text(RECORDING_SPEAKERS_SCHEMA))
+        await connection.execute(text(TRANSCRIPT_UTTERANCES_SCHEMA))
 
     try:
         yield session_maker

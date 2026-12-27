@@ -30,6 +30,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - In a long meeting, new lines reach the live transcript sooner, and the database work of each live transcription step takes about half the time it did after three hours (#1375).
 - Correcting a line during a long recording no longer makes the live transcript fall behind for the rest of the meeting (#1377).
+- Correcting a line while a long recording is paused takes effect at once instead of after several seconds, and pausing is quicker (#1383).
 - Live text shows about a second sooner after it is spoken. Three hours into a meeting, an open page downloads under 1 MB a minute instead of about 14 MB, and audio uploads no longer wait while pages read the whole transcript again (#1381).
 - While recording, the box for naming a speaker on the newest line stays open as more speech arrives. It used to close after about two seconds and lose the name (#1381).
 
