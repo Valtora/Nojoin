@@ -306,11 +306,12 @@ def _models_are_being_prepared() -> bool:
     """Whether a preparation is queued or running, however long it was silent.
 
     Its progress record says so while it waits in the queue, but expires in the
-    middle of a slow download. The claim lasts as long as the download.
+    middle of a slow download. The claim lasts as long as the download. It is
+    released just after the record says the end, when the page reads the list.
     """
     progress = get_download_progress("core")
-    if progress and progress.get("status") == "downloading":
-        return True
+    if progress:
+        return progress.get("status") == "downloading"
     return is_held(PREPARATION_RUN_CLAIM)
 
 

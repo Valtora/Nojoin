@@ -29,7 +29,10 @@ from backend.models.recording import (
 )
 from backend.models.user import User
 from backend.services import unused_models
-from backend.services.model_preparation import PREPARATION_REQUEST_CLAIM
+from backend.services.model_preparation import (
+    PREPARATION_REQUEST_CLAIM,
+    PREPARATION_RUN_CLAIM,
+)
 from backend.tests.hf_cache_layout import (
     COMMIT,
     onnx_asr_files,
@@ -247,6 +250,14 @@ def test_a_download_that_outlasts_its_progress_record_still_counts(
 
     assert during == [{"canary", "parakeet-int8"}]
     assert "whisper-turbo" in _listed()
+
+
+def test_a_finished_preparation_lists_its_model_again_at_once(config, cache):
+    """The page reads the list once when the end is written, claim still held."""
+    with single_flight(PREPARATION_RUN_CLAIM, ttl_seconds=60):
+        set_download_progress(100, "Model preparation complete.", status="complete")
+
+        assert "whisper-turbo" in _listed()
 
 
 def test_what_choosing_it_again_downloads(config, cache):
