@@ -39,11 +39,8 @@ from backend.utils.generation_claim import generation_active
 from backend.utils.held_processing_step import hold_processing_step
 from backend.utils.languages import validate_transcription_language
 from backend.utils.recording_storage import delete_recording_artifacts_after_commit
-from backend.utils.reprocess_publication import (
-    REPROCESS_RUNNING_MESSAGE,
-    reprocess_replacement_running,
-)
 
+from ..edit_fence import hold_transcript_for_edit
 from .helpers import (
     _get_owned_calendar_event,
     _get_owned_recording,
@@ -443,14 +440,11 @@ async def infer_speakers_for_recording(
     before its audio was assembled (issue #832).
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
+    # The transcript before the row, as a reprocess takes them. The pass replacing
+    # a retained transcript resolves its speakers itself, so this is refused then.
+    transcript = await hold_transcript_for_edit(db, recording)
     # Locked, so two requests cannot both find it PROCESSED and start two runs.
     await db.refresh(recording, with_for_update=True)
-    transcript = await db.run_sync(
-        lambda session: _load_transcript(session, recording.id)
-    )
-    # The pass replacing a retained transcript resolves its speakers itself.
-    if reprocess_replacement_running(transcript):
-        raise HTTPException(status_code=409, detail=REPROCESS_RUNNING_MESSAGE)
     if recording.status != RecordingStatus.PROCESSED:
         raise HTTPException(
             status_code=409,

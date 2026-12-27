@@ -25,10 +25,6 @@ from backend.services.recording_identity_service import get_recording_by_public_
 from backend.utils.capture_markers import edit_around_capture_markers
 from backend.utils.live_speaker_labels import speaker_prompt_name
 from backend.utils.notes_save import NOTES_BUSY_CODE, NOTES_BUSY_MESSAGE
-from backend.utils.reprocess_publication import (
-    REPROCESS_RUNNING_MESSAGE,
-    reprocess_replacement_running,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -90,16 +86,6 @@ async def _get_recording_transcript(
     statement = select(Transcript).where(Transcript.recording_id == recording_id)
     result = await db.execute(statement)
     return result.scalar_one_or_none()
-
-
-def _refuse_while_reprocess_runs(transcript: Transcript | None) -> None:
-    """Refuse an edit the running reprocess would delete when it publishes.
-
-    The pass replaces the retained lines, speakers and edit history in one
-    transaction, so an edit accepted now would answer 200 and then vanish.
-    """
-    if reprocess_replacement_running(transcript):
-        raise HTTPException(status_code=409, detail=REPROCESS_RUNNING_MESSAGE)
 
 
 def _require_recording_transcript_mutations_supported(recording: Recording) -> None:

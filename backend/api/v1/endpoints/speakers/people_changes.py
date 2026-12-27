@@ -73,7 +73,7 @@ async def _lock_linked_transcripts(db: AsyncSession, person_id: int) -> None:
     )
 
 
-async def _lock_person(
+async def lock_person(
     db: AsyncSession, person_id: int, *, deleting: bool = False
 ) -> GlobalSpeaker:
     """The person as of the lock, or a 404 when another request removed them.
@@ -99,7 +99,7 @@ async def lock_person_and_meetings(
 ) -> GlobalSpeaker:
     """Hold a person with their linked meetings, and read them as of the lock."""
     await _lock_linked_transcripts(db, person_id)
-    return await _lock_person(db, person_id, deleting=deleting)
+    return await lock_person(db, person_id, deleting=deleting)
 
 
 def _shows_its_own_name(session: Session, link: RecordingSpeaker) -> bool:
@@ -308,7 +308,7 @@ async def move_links_to_person(
     owner_id = target.user_id
     await _lock_linked_transcripts(db, source_id)
     for person_id in sorted((source_id, target_id)):
-        await _lock_person(db, person_id, deleting=person_id == source_id)
+        await lock_person(db, person_id, deleting=person_id == source_id)
 
     links = (
         await db.execute(

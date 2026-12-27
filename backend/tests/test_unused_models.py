@@ -20,7 +20,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session
 
 from backend import preload_models
-from backend.core.single_flight import single_flight
+from backend.core.single_flight import claim, single_flight
 from backend.models.recording import (
     STALLED_CAPTURE_AFTER,
     ClientStatus,
@@ -32,6 +32,7 @@ from backend.services import unused_models
 from backend.services.model_preparation import (
     PREPARATION_REQUEST_CLAIM,
     PREPARATION_RUN_CLAIM,
+    PREPARATION_RUN_TTL_S,
 )
 from backend.tests.hf_cache_layout import (
     COMMIT,
@@ -50,6 +51,7 @@ from backend.utils.download_progress import (
 )
 from backend.utils.onnx_asr_cache import ONNX_ASR_MODELS
 from backend.utils.time import utc_now
+from backend.worker.tasks import system
 
 importlib.import_module("backend.models.registry")
 
@@ -250,6 +252,58 @@ def test_a_download_that_outlasts_its_progress_record_still_counts(
 
     assert during == [{"canary", "parakeet-int8"}]
     assert "whisper-turbo" in _listed()
+
+
+def test_the_model_being_downloaded_cannot_be_deleted_however_long_it_takes(
+    cache, monkeypatch, fake_single_flight, fast_renewal
+):
+    """Two hours in, the claim is still renewed and no progress record is left."""
+    arriving = cache.parent.parent / "whisper/large-v3-turbo.pt"
+
+    def delete():
+        return system.delete_model_task.run(model_name="whisper", variant="turbo")
+
+    with single_flight(PREPARATION_RUN_CLAIM, ttl_seconds=PREPARATION_RUN_TTL_S):
+        fake_single_flight.pass_time(7200)
+        assert delete() == {
+            "status": "forbidden",
+            "message": unused_models.PREPARING_MESSAGE,
+        }
+        assert arriving.exists()
+
+    assert delete()["status"] == "deleted"
+    assert not arriving.exists()
+
+
+@pytest.mark.parametrize("model", ["nemotron", "forced_aligner", "unused"])
+def test_a_model_with_a_guard_of_its_own_need_not_wait_for_the_downloads(
+    model, monkeypatch, fake_single_flight
+):
+    """No preparation writes it without that guard, and one can run for hours."""
+    monkeypatch.setattr(
+        "backend.preload_models.delete_model", lambda *_args, **_kwargs: True
+    )
+
+    with single_flight(PREPARATION_RUN_CLAIM, ttl_seconds=PREPARATION_RUN_TTL_S):
+        assert system.delete_model_task.run(model_name=model)["status"] == "deleted"
+
+
+def test_what_a_killed_worker_left_can_be_cleared_within_a_minute(
+    config, cache, fake_single_flight
+):
+    """Its progress record says "downloading" for an hour, and does not count."""
+    partial = write_hf_repo(cache, PARAKEET_REPO, onnx_asr_files("parakeet", None))
+    (partial / "snapshots" / COMMIT / ENCODER).unlink()
+    assert claim(PREPARATION_RUN_CLAIM, ttl_seconds=PREPARATION_RUN_TTL_S)
+    set_download_progress(60, "Preparing Parakeet...", stage="parakeet")
+
+    def delete():
+        return system.delete_model_task.run(model_name="parakeet")["status"]
+
+    assert delete() == "forbidden"
+    fake_single_flight.advance(60)
+    assert delete() == "deleted"
+    assert not partial.exists()
 
 
 def test_a_finished_preparation_lists_its_model_again_at_once(config, cache):
