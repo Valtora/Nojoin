@@ -2,8 +2,8 @@
 
 The pass deletes the retained lines, speakers and edit history when it
 publishes, so an edit accepted while it runs would answer 200 and then vanish.
-Each transcript and per-recording speaker route, which the MCP tools call
-too, answers 409 instead.
+Each route that changes lines or a recording's speakers, which the MCP tools
+call too, answers 409 instead, also when the reprocess starts while it waits.
 """
 
 from __future__ import annotations
@@ -19,7 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from sqlmodel import Session, select
 
 from backend.api.v1.endpoints.recordings import helpers as recordings_helpers
+from backend.api.v1.endpoints.recordings import routes_actions
 from backend.api.v1.endpoints.speakers import (
+    routes_global,
     routes_name_review,
     routes_recording,
     routes_voiceprint,
@@ -47,9 +49,9 @@ from backend.api.v1.endpoints.transcripts.helpers import (
     TranscriptUtteranceSplit,
     TranscriptUtteranceTextPatch,
 )
-from backend.models.pipeline import TranscriptUtterance
-from backend.models.recording import Recording
-from backend.models.speaker import RecordingSpeaker
+from backend.models.pipeline import SpeakerCorrectionEvent, TranscriptUtterance
+from backend.models.recording import Recording, RecordingStatus
+from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.tests.test_canonical_publication_fence import SCHEMA, Database
@@ -58,6 +60,7 @@ from backend.tests.test_canonical_publication_fence import (
 )
 from backend.tests.test_capture_stop_publication import _wait_for_lock_wait
 from backend.tests.test_reprocess_retention_api import _reset, _seed_previous
+from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.reprocess_publication import REPROCESS_RUNNING_MESSAGE
 
 Edit = Callable[[str, AsyncSession, User], Awaitable[Any]]
@@ -65,6 +68,28 @@ Edit = Callable[[str, AsyncSession, User], Awaitable[Any]]
 LINE = "fence-a"
 SPEAKER = "SPEAKER_00"
 EDITOR = "editing-tab"
+
+
+async def _link_extracted_voice(rid: str, db: AsyncSession, user: User) -> Any:
+    speaker = (await db.execute(select(RecordingSpeaker))).scalar_one()
+    speaker.embedding = [1.0, 0.0]
+    await db.commit()
+    action = VoiceprintAction(action="create_new", new_speaker_name="Alice Example")
+    return await routes_voiceprint.apply_voiceprint_action(
+        rid, SPEAKER, action, db, user
+    )
+
+
+async def _split_person(rid: str, db: AsyncSession, user: User) -> Any:
+    person = GlobalSpeaker(name="Blair Example", user_id=user.id)
+    db.add(person)
+    await db.flush()
+    request = SpeakerSplitRequest(
+        new_speaker_name="Alice Example",
+        segments=[SegmentSelection(recording_id=rid, start=20, end=29)],
+    )
+    return await routes_global.split_speaker(person.id, request, db, user)
+
 
 EDITS: dict[str, Edit] = {
     # MCP's correct_utterance_text and correct_utterance_speaker share these.
@@ -134,8 +159,7 @@ EDITS: dict[str, Edit] = {
             current_user=user,
         )
     ),
-    # Every per-recording speaker route shares one guard. MCP's
-    # set_speaker_name calls the first.
+    # MCP's set_speaker_name calls this.
     "speaker name": lambda rid, db, user: (
         routes_recording.apply_recording_speaker_update(
             rid,
@@ -183,16 +207,35 @@ EDITS: dict[str, Edit] = {
     "voiceprint extract": lambda rid, db, user: routes_voiceprint.extract_voiceprint(
         rid, SPEAKER, db, user
     ),
-    "voiceprint apply": lambda rid, db, user: routes_voiceprint.apply_voiceprint_action(
-        rid, SPEAKER, VoiceprintAction(action="local_only"), db, user
-    ),
+    "voiceprint apply": _link_extracted_voice,
     "voiceprint delete": lambda rid, db, user: routes_voiceprint.delete_voiceprint(
         rid, SPEAKER, db, user
     ),
     "voiceprints extract all": lambda rid, db, user: (
         routes_voiceprint.extract_all_voiceprints(rid, db, user)
     ),
+    "person split": _split_person,
+    "speaker inference": lambda rid, db, user: (
+        routes_actions.infer_speakers_for_recording(rid, db, user)
+    ),
 }
+
+
+@pytest.fixture(autouse=True)
+def extracted_voice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker's answer to each voiceprint extraction."""
+
+    class Extraction:
+        id = "extraction"
+
+        def get(self, timeout: int) -> dict[str, Any]:
+            return {"embedding": [1.0, 0.0], "speech_seconds": 25.0}
+
+    async def dispatch(*_args: Any, **_kwargs: Any) -> Extraction:
+        return Extraction()
+
+    for routes in (routes_actions, routes_global, routes_voiceprint):
+        monkeypatch.setattr(routes, "dispatch_task", dispatch)
 
 
 def _snapshot(engine: Engine, recording_id: int) -> dict[str, Any]:
@@ -212,17 +255,20 @@ def _snapshot(engine: Engine, recording_id: int) -> dict[str, Any]:
                 ).all()
             ),
             "speakers": sorted(
-                (speaker.diarization_label, speaker.name, speaker.local_name)
+                (
+                    speaker.diarization_label,
+                    speaker.name,
+                    speaker.local_name,
+                    speaker.color,
+                )
                 for speaker in session.exec(
                     select(RecordingSpeaker).where(
                         RecordingSpeaker.recording_id == recording_id
                     )
                 ).all()
             ),
+            "people": sorted(session.exec(select(GlobalSpeaker.name)).all()),
         }
-
-
-LINE_EDITS = list(EDITS)[: list(EDITS).index("speaker background") + 1]
 
 
 def _api_engine(engine: Engine, tab: str) -> AsyncEngine:
@@ -264,13 +310,14 @@ def test_edits_wait_for_a_running_reprocess(
     assert _snapshot(engine, recording_id) == before
 
 
-@pytest.mark.parametrize("edit", LINE_EDITS)
-def test_a_line_edit_that_waited_for_a_reprocess_to_start_is_refused(
+@pytest.mark.parametrize("edit", list(EDITS))
+def test_an_edit_that_waited_for_a_reprocess_to_start_is_refused(
     publication_database: Database, edit: str
 ) -> None:
     """It read "not running" before the row lock that the reprocess held."""
     engine, recording_id, _ = publication_database
     _seed_previous(engine, recording_id)
+    before = _snapshot(engine, recording_id)
 
     async def race() -> HTTPException:
         async_engine = _api_engine(engine, "reprocess")
@@ -291,3 +338,92 @@ def test_a_line_edit_that_waited_for_a_reprocess_to_start_is_refused(
     refused = asyncio.run(race())
 
     assert (refused.status_code, refused.detail) == (409, REPROCESS_RUNNING_MESSAGE)
+    assert _snapshot(engine, recording_id) == before
+
+
+def test_a_people_scan_passes_over_a_meeting_whose_reprocess_starts_meanwhile(
+    publication_database: Database,
+) -> None:
+    """The scan covers every meeting, so it goes on without this one."""
+    engine, recording_id, _ = publication_database
+    speaker_id = _seed_previous(engine, recording_id)
+    with Session(engine) as session:
+        speaker = session.get_one(RecordingSpeaker, speaker_id)
+        speaker.embedding = [1.0, 0.0]
+        owner_id = session.get_one(Recording, recording_id).user_id
+        person = GlobalSpeaker(
+            name="Alice Example", user_id=owner_id, embedding=[1.0, 0.0]
+        )
+        session.add(person)
+        session.commit()
+        person_id = person.id
+
+    async def scan() -> dict[str, Any]:
+        async_engine = _api_engine(engine, EDITOR)
+        try:
+            async with AsyncSession(async_engine, expire_on_commit=False) as session:
+                owner = await session.get_one(User, owner_id)
+                return await routes_global.scan_for_matches(
+                    person_id, db=session, current_user=owner
+                )
+        finally:
+            await async_engine.dispose()
+
+    async def race() -> dict[str, Any]:
+        async_engine = _api_engine(engine, "reprocess")
+        try:
+            async with AsyncSession(async_engine) as starting:
+                await recordings_helpers._reset_generated_recording_state(
+                    starting, recording_id
+                )
+                scanning = asyncio.create_task(scan())
+                await asyncio.to_thread(_wait_for_lock_wait, engine, EDITOR)
+                await starting.commit()
+            return await scanning
+        finally:
+            await async_engine.dispose()
+
+    assert asyncio.run(race())["matches_found"] == 0
+    with Session(engine) as session:
+        assert session.get_one(RecordingSpeaker, speaker_id).global_speaker_id is None
+    # Once it has ended, the same scan links the speaker.
+    with Session(engine) as session:
+        _load_transcript(session, recording_id, lock=True).complete_transcription()
+        session.commit()
+    assert asyncio.run(scan())["matches_found"] == 1
+
+
+def test_an_edit_that_waited_for_processing_to_end_finds_the_meeting_processed(
+    publication_database: Database,
+) -> None:
+    """The status, read before the wait, decides whether canonical lines lead."""
+    engine, recording_id, _ = publication_database
+    _seed_previous(engine, recording_id)
+    with Session(engine) as session:
+        session.get_one(Recording, recording_id).status = RecordingStatus.PROCESSING
+        session.commit()
+
+    async def rename() -> None:
+        async_engine = _api_engine(engine, EDITOR)
+        try:
+            async with AsyncSession(async_engine, expire_on_commit=False) as session:
+                recording = await session.get_one(Recording, recording_id)
+                owner = await session.get_one(User, recording.user_id)
+                await EDITS["speaker name"](recording.public_id, session, owner)
+        finally:
+            await async_engine.dispose()
+
+    async def race() -> None:
+        with Session(engine) as ending:
+            _load_transcript(ending, recording_id, lock=True)
+            ending.get_one(Recording, recording_id).status = RecordingStatus.PROCESSED
+            attempt = asyncio.create_task(rename())
+            await asyncio.to_thread(_wait_for_lock_wait, engine, EDITOR)
+            ending.commit()
+        await attempt
+
+    asyncio.run(race())
+
+    with Session(engine) as session:
+        # Only a change made through the canonical lines records one here.
+        assert len(session.exec(select(SpeakerCorrectionEvent)).all()) == 1

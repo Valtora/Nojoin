@@ -1,4 +1,5 @@
 import logging
+from typing import Any
 
 from fastapi import Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -8,6 +9,7 @@ from sqlmodel import select
 import backend.api.v1.endpoints.speakers as speakers_module
 from backend.api.deps import get_current_user, get_db
 from backend.core.task_dispatch import dispatch_task
+from backend.models.recording import Recording
 from backend.models.recording_public import LibraryVoiceprintRead
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
@@ -29,12 +31,17 @@ from backend.utils.speaker_names.events import UserNameAct, record_user_link
 from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
 from backend.utils.transcript_change import change_sequence_bump
 
+from ..edit_fence import (
+    forget_rows_read_before_the_fence,
+    hold_transcript_for_edit,
+)
 from .helpers import (
     MEASURED_EXTRACTION_TASK,
     VoiceprintAction,
     VoiceprintResult,
+    _begin_speaker_edit,
     _get_owned_recording,
-    _load_segments_for_speaker_work,
+    _read_segments_for_speaker_work,
     _require_recording_speaker_mutations_supported,
 )
 from .router import router
@@ -43,6 +50,10 @@ logger = logging.getLogger(__name__)
 
 BACKGROUND_VOICEPRINT_DETAIL = (
     "This speaker is in the background. Restore it before working with its voiceprint."
+)
+SPEAKER_CHANGED_DETAIL = (
+    "The recording's speakers changed while the voiceprint was being extracted, "
+    "so it was not saved. Please try again."
 )
 
 
@@ -79,9 +90,8 @@ async def _judge_extracted_voiceprint(
     take minutes, so the link is read again first: if a rename moved the
     speaker to someone else meanwhile, the verdict is for them.
     """
-    # Read without flushing: extract-all commits once, after every speaker,
-    # and a flush here would hold each judged speaker's row lock until then.
-    # The person is read again too: extract-all loaded everyone first.
+    # Read without flushing, so that judging itself locks no row. The person is
+    # read again too: extract-all loaded everyone first.
     with db.no_autoflush:
         await db.refresh(rec_speaker, ["global_speaker_id", "drift_refusals"])
         person = (
@@ -92,6 +102,42 @@ async def _judge_extracted_voiceprint(
             else None
         )
     judge_drift(rec_speaker, person)
+
+
+async def _speakers_after_extraction(
+    db: AsyncSession, recording: Recording, speaker_ids: list[int]
+) -> dict[int, RecordingSpeaker]:
+    """Hold the recording's fence, and read again the speakers a voice is for.
+
+    The worker can take minutes, and nothing waited for it. A speaker merged
+    into another or put in the background meanwhile takes no voiceprint and is
+    left out. When none is left, as after a reprocess that replaced them all,
+    the extraction is refused with a 409.
+    """
+    await hold_transcript_for_edit(db, recording)
+    forget_rows_read_before_the_fence(db)
+    rows = await db.execute(
+        select(RecordingSpeaker).where(
+            RecordingSpeaker.id.in_(speaker_ids),
+            RecordingSpeaker.merged_into_id.is_(None),
+            RecordingSpeaker.is_background.is_(False),
+        )
+    )
+    speakers = {int(speaker.id or 0): speaker for speaker in rows.scalars().all()}
+    if not speakers:
+        raise HTTPException(status_code=409, detail=SPEAKER_CHANGED_DETAIL)
+    return speakers
+
+
+async def _save_extracted_voiceprint(
+    db: AsyncSession, rec_speaker: RecordingSpeaker, voiceprint: RecordingVoiceprint
+) -> None:
+    """Give a speaker its extracted voiceprint, with the drift guard's verdict."""
+    rec_speaker.embedding = voiceprint.embedding
+    rec_speaker.embedding_version = EMBEDDING_METHOD_VERSION
+    rec_speaker.embedding_speech_seconds = voiceprint.speech_seconds
+    await _judge_extracted_voiceprint(db, rec_speaker)
+    db.add(rec_speaker)
 
 
 @router.post(
@@ -125,7 +171,7 @@ async def extract_voiceprint(
     result = await db.execute(statement)
     transcript = result.scalar_one_or_none()
 
-    transcript_segments = await _load_segments_for_speaker_work(
+    transcript_segments = await _read_segments_for_speaker_work(
         db,
         recording=recording,
         transcript=transcript,
@@ -178,11 +224,10 @@ async def extract_voiceprint(
         )
 
     embedding = voiceprint.embedding
-    rec_speaker.embedding = embedding
-    rec_speaker.embedding_version = EMBEDDING_METHOD_VERSION
-    rec_speaker.embedding_speech_seconds = voiceprint.speech_seconds
-    await _judge_extracted_voiceprint(db, rec_speaker)
-    db.add(rec_speaker)
+    speaker_id = int(rec_speaker.id or 0)
+    speakers = await _speakers_after_extraction(db, recording, [speaker_id])
+    rec_speaker = speakers[speaker_id]
+    await _save_extracted_voiceprint(db, rec_speaker, voiceprint)
     await db.commit()
     await db.refresh(rec_speaker)
 
@@ -248,7 +293,7 @@ async def apply_voiceprint_action(
     Apply a voiceprint action after extraction.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
 
     statement = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id,
@@ -294,8 +339,8 @@ async def apply_voiceprint_action(
         new_gs = GlobalSpeaker(name=action.new_speaker_name, user_id=current_user.id)
         library_update = offer_linked_voiceprint(new_gs, rec_speaker, alpha=0.3)
         db.add(new_gs)
-        await db.commit()
-        await db.refresh(new_gs)
+        # Not committed yet, which would let go of the fence before the link.
+        await db.flush()
 
         rec_speaker.global_speaker_id = new_gs.id
         rec_speaker.name = new_gs.name
@@ -367,7 +412,7 @@ async def delete_voiceprint(
     Delete the voiceprint (embedding) from a RecordingSpeaker.
     """
     recording = await _get_owned_recording(db, recording_id, current_user.id)
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
 
     statement = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id,
@@ -385,6 +430,27 @@ async def delete_voiceprint(
     await db.commit()
 
     return {"ok": True, "message": "Voiceprint deleted"}
+
+
+def _best_match(
+    rec_speaker: RecordingSpeaker, people: list[GlobalSpeaker]
+) -> dict[str, Any] | None:
+    """The person a speaker's voice is most like, when it is like enough to show."""
+    best: GlobalSpeaker | None = None
+    best_score = 0.0
+    for person in people:
+        if person.embedding and embeddings_are_comparable(rec_speaker, person):
+            score = cosine_similarity(rec_speaker.embedding, person.embedding)
+            if score > best_score:
+                best, best_score = person, score
+    if best is None or best_score < 0.5:
+        return None
+    return {
+        "id": best.id,
+        "name": best.name,
+        "similarity_score": round(best_score, 3),
+        "is_strong_match": best_score >= 0.65,
+    }
 
 
 @router.post("/recordings/{recording_id}/voiceprints/extract-all")
@@ -421,7 +487,7 @@ async def extract_all_voiceprints(
     result = await db.execute(statement)
     transcript = result.scalar_one_or_none()
 
-    transcript_segments = await _load_segments_for_speaker_work(
+    transcript_segments = await _read_segments_for_speaker_work(
         db,
         recording=recording,
         transcript=transcript,
@@ -429,10 +495,10 @@ async def extract_all_voiceprints(
     if not transcript or not transcript_segments:
         raise HTTPException(status_code=400, detail="No transcript segments found")
 
-    all_global_speakers = await _own_people(db, current_user.id)
-
     device_str = speakers_module.config_manager.get("processing_device", "cpu")
-    results = []
+    results: list[dict[str, Any]] = []
+    # What to save once the worker has answered for everyone, by speaker id.
+    extracted: dict[int, tuple[dict[str, Any], RecordingVoiceprint]] = {}
 
     for rec_speaker in speakers_needing_voiceprint:
         speaker_name = rec_speaker.name or rec_speaker.diarization_label
@@ -496,43 +562,28 @@ async def extract_all_voiceprints(
             )
             continue
 
-        embedding = voiceprint.embedding
-        rec_speaker.embedding = embedding
-        rec_speaker.embedding_version = EMBEDDING_METHOD_VERSION
-        rec_speaker.embedding_speech_seconds = voiceprint.speech_seconds
-        await _judge_extracted_voiceprint(db, rec_speaker)
-        db.add(rec_speaker)
+        result_entry = {
+            "diarization_label": rec_speaker.diarization_label,
+            "speaker_name": speaker_name,
+        }
+        results.append(result_entry)
+        extracted[int(rec_speaker.id or 0)] = (result_entry, voiceprint)
 
-        matched_speaker = None
-        best_score = 0.0
-
-        for gs in all_global_speakers:
-            if gs.embedding and embeddings_are_comparable(rec_speaker, gs):
-                score = cosine_similarity(embedding, gs.embedding)
-                if score > best_score:
-                    best_score = score
-                    matched_speaker = gs
-
-        match_info = None
-        if matched_speaker and best_score >= 0.5:
-            match_info = {
-                "id": matched_speaker.id,
-                "name": matched_speaker.name,
-                "similarity_score": round(best_score, 3),
-                "is_strong_match": best_score >= 0.65,
-            }
-
-        results.append(
-            {
-                "diarization_label": rec_speaker.diarization_label,
-                "speaker_name": speaker_name,
-                "speaker_id": rec_speaker.id,
-                "success": True,
-                "matched_speaker": match_info,
-            }
-        )
-
-    await db.commit()
+    all_global_speakers = await _own_people(db, current_user.id)
+    if extracted:
+        speakers = await _speakers_after_extraction(db, recording, list(extracted))
+        for speaker_id, (entry, voiceprint) in extracted.items():
+            if speaker_id not in speakers:
+                entry.update(success=False, error=SPEAKER_CHANGED_DETAIL)
+                continue
+            rec_speaker = speakers[speaker_id]
+            await _save_extracted_voiceprint(db, rec_speaker, voiceprint)
+            entry.update(
+                speaker_id=speaker_id,
+                success=True,
+                matched_speaker=_best_match(rec_speaker, all_global_speakers),
+            )
+        await db.commit()
 
     all_speakers_list = [
         {"id": gs.id, "name": gs.name, "has_voiceprint": gs.embedding is not None}

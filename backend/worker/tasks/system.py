@@ -158,8 +158,18 @@ def delete_model_task(self, model_name: str, variant: str | None = None):
     would not carry the distinction between "not found" and "refused" across the
     boundary intact.
     """
+    from backend.core.single_flight import is_held
     from backend.preload_models import delete_model
+    from backend.services.model_preparation import PREPARATION_RUN_CLAIM
+    from backend.services.unused_models import PREPARING_MESSAGE
 
+    # Not the progress record: it expires during a long download, and a lost
+    # worker leaves it behind for an hour. Nemotron and the aligner are guarded
+    # by locks of their own, and an unused model by its own check.
+    if model_name not in {"nemotron", "forced_aligner", "unused"} and is_held(
+        PREPARATION_RUN_CLAIM
+    ):
+        return {"status": "forbidden", "message": PREPARING_MESSAGE}
     try:
         deleted = delete_model(model_name, whisper_model_size=variant)
     except ValueError as e:

@@ -66,6 +66,7 @@ from .helpers import (
     SpeakerColorUpdate,
     SpeakerSplitRequest,
     SpeakerUpdate,
+    _begin_speaker_edit,
     _flag_notes_if_lines_cross_background,
     _get_owned_recording,
     _load_segments_for_speaker_work,
@@ -73,7 +74,6 @@ from .helpers import (
     _merge_local_speakers,
     _persist_segments_for_speaker_work,
     _recording_transcript,
-    _require_recording_speaker_mutations_supported,
     _serialize_recording_speakers,
     _speaker_is_background,
 )
@@ -147,7 +147,7 @@ async def apply_recording_speaker_update(  # noqa: PLR0913 - one keyword per cal
         logger.error(f"Recording {recording_id} not found")
         raise HTTPException(status_code=404, detail="Recording not found")
 
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
     owns_library = recording.user_id == current_user.id
 
     # An editor's name links only to someone already in the meeting; any other
@@ -466,7 +466,7 @@ async def promote_speaker_to_global(
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
 
     statement = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id,
@@ -617,7 +617,7 @@ async def merge_recording_speakers(
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
 
     if merge_data.source_speaker_label == merge_data.target_speaker_label:
         raise HTTPException(status_code=400, detail="Cannot merge speaker into itself")
@@ -723,7 +723,7 @@ async def unmerge_merged_recording_speaker(
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
     if not speakers_module.recording_ready_for_canonical_backfill(recording.status):
         raise HTTPException(
             status_code=409,
@@ -766,7 +766,7 @@ async def delete_recording_speaker(
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
 
     statement = select(Transcript).where(Transcript.recording_id == recording.id)
     result = await db.execute(statement)
@@ -839,7 +839,7 @@ async def update_speaker_color(  # noqa: PLR0913 - FastAPI dependencies are para
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
 
     stmt = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id,
@@ -880,7 +880,7 @@ async def split_local_speaker(  # noqa: PLR0913 - FastAPI dependencies are param
         grant, db, recording_id, current_user, owned=_get_owned_recording
     )
     recording = grant.recording
-    await _require_recording_speaker_mutations_supported(db, recording)
+    await _begin_speaker_edit(db, recording)
 
     stmt = select(RecordingSpeaker).where(
         RecordingSpeaker.recording_id == recording.id,

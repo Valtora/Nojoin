@@ -192,7 +192,9 @@ def test_a_non_admin_cannot_delete_a_model(delete_app):
 # --- The worker side --------------------------------------------------------------
 
 
-def test_the_task_reports_a_refusal_rather_than_raising(monkeypatch):
+def test_the_task_reports_a_refusal_rather_than_raising(
+    monkeypatch, fake_single_flight
+):
     """Celery's JSON serialiser would not carry the exception type across."""
     from backend.worker.tasks import system as worker_system
 
@@ -207,7 +209,7 @@ def test_the_task_reports_a_refusal_rather_than_raising(monkeypatch):
     assert "bundled" in result["message"]
 
 
-def test_the_task_reports_success(monkeypatch):
+def test_the_task_reports_success(monkeypatch, fake_single_flight):
     from backend.worker.tasks import system as worker_system
 
     monkeypatch.setattr(
