@@ -4,6 +4,7 @@ import type { ModelPreparationTarget, ModelSource, ModelStatusInfo } from "@/typ
 import { ButtonBase } from "@/components/ui/nativeBases";
 import { loadingButtonProps } from "@/components/ui/loadingButton";
 import { cn } from "@/lib/cn";
+import { formatMegabytes } from "./modelSize";
 import SettingsRow from "./SettingsRow";
 import SettingsStatusBadge from "./SettingsStatusBadge";
 import { SETTINGS_BUTTON_SECONDARY } from "./settingsControls";
@@ -29,7 +30,7 @@ const UNDELETABLE_REASON: Partial<Record<ModelSource, string>> = {
   bundled: "Bundled with Nojoin, so it cannot be deleted here.",
   external: "Kept in a cache outside Nojoin's, so it is used but not deleted from here.",
 };
-const ICON_BUTTON = cn(SETTINGS_BUTTON_SECONDARY, "h-9 w-9 px-0");
+export const MODEL_ICON_BUTTON = cn(SETTINGS_BUTTON_SECONDARY, "h-9 w-9 px-0");
 const VERIFICATION_ERRORS: Record<string, string> = {
   receipt_or_assets_changed: "Model files changed or verification is invalid. Retry to repair.",
   receipt_missing: "Model verification is missing. Retry to repair.",
@@ -78,7 +79,7 @@ export default function AiModelDependencyRow({
         <>
           {model.desc}
           {status?.size_bytes != null && (
-            <span className="block">Download size: {Math.round(status.size_bytes / 1_000_000)} MB.</span>
+            <span className="block">Download size: {formatMegabytes(status.size_bytes)}.</span>
           )}
           {status?.unused_reason && <span className="block">{status.unused_reason}</span>}
           {retryWaiting && (
@@ -118,7 +119,7 @@ export default function AiModelDependencyRow({
               {...loadingButtonProps(busy, !isAdmin, () => handleDeleteModel(model.id))}
               title="Delete this model"
               aria-label={`Delete ${model.label}`}
-              className={ICON_BUTTON}
+              className={MODEL_ICON_BUTTON}
             >
               {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 : <Trash2 className="h-4 w-4" aria-hidden="true" />}
@@ -139,7 +140,7 @@ export default function AiModelDependencyRow({
                   ? "A model preparation is running and may still be writing this download"
                   : "Clear the partial download left in the model cache"}
                 aria-label={`Clear partial download of ${model.label}`}
-                className={ICON_BUTTON}
+                className={MODEL_ICON_BUTTON}
               >
                 {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   : <Trash2 className="h-4 w-4" aria-hidden="true" />}

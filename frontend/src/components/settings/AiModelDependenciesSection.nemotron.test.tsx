@@ -30,6 +30,7 @@ function renderNemotron(
       downloadProgress={options.downloadProgress ?? null}
       preparationRunning={options.preparationRunning ?? false}
       startPreparation={startPreparation}
+      unused={{ unusedModels: [], deletingUnused: null, deleteUnused: vi.fn() }}
     />,
   );
   const row = within(screen.getByText("Nemotron").closest(".settings-cell") as HTMLElement);

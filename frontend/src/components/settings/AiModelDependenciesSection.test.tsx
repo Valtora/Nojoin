@@ -33,6 +33,7 @@ const renderSection = (
       downloadProgress={null}
       preparationRunning={preparationRunning}
       startPreparation={vi.fn().mockResolvedValue(true)}
+      unused={{ unusedModels: [], deletingUnused: null, deleteUnused: vi.fn() }}
     />,
   );
   return handleDeleteModel;

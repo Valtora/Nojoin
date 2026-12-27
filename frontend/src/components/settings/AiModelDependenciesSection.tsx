@@ -4,8 +4,10 @@ import {
   SystemModelStatus,
 } from "@/types";
 import AiModelDependencyRow, { type DependencyModel } from "./AiModelDependencyRow";
+import AiUnusedModelRows from "./AiUnusedModelRows";
 import SettingsBlock from "./SettingsBlock";
 import SettingsCard from "./SettingsCard";
+import type { UnusedModels } from "./useUnusedModels";
 
 interface AiModelDependenciesSectionProps {
   modelStatus: SystemModelStatus | null;
@@ -15,6 +17,7 @@ interface AiModelDependenciesSectionProps {
   downloadProgress: DownloadProgress | null;
   preparationRunning: boolean;
   startPreparation: (target: ModelPreparationTarget) => Promise<boolean>;
+  unused: UnusedModels;
 }
 
 /** `target` is what a repair of this row queues. The Whisper and Pyannote
@@ -73,11 +76,17 @@ export default function AiModelDependenciesSection({
   downloadProgress,
   preparationRunning,
   startPreparation,
+  unused,
 }: AiModelDependenciesSectionProps) {
   const progressPercent = Math.min(
     100,
     Math.max(0, downloadProgress?.progress ?? 0),
   );
+
+  // A downloaded model that nothing loads is shown once, by its unused row.
+  const shownAsUnused = (id: string) =>
+    modelStatus?.[id]?.downloaded === true
+    && unused.unusedModels.some((model) => model.status_key === id);
 
   return (
     <SettingsCard
@@ -107,7 +116,7 @@ export default function AiModelDependenciesSection({
         </SettingsBlock>
       )}
 
-      {DEPENDENCY_MODELS.map((model) => (
+      {DEPENDENCY_MODELS.filter((model) => !shownAsUnused(model.id)).map((model) => (
         <AiModelDependencyRow
           key={model.id}
           model={model}
@@ -119,6 +128,8 @@ export default function AiModelDependenciesSection({
           startPreparation={startPreparation}
         />
       ))}
+
+      <AiUnusedModelRows {...unused} preparationRunning={preparationRunning} />
     </SettingsCard>
   );
 }

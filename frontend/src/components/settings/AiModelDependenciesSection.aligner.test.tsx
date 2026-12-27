@@ -27,6 +27,7 @@ function renderAligner(
       downloadProgress={null}
       preparationRunning={preparationRunning}
       startPreparation={startPreparation}
+      unused={{ unusedModels: [], deletingUnused: null, deleteUnused: vi.fn() }}
     />,
   );
   const row = within(screen.getByText("Word timing aligner").closest(".settings-cell") as HTMLElement);

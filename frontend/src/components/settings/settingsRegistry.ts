@@ -868,7 +868,7 @@ export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
     category: "ai-providers",
     access: "admin",
     advanced: "safe-default",
-    keywords: ["model downloads", "model assets", "dependencies", "download", "disk", "delete model", "prepare", "status"],
+    keywords: ["model downloads", "model assets", "dependencies", "download", "disk", "unused", "delete model", "prepare", "status"],
   },
   {
     id: "ai-providers-usage",
