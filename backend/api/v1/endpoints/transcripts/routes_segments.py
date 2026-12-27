@@ -1,4 +1,3 @@
-import copy
 import logging
 import uuid
 from collections.abc import Collection
@@ -13,10 +12,7 @@ from sqlmodel import select
 from backend.api.deps import get_current_user, get_db
 from backend.core.task_dispatch import dispatch_task
 from backend.models.pipeline import SpeakerCorrectionScope
-from backend.models.recording_public import (
-    TranscriptPublicRead,
-    serialize_transcript,
-)
+from backend.models.recording_public import TranscriptPublicRead
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
@@ -31,6 +27,7 @@ from backend.services.recording_access import (
 from backend.utils.canonical_pipeline import (
     apply_compatibility_segment_replace,
     ensure_canonical_backfill,
+    has_active_utterances,
     recording_ready_for_canonical_backfill,
 )
 from backend.utils.canonical_pipeline import (
@@ -40,6 +37,7 @@ from backend.utils.canonical_pipeline import (
     update_utterance_text as update_canonical_utterance_text,
 )
 from backend.utils.canonical_pipeline.guards import settling_required
+from backend.utils.canonical_pipeline.live_compatibility import compatibility_segments
 from backend.utils.canonical_pipeline.public_ids import SegmentIdConflictError
 from backend.utils.config_manager import is_meeting_edge_enabled
 from backend.utils.notes_save import notes_run_under_way
@@ -55,6 +53,15 @@ from backend.utils.speaker_names.events import (
 )
 from backend.utils.transcript_change import change_sequence_bump
 
+from .edits import (
+    AfterRevision,
+    ChangesOnly,
+    begin_edit,
+    commit_edit,
+    get_transcript_to_edit,
+    run_change,
+    whole_transcript,
+)
 from .helpers import (
     FindReplaceRequest,
     TranscriptSegmentSpeakerUpdate,
@@ -65,7 +72,6 @@ from .helpers import (
     _get_owned_recording,
     _get_recording_speaker_display_name,
     _notes_busy_error,
-    _prepare_live_transcript_mutation,
     _require_recording_transcript_mutations_supported,
 )
 from .router import router
@@ -124,39 +130,30 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
         db, recording, current_user.id, update.global_speaker_id
     )
 
-    stmt = (
-        select(Transcript)
-        .where(Transcript.recording_id == recording.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    result = await db.execute(stmt)
-    transcript = result.scalar_one_or_none()
+    transcript = await get_transcript_to_edit(db, recording.id)
 
     if not transcript:
         raise HTTPException(status_code=404, detail="Transcript not found")
 
     _require_recording_transcript_mutations_supported(recording)
 
-    await _prepare_live_transcript_mutation(db, recording.id)
+    edit = await begin_edit(db, recording, transcript)
+    segments = await db.run_sync(compatibility_segments, transcript)
 
-    if segment_index < 0 or segment_index >= len(transcript.segments):
+    if segment_index < 0 or segment_index >= len(segments):
         raise HTTPException(status_code=400, detail="Invalid segment index")
 
     if (
         settling_required(transcript)
-        or transcript.segments[segment_index].get("id")
+        or segments[segment_index].get("id")
         or recording_ready_for_canonical_backfill(recording.status)
     ):
-        await db.run_sync(
-            lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
-        )
-        await db.flush()
-        await db.refresh(transcript)
-        if segment_index < 0 or segment_index >= len(transcript.segments):
-            raise HTTPException(status_code=400, detail="Invalid segment index")
+        await db.run_sync(ensure_canonical_backfill, recording.id)
+        if not edit.live:
+            # Lines just built for an older transcript carry their identity here.
+            segments = transcript.segments
 
-        canonical_segment = dict(transcript.segments[segment_index])
+        canonical_segment = dict(segments[segment_index])
         utterance_id = canonical_segment.get("id")
         if not utterance_id:
             raise HTTPException(
@@ -167,27 +164,21 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
         if not new_speaker_name:
             raise HTTPException(status_code=400, detail="Speaker name cannot be empty")
 
-        try:
-            await db.run_sync(
-                lambda sync_session: update_canonical_utterance_speaker(
-                    sync_session,
-                    recording_id=recording.id,
-                    utterance_public_id=str(utterance_id),
-                    new_speaker_name=new_speaker_name,
-                    global_speaker_id=update.global_speaker_id,
-                    diarization_label=update.diarization_label,
-                    scope=SpeakerCorrectionScope.UTTERANCE_ONLY,
-                    actor_user_id=current_user.id,
-                )
-            )
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
+        utterance, _ = await run_change(
+            db,
+            lambda sync_session: update_canonical_utterance_speaker(
+                sync_session,
+                recording_id=recording.id,
+                utterance_public_id=str(utterance_id),
+                new_speaker_name=new_speaker_name,
+                global_speaker_id=update.global_speaker_id,
+                diarization_label=update.diarization_label,
+                scope=SpeakerCorrectionScope.UTTERANCE_ONLY,
+                actor_user_id=current_user.id,
+            ),
+        )
         await db.commit()
-        await db.refresh(transcript)
-        refreshed_segment = dict(transcript.segments[segment_index])
+        start, end = utterance.start_ms / 1000.0, utterance.end_ms / 1000.0
         record_pipeline_metric(
             stage="speaker_correction_applied",
             recording_id=recording.id,
@@ -196,12 +187,8 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
                 "segment_index": segment_index,
                 "utterance_id": utterance_id,
                 "old_label": canonical_segment.get("speaker"),
-                "new_label": refreshed_segment.get("speaker"),
-                "duration_s": round(
-                    float(refreshed_segment.get("end", 0.0))
-                    - float(refreshed_segment.get("start", 0.0)),
-                    3,
-                ),
+                "new_label": utterance.speaker_label,
+                "duration_s": round(end - start, 3),
             },
             log=logger,
         )
@@ -211,21 +198,17 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
         )
 
         try:
-            target_speaker_id = refreshed_segment.get("recording_speaker_id")
-            if target_speaker_id is not None:
-                start = refreshed_segment["start"]
-                end = refreshed_segment["end"]
-                duration = end - start
-                if duration > 0.5:
-                    await dispatch_task(
-                        "backend.worker.tasks.update_speaker_embedding_task",
-                        args=[recording.id, start, end, target_speaker_id],
-                        kwargs=_segment_learning_kwargs(grant),
-                    )
+            target_speaker_id = utterance.recording_speaker_id
+            if target_speaker_id is not None and end - start > 0.5:
+                await dispatch_task(
+                    "backend.worker.tasks.update_speaker_embedding_task",
+                    args=[recording.id, start, end, target_speaker_id],
+                    kwargs=_segment_learning_kwargs(grant),
+                )
         except Exception as e:  # noqa: BLE001 -- boundary: the embedding update is a courtesy; the speaker change was saved
             logger.error(f"Failed to dispatch embedding update task: {e}")
 
-        return {"status": "success", "speaker": refreshed_segment.get("speaker")}
+        return {"status": "success", "speaker": utterance.speaker_label}
 
     segment = dict(transcript.segments[segment_index])
     old_label = segment.get("speaker")
@@ -482,61 +465,46 @@ async def update_transcript_segment_text(  # noqa: PLR0913 - FastAPI dependencie
     )
     recording = grant.recording
 
-    stmt = (
-        select(Transcript)
-        .where(Transcript.recording_id == recording.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    result = await db.execute(stmt)
-    transcript = result.scalar_one_or_none()
+    transcript = await get_transcript_to_edit(db, recording.id)
 
     if not transcript:
         raise HTTPException(status_code=404, detail="Transcript not found")
 
     _require_recording_transcript_mutations_supported(recording)
 
-    await _prepare_live_transcript_mutation(db, recording.id)
+    edit = await begin_edit(db, recording, transcript)
+    segments = await db.run_sync(compatibility_segments, transcript)
 
-    if segment_index < 0 or segment_index >= len(transcript.segments):
+    if segment_index < 0 or segment_index >= len(segments):
         raise HTTPException(status_code=400, detail="Invalid segment index")
 
     if (
         settling_required(transcript)
-        or transcript.segments[segment_index].get("id")
+        or segments[segment_index].get("id")
         or recording_ready_for_canonical_backfill(recording.status)
     ):
-        await db.run_sync(
-            lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
-        )
-        await db.flush()
-        await db.refresh(transcript)
-        if segment_index < 0 or segment_index >= len(transcript.segments):
-            raise HTTPException(status_code=400, detail="Invalid segment index")
+        await db.run_sync(ensure_canonical_backfill, recording.id)
+        if not edit.live:
+            # Lines just built for an older transcript carry their identity here.
+            segments = transcript.segments
 
-        utterance_id = transcript.segments[segment_index].get("id")
+        utterance_id = segments[segment_index].get("id")
         if not utterance_id:
             raise HTTPException(
                 status_code=409, detail="Canonical utterance identifier is unavailable"
             )
 
-        try:
-            await db.run_sync(
-                lambda sync_session: update_canonical_utterance_text(
-                    sync_session,
-                    recording_id=recording.id,
-                    utterance_public_id=str(utterance_id),
-                    text=update.text,
-                    actor_user_id=current_user.id,
-                )
-            )
-        except LookupError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-        await db.commit()
-        await db.refresh(transcript)
+        await run_change(
+            db,
+            lambda sync_session: update_canonical_utterance_text(
+                sync_session,
+                recording_id=recording.id,
+                utterance_public_id=str(utterance_id),
+                text=update.text,
+                actor_user_id=current_user.id,
+            ),
+        )
+        await commit_edit(db, edit)
         record_pipeline_metric(
             stage="transcript_text_correction_applied",
             recording_id=recording.id,
@@ -551,7 +519,7 @@ async def update_transcript_segment_text(  # noqa: PLR0913 - FastAPI dependencie
             recording.id,
             enabled=is_meeting_edge_enabled(getattr(current_user, "settings", None)),
         )
-        return serialize_transcript(transcript, recording_public_id=recording.public_id)
+        return await whole_transcript(db, edit)
 
     updated_segments = [dict(entry) for entry in transcript.segments]
     updated_segments[segment_index]["text"] = update.text
@@ -564,8 +532,7 @@ async def update_transcript_segment_text(  # noqa: PLR0913 - FastAPI dependencie
 
     db.add(transcript)
     await db.execute(change_sequence_bump(recording.id))
-    await db.commit()
-    await db.refresh(transcript)
+    await commit_edit(db, edit)
     record_pipeline_metric(
         stage="transcript_text_correction_applied",
         recording_id=recording.id,
@@ -580,16 +547,21 @@ async def update_transcript_segment_text(  # noqa: PLR0913 - FastAPI dependencie
         enabled=is_meeting_edge_enabled(getattr(current_user, "settings", None)),
     )
 
-    return serialize_transcript(transcript, recording_public_id=recording.public_id)
+    return await whole_transcript(db, edit)
 
 
-@router.post("/{recording_id}/replace", response_model=TranscriptPublicRead)
-async def find_and_replace(
+@router.post(
+    "/{recording_id}/replace",
+    response_model=TranscriptPublicRead,
+)
+async def find_and_replace(  # noqa: PLR0913 - FastAPI dependencies are parameters
     recording_id: str,
     replace_request: FindReplaceRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     grant: RecordingGrant = Depends(require_recording(Access.EDIT)),
+    changes_only: ChangesOnly = False,
+    after_revision: AfterRevision = None,
 ):
     """
     Find and replace text across the entire transcript AND meeting notes.
@@ -603,21 +575,14 @@ async def find_and_replace(
     )
     recording = grant.recording
 
-    stmt = (
-        select(Transcript)
-        .where(Transcript.recording_id == recording.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    result = await db.execute(stmt)
-    transcript = result.scalar_one_or_none()
+    transcript = await get_transcript_to_edit(db, recording.id)
 
     if not transcript:
         raise HTTPException(status_code=404, detail="Transcript not found")
 
     _require_recording_transcript_mutations_supported(recording)
 
-    live_projection = await _prepare_live_transcript_mutation(db, recording.id)
+    edit = await begin_edit(db, recording, transcript)
 
     find_text = replace_request.find_text
     replace_text = replace_request.replace_text
@@ -627,10 +592,22 @@ async def find_and_replace(
     if not find_text:
         raise HTTPException(status_code=400, detail="Find text cannot be empty")
 
+    settling = settling_required(transcript)
+    canonical = (
+        settling
+        or edit.live
+        or recording_ready_for_canonical_backfill(recording.status)
+    )
+    # Replaced on a copy, so the stored lines are written once, with the rows.
+    # A transcript whose lines are still to be built is replaced as it stands,
+    # and they are built from the result.
     staged = transcript
-    if settling_required(transcript):
+    if settling or (
+        canonical and await db.run_sync(has_active_utterances, recording.id)
+    ):
+        segments = await db.run_sync(compatibility_segments, transcript)
         staged = Transcript(
-            segments=copy.deepcopy(transcript.segments), notes=transcript.notes
+            segments=[dict(segment) for segment in segments], notes=transcript.notes
         )
     before = [segment.get("text") for segment in staged.segments or []]
     notes_before = transcript.notes
@@ -647,14 +624,8 @@ async def find_and_replace(
         if segment.get("id") and segment.get("text") != text
     }
 
-    if (
-        settling_required(transcript)
-        or live_projection
-        or recording_ready_for_canonical_backfill(recording.status)
-    ):
-        await db.run_sync(
-            lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
-        )
+    if canonical:
+        await db.run_sync(ensure_canonical_backfill, recording.id)
         await _apply_segment_replace(
             db,
             recording_id=recording.id,
@@ -667,14 +638,15 @@ async def find_and_replace(
 
     db.add(transcript)
     await db.execute(change_sequence_bump(recording.id))
-    await db.commit()
-    await db.refresh(transcript)
+    changes = await commit_edit(
+        db, edit, changes_only=changes_only, after_revision=after_revision
+    )
     await _dispatch_meeting_edge_refresh(
         recording.id,
         enabled=is_meeting_edge_enabled(getattr(current_user, "settings", None)),
     )
 
-    return serialize_transcript(transcript, recording_public_id=recording.public_id)
+    return changes or await whole_transcript(db, edit)
 
 
 @router.put("/{recording_id}/segments", response_model=TranscriptPublicRead)
@@ -694,54 +666,43 @@ async def update_transcript_segments(
     )
     recording = grant.recording
 
-    stmt = (
-        select(Transcript)
-        .where(Transcript.recording_id == recording.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-    result = await db.execute(stmt)
-    transcript = result.scalar_one_or_none()
+    transcript = await get_transcript_to_edit(db, recording.id)
 
     if not transcript:
         raise HTTPException(status_code=404, detail="Transcript not found")
 
     _require_recording_transcript_mutations_supported(recording)
 
-    live_projection = await _prepare_live_transcript_mutation(db, recording.id)
+    edit = await begin_edit(db, recording, transcript)
 
     if (
         settling_required(transcript)
-        or live_projection
+        or edit.live
         or any(segment.get("id") for segment in update.segments)
         or recording_ready_for_canonical_backfill(recording.status)
     ):
-        await db.run_sync(
-            lambda sync_session: ensure_canonical_backfill(sync_session, recording.id)
-        )
-        await db.flush()
-        await db.refresh(transcript)
+        await db.run_sync(ensure_canonical_backfill, recording.id)
 
         canonical_segments = [dict(segment) for segment in update.segments]
         if canonical_segments and not any(
             segment.get("id") for segment in canonical_segments
         ):
-            if len(canonical_segments) == len(transcript.segments):
-                for index, segment in enumerate(canonical_segments):
-                    segment["id"] = transcript.segments[index].get("id")
+            current = await db.run_sync(compatibility_segments, transcript)
+            if len(canonical_segments) == len(current):
+                for segment, line in zip(canonical_segments, current):
+                    segment["id"] = line.get("id")
 
         await _apply_segment_replace(
             db, recording_id=recording.id, segments=canonical_segments
         )
 
-        await db.commit()
-        await db.refresh(transcript)
+        await commit_edit(db, edit)
         await _dispatch_meeting_edge_refresh(
             recording.id,
             enabled=is_meeting_edge_enabled(getattr(current_user, "settings", None)),
         )
 
-        return serialize_transcript(transcript, recording_public_id=recording.public_id)
+        return await whole_transcript(db, edit)
 
     transcript.segments = update.segments
     flag_modified(transcript, "segments")
@@ -751,11 +712,10 @@ async def update_transcript_segments(
 
     db.add(transcript)
     await db.execute(change_sequence_bump(recording.id))
-    await db.commit()
-    await db.refresh(transcript)
+    await commit_edit(db, edit)
     await _dispatch_meeting_edge_refresh(
         recording.id,
         enabled=is_meeting_edge_enabled(getattr(current_user, "settings", None)),
     )
 
-    return serialize_transcript(transcript, recording_public_id=recording.public_id)
+    return await whole_transcript(db, edit)

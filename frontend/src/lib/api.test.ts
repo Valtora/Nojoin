@@ -28,7 +28,7 @@ vi.mock("axios", () => ({
 
 describe("transcript speaker API", () => {
   beforeEach(() => {
-    patch.mockReset();
+    patch.mockReset().mockResolvedValue({ data: {} });
     get.mockReset();
     post.mockReset();
   });
@@ -50,6 +50,8 @@ describe("transcript speaker API", () => {
         diarization_label: "SPEAKER_01",
         scope: "from_this_utterance_forward",
       },
+      // Answered with the lines that changed, not the whole transcript.
+      { params: { changes_only: true } },
     );
   });
 
@@ -78,7 +80,7 @@ describe("transcript speaker API", () => {
   it("patches utterance text by stable utterance id with the expected revision", async () => {
     const { updateTranscriptUtteranceText } = await import("./api");
 
-    await updateTranscriptUtteranceText("rec-1", "utt-42", "Updated text", 3);
+    await updateTranscriptUtteranceText("rec-1", "utt-42", "Updated text", 3, 7);
 
     expect(patch).toHaveBeenCalledWith(
       "/transcripts/rec-1/utterances/utt-42/text",
@@ -86,6 +88,7 @@ describe("transcript speaker API", () => {
         text: "Updated text",
         expected_revision: 3,
       },
+      { params: { changes_only: true, after_revision: 7 } },
     );
   });
 

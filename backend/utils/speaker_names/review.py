@@ -95,9 +95,9 @@ def dismiss_pending_name(
     its own "Speaker N" when no other speaker shows it. Returns the name now
     shown.
     """
-    from backend.utils.canonical_pipeline import (
-        list_active_utterances,
-        refresh_transcript_projection_from_canonical,
+    from backend.utils.canonical_pipeline import list_active_utterances
+    from backend.utils.canonical_pipeline.live_compatibility import (
+        refresh_projection_after_edit,
     )
     from backend.utils.canonical_pipeline.notes_propagation import (
         propagate_speaker_rename_to_notes,
@@ -149,7 +149,7 @@ def dismiss_pending_name(
     session.flush()
 
     if list_active_utterances(session, recording_id):
-        refresh_transcript_projection_from_canonical(session, recording_id)
+        refresh_projection_after_edit(session, recording_id)
     propagate_speaker_rename_to_notes(
         session,
         recording_id=recording_id,

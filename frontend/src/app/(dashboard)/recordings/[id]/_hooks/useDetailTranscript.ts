@@ -9,11 +9,14 @@ import {
 import {
   applyTranscriptDelta, createLocalTranscriptState, flushDeferredTranscriptState, type LocalTranscriptState,
 } from "@/lib/transcriptState";
-import { RecordingStatus, type Recording, type RecordingSpeaker, type TranscriptSegment } from "@/types";
+import {
+  RecordingStatus, type Recording, type RecordingSpeaker, type TranscriptSegment, type TranscriptUtteranceList,
+} from "@/types";
 import { useOnDepsChange } from "@/lib/useOnDepsChange";
 
 import type { FirstTranscriptRead } from "./firstTranscriptRead";
 import { isRecordingInFlight, shouldPollRecordingUpdates, type TranscriptHistoryItem } from "./recordingDetailUtils";
+import { fullReadOvertaken, usableEditReply, type HeldTranscript, type TranscriptEditReply } from "./transcriptEdits";
 
 /** Transcript state, edit deferral, history and polling for the detail editor. */
 export function useDetailTranscript(
@@ -145,29 +148,48 @@ export function useDetailTranscript(
     [],
   );
 
+  /** The transcript an edit sent now is made against, or null when its reply could not be added to it. */
+  const heldTranscript = useCallback((): HeldTranscript | null => {
+    const recordingId = recordingRef.current?.id;
+    const held = transcriptStateRef.current;
+    return recordingId && !inFlightRef.current && held?.recordingId === recordingId && held.revision > 0
+      ? { recordingId, generation: generationRef.current, revision: held.revision }
+      : null;
+  }, []);
+
+  // Brings the transcript up to date: from an edit's own reply when it can
+  // stand in for the read, and from the server otherwise.
   const syncTranscriptState = useCallback(
     async (
       mode: "full" | "delta" = "delta",
-      options: { deferActiveEdit?: boolean } = {},
+      options: { deferActiveEdit?: boolean; edit?: TranscriptEditReply } = {},
     ) => {
       const recording = recordingRef.current;
       if (!recording || inFlightRef.current) {
         return null;
       }
       const generation = generationRef.current;
-      const currentTranscriptState = transcriptStateRef.current;
-      const afterRevision =
-        mode === "delta" && currentTranscriptState?.recordingId === recording.id
-          ? currentTranscriptState.revision
-          : undefined;
-      const early = mode === "full" ? firstRead?.take(recording) : null;
-      const transcriptDelta = (early && await early) ||
-        await getTranscriptUtterances(recording.id, afterRevision);
-      if (generationRef.current !== generation || recordingRef.current?.id !== recording.id) return null;
+      const editReply = usableEditReply(options.edit, transcriptStateRef.current, generation);
+      let transcriptDelta: TranscriptUtteranceList;
+      let latestTranscriptState: LocalTranscriptState | null;
+      let overtaken: boolean;
+      do {
+        const heldWhenSent = transcriptStateRef.current;
+        const afterRevision =
+          mode === "delta" && heldWhenSent?.recordingId === recording.id
+            ? heldWhenSent.revision
+            : undefined;
+        const early = mode === "full" && !editReply ? firstRead?.take(recording) : null;
+        transcriptDelta = editReply || (early && await early) ||
+          await getTranscriptUtterances(recording.id, afterRevision);
+        if (generationRef.current !== generation || recordingRef.current?.id !== recording.id) return null;
 
-      const latestTranscriptState = transcriptStateRef.current;
+        latestTranscriptState = transcriptStateRef.current;
+        overtaken = mode === "full" && !editReply &&
+          fullReadOvertaken(transcriptDelta.revision, heldWhenSent, latestTranscriptState);
+      } while (overtaken);
       if (
-        mode === "delta" &&
+        (mode === "delta" || editReply) &&
         latestTranscriptState?.recordingId === recording.id &&
         transcriptDelta.revision < latestTranscriptState.revision
       ) {
@@ -186,7 +208,7 @@ export function useDetailTranscript(
         // direct opens retain the established legacy metadata fallback.
         fallbackSegments: authoritativeEmpty ? [] : recording.transcript?.segments || [],
         delta: transcriptDelta,
-        mode,
+        mode: editReply ? "delta" : mode,
         activeEditUtteranceId:
           options.deferActiveEdit === false ? null : activeEditRef.current,
       });
@@ -218,13 +240,21 @@ export function useDetailTranscript(
           return prev;
         }
 
+        // Up to date with the edit, so the next check need not read the
+        // transcript again for it. A counter that had moved before the edit
+        // stands for a change made elsewhere, which that check still reads.
+        const caughtUp = editReply && options.edit?.complete && prev.transcript &&
+          prev.transcript.change_sequence === editReply.previous_change_sequence;
         return {
           ...prev,
           speakers: transcriptDelta.speakers,
-        };
+          ...(caughtUp
+            ? { transcript: { ...prev.transcript, change_sequence: editReply.change_sequence } }
+            : {}),
+        } as Recording;
       });
 
-      if (mode === "full") {
+      if (mode === "full" && !editReply) {
         setFullReadReady({ recordingId: recording.id, generation,
           publicationPending: recording.previous_publication_available === true });
       }
@@ -292,13 +322,17 @@ export function useDetailTranscript(
         return;
       }
 
+      // Each line is changed from what the page showed when the step began, so
+      // one changed elsewhere since is refused rather than overwritten.
+      const shown = transcriptStateRef.current?.segments;
+      let upToDate = true;
       for (const patch of patches) {
         const targetSegment = direction === "undo" ? patch.before : patch.after;
         if (!targetSegment.id) {
           continue;
         }
 
-        const currentSegment = transcriptStateRef.current?.segments.find(
+        const currentSegment = shown?.find(
           (segment) => segment.id === targetSegment.id,
         );
         if (!currentSegment) {
@@ -309,12 +343,17 @@ export function useDetailTranscript(
           patch.changedFields.includes("text") &&
           currentSegment.text !== targetSegment.text
         ) {
-          await updateTranscriptUtteranceText(
+          const held = heldTranscript();
+          const reply = await updateTranscriptUtteranceText(
             recording.id,
             targetSegment.id,
             targetSegment.text,
             currentSegment.revision,
+            held?.revision,
           );
+          const edit = { held, reply, complete: true };
+          upToDate = upToDate && usableEditReply(edit, transcriptStateRef.current, generationRef.current) !== null;
+          if (upToDate) await syncTranscriptState("full", { edit });
         }
 
         if (
@@ -326,10 +365,12 @@ export function useDetailTranscript(
             targetSegment.id,
             buildSpeakerHistoryAssignment(targetSegment),
           );
+          upToDate = false;
         }
       }
+      if (!upToDate) await syncTranscriptState("full");
     },
-    [recording],
+    [recording, heldTranscript, syncTranscriptState],
   );
 
   const handleUndo = async () => {
@@ -340,7 +381,6 @@ export function useDetailTranscript(
     setIsUndoing(true);
     try {
       await applyTranscriptHistory(previousState.patches, "undo");
-      await syncTranscriptState("full");
       setHistory((prev) => prev.slice(0, -1));
       setFuture((prev) => [previousState, ...prev]);
 
@@ -361,7 +401,6 @@ export function useDetailTranscript(
     setIsUndoing(true);
     try {
       await applyTranscriptHistory(nextState.patches, "redo");
-      await syncTranscriptState("full");
       setFuture((prev) => prev.slice(1));
       setHistory((prev) => [...prev, nextState]);
 
@@ -380,7 +419,7 @@ export function useDetailTranscript(
 
   return {
     transcriptStateRef, setTranscriptState, transcriptSegments, deferredTranscriptUtteranceIds,
-    liveSpeakerNames, history, future, isUndoing, syncTranscriptState, pushTranscriptHistory,
+    liveSpeakerNames, history, future, isUndoing, heldTranscript, syncTranscriptState, pushTranscriptHistory,
     publicationSpeakers: publicationSpeakers && publicationSpeakers.recordingId === recording?.id
       ? publicationSpeakers.speakers : undefined,
     setActiveTranscriptEditId, handleUndo, handleRedo,

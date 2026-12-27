@@ -9,7 +9,7 @@ from backend.utils.speaker_names.events import (
 
 from .constants import *
 from .speaker import *
-from .speaker_matching import _find_matching_recording_speaker
+from .speaker_matching import SpeakerAliases, _find_matching_recording_speaker
 
 LIVE_TARGET_CLOSED_DETAIL = (
     "Live speakers can be chosen only while the meeting is recording or paused. "
@@ -210,6 +210,7 @@ def _resolve_recording_speaker_for_value(
     recording_speakers: list[RecordingSpeaker],
     source_run_id: int | None,
     source_segment: dict[str, Any],
+    aliases: SpeakerAliases | None = None,
 ) -> RecordingSpeaker | None:
     cleaned_value = speaker_value.strip()
     if _names_no_speaker(cleaned_value):
@@ -222,6 +223,7 @@ def _resolve_recording_speaker_for_value(
         value=cleaned_value,
         source_run_id=source_run_id,
         segment_start_ms=_segment_to_ms(source_segment.get("start", 0.0)),
+        aliases=aliases,
     )
     if existing_speaker is not None:
         return existing_speaker

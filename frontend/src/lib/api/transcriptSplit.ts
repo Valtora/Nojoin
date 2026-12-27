@@ -1,4 +1,5 @@
-import type { RecordingId, Transcript } from "@/types";
+import type { RecordingId } from "@/types";
+import { changesOnly } from "./changesOnly";
 import api from "./client";
 
 /** Split immediately before a genuine word, against the line shown to the person. */
@@ -7,10 +8,10 @@ export const splitTranscriptUtterance = async (
   utteranceId: string,
   beforeWordId: string,
   expectedRevision: number,
-): Promise<Transcript> => {
-  const response = await api.post<Transcript>(
+): Promise<void> => {
+  await api.post(
     `/transcripts/${recordingId}/utterances/${utteranceId}/split`,
     { before_word_id: beforeWordId, expected_revision: expectedRevision },
+    changesOnly(),
   );
-  return response.data;
 };

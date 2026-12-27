@@ -238,7 +238,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     transcriptSegments, deferredTranscriptUtteranceIds,
     transcriptSpeakerNames, transcriptSpeakers, liveTranscript, usesInFlightTranscript, transcriptIsAuthoritative,
     hasRetainedPublication, transcriptLoading,
-    history, future, isUndoing, syncTranscriptState, pushTranscriptHistory,
+    history, future, isUndoing, heldTranscript, syncTranscriptState, pushTranscriptHistory,
     setActiveTranscriptEditId, handleUndo, handleRedo,
   } = useRecordingTranscript(recording, setRecording, localCaptureActive, firstTranscriptRead);
   const { refresh: refreshInFlightTranscript } = liveTranscript;
@@ -686,15 +686,18 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     let accepted = false;
     try {
       if (segment.id) {
-        await updateTranscriptUtteranceSpeaker(
+        const held = heldTranscript();
+        const reply = await updateTranscriptUtteranceSpeaker(
           recording.id,
           segment.id,
           nextAssignment,
           segment.revision,
+          held?.revision,
         );
         accepted = true;
         const syncResult = await syncTranscriptState("delta", {
           deferActiveEdit: false,
+          edit: { held, reply },
         });
         if (syncResult?.segments) {
           const updatedSegment = syncResult.segments.find(
@@ -761,15 +764,18 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     let accepted = false;
     try {
       if (segment.id) {
-        await updateTranscriptUtteranceText(
+        const held = heldTranscript();
+        const reply = await updateTranscriptUtteranceText(
           recording.id,
           segment.id,
           text,
           segment.revision,
+          held?.revision,
         );
         accepted = true;
         const syncResult = await syncTranscriptState("delta", {
           deferActiveEdit: false,
+          edit: { held, reply, complete: true },
         });
         if (syncResult?.segments) {
           // The undo step holds this line alone. The sync can bring other
@@ -822,10 +828,11 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
 
     let replaced = false;
     try {
-      await findAndReplace(recording.id, find, replace, options);
+      const held = heldTranscript();
+      const reply = await findAndReplace(recording.id, find, replace, options, held?.revision);
       replaced = true;
 
-      await syncTranscriptState("full");
+      await syncTranscriptState("full", { edit: { held, reply, complete: true } });
       const updated = await metadataReader.read(recording.id);
       if (updated) await storeRecordingRead(updated, false);
 

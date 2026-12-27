@@ -7,7 +7,7 @@ from backend.utils.transcript_change import change_sequence_bump
 from .assignment import _resolve_recording_speaker_for_value, _state_for_segment
 from .constants import *
 from .guards import freeze_live_line, protect_text_replacement, settling_required
-from .live_compatibility import capture_segment_sort_key
+from .live_compatibility import capture_segment_sort_key, store_projection
 from .projection_segments import _build_projection_segment
 from .public_ids import public_ids_for_write
 from .queries import (
@@ -18,6 +18,7 @@ from .queries import (
 from .scope import _lock_active_lines
 from .segmentation import *
 from .speaker import *
+from .speaker_matching import SpeakerAliases
 
 
 def _segment_background_override(segment: dict[str, Any]) -> bool | None:
@@ -236,12 +237,7 @@ def replace_utterances_from_segments(
             )
         )
 
-    transcript.segments = projection_segments
-    transcript.text = " ".join(
-        segment.get("text", "") for segment in projection_segments
-    ).strip()
-    flag_modified(transcript, "segments")
-    session.add(transcript)
+    store_projection(session, transcript, projection_segments)
     session.execute(change_sequence_bump(recording_id))
     refresh_recording_speaker_usage_state(session, recording_id)
 
@@ -288,6 +284,7 @@ def apply_compatibility_segment_replace(
     ):
         recording = session.get(Recording, recording_id)
         recording_speakers = ensure_recording_speaker_aliases(session, recording_id)
+        aliases = SpeakerAliases()
         utterances: list[TranscriptUtterance] = []
         projection_segments: list[dict[str, Any]] = []
         for index, segment in enumerate(segments):
@@ -339,6 +336,7 @@ def apply_compatibility_segment_replace(
                     recording_speakers=recording_speakers,
                     source_run_id=None,
                     source_segment=segment,
+                    aliases=aliases,
                 )
                 effective_segment["speaker"] = (
                     recording_speaker.diarization_label
@@ -503,12 +501,7 @@ def apply_compatibility_segment_replace(
                 )
             )
 
-        transcript.segments = projection_segments
-        transcript.text = " ".join(
-            segment.get("text", "") for segment in projection_segments
-        ).strip()
-        flag_modified(transcript, "segments")
-        session.add(transcript)
+        store_projection(session, transcript, projection_segments)
         session.execute(change_sequence_bump(recording_id))
         return utterances
 

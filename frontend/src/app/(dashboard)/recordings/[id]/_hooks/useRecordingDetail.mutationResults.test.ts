@@ -111,6 +111,6 @@ describe("finished transcript mutation outcomes", () => {
     const { result } = await mount();
     const assignment = { name: "Alex", scope: "utterance_only" as const };
     await act(async () => { await result.current.handleUpdateSegmentSpeaker(line, assignment); });
-    expect(mocks.assign).toHaveBeenCalledWith("rec-1", "u1", assignment, 3);
+    expect(mocks.assign).toHaveBeenCalledWith("rec-1", "u1", assignment, 3, 3);
   });
 });
