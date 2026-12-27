@@ -28,9 +28,13 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Recording and capture
 
+- In a long meeting, new lines reach the live transcript sooner, and each step of live transcription takes about half the time it did after three hours (#1375).
+
 ### Transcription and speakers
 
 ### Meetings, tags and search
+
+- Searching your meetings and opening a transcript are faster, most of all in a large library (#1375).
 
 ### Notes and AI providers
 
@@ -50,9 +54,13 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 <!-- Each Alembic revision by id and what it adds or changes, new or retired config keys and environment variables, and the backup format. -->
 
+- Alembic revision `b7c2f9d41e85` adds four database indexes for transcripts and search and removes the one they replace. No row changes. It takes seconds, even with more than a thousand meetings, and needs no action (#1375).
+
 ## Rollback
 
 <!-- The revision a downgrade goes back to, the order to roll back in, and what a downgrade loses. -->
+
+- Downgrading `b7c2f9d41e85` goes back to `a94d3b7e1c60`: it puts the old index back, drops the four new ones and loses no data (#1375).
 
 ## Known issues
 
