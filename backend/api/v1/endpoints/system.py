@@ -780,11 +780,11 @@ async def _delete_on_worker(
     raise HTTPException(status_code=500, detail=message)
 
 
-@router.delete("/models/unused/{model_id}")
+@router.delete("/models/unused/{model_id}", status_code=204)
 async def delete_unused_model_endpoint(
     model_id: str,
     current_user: User = Depends(get_current_admin_user),
-) -> Any:
+) -> None:
     """
     Delete one of the models listed as unused.
 
@@ -797,7 +797,6 @@ async def delete_unused_model_endpoint(
     await _delete_on_worker(
         model_id, model_name="unused", variant=model_id, refusal_status=409
     )
-    return {"message": f"Model {model_id} deleted."}
 
 
 @router.delete("/models/{model_name}")

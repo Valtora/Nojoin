@@ -136,7 +136,7 @@ def test_an_unused_model_is_dispatched_by_its_id(delete_app):
 
     response = asyncio.run(_delete(app, "unused/canary"))
 
-    assert response.status_code == 200
+    assert response.status_code == 204
     assert sent == [(DELETE_TASK, {"model_name": "unused", "variant": "canary"})]
 
 
