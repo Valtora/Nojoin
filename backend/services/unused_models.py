@@ -26,14 +26,20 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, col, or_, select
 
 from backend.core.db import get_sync_session
-from backend.core.single_flight import single_flight
-from backend.models.recording import ClientStatus, Recording, RecordingStatus
+from backend.core.single_flight import is_held, single_flight
+from backend.models.recording import (
+    ClientStatus,
+    Recording,
+    RecordingStatus,
+    capture_looks_stalled,
+)
 from backend.models.system_public import UnusedModelInfo
 from backend.models.user import User
 from backend.preload_models import WHISPER_FILENAMES
 from backend.services.model_preparation import (
     PREPARATION_REQUEST_CLAIM,
     PREPARATION_REQUEST_TTL_S,
+    PREPARATION_RUN_CLAIM,
 )
 from backend.utils import model_receipts
 from backend.utils.config_manager import (
@@ -87,6 +93,10 @@ PROCESSING_MESSAGE = (
     "Try again once it has finished."
 )
 IN_USE_MESSAGE = "Transcription uses this model now."
+SETTINGS_UNREADABLE_MESSAGE = (
+    "Nojoin cannot read its settings file, config.json, so it cannot tell which "
+    "models are in use. Nothing was deleted."
+)
 NOT_WRITABLE_MESSAGE = (
     "The worker may not write to the model cache, so nothing was deleted. Data "
     "Directory Ownership in the deployment guide has the command that fixes it."
@@ -95,6 +105,10 @@ NOT_WRITABLE_MESSAGE = (
 
 class ModelInUse(ValueError):
     """Refused because something may load the model. The task reports it as refused."""
+
+
+class SettingsUnreadable(RuntimeError):
+    """config.json is there but cannot be read, so any model may be the chosen one."""
 
 
 @dataclass(frozen=True)
@@ -119,16 +133,22 @@ class TranscriptionChoice:
 def transcription_choices(owner: User | None) -> list[TranscriptionChoice]:
     """Every transcription choice that is, or can still become, this installation's.
 
-    config.json holds the one in force. The Owner's account may still carry the
-    choice from before it was install-wide, which the next start moves into
-    config.json. No other account can choose a transcription model.
+    config.json holds the one in force. The config manager answers with the
+    defaults when it could not read the file, and keeps them until the file
+    changes, so the file itself is read as well. The Owner's account may still
+    carry the choice from before it was install-wide, which the next start moves
+    into config.json. No other account can choose a transcription model.
     """
-    saved = {key: config_manager.get(key) for key in TRANSCRIPTION_SETTING_KEYS}
-    choices = [TranscriptionChoice.from_settings(saved)]
-    account = (owner.settings if owner else None) or {}
-    carried = {key: account[key] for key in saved if account.get(key)}
-    if carried:
-        choices.append(TranscriptionChoice.from_settings({**saved, **carried}))
+    config_manager.reload()
+    try:
+        on_disk = config_manager.read_file()
+    except (OSError, ValueError) as e:
+        raise SettingsUnreadable(SETTINGS_UNREADABLE_MESSAGE) from e
+    settings = {key: config_manager.get(key) for key in TRANSCRIPTION_SETTING_KEYS}
+    choices = [TranscriptionChoice.from_settings(settings)]
+    for stored in (on_disk, (owner.settings if owner else None) or {}):
+        settings |= {key: stored[key] for key in settings if stored.get(key)}
+        choices.append(TranscriptionChoice.from_settings(settings))
     return choices
 
 
@@ -283,16 +303,28 @@ def _status_key(model_id: str) -> str | None:
 
 
 def _models_are_being_prepared() -> bool:
-    """Whether a preparation is queued or running, however long it was silent."""
+    """Whether a preparation is queued or running, however long it was silent.
+
+    Its progress record says so while it waits in the queue, but expires in the
+    middle of a slow download. The claim lasts as long as the download.
+    """
     progress = get_download_progress("core")
-    return bool(progress and progress.get("status") == "downloading")
+    if progress and progress.get("status") == "downloading":
+        return True
+    return is_held(PREPARATION_RUN_CLAIM)
 
 
-def list_unused_models(choices: list[TranscriptionChoice]) -> list[UnusedModelInfo]:
+def list_unused_models(owner: User | None) -> list[UnusedModelInfo]:
     """The unused models on disk, with what deleting each would free.
 
     While a preparation runs, a model it could be downloading is left out.
+    Nothing is listed when config.json cannot be read.
     """
+    try:
+        choices = transcription_choices(owner)
+    except SettingsUnreadable as e:
+        logger.warning("Listing no unused models: %s", e.__cause__)
+        return []
     found = []
     preparing = _models_are_being_prepared()
     for model_id in UNUSED_MODEL_IDS:
@@ -325,10 +357,10 @@ def _recording_may_be_transcribed(session: Session) -> bool:
 
     A reprocess can name an engine the settings do not, and only its task
     knows which, so every queued or running recording counts. An upload counts
-    only while it is captured: an import whose page was closed stays in
-    UPLOADING for good.
+    only while it is captured: an import whose page was closed, and a capture
+    whose tab was, stay in UPLOADING for good.
     """
-    statement = select(Recording.id).where(
+    statement = select(Recording).where(
         or_(
             col(Recording.status).in_(
                 [RecordingStatus.QUEUED, RecordingStatus.PROCESSING]
@@ -338,11 +370,10 @@ def _recording_may_be_transcribed(session: Session) -> bool:
             & (col(Recording.is_deleted).is_(False)),
         )
     )
-    return session.exec(statement.limit(1)).first() is not None
+    return any(not capture_looks_stalled(row) for row in session.exec(statement))
 
 
 def _refuse_unless_unused(model_id: str) -> None:
-    config_manager.reload()
     try:
         with get_sync_session() as session:
             choices = transcription_choices(get_primary_owner(session))

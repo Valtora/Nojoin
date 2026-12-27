@@ -261,10 +261,11 @@ def stub_celery_dispatch(monkeypatch):
 
 
 @pytest.fixture
-def download_progress_in_memory(monkeypatch) -> dict[str, str]:
+def download_progress_in_memory(monkeypatch, fake_single_flight) -> dict[str, str]:
     """Keep model download progress in memory, in place of its Redis key.
 
-    The real progress functions run unchanged; only the client is replaced.
+    The real progress functions run unchanged; only the client is replaced. A
+    preparation also holds a claim while it runs, so that is in memory too.
     Returns the stored values by key.
     """
     from backend.tests.download_progress_memory import MemoryProgressRedis
@@ -301,7 +302,7 @@ def stub_meeting_edge_dispatch(monkeypatch):
 class FakeSingleFlightRedis:
     """Just enough Redis for the single-flight guard, in memory.
 
-    Models `SET NX EX` and the guard's three scripts (release, a holder's
+    Models `GET`, `SET NX EX` and the guard's three scripts (release, a holder's
     renewal and a claim's hold), the only operations it performs. Time passes
     only when a test says so: `advance` counts each key's TTL down and expires
     it at zero, and `pass_time` does that in steps, giving a holder's renewer
@@ -315,6 +316,10 @@ class FakeSingleFlightRedis:
         self.closed = 0
         self.renewals = 0
         self._lock = threading.Condition()
+
+    def get(self, key):
+        with self._lock:
+            return self.keys.get(key)
 
     def set(self, key, value, nx=False, ex=None):
         with self._lock:

@@ -27,6 +27,10 @@ MODEL_PREPARATION_TASK = "backend.worker.tasks.download_models_task"
 PREPARATION_REQUEST_CLAIM = "model-preparation-request"
 # Only a backstop: the request releases the claim as soon as it has queued.
 PREPARATION_REQUEST_TTL_S = 60
+# Held while the speech and speaker models are prepared, however long that takes.
+PREPARATION_RUN_CLAIM = "model-preparation-run"
+# Renewed while it runs, so this only bounds how long a lost worker holds it.
+PREPARATION_RUN_TTL_S = 60
 # Pinned targets only download and hash, so they run on the CPU lane, which
 # mounts the same model cache, rather than holding live ASR's GPU queue.
 _PINNED_TASK_KWARGS: dict[str, dict[str, Any]] = {

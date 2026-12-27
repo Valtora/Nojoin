@@ -11,6 +11,7 @@ import importlib
 import json
 import os
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,12 @@ from sqlmodel import Session
 
 from backend import preload_models
 from backend.core.single_flight import single_flight
-from backend.models.recording import ClientStatus, Recording, RecordingStatus
+from backend.models.recording import (
+    STALLED_CAPTURE_AFTER,
+    ClientStatus,
+    Recording,
+    RecordingStatus,
+)
 from backend.models.user import User
 from backend.services import unused_models
 from backend.services.model_preparation import PREPARATION_REQUEST_CLAIM
@@ -35,8 +41,12 @@ from backend.tests.model_preparation_helpers import settings_client
 from backend.tests.sqlite_schemas import RECORDINGS_SCHEMA, USERS_SCHEMA
 from backend.utils import model_receipts
 from backend.utils.config_manager import ConfigManager
-from backend.utils.download_progress import set_download_progress
+from backend.utils.download_progress import (
+    clear_download_progress,
+    set_download_progress,
+)
 from backend.utils.onnx_asr_cache import ONNX_ASR_MODELS
+from backend.utils.time import utc_now
 
 importlib.import_module("backend.models.registry")
 
@@ -46,6 +56,7 @@ PARAKEET_REPO = PARAKEET.repo_id
 CANARY_REPO = "istupakov/canary-1b-v2-onnx"
 ENCODER = "encoder-model.onnx"
 INT8_ENCODER = "encoder-model.int8.onnx"
+INT8_DECODER = "decoder_joint-model.int8.onnx"
 
 
 @pytest.fixture
@@ -67,7 +78,7 @@ def _choose(config: ConfigManager, **settings: str) -> None:
 
 
 @pytest.fixture
-def database(monkeypatch: pytest.MonkeyPatch, fake_single_flight) -> Iterator[Engine]:
+def database(monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     engine = create_engine("sqlite://", poolclass=StaticPool)
     with engine.begin() as connection:
         connection.execute(text(USERS_SCHEMA))
@@ -111,9 +122,7 @@ def _whisper_file(home: Path, name: str, size: int) -> Path:
 
 def _listed(owner: User | None = None) -> dict[str, tuple[str, int]]:
     """Each listed id, with its reason and its size in the page's megabytes."""
-    models = unused_models.list_unused_models(
-        unused_models.transcription_choices(owner)
-    )
+    models = unused_models.list_unused_models(owner)
     return {m.id: (m.reason, round(m.size_bytes / MB)) for m in models}
 
 
@@ -153,6 +162,10 @@ def test_the_unused_models_are_listed_with_their_size(config, cache):
             {"whisper-turbo": "engine"},
         ),
         (
+            {"transcription_backend": "whisper", "whisper_model_size": "my-own"},
+            {"canary": "retired", "parakeet": "engine"},
+        ),
+        (
             {"transcription_backend": "unknown"},
             {"canary": "retired", "parakeet-int8": "precision"},
         ),
@@ -164,12 +177,45 @@ def test_only_what_no_choice_loads_is_listed(config, cache, settings, expected):
     assert {key: reason for key, (reason, _) in _listed().items()} == expected
 
 
-def test_a_choice_still_on_the_owners_account_counts(config, cache):
+def test_a_choice_still_on_the_owners_account_counts(config, database, cache):
     """The next start moves it into config.json, and it applies from then on."""
     owner = User(username="alice", hashed_password="x", role="owner")
     owner.settings = {"transcription_backend": "whisper"}
 
     assert set(_listed(owner)) == {"canary", "parakeet-int8"}
+
+    # The worker reads the account itself.
+    with Session(database) as session:
+        session.add(owner)
+        session.commit()
+    with pytest.raises(ValueError, match="uses this model now"):
+        unused_models.delete_unused_model("whisper-turbo")
+
+
+@pytest.mark.parametrize("contents", ['{"transcription_backend": "parakeet",}', "[]"])
+def test_nothing_is_unused_when_the_settings_cannot_be_read(
+    config, database, cache, contents
+):
+    """The config manager then answers with its defaults, which choose Whisper."""
+    before = _tree(cache)
+    Path(config.config_path).write_text(contents)
+
+    assert _listed() == {}
+    for model_id in ("parakeet", "canary"):
+        with pytest.raises(RuntimeError, match="cannot read its settings file"):
+            unused_models.delete_unused_model(model_id)
+    assert _tree(cache) == before
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read anything")
+def test_the_file_counts_while_the_defaults_from_a_failed_read_are_kept(config, cache):
+    """A later reload sees the same size and time, and does not read it again."""
+    path = Path(config.config_path)
+    path.chmod(0o000)
+    config.reload(force=True)
+    path.chmod(0o600)
+
+    assert "parakeet" not in _listed()
 
 
 def test_a_model_that_may_be_downloading_is_not_listed(config, cache):
@@ -178,11 +224,36 @@ def test_a_model_that_may_be_downloading_is_not_listed(config, cache):
     assert set(_listed()) == {"canary", "parakeet-int8"}
 
 
+def test_a_download_that_outlasts_its_progress_record_still_counts(
+    config, database, cache, monkeypatch
+):
+    """Whisper was chosen, then Parakeet again, with Whisper still arriving."""
+    during = []
+
+    def slow_download(_size):
+        clear_download_progress()  # An hour without a word expires it.
+        during.append(set(_listed()))
+        with pytest.raises(ValueError, match="downloaded or checked"):
+            unused_models.delete_unused_model("whisper-turbo")
+
+    monkeypatch.setattr(preload_models, "_prepare_whisper_model", slow_download)
+    monkeypatch.setattr(preload_models, "_prepare_pyannote_models", lambda _token: None)
+    monkeypatch.setattr(
+        preload_models, "request_stale_nemotron_preparation", lambda: None
+    )
+    preload_models.download_models(
+        whisper_model_size="turbo", transcription_backend="whisper"
+    )
+
+    assert during == [{"canary", "parakeet-int8"}]
+    assert "whisper-turbo" in _listed()
+
+
 def test_what_choosing_it_again_downloads(config, cache):
     """Parakeet's old int8 files are freed with it but no longer downloaded."""
     _choose(config, transcription_backend="whisper", whisper_model_size="large")
 
-    models = unused_models.list_unused_models(unused_models.transcription_choices(None))
+    models = unused_models.list_unused_models(None)
 
     assert [
         (m.id, round((m.download_bytes or 0) / MB), m.status_key) for m in models
@@ -194,7 +265,7 @@ def test_what_choosing_it_again_downloads(config, cache):
 
 
 def test_a_file_is_counted_once_and_only_when_deleting_frees_it(config, cache):
-    """Another snapshot of the repo, another repo, and a hard link elsewhere."""
+    """Another snapshot of the repo, another repo, a link and a hard link elsewhere."""
     canary = cache / "models--istupakov--canary-1b-v2-onnx" / "snapshots"
     (canary / "older").mkdir()
     (canary / "older" / ENCODER).symlink_to(os.readlink(canary / COMMIT / ENCODER))
@@ -203,6 +274,9 @@ def test_a_file_is_counted_once_and_only_when_deleting_frees_it(config, cache):
         share_blob(cache, repo, INT8_ENCODER)
     whisper = cache.parent.parent / "whisper"
     os.link(whisper / "large-v3-turbo.pt", whisper / "kept.pt")
+    decoder = cache / PARAKEET.repo_dirname / "snapshots" / COMMIT / INT8_DECODER
+    decoder.unlink()
+    decoder.symlink_to(whisper / "my-own.pt")
 
     assert _listed() == {"canary": ("retired", 4757)}
 
@@ -235,11 +309,14 @@ def test_deleting_one_takes_its_files_and_nothing_else(
 
 
 def test_deleting_the_int8_files_leaves_a_working_parakeet(config, database, cache):
-    """One int8 file is shared with another repo, whose copy survives."""
+    """What another repo, or another file of this one, still needs survives."""
     repo = write_hf_repo(cache, PARAKEET_REPO, {INT8_ENCODER: b"int8" * MB})
     payload = share_blob(cache, repo, INT8_ENCODER)
     sibling = write_hf_repo(cache, "someone/mirror", {INT8_ENCODER: b"int8" * MB})
     share_blob(cache, sibling, INT8_ENCODER)
+    decoder = repo / "snapshots" / COMMIT / INT8_DECODER
+    (repo / "snapshots/older").mkdir()
+    (repo / "snapshots/older/decoder.onnx").symlink_to(os.readlink(decoder))
     receipt = PARAKEET.onnx_asr_id
     model_receipts.record(receipt, model_receipts.describe(repo, ()))
 
@@ -250,16 +327,22 @@ def test_deleting_the_int8_files_leaves_a_working_parakeet(config, database, cac
         onnx_asr_files("parakeet", None)
     )
     assert payload.stat().st_size == 4 * MB
+    assert (repo / "snapshots/older/decoder.onnx").is_file()
     status = preload_models.check_model_status(whisper_model_size="turbo")
     assert status["parakeet"]["downloaded"] is True
     assert model_receipts.clear(receipt) is False
 
 
 def _recording(
-    status: RecordingStatus, client: ClientStatus | None = None
+    status: RecordingStatus, client: ClientStatus | None = None, **fields
 ) -> Recording:
     return Recording(
-        name="Example", audio_path="/x", status=status, client_status=client, user_id=1
+        name="Example",
+        audio_path="/x",
+        status=status,
+        client_status=client,
+        user_id=1,
+        **fields,
     )
 
 
@@ -285,10 +368,14 @@ def test_a_model_a_run_may_be_reading_is_kept(config, database, cache, recording
     assert unused_models.delete_unused_model("canary") is True
 
 
-def test_an_import_whose_page_closed_does_not_hold_a_model(config, database, cache):
+def test_an_abandoned_upload_does_not_hold_a_model(config, database, cache):
     """It stays in UPLOADING for good, with nothing capturing it."""
+    capture = (RecordingStatus.UPLOADING, ClientStatus.RECORDING)
+    quiet_since = utc_now() - STALLED_CAPTURE_AFTER - timedelta(seconds=1)
     with Session(database) as session:
         session.add(_recording(RecordingStatus.UPLOADING, ClientStatus.UPLOADING))
+        session.add(_recording(*capture, last_activity_at=quiet_since))
+        session.add(_recording(*capture, is_deleted=True))
         session.add(_recording(RecordingStatus.PROCESSED))
         session.commit()
 
@@ -343,21 +430,35 @@ def test_a_cache_the_worker_cannot_use_loses_nothing(
     assert _tree(cache) == before
 
 
+def test_files_left_after_a_deletion_are_reported(config, database, cache, monkeypatch):
+    """huggingface_hub logs a file it could not remove and carries on."""
+    monkeypatch.setattr(unused_models, "delete_hub_files", lambda repo, names: None)
+
+    with pytest.raises(RuntimeError, match="Not all of the model's files"):
+        unused_models.delete_unused_model("parakeet-int8")
+
+
+@pytest.mark.parametrize(
+    ("model_id", "entry"),
+    [
+        ("canary", "huggingface/hub/models--istupakov--canary-1b-v2-onnx"),
+        ("whisper-turbo", "whisper/large-v3-turbo.pt"),
+    ],
+)
+@pytest.mark.usefixtures("config", "database")
 def test_a_link_in_place_of_a_model_is_neither_listed_nor_followed(
-    config, database, cache, tmp_path
+    cache, tmp_path, model_id, entry
 ):
-    repo = cache / "models--istupakov--canary-1b-v2-onnx"
-    repo.rename(tmp_path / "canary")
-    repo.symlink_to(tmp_path / "canary")
+    path = cache.parent.parent / entry
+    path.rename(tmp_path / "elsewhere")
+    path.symlink_to(tmp_path / "elsewhere")
 
-    assert "canary" not in _listed()
-    assert unused_models.delete_unused_model("canary") is False
-    assert (tmp_path / "canary/snapshots").is_dir()
+    assert model_id not in _listed()
+    assert unused_models.delete_unused_model(model_id) is False
+    assert (tmp_path / "elsewhere").exists()
 
 
-def test_an_administrator_reads_the_list_over_http(config, cache, monkeypatch):
-    monkeypatch.setattr("backend.api.v1.endpoints.system.config_manager", config)
-
+def test_an_administrator_reads_the_list_over_http(config, cache):
     async def read():
         async with settings_client() as client:
             return await client.get("/system/models/unused")

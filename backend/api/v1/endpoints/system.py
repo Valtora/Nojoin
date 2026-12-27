@@ -60,11 +60,7 @@ from backend.services.model_preparation import (
     preparation_request,
 )
 from backend.services.model_status import add_nemotron_preparation_status
-from backend.services.unused_models import (
-    UNUSED_MODEL_IDS,
-    list_unused_models,
-    transcription_choices,
-)
+from backend.services.unused_models import UNUSED_MODEL_IDS, list_unused_models
 from backend.services.usernames import valid_username
 from backend.utils.config_defaults import DEFAULT_SYSTEM_CONFIG
 from backend.utils.config_manager import (
@@ -729,10 +725,8 @@ async def get_unused_models(
     of each file it lists. Admins only.
     """
     del current_user
-    # Reloaded in case the file was edited by hand since.
-    config_manager.reload()
-    choices = transcription_choices(await get_primary_owner_async(db))
-    return await asyncio.to_thread(list_unused_models, choices)
+    owner = await get_primary_owner_async(db)
+    return await asyncio.to_thread(list_unused_models, owner)
 
 
 async def _delete_on_worker(

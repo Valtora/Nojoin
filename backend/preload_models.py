@@ -9,7 +9,12 @@ from typing import Callable
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backend.services.model_preparation import request_stale_nemotron_preparation
+from backend.core.single_flight import single_flight
+from backend.services.model_preparation import (
+    PREPARATION_RUN_CLAIM,
+    PREPARATION_RUN_TTL_S,
+    request_stale_nemotron_preparation,
+)
 from backend.utils import model_receipts
 from backend.utils.config_manager import (
     config_manager,
@@ -346,6 +351,31 @@ def download_models(
     if pinned_model is not None:
         _download_pinned_only(pinned_model, progress_callback)
         return
+    # A stage writes its progress once and then downloads in silence, and the
+    # record expires after an hour. The claim is renewed for as long as this runs.
+    with single_flight(PREPARATION_RUN_CLAIM, ttl_seconds=PREPARATION_RUN_TTL_S):
+        _download_core(
+            progress_callback,
+            hf_token,
+            whisper_model_size,
+            transcription_backend,
+            parakeet_model,
+            include_core=include_core,
+            trust_receipts=trust_receipts,
+        )
+
+
+def _download_core(
+    progress_callback,
+    hf_token,
+    whisper_model_size,
+    transcription_backend,
+    parakeet_model,
+    *,
+    include_core: bool,
+    trust_receipts: bool,
+):
+    """Prepare the chosen speech model and, with ``include_core``, the speaker models."""
     clear_download_progress()
 
     stage_reached: str | None = None
