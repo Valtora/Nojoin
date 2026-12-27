@@ -31,7 +31,7 @@ import {
   type TranscriptGroup as TranscriptGroupData,
 } from "./transcriptGroups";
 import TranscriptLine from "./TranscriptLine";
-import { liveRenderIdentity, type LiveLinePresentation,
+import { type LiveLinePresentation,
   type LiveTranscriptPresentation } from "./liveTranscriptPresentation";
 import { isDiarisationPending, pendingTranscriptRuns } from "./pendingTranscriptGroups";
 import { NO_OVERLAPS, OverlapContext, sameOverlaps } from "./OverlapIndicator";
@@ -137,14 +137,15 @@ function TranscriptGroup({
   const activeKeys = activeLineKeys.split(LINE_KEY_SEPARATOR);
   const recentKeys = recentLineKeys.split(LINE_KEY_SEPARATOR);
 
-  const renderLine = ([item, ...continuations]: IndexedTranscriptSegment[]) => {
+  const renderLine = ([item, ...continuations]: IndexedTranscriptSegment[], at: number) => {
     const { segment, segmentId } = item;
     const isEditingSpeaker = editingSpeakerLineId === segmentId;
     const isEditingText = editingTextId === segmentId;
     return (
       // The overlap marker reads its line's overlaps from its own provider, so
-      // a neighbour's change redraws the marker, not the memoised line.
-      <OverlapContext.Provider key={lineShared.preserveLiveIdentity ? liveRenderIdentity(segment, item.index) : segmentId}
+      // a neighbour's change redraws the marker, not the memoised line. A live
+      // group holds one line, whose identity across rewrites is the group's.
+      <OverlapContext.Provider key={lineShared.preserveLiveIdentity ? at : segmentId}
         value={overlaps.get(segment) ?? NO_OVERLAPS}>
       <TranscriptLine
         segment={segment}

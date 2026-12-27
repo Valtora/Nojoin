@@ -2,11 +2,16 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  LIVE_TRANSCRIPT_FULL_READ_EVERY_POLLS,
+  LIVE_TRANSCRIPT_FULL_READ_INTERVAL_MS,
+  LIVE_TRANSCRIPT_HIDDEN_POLL_INTERVAL_MS,
   LIVE_TRANSCRIPT_POLL_INTERVAL_MS,
   LIVE_TRANSCRIPT_READ_TIMEOUT_MS,
+  LIVE_TRANSCRIPT_RELABEL_READ_INTERVAL_MS,
+  LIVE_TRANSCRIPT_RETRY_MAX_MS,
+  LIVE_TRANSCRIPT_RETRY_MS,
   useLiveTranscript,
 } from "./useLiveTranscript";
+import { lineIsSettling } from "@/lib/transcript/settling";
 import { ClientStatus, Recording, RecordingStatus } from "@/types";
 
 const getTranscriptUtterances = vi.fn();
@@ -73,23 +78,34 @@ const flushPendingRequests = () =>
     await vi.advanceTimersByTimeAsync(0);
   });
 
-const advanceOnePoll = () =>
+const advance = (ms: number) =>
   act(async () => {
-    await vi.advanceTimersByTimeAsync(LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(ms);
   });
 
+const advanceOnePoll = () => advance(LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
+
+/** The revision each read asked from, `undefined` for a read of the whole transcript. */
+const askedFrom = () => getTranscriptUtterances.mock.calls.map((call) => call[1] as number | undefined);
+
+const setTabHidden = (hidden: boolean) => {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue(hidden ? "hidden" : "visible");
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+};
+
 describe("useLiveTranscript", () => {
-  it("coalesces action refreshes behind the current read and then repairs from a full read", async () => {
+  it("coalesces action refreshes behind the current read and then reads what they changed", async () => {
     let answer!: (value: ReturnType<typeof buildDelta>) => void;
     getTranscriptUtterances.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }))
-      .mockResolvedValueOnce(buildDelta(8, [buildUtterance("new", 0, "After split", 8)]));
+      .mockResolvedValueOnce({ ...buildDelta(8, [buildUtterance("new", 0, "After split", 8)]), tombstones: ["old"] });
     const { result } = renderHook(() => useLiveTranscript(buildRecording()));
     act(() => { result.current.refresh(); result.current.refresh(); });
     expect(getTranscriptUtterances).toHaveBeenCalledTimes(1);
     await act(async () => answer(buildDelta(4, [buildUtterance("old", 0, "Before split", 4)])));
     await flushPendingRequests();
     expect(getTranscriptUtterances).toHaveBeenCalledTimes(2);
-    expect(getTranscriptUtterances.mock.calls[1][1]).toBeUndefined();
+    // The changes committed before they were answered, so a delta holds them.
+    expect(getTranscriptUtterances.mock.calls[1][1]).toBe(4);
     expect(result.current.segments.map((segment) => segment.id)).toEqual(["new"]);
   });
   beforeEach(() => {
@@ -153,9 +169,7 @@ describe("useLiveTranscript", () => {
         buildDelta(2, [buildUtterance("a", 0, "survives", 2)]),
       )
       .mockRejectedValueOnce(new Error("network blip"))
-      .mockResolvedValueOnce(
-        buildDelta(5, [buildUtterance("b", 5, "recovered", 5)]),
-      );
+      .mockResolvedValueOnce(buildDelta(5, [buildUtterance("b", 5, "recovered", 5)]));
 
     const { result } = renderHook(() => useLiveTranscript(buildRecording()));
     await flushPendingRequests();
@@ -168,67 +182,163 @@ describe("useLiveTranscript", () => {
     ]);
     expect(consoleError).toHaveBeenCalled();
 
-    await advanceOnePoll();
+    await advance(LIVE_TRANSCRIPT_RETRY_MS);
 
     expect(result.current.segments.map((segment) => segment.text)).toEqual([
       "survives",
       "recovered",
     ]);
+    expect(askedFrom()).toEqual([undefined, 2, 2]);
   });
 
-  it("reads the whole transcript now and then, so a change the cursor skipped shows", async () => {
-    // A label committed after a later-numbered edit: no delta returns it.
+  it("leaves a failing server alone for longer each time, then goes on from the lines it holds", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    getTranscriptUtterances.mockResolvedValueOnce(buildDelta(2, [buildUtterance("a", 0, "first line", 2)]));
+    const { result } = renderHook(() => useLiveTranscript(buildRecording()));
+    await flushPendingRequests();
+
+    getTranscriptUtterances.mockReset();
+    getTranscriptUtterances.mockRejectedValue(new Error("502"));
+    const failedAt: number[] = [];
+    for (let second = 1; second <= 60; second += 1) {
+      const before = getTranscriptUtterances.mock.calls.length;
+      await advance(1000);
+      if (getTranscriptUtterances.mock.calls.length > before) failedAt.push(second);
+    }
+    expect(failedAt).toEqual([1, 3, 7, 15, 31, 47]);
+
+    getTranscriptUtterances.mockReset();
+    getTranscriptUtterances.mockImplementation(async (_id: string, afterRevision?: number) =>
+      buildDelta(3, afterRevision === 2 ? [buildUtterance("b", 5, "back again", 3)] : []));
+    await advance(LIVE_TRANSCRIPT_RETRY_MAX_MS);
+    expect(result.current.segments.map((segment) => segment.text)).toEqual(["first line", "back again"]);
+    const since = getTranscriptUtterances.mock.calls.length;
+    await advance(5 * LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
+    expect(askedFrom().slice(since)).toEqual([3, 3, 3, 3, 3]);
+  });
+
+  it.each([
+    ["the 15-minute one, tried once", false, 1],
+    ["one for held lines that changed, tried less and less often", true, 5],
+  ])("keeps the text coming from a server that cannot finish a whole read: %s", async (_case, settling, tries) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let revision = 4;
     getTranscriptUtterances
-      .mockResolvedValueOnce(
-        buildDelta(4, [
-          buildUtterance("a", 0, "first line", 3),
-          buildUtterance("b", 5, "second line", 4),
-        ]),
-      )
-      .mockResolvedValueOnce(buildDelta(8, []));
+      .mockResolvedValueOnce(buildDelta(4, [buildUtterance("a", 0, "first line", 4)]))
+      .mockImplementation((_id: string, afterRevision?: number) => {
+        if (afterRevision === undefined) return new Promise(() => {});
+        revision += 1;
+        return Promise.resolve({
+          ...buildDelta(revision, [buildUtterance("newest", 5, `text ${revision}`, revision)]), settling_required: settling,
+        });
+      });
+    const { result } = renderHook(() => useLiveTranscript(buildRecording()));
+    await flushPendingRequests();
+    await advance(LIVE_TRANSCRIPT_FULL_READ_INTERVAL_MS + LIVE_TRANSCRIPT_READ_TIMEOUT_MS + LIVE_TRANSCRIPT_RETRY_MS);
+    await advance(10 * 60_000);
+
+    expect(askedFrom().filter((from) => from === undefined)).toHaveLength(1 + tries);
+    expect(result.current.segments.map((segment) => segment.text)).toEqual(["first line", `text ${revision}`]);
+    // Each try held the text up for its 15 seconds and the rest after it.
+    expect(revision).toBeGreaterThan(4 + 25 * 60 - tries * 18);
+  });
+
+  it("gives a slow server a rest as long as its answer, and asks it one thing at a time", async () => {
+    const began = Date.now();
+    const askedAt: number[] = [];
+    getTranscriptUtterances.mockImplementation(() => {
+      askedAt.push((Date.now() - began) / 1000);
+      return new Promise((resolve) => {
+        setTimeout(() => resolve(buildDelta(4, [])), 4000);
+      });
+    });
+    const { result } = renderHook(() => useLiveTranscript(buildRecording()));
+    await advance(9000);
+    act(() => result.current.refresh());
+    act(() => result.current.refresh());
+    await advance(20_000);
+
+    // The one at 12 s follows the refreshes, straight after the read they found running.
+    expect(askedAt).toEqual([0, 8, 12, 20, 28]);
+  });
+
+  it("asks less often while the tab is hidden, and at once when it is shown again", async () => {
+    getTranscriptUtterances.mockResolvedValue(buildDelta(4, []));
+    renderHook(() => useLiveTranscript(buildRecording()));
+    await flushPendingRequests();
+    const readsIn = async (ms: number) => {
+      const before = getTranscriptUtterances.mock.calls.length;
+      await advance(ms);
+      return getTranscriptUtterances.mock.calls.length - before;
+    };
+    expect(await readsIn(30_000)).toBe(30_000 / LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
+
+    setTabHidden(true);
+    expect(await readsIn(30_000)).toBe(30_000 / LIVE_TRANSCRIPT_HIDDEN_POLL_INTERVAL_MS);
+
+    expect(await readsIn(LIVE_TRANSCRIPT_POLL_INTERVAL_MS)).toBe(0);
+    setTabHidden(false);
+    expect(await readsIn(0)).toBe(1);
+    // Flicking between tabs asks for nothing more.
+    for (const hidden of [true, false, true, false]) setTabHidden(hidden);
+    expect(await readsIn(0)).toBe(0);
+    expect(await readsIn(LIVE_TRANSCRIPT_POLL_INTERVAL_MS)).toBe(1);
+  });
+
+  it("starts no second read when the tab is hidden or shown while one is on its way", async () => {
+    getTranscriptUtterances.mockReturnValue(new Promise(() => {}));
+    renderHook(() => useLiveTranscript(buildRecording()));
+    for (const hidden of [true, false]) setTabHidden(hidden);
+    await advance(LIVE_TRANSCRIPT_READ_TIMEOUT_MS - 1);
+    expect(getTranscriptUtterances).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["answers", "fails"])("drops a read for another recording that %s after the page has moved on", async (how) => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let settle!: () => void;
+    getTranscriptUtterances
+      .mockReturnValueOnce(new Promise((resolve, reject) => {
+        settle = () => how === "answers"
+          ? resolve(buildDelta(9, [buildUtterance("a", 0, "the other meeting", 9)])) : reject(new Error("502"));
+      }))
+      .mockResolvedValue(buildDelta(4, [buildUtterance("b", 0, "this meeting", 4)]));
+    const { result, rerender } = renderHook(({ id }) => useLiveTranscript(buildRecording({ id })),
+      { initialProps: { id: "rec-1" } });
+    rerender({ id: "rec-2" });
+    await act(async () => settle());
+    await advance(5 * LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
+
+    expect(result.current.segments.map((segment) => segment.text)).toEqual(["this meeting"]);
+    expect(getTranscriptUtterances.mock.calls.map(([id]) => id)).toEqual(["rec-1", ...Array(6).fill("rec-2")]);
+    expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  it("reads no whole transcript in ten minutes, and one after fifteen as a net for faults", async () => {
+    let cursor = 4;
+    getTranscriptUtterances.mockImplementation(async (_id: string, afterRevision?: number) =>
+      afterRevision === undefined
+        ? buildDelta(cursor, [{ ...buildUtterance("a", 0, "first line", 4), speaker: cursor > 4 ? "SPEAKER_01" : "UNKNOWN" }])
+        // Never returned, as only a fault could have it.
+        : buildDelta(cursor += 1, []));
 
     const { result } = renderHook(() => useLiveTranscript(buildRecording()));
     await flushPendingRequests();
-    await advanceOnePoll();
-
-    getTranscriptUtterances.mockImplementation(
-      async (_recordingId: string, afterRevision?: number) =>
-        afterRevision === undefined
-          ? buildDelta(8, [
-              { ...buildUtterance("a", 0, "first line", 5), speaker: "LIVE_PROVISIONAL_1" },
-              buildUtterance("b", 5, "second line", 4),
-            ])
-          : buildDelta(8, []),
-    );
-    for (let poll = 2; poll < LIVE_TRANSCRIPT_FULL_READ_EVERY_POLLS; poll += 1) {
-      await advanceOnePoll();
-      expect(getTranscriptUtterances).toHaveBeenLastCalledWith("rec-1", 8, expect.any(AbortSignal));
-    }
+    await advance(10 * 60_000);
+    const asked = askedFrom();
+    expect(asked).toHaveLength(1 + 10 * 60_000 / LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
+    expect(asked.slice(1)).not.toContain(undefined);
     expect(result.current.segments[0].speaker).toBe("UNKNOWN");
 
-    await advanceOnePoll();
-
-    expect(getTranscriptUtterances).toHaveBeenLastCalledWith("rec-1", undefined, expect.any(AbortSignal));
-    expect(result.current.segments.map((segment) => segment.speaker)).toEqual([
-      "LIVE_PROVISIONAL_1",
-      "UNKNOWN",
-    ]);
+    await advance(LIVE_TRANSCRIPT_FULL_READ_INTERVAL_MS - 10 * 60_000);
+    expect(askedFrom().filter((from) => from === undefined)).toHaveLength(2);
+    expect(result.current.segments[0].speaker).toBe("SPEAKER_01");
   });
 
-  it("skips a tick while a read is in flight, so a slow full read cannot undo a newer delta", async () => {
-    // The server's line changes after the 10th poll's full read has started.
+  it("starts no read while one is in flight, so a slow full read cannot undo a newer delta", async () => {
+    // The server's line changes after the full read has started.
     const server = { revision: 4, text: "older" };
     let landFullRead: (delta: ReturnType<typeof buildDelta>) => void = () => {};
-    getTranscriptUtterances.mockResolvedValueOnce(
-      buildDelta(4, [buildUtterance("a", 0, "older", 4)]),
-    );
     const shown: string[] = [];
-    renderHook(() => {
-      const live = useLiveTranscript(buildRecording());
-      shown.push(live.segments.map((segment) => segment.text).join());
-      return live;
-    });
-    await flushPendingRequests();
     getTranscriptUtterances.mockImplementation(
       async (_recordingId: string, afterRevision?: number) => {
         if (afterRevision === undefined) {
@@ -244,35 +354,160 @@ describe("useLiveTranscript", () => {
         );
       },
     );
-    for (let poll = 1; poll <= LIVE_TRANSCRIPT_FULL_READ_EVERY_POLLS; poll += 1) {
-      await advanceOnePoll();
-    }
-    expect(getTranscriptUtterances).toHaveBeenLastCalledWith("rec-1", undefined, expect.any(AbortSignal));
-    const calls = getTranscriptUtterances.mock.calls.length;
+    renderHook(() => {
+      const live = useLiveTranscript(buildRecording());
+      shown.push(live.segments.map((segment) => segment.text).join());
+      return live;
+    });
+    await flushPendingRequests();
     Object.assign(server, { revision: 6, text: "newer" });
 
-    await advanceOnePoll();
-    expect(getTranscriptUtterances).toHaveBeenCalledTimes(calls);
+    await advance(5 * LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
+    expect(getTranscriptUtterances).toHaveBeenCalledTimes(1);
     await act(async () => {
       landFullRead(buildDelta(4, [buildUtterance("a", 0, "older", 4)]));
     });
-    await advanceOnePoll();
+    await advance(5 * LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
 
-    expect(getTranscriptUtterances).toHaveBeenLastCalledWith("rec-1", 4, expect.any(AbortSignal));
+    expect(askedFrom()).toEqual([undefined, 4]);
     expect(shown.at(-1)).toBe("newer");
     expect(shown.slice(shown.indexOf("newer"))).not.toContain("older");
+  });
+
+  it("reads the whole transcript when the cursor's events are gone, until it has it", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    getTranscriptUtterances
+      .mockResolvedValueOnce(buildDelta(9, [buildUtterance("a", 0, "replaced since", 9)]))
+      .mockResolvedValueOnce(buildDelta(3, []))
+      .mockRejectedValueOnce(new Error("502"))
+      .mockResolvedValueOnce(buildDelta(3, [buildUtterance("b", 0, "its replacement", 3)]))
+      .mockResolvedValue(buildDelta(3, []));
+    const { result } = renderHook(() => useLiveTranscript(buildRecording()));
+    await flushPendingRequests();
+    await advanceOnePoll();
+    expect(askedFrom()).toEqual([undefined, 9, undefined]);
+    await advance(LIVE_TRANSCRIPT_RETRY_MS);
+
+    expect(askedFrom()).toEqual([undefined, 9, undefined, undefined]);
+    expect(result.current.segments.map((segment) => segment.text)).toEqual(["its replacement"]);
+    await advanceOnePoll();
+    expect(askedFrom().at(-1)).toBe(3);
+  });
+
+  it("replaces an import's saved words by its lines, which come under other ids", async () => {
+    // Opened between the words being saved and the speakers being published.
+    getTranscriptUtterances
+      .mockResolvedValueOnce(buildDelta(0, [buildUtterance("legacy-0", 0, "Hello all", 1), buildUtterance("legacy-1", 5, "Shall we start", 1)]))
+      .mockResolvedValueOnce(buildDelta(0, []))
+      .mockResolvedValueOnce(buildDelta(6, [buildUtterance("a", 0, "Hello all", 1), buildUtterance("b", 5, "Shall we start", 1)]))
+      .mockResolvedValue(buildDelta(6, []));
+    const { result } = renderHook(() => useLiveTranscript(buildRecording({ status: RecordingStatus.PROCESSING })));
+    await flushPendingRequests();
+    await advanceOnePoll();
+    expect(result.current.segments.map((segment) => segment.id)).toEqual(["legacy-0", "legacy-1"]);
+    await advanceOnePoll();
+    expect(result.current.segments.map((segment) => segment.id)).toEqual(["a", "b"]);
+    await advanceOnePoll();
+    expect(askedFrom()).toEqual([undefined, 0, 0, 6]);
+  });
+
+  it("reads the whole transcript when settling turns on, so finished lines stop waiting for a lock", async () => {
+    // Recorded on the CPU, then resumed on a GPU worker: the old lines changed with no event.
+    const server = { settling_required: false };
+    getTranscriptUtterances.mockImplementation(async (_id: string, afterRevision?: number) => ({
+      ...buildDelta(4, afterRevision === undefined
+        ? [{ ...buildUtterance("a", 0, "first line", 4), ...(server.settling_required ? { locked: true } : {}) }] : []),
+      ...server,
+    }));
+    const { result } = renderHook(() => useLiveTranscript(buildRecording()));
+    await flushPendingRequests();
+    await advance(60_000);
+    server.settling_required = true;
+    await advance(3 * LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
+
+    expect(result.current.segments.map(lineIsSettling)).toEqual([false]);
+    expect(askedFrom().filter((from) => from === undefined)).toHaveLength(2);
+  });
+
+  describe("when a line loses a speaker that other lines list as overlapping", () => {
+    const line = (id: string, start: number, speaker: string, overlapping: string[] = []) => ({
+      ...buildUtterance(id, start, `line ${id}`, 4), speaker, overlapping_speakers: overlapping,
+    });
+
+    it("reads the whole transcript every 30 s at most, and once more after the last change", async () => {
+      // Reassigning a line relabels its neighbours' overlaps with no event.
+      let revision = 4;
+      let speaker = "SPEAKER_01";
+      let changing = true;
+      getTranscriptUtterances.mockImplementation(async (_id: string, afterRevision?: number) => {
+        if (changing) {
+          revision += 1;
+          speaker = `SPEAKER_0${1 + (revision % 2)}`;
+        }
+        const changed = line("b", 0.5, speaker);
+        return buildDelta(revision, afterRevision === undefined ? [line("a", 0, "SPEAKER_00", [speaker]), changed]
+          : afterRevision < revision ? [changed] : []);
+      });
+      const { result } = renderHook(() => useLiveTranscript(buildRecording()));
+      await flushPendingRequests();
+      await advance(2 * LIVE_TRANSCRIPT_RELABEL_READ_INTERVAL_MS + 5000);
+      expect(askedFrom().filter((from) => from === undefined)).toHaveLength(3);
+
+      changing = false;
+      const labels = () => [result.current.segments[0].overlapping_speakers, [result.current.segments[1].speaker]];
+      await advance(LIVE_TRANSCRIPT_RELABEL_READ_INTERVAL_MS);
+      expect(labels()[0]).toEqual(labels()[1]);
+      expect(askedFrom().filter((from) => from === undefined)).toHaveLength(4);
+      await advance(5 * 60_000);
+      expect(askedFrom().filter((from) => from === undefined)).toHaveLength(4);
+    });
+
+    it("reads nothing more when the two lines were not spoken at the same time", async () => {
+      getTranscriptUtterances
+        .mockResolvedValueOnce(buildDelta(4, [
+          line("a", 0, "SPEAKER_00", ["SPEAKER_01"]), line("b", 0.5, "SPEAKER_01"), line("c", 9, "SPEAKER_01"),
+        ]))
+        .mockResolvedValueOnce(buildDelta(5, [line("c", 9, "SPEAKER_02")]))
+        .mockResolvedValue(buildDelta(5, []));
+      renderHook(() => useLiveTranscript(buildRecording()));
+      await flushPendingRequests();
+      await advance(2 * LIVE_TRANSCRIPT_RELABEL_READ_INTERVAL_MS);
+      expect(askedFrom().filter((from) => from === undefined)).toHaveLength(1);
+    });
+  });
+
+  it("keeps a name given while a read was on its way, whatever that read says", async () => {
+    let answer!: (value: object) => void;
+    const names = (name: string) => ({ ...buildDelta(4, []), live_speaker_names: { LIVE_PROVISIONAL_1: name } });
+    getTranscriptUtterances
+      .mockResolvedValueOnce(names("Alex"))
+      .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }))
+      .mockReturnValue(new Promise(() => {}));
+    const { result } = renderHook(() => useLiveTranscript(buildRecording()));
+    await flushPendingRequests();
+    await advanceOnePoll();
+    act(() => {
+      result.current.applyLiveSpeakerNames({ LIVE_PROVISIONAL_1: "Alexis" });
+      result.current.refresh();
+    });
+    await act(async () => answer(names("Alex")));
+
+    // The read that follows has not answered yet.
+    expect(getTranscriptUtterances).toHaveBeenCalledTimes(3);
+    expect(result.current.liveSpeakerNames).toEqual({ LIVE_PROVISIONAL_1: "Alexis" });
   });
 
   it("abandons a read that never answers, so the feed keeps going", async () => {
     // A dropped connection: the API client sets no timeout of its own.
     let stalled = false;
     let hung: AbortSignal | undefined;
+    let answerLate!: (delta: ReturnType<typeof buildDelta>) => void;
     getTranscriptUtterances.mockImplementation(
       (_recordingId: string, afterRevision?: number, signal?: AbortSignal) => {
         if (afterRevision === 4 && !stalled) {
           stalled = true;
           hung = signal;
-          return new Promise(() => {});
+          return new Promise((resolve) => { answerLate = resolve; });
         }
         return Promise.resolve(
           afterRevision === undefined
@@ -287,10 +522,9 @@ describe("useLiveTranscript", () => {
     await advanceOnePoll();
     const calls = getTranscriptUtterances.mock.calls.length;
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(LIVE_TRANSCRIPT_READ_TIMEOUT_MS);
-    });
+    await advance(LIVE_TRANSCRIPT_READ_TIMEOUT_MS + LIVE_TRANSCRIPT_RETRY_MS);
     await advanceOnePoll();
+    await act(async () => answerLate(buildDelta(9, [buildUtterance("a", 0, "far too late", 9)])));
 
     expect(getTranscriptUtterances.mock.calls.length).toBeGreaterThan(calls);
     expect(result.current.segments.map((segment) => segment.text)).toEqual([
