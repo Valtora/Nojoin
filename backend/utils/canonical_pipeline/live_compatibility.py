@@ -1,21 +1,51 @@
 """The stored copy of the lines, and when a capture under way goes without one."""
 
+from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy.sql.elements import ColumnElement
 
 from backend.models.transcript import Transcript
 
 from .constants import _load_transcript, _sort_key_for_index
 from .queries import has_active_utterances
 
+CAPTURE_PHASES = ("live", "paused")
+
 
 def has_deferred_live_projection(transcript: Transcript) -> bool:
     """Marked capture episodes keep their compatibility snapshot deferred."""
     state = transcript.settling_state or {}
-    return bool(state.get("eligible") and state.get("phase") in {"live", "paused"})
+    return bool(state.get("eligible") and state.get("phase") in CAPTURE_PHASES)
+
+
+def rows_are_the_transcript(state: Mapping[str, Any]) -> bool:
+    """Whether a reader of many meetings takes this one's words from its rows.
+
+    ``enabled`` stays None after Stop when no live step ever ran, as with live
+    transcription off. Final processing then stores the words in the copy before
+    it writes any row, so None counts only while the capture is under way.
+    """
+    enabled = (state.get("policy") or {}).get("enabled", False)
+    return bool(state.get("eligible")) and (
+        enabled is True or (enabled is None and state.get("phase") in CAPTURE_PHASES)
+    )
+
+
+def rows_are_the_transcript_clause(state: Any) -> ColumnElement[bool]:
+    """``rows_are_the_transcript`` in SQL, over a ``settling_state`` column."""
+    enabled = state["policy"]["enabled"].as_boolean()
+    return and_(
+        state["eligible"].as_boolean().is_(True),
+        or_(
+            enabled.is_(True),
+            and_(enabled.is_(None), state["phase"].as_string().in_(CAPTURE_PHASES)),
+        ),
+    )
 
 
 def lines_kept_in_rows_only(transcript: Transcript) -> bool:

@@ -456,9 +456,11 @@ def _fingerprint() -> str:
     return backup_export.current_fingerprint(False, ARCHIVE_QUALITY_COMPRESSED)
 
 
-@pytest.mark.parametrize("enabled", ["true", "null"])
+@pytest.mark.parametrize(
+    ("enabled", "phase"), [("true", "sealed"), ("null", "live"), ("null", "paused")]
+)
 def test_the_fingerprint_follows_what_the_archive_carries(
-    engine: Engine, enabled: str
+    engine: Engine, enabled: str, phase: str
 ) -> None:
     with Session(engine) as session:
         owner, settled = _owner_and_meeting(session)
@@ -494,7 +496,8 @@ def test_the_fingerprint_follows_what_the_archive_carries(
             ),
             {
                 "id": settled.id,
-                "state": f'{{"eligible": true, "policy": {{"enabled": {enabled}}}}}',
+                "state": f'{{"eligible": true, "phase": "{phase}",'
+                f' "policy": {{"enabled": {enabled}}}}}',
             },
         )
         session.commit()

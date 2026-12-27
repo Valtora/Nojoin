@@ -97,6 +97,38 @@ def test_live_backup_projects_current_words_without_writing_snapshot(
         Path(archive_path).unlink(missing_ok=True)
 
 
+def test_a_backup_keeps_the_words_of_a_stopped_capture_with_no_live_step(
+    engine: Engine,
+) -> None:
+    """With live transcription off nothing says how the words were transcribed.
+
+    Final processing stores them in the row before it writes any line.
+    """
+    recording_id = _seed(engine)
+    with Session(engine) as session:
+        transcript = session.exec(select(Transcript)).one()
+        transcript.settling_state = {
+            **transcript.settling_state,
+            "policy": {"enabled": None},
+            "phase": "sealed",
+        }
+        transcript.segments = [
+            {"start": 0.0, "end": 1.0, "text": "Hello world", "speaker": "UNKNOWN"}
+        ]
+        transcript.text = "Hello world"
+        session.add(transcript)
+        session.commit()
+        assert serialize_canonical_utterances(session, recording_id) == []
+    archive_path, _ = BackupManager.create_backup_blocking(include_audio=False)
+    try:
+        with zipfile.ZipFile(archive_path) as archive:
+            exported = json.loads(archive.read("transcripts.json"))[0]
+        assert exported["text"] == "Hello world"
+        assert [line["text"] for line in exported["segments"]] == ["Hello world"]
+    finally:
+        Path(archive_path).unlink(missing_ok=True)
+
+
 def _provenance_archive(
     engine: Engine, *, finalized: bool
 ) -> tuple[str, list[dict[str, Any]]]:

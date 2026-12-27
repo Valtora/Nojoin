@@ -146,6 +146,13 @@ async def test_library_search_reads_live_text_in_canonical_order_and_keeps_legac
     unresolved = {**POLICY, "policy": {"enabled": None}}
     resumed = await _recording(reader_sessions, "resumed", state=unresolved)
     await _line(reader_sessions, resumed, "Current budget decision", "a")
+    # Stopped with no live step: the final words are in the copy before any row.
+    await _recording(
+        reader_sessions,
+        "stopped",
+        state={**unresolved, "phase": "sealed"},
+        snapshot="Current budget decision",
+    )
     disabled = {**POLICY, "policy": {"enabled": False}}
     off = await _recording(
         reader_sessions, "off", state=disabled, snapshot="Current budget decision"
@@ -162,6 +169,7 @@ async def test_library_search_reads_live_text_in_canonical_order_and_keeps_legac
     assert {row["id"] for row in response.json()} == {
         "live",
         "resumed",
+        "stopped",
         "legacy",
         "off",
     }
