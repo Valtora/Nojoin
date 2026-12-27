@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 
 import ConfirmationModal from "@/components/ConfirmationModal";
@@ -83,26 +83,48 @@ export default function AiUnusedModelRows({
   const [asked, setAsked] = useState<UnusedModel | null>(null);
   const [confirming, setConfirming] = useState(false);
   const opener = useRef<HTMLButtonElement | null>(null);
+  const confirmed = useRef(false);
+  // Where the deleted row was in the card, until the deletion has finished.
+  const place = useRef<{ card: HTMLElement; buttonsAfter: number } | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const held = preparationRunning ? "Models are being prepared"
     : deletingUnused !== null ? "Another model is being deleted" : undefined;
 
   const ask = (model: UnusedModel, button: HTMLButtonElement) => {
     opener.current = button;
+    confirmed.current = false;
     returnFocus.current = null;
     setAsked(model);
     setConfirming(true);
   };
 
   const confirm = () => {
-    if (!asked) return;
-    // The row goes with its button, so focus moves to the button before it.
-    const buttons = Array.from(
-      opener.current?.closest("section")?.querySelectorAll<HTMLElement>("button:enabled") ?? [],
-    );
-    returnFocus.current = buttons[buttons.findIndex((button) => button === opener.current) - 1] ?? null;
+    // Delete stays clickable while the dialog fades out, which can outlast the
+    // deletion itself. One confirmation deletes once.
+    const card = opener.current?.closest("section");
+    if (!asked || !card || confirmed.current) return;
+    confirmed.current = true;
+    const buttons = Array.from(card.querySelectorAll("button"));
+    place.current = {
+      card,
+      buttonsAfter: buttons.length - 1 - buttons.findIndex((button) => button === opener.current),
+    };
     void deleteUnused(asked);
   };
+
+  // A deleted row takes its button along, and the others are disabled until the
+  // deletion has finished. Focus then goes to the next one, or the last.
+  useEffect(() => {
+    const left = place.current;
+    if (deletingUnused !== null || !left) return;
+    place.current = null;
+    if (opener.current?.isConnected) return;
+    const buttons = left.card.querySelectorAll<HTMLElement>("button:enabled");
+    const next = buttons[buttons.length - Math.max(left.buttonsAfter, 1)] ?? null;
+    // The dialog may still be closing, and moves focus itself once it has gone.
+    returnFocus.current = next;
+    if (document.activeElement === document.body) next?.focus();
+  }, [deletingUnused]);
 
   return (
     <>

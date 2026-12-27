@@ -101,9 +101,40 @@ describe("unused models", () => {
     expect(mocks.addNotification).toHaveBeenCalledWith({
       type: "success", message: "Canary deleted, freeing 4757 MB.",
     });
-    // The row went with its button, so focus is on the one before it.
-    const previous = screen.getAllByRole("button", { name: "Download" }).at(-1);
-    await waitFor(() => expect(document.activeElement).toBe(previous));
+  });
+
+  it.each([
+    ["Canary", [INT8, WHISPER], "Delete Parakeet int8 files"],
+    ["Parakeet int8 files", [CANARY, WHISPER], "Delete Whisper turbo"],
+    ["Whisper turbo", [CANARY, INT8], "Delete Parakeet int8 files"],
+  ])("moves focus on once %s is gone", async (label, left, next) => {
+    let finish = () => {};
+    mocks.deleteUnusedModel.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    await open();
+    deleteButton(label).focus();
+    fireEvent.click(deleteButton(label));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Its own button waits with it. The others are disabled.
+    await waitFor(() => expect(document.activeElement).toBe(deleteButton(label)));
+
+    mocks.getUnusedModels.mockResolvedValue(left);
+    await act(async () => finish());
+
+    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe(next));
+  });
+
+  it("deletes once for a double click", async () => {
+    await open();
+    fireEvent.click(deleteButton("Canary"));
+    const dialog = await screen.findByRole("dialog");
+    const confirm = within(dialog).getByRole("button", { name: "Delete" });
+
+    // Both land before the dialog has gone.
+    await act(async () => { confirm.click(); confirm.click(); });
+
+    expect(mocks.deleteUnusedModel).toHaveBeenCalledOnce();
   });
 
   it("gives the server's reason for a refusal and drops a model now in use", async () => {
