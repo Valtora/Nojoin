@@ -26,6 +26,7 @@ from backend.utils.short_segment_fold import (
     CONTIGUOUS_GAP_TOLERANCE_S,
     fold_short_segments,
 )
+from backend.utils.speaker_turns import SpeakerTurns
 from backend.utils.word_text import reconstruct_text_from_words
 from backend.utils.word_times import (
     exceeds,
@@ -109,8 +110,7 @@ def combine_transcription_diarization(
 
 def _combine_segment_level(segments, speaker_turns):
     """Fallback logic: Assign speaker based on max overlap with the whole segment."""
-    from pyannote.core import Segment
-
+    turns = SpeakerTurns(speaker_turns)
     final_segments = []
 
     for seg in segments:
@@ -121,21 +121,7 @@ def _combine_segment_level(segments, speaker_turns):
         if not text:
             continue
 
-        whisper_segment = Segment(start, end)
-        speaker_overlaps = {}
-
-        for turn, _, label in speaker_turns.itertracks(yield_label=True):
-            intersection = whisper_segment & turn
-            if intersection:
-                overlap_dur = intersection.duration
-                if overlap_dur > 0:
-                    speaker_overlaps[label] = (
-                        speaker_overlaps.get(label, 0.0) + overlap_dur
-                    )
-
-        sorted_speakers = sorted(
-            speaker_overlaps.items(), key=lambda x: x[1], reverse=True
-        )
+        sorted_speakers = turns.overlaps(start, end)
 
         segment_duration = max(0.0, end - start)
         if sorted_speakers:
@@ -177,8 +163,6 @@ def _combine_segment_level(segments, speaker_turns):
 
 def _combine_word_level(segments, speaker_turns, config=None, native_votes=None):
     """High-precision logic: Align individual words to speakers."""
-    from pyannote.core import Segment
-
     from backend.processing.final_run_record import (
         count_speaker_changes,
         speakers_before,
@@ -195,6 +179,7 @@ def _combine_word_level(segments, speaker_turns, config=None, native_votes=None)
 
     logger.debug(f"_combine_word_level: Processing {len(all_words)} words")
 
+    turns = SpeakerTurns(speaker_turns)
     final_segments = []
     current_segment = {
         "start": 0.0,
@@ -207,20 +192,8 @@ def _combine_word_level(segments, speaker_turns, config=None, native_votes=None)
 
     def get_speakers_for_range(start, end):
         if end - start <= ZERO_DURATION_EPSILON_S:
-            return [_speaker_at_instant(start, speaker_turns)]
-        speaker_overlaps = {}
-        word_seg = Segment(start, end)
-        for turn, _, label in speaker_turns.itertracks(yield_label=True):
-            overlap_seg = word_seg & turn
-            if overlap_seg:
-                overlap_dur = overlap_seg.duration
-                if overlap_dur > 0:
-                    speaker_overlaps[label] = (
-                        speaker_overlaps.get(label, 0.0) + overlap_dur
-                    )
-        sorted_speakers = sorted(
-            speaker_overlaps.items(), key=lambda x: x[1], reverse=True
-        )
+            return [turns.speaker_at(start)]
+        sorted_speakers = turns.overlaps(start, end)
         if not sorted_speakers:
             return ["UNKNOWN"]
         word_duration = max(0.0, end - start)
@@ -319,21 +292,7 @@ def _combine_word_level(segments, speaker_turns, config=None, native_votes=None)
         start = segment["start"]
         end = segment["end"]
         segment_duration = max(0.0, end - start)
-        seg_obj = Segment(start, end)
-
-        speaker_overlaps = {}
-        for turn, _, label in speaker_turns.itertracks(yield_label=True):
-            intersection = seg_obj & turn
-            if intersection:
-                overlap_dur = intersection.duration
-                if overlap_dur > 0:
-                    speaker_overlaps[label] = (
-                        speaker_overlaps.get(label, 0.0) + overlap_dur
-                    )
-
-        sorted_speakers = sorted(
-            speaker_overlaps.items(), key=lambda x: x[1], reverse=True
-        )
+        sorted_speakers = turns.overlaps(start, end)
         if sorted_speakers:
             segment["overlapping_speakers"] = [
                 spk
@@ -363,25 +322,6 @@ def _combine_word_level(segments, speaker_turns, config=None, native_votes=None)
 # pyannote treats a Segment no longer than this (its SEGMENT_PRECISION) as
 # empty, so a word that short overlaps no turn and is looked up as an instant.
 ZERO_DURATION_EPSILON_S = 1e-6
-
-
-def _speaker_at_instant(instant: float, speaker_turns) -> str:
-    """Speaker of the turn containing ``instant``, for a word with no duration.
-
-    Such a word overlaps no turn by any amount, so the overlap lookup would
-    leave it UNKNOWN. A turn holds ``[start, end)``: an instant on an edge two
-    turns share belongs to the turn that starts there, and a turn's end still
-    counts when no turn starts at it. Where turns overlap, the first in the
-    diarisation's order wins. An instant in a gap between turns or outside
-    every turn is UNKNOWN, as a word that overlaps no turn is.
-    """
-    ending_here = None
-    for turn, _, label in speaker_turns.itertracks(yield_label=True):
-        if turn.start <= instant < turn.end:
-            return label
-        if ending_here is None and turn.end == instant:
-            ending_here = label
-    return ending_here or "UNKNOWN"
 
 
 # Furthest, in seconds, a word that overlaps no diarisation turn may lie from a

@@ -36,7 +36,14 @@ def test_only_an_answering_api_is_healthy(answer: bytes | None, healthy: bool) -
         def serve() -> None:
             connection, _ = server.accept()
             with connection:
-                connection.recv(1024)
+                # bash writes the request line by line, and closing before the last
+                # line would kill it. The API reads to the blank line too.
+                request = b""
+                while not request.endswith(b"\r\n\r\n"):
+                    part = connection.recv(1024)
+                    if not part:
+                        return
+                    request += part
                 if answer is None:
                     done.wait(30)
                 else:
