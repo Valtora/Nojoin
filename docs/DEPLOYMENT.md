@@ -587,6 +587,10 @@ The bundled proxy sends `Strict-Transport-Security: max-age=31536000` on every H
 
 Do not add a second `Strict-Transport-Security` header at the edge, because a browser reads only the first. To set `includeSubDomains` or preload for your whole domain, set it at the edge and remove the upstream one with `header_down -Strict-Transport-Security` in Caddy or `proxy_hide_header Strict-Transport-Security;` in Nginx.
 
+### Compression
+
+The bundled proxy compresses the API's JSON with gzip, so a long transcript downloads at about a sixth of its size. It sends replies that can hold a password, token, code or private link uncompressed, because the size of a compressed reply can give a secret away ([SECURITY.md](SECURITY.md#browser-session-request-protection)). An edge proxy passes compressed replies on as they are, so it needs no setting. Leave its own compression off for `/api/`, or it compresses the replies the bundled proxy left alone.
+
 ### Streaming, WebSocket, and Upload Forwarding
 
 Browser capture uploads its segments as ordinary HTTP requests. Three things need proxy support:
@@ -802,6 +806,10 @@ If your `docker-compose.yml` has its own `build:` directives, run `docker compos
 ### Version Notes
 
 These run on the first start after the upgrade and need no action unless a note says so.
+
+#### Upgrading From Before 4.4.0
+
+- **nginx compresses the API's JSON.** The change arrives in `nginx/nginx.conf` with `git pull`, and the usual upgrade commands restart nginx with it. If you keep your own `nginx.conf`, everything works as before without it, and long meetings open more slowly over a slow connection. To add it, copy the `gzip` lines and the `gzip off` location from `location /api/`, and keep that location above the upload ones ([Compression](#compression)).
 
 #### Upgrading From Before 4.3.0
 
