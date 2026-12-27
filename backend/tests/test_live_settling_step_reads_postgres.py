@@ -16,7 +16,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session
 
@@ -227,6 +227,54 @@ def test_kept_flags_select_exactly_what_the_sql_selects(
         session.commit()
         kept, sql = _both_ways(session, recording_id, 10_000_000, monkeypatch)
         assert kept == sql
+
+
+def test_lines_nobody_changed_are_not_fetched_again(settling_engine: Engine) -> None:
+    """A step asks for the live lines many times, and writes twice."""
+    recording_id = _seed(settling_engine)
+    with Session(settling_engine) as session:
+        session.add_all(_line(recording_id, index) for index in range(3))
+        session.commit()
+    fetches: list[str] = []
+
+    @event.listens_for(settling_engine, "after_cursor_execute")
+    def count(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        if "transcript_utterances.end_ms" in statement:
+            fetches.append(statement)
+
+    def read(session: Session) -> tuple[list[int], int]:
+        fetches.clear()
+        lines = live_settling_flags.live_lines(session, recording_id)
+        return [line.end_ms for line in lines], len(fetches)
+
+    try:
+        with Session(settling_engine) as session:
+            first, _ = read(session)
+            assert (len(first), read(session)) == (3, (first, 0))
+
+            # This session's own change, before anything has flushed it.
+            line = session.get(
+                TranscriptUtterance,
+                live_settling_flags.live_lines(session, recording_id)[0].id,
+            )
+            assert line is not None
+            line.end_ms += 7
+            changed, fetched = read(session)
+            assert (changed[0], fetched > 0) == (first[0] + 7, True)
+            session.rollback()
+            assert read(session)[0] == first
+            session.commit()
+
+            # Another session's, once committed.
+            with Session(settling_engine) as other:
+                gone = other.get(TranscriptUtterance, line.id)
+                assert gone is not None
+                gone.state = TranscriptUtteranceState.SUPERSEDED
+                other.commit()
+            assert read(session)[0] == first[1:]
+            assert read(session) == (first[1:], 0)
+    finally:
+        event.remove(settling_engine, "after_cursor_execute", count)
 
 
 @pytest.fixture

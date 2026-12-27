@@ -32,13 +32,13 @@ from backend.processing.live_limits import (
     LIVE_MIN_SILENCE_MS,
 )
 from backend.processing.live_persistence import (
-    _load_recording_audio_chunks as _load_recording_audio_chunks,
-)
-from backend.processing.live_persistence import (
-    _load_recording_audio_window_manifests,
+    _load_processed_audio_reach,
     _persist_live_run,
     live_naming_wanted_after_labels,
     logger,
+)
+from backend.processing.live_persistence import (
+    _load_recording_audio_chunks as _load_recording_audio_chunks,
 )
 from backend.processing.live_publication_dispatch import (
     dispatch_after_publication,
@@ -593,8 +593,9 @@ def _transcribe_segment_live(recording_id: int, sequence: int) -> None:
     state = read_live_state(live_dir)
     session = get_sync_session()
     try:
-        manifest_rows = _load_recording_audio_window_manifests(session, recording_id)
-        resumed_state = infer_resume_state_from_manifests(manifest_rows)
+        resumed_state = infer_resume_state_from_manifests(
+            _load_processed_audio_reach(session, recording_id)
+        )
         if resumed_state and int(resumed_state["next_expected"]) > int(
             state["next_expected"]
         ):

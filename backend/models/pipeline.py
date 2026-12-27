@@ -11,9 +11,11 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import JSONB
@@ -344,6 +346,23 @@ class ProcessingRun(BaseDBModel, table=True):
 
 class TranscriptUtterance(BaseDBModel, table=True):
     __tablename__ = "transcript_utterances"
+    # A live meeting keeps every line it replaces, so most of its rows are
+    # superseded. Every read of the transcript wants the rest, and a search
+    # asks the whole library which meetings hold a background line.
+    __table_args__ = (
+        Index(
+            "ix_transcript_utterances_active",
+            "recording_id",
+            postgresql_where=text("state IN ('provisional', 'stable', 'finalized')"),
+            sqlite_where=text("state IN ('provisional', 'stable', 'finalized')"),
+        ),
+        Index(
+            "ix_transcript_utterances_background",
+            "recording_id",
+            postgresql_where=text("background_override IS TRUE"),
+            sqlite_where=text("background_override IS TRUE"),
+        ),
+    )
 
     public_id: str = Field(
         default_factory=generate_pipeline_public_id,
@@ -463,13 +482,17 @@ class TranscriptUtterance(BaseDBModel, table=True):
 
 class TranscriptUtteranceEvent(BaseDBModel, table=True):
     __tablename__ = "transcript_utterance_events"
+    # The newest id is the transcript's revision, and a poll reads the events
+    # past the one it holds.
+    __table_args__ = (
+        Index("ix_transcript_utterance_events_recording_id_id", "recording_id", "id"),
+    )
 
     recording_id: int = Field(
         sa_column=Column(
             BigInteger,
             ForeignKey("recordings.id", ondelete="CASCADE"),
             nullable=False,
-            index=True,
         )
     )
     utterance_id: int = Field(

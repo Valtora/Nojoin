@@ -89,7 +89,7 @@ def append_utterances_from_segments(
         recording_id,
         source_run_id=processing_run.id,
     )
-    next_sort_index = len(list_active_utterances(session, recording_id))
+    next_sort_index = count_active_utterances(session, recording_id)
     overlap_groups = _build_overlap_groups(segments)
     utterances: list[TranscriptUtterance] = []
 
@@ -475,6 +475,9 @@ def serialize_canonical_utterances(
     include_confidence_payload: bool = False,
     resolve_merged_overlaps: bool = True,
 ) -> list[dict[str, Any]]:
+    """The current lines as the API returns them, or those ``only_public_ids`` names."""
+    if only_public_ids is not None and not only_public_ids:
+        return []
     transcript = _load_transcript(session, recording_id)
     recording_speakers = _load_recording_speakers(session, recording_id)
     recording_speakers_by_id = {
@@ -497,9 +500,9 @@ def serialize_canonical_utterances(
         else {}
     )
     payloads: list[dict[str, Any]] = []
-    for utterance in list_active_utterances(session, recording_id):
-        if only_public_ids is not None and utterance.public_id not in only_public_ids:
-            continue
+    for utterance in list_active_utterances(
+        session, recording_id, public_ids=only_public_ids
+    ):
         projection = projection_by_id.get(utterance.public_id, {})
         state_value = str(getattr(utterance.state, "value", utterance.state))
         payload = {
