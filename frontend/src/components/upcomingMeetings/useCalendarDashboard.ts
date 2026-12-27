@@ -18,6 +18,7 @@ import {
   getUserTimeZone,
   toTimeZoneDate,
 } from "@/lib/timezone";
+import { isRecordingUnderWay, pollWhileVisible } from "@/lib/visiblePoll";
 import { CalendarDashboardSummary } from "@/types";
 
 import {
@@ -190,13 +191,15 @@ export function useCalendarDashboard() {
     };
 
     void loadSummary();
-    const interval = window.setInterval(() => {
-      void loadSummary(true);
-    }, 60000);
+    const stopPolling = pollWhileVisible(
+      () => void loadSummary(true),
+      60000,
+      () => lastRead?.recording_items.some(isRecordingUnderWay) ?? false,
+    );
 
     return () => {
       active = false;
-      window.clearInterval(interval);
+      stopPolling();
     };
   }, [activeTimeZone, timeZoneReady, viewedMonthKey]);
 

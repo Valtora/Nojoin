@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setTabHidden } from "@/test/tabVisibility";
 import { ClientStatus, RecordingStatus, type Recording, type TranscriptUtteranceList } from "@/types";
 import { IDLE_RECORDING_POLL_INTERVAL_MS, useRecordingDetail } from "./useRecordingDetail";
 
@@ -78,6 +79,7 @@ describe("recording detail polling", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("checks a finished recording with its ETag and re-reads the transcript only when it moved", async () => {
@@ -100,6 +102,25 @@ describe("recording detail polling", () => {
     expect(mocks.getTranscript).toHaveBeenCalledTimes(2);
     expect(mocks.getTranscript).toHaveBeenLastCalledWith("rec-1", undefined);
     expect(mocks.getRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a finished recording alone while the tab is hidden, and follows one being processed", async () => {
+    const view = mount();
+    await advance(0);
+    await setTabHidden(true);
+    await advance(10 * IDLE_RECORDING_POLL_INTERVAL_MS);
+    expect(mocks.getRecordingIfChanged).not.toHaveBeenCalled();
+    await setTabHidden(false);
+    expect(mocks.getRecordingIfChanged).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    mocks.getRecording.mockResolvedValue(recording({ status: RecordingStatus.PROCESSING }));
+    mount();
+    await advance(0);
+    await setTabHidden(true);
+    mocks.getRecording.mockClear();
+    await advance(9000);
+    expect(mocks.getRecording).toHaveBeenCalledTimes(3);
   });
 
   it("keeps the old ETag when the transcript re-read fails, so the next check tries again", async () => {

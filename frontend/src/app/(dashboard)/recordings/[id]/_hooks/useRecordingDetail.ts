@@ -59,6 +59,7 @@ import {
 import { buildRollingSpeakerCorrectionHistory } from "@/lib/transcriptSegments";
 import { useDragSelectionLock } from "@/lib/useDragSelectionLock";
 import { useOnDepsChange } from "@/lib/useOnDepsChange";
+import { isRecordingUnderWay, pollWhileVisible } from "@/lib/visiblePoll";
 import { AudioClock } from "@/lib/notes/audioClock";
 import { isLiveCaptureInProgress } from "@/lib/liveCapture";
 import { useNoteEdits } from "@/lib/notes/useNoteEdits";
@@ -435,9 +436,9 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
       return;
     }
 
-    const interval = setInterval(async () => {
+    const stopPolling = pollWhileVisible(async () => {
       if (!idle && currentPollIntervalMs() === null) {
-        clearInterval(interval);
+        stopPolling();
         return;
       }
       try {
@@ -481,9 +482,9 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
         const { id } = await params;
         await recordingNotFound.notFound(id);
       }
-    }, pollIntervalMs);
+    }, pollIntervalMs, () => isRecordingUnderWay(recording));
 
-    return () => clearInterval(interval);
+    return stopPolling;
   }, [params, recording, audioClock, metadataReader, recordingNotFound, filesBeingRead,
     syncTranscriptState]);
 

@@ -2,6 +2,7 @@ import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 
 import { useLiveTranscript, LIVE_TRANSCRIPT_POLL_INTERVAL_MS } from "@/components/transcript/_hooks/useLiveTranscript";
 import { useOnDepsChange } from "@/lib/useOnDepsChange";
+import { pollWhileVisible } from "@/lib/visiblePoll";
 import type { Recording } from "@/types";
 
 import type { FirstTranscriptRead } from "./firstTranscriptRead";
@@ -87,12 +88,11 @@ export function useRecordingTranscript(
   useEffect(() => {
     if (inFlight || isSettledTranscriptReady) return;
     if (!handoffRequired && !hasRetainedPublication && !needsAnotherFirstRead) return;
-    const interval = setInterval(() => {
+    return pollWhileVisible(() => {
       syncTranscriptState("full").catch((error) => {
         console.error("Transcript handoff failed", error);
       });
-    }, LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
-    return () => clearInterval(interval);
+    }, LIVE_TRANSCRIPT_POLL_INTERVAL_MS, () => handoffRequired || hasRetainedPublication);
   }, [inFlight, handoffRequired, hasRetainedPublication, isSettledTranscriptReady, needsAnotherFirstRead,
     syncTranscriptState]);
 

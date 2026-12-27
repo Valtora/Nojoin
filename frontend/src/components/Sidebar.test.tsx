@@ -14,6 +14,7 @@ import Sidebar from "./Sidebar";
 import ImportAudioHost from "./importAudio/ImportAudioHost";
 import { ClientStatus, RecordingStatus, type Recording } from "@/types";
 import { pressWhileComposing } from "@/test/composition";
+import { setTabHidden } from "@/test/tabVisibility";
 import { fillMarkerViolations } from "@/test/fillMarkerContracts";
 import { activeTransitions, animatesWidth } from "@/test/widthTransition";
 
@@ -439,6 +440,31 @@ describe("Sidebar", () => {
     expect(screen.getByRole("heading", { name: "Renamed on its page" })).toBeInTheDocument();
     await act(async () => {});
     expect(getRecordings).toHaveBeenCalledTimes(callsAfterMount);
+  });
+
+  it("tells a hidden tab when a meeting finishes, then reads nothing more until it shows", async () => {
+    vi.useFakeTimers();
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const finished = { type: "success", message: `Processing completed for "${recording.name}"` };
+    try {
+      getRecordings.mockReset().mockResolvedValue([{ ...recording, status: RecordingStatus.PROCESSING }]);
+      renderWithProviders(<Sidebar />);
+      await pass(0);
+      await setTabHidden(true);
+      await pass(15_000);
+      expect(getRecordings).toHaveBeenCalledTimes(2);
+      getRecordings.mockResolvedValue([recording]);
+      await pass(15_000);
+      expect(addNotification).toHaveBeenCalledExactlyOnceWith(finished);
+
+      await pass(10 * 60_000);
+      expect(getRecordings).toHaveBeenCalledTimes(3);
+      await setTabHidden(false);
+      expect(getRecordings).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 
   describe("renaming from the row menu", () => {

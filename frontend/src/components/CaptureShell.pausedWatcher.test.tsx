@@ -172,6 +172,8 @@ describe("recovery when entering a recording page", () => {
       configurable: true, get: () => state,
     });
     vi.useFakeTimers();
+    // A hidden tab refreshes its list only while a recording in it is under way.
+    api.getRecordings.mockResolvedValue([{ ...paused, status: RecordingStatus.PROCESSING }]);
     api.getUnfinishedCaptures.mockResolvedValue([]);
     setVisibility("hidden");
     try {

@@ -10,6 +10,8 @@ import {
   type Recording,
 } from "@/types";
 
+import { setTabHidden } from "@/test/tabVisibility";
+
 import { useCalendarDashboard } from "../upcomingMeetings/useCalendarDashboard";
 import ProcessingCard from "./ProcessingCard";
 import RecentRecordingsCard from "./RecentRecordingsCard";
@@ -87,7 +89,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe("the dashboard while a meeting processes on the server", () => {
@@ -104,6 +106,20 @@ describe("the dashboard while a meeting processes on the server", () => {
     // One poll and the one refresh it caused: nothing loops.
     expect(api.getCalendarDashboardSummary).toHaveBeenCalledTimes(2);
     expect(api.getRecordings).toHaveBeenCalledTimes(2);
+  });
+
+  it("follows it in a hidden tab until it finishes, then waits for the tab to show", async () => {
+    serverHas(RecordingStatus.PROCESSING);
+    render(<CaptureProvider><Dashboard /></CaptureProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await setTabHidden(true);
+    serverHas(RecordingStatus.PROCESSED);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+    expect(screen.queryByText("Weekly sync")).not.toBeInTheDocument();
+    expect(api.getCalendarDashboardSummary).toHaveBeenCalledTimes(2);
+
+    await setTabHidden(false);
+    expect(api.getCalendarDashboardSummary).toHaveBeenCalledTimes(3);
   });
 });
 
