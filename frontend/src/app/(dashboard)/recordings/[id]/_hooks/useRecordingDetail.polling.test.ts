@@ -123,6 +123,21 @@ describe("recording detail polling", () => {
     expect(mocks.getRecording).toHaveBeenCalledTimes(3);
   });
 
+  it.each([1, 11])("finds audio a restore moved in during %i minutes in a hidden tab", async (minutes) => {
+    mocks.getRecording.mockResolvedValue({ ...settled(), has_audio: false, has_proxy: false });
+    const { result } = mount();
+    await advance(0);
+    await setTabHidden(true);
+    await advance(minutes * 60_000);
+    expect(mocks.getRecording).toHaveBeenCalledTimes(1);
+
+    mocks.getRecording.mockResolvedValue(settled());
+    await setTabHidden(false);
+    await advance(0);
+    expect(mocks.getRecording).toHaveBeenCalledTimes(2);
+    expect(result.current.detail.recording?.has_audio).toBe(true);
+  });
+
   it("keeps the old ETag when the transcript re-read fails, so the next check tries again", async () => {
     mount();
     await advance(0);

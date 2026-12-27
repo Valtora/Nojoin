@@ -437,10 +437,9 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
     }
 
     const stopPolling = pollWhileVisible(async () => {
-      if (!idle && currentPollIntervalMs() === null) {
-        stopPolling();
-        return;
-      }
+      // The wait for missing audio is over, perhaps while the tab was hidden
+      // and read nothing, so this read is the last rather than none.
+      const lastRead = !idle && currentPollIntervalMs() === null;
       try {
         const { id } = await params;
         let polled: { recording: Recording; etag: string | null } | null;
@@ -452,6 +451,7 @@ export function useRecordingDetail({ params, capture }: UseRecordingDetailParams
         }
         recordingNotFound.found();
         if (!polled) return;
+        if (lastRead) stopPolling();
         const data = polled.recording;
 
         // A recording that changes by itself has its transcript polled as
