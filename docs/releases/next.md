@@ -32,6 +32,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
+- The final transcript of a long meeting is ready sooner: about 17 seconds sooner after 90 minutes (#1379).
+
 ### Meetings, tags and search
 
 - A long meeting opens much faster: its first lines appear without waiting for the rest, and the page no longer freezes while it loads (#1376).
