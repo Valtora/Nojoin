@@ -143,7 +143,7 @@ class Activity:
 
     def at(self, label: str, instant: float) -> bool:
         """Whether label speaks at an instant; a run's end counts only when no
-        run of any label holds it, as ``_speaker_at_instant`` reads turns."""
+        run of any label holds it, as ``SpeakerTurns.speaker_at`` reads turns."""
         starts, ends = self.runs.get(label, ([], []))
         k = bisect_right(starts, instant) - 1
         if k < 0:
