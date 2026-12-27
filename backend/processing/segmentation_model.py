@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from backend.utils.config_manager import config_manager
+from backend.utils.model_receipts import loading
 from backend.utils.pyannote_model_utils import resolve_local_pyannote_model
 
 if TYPE_CHECKING:
@@ -60,7 +61,8 @@ def load_segmentation_model(device_str: str, hf_token: str | None = None) -> Mod
             resolved_model.source,
             resolved_model.load_ref,
         )
-        model = Model.from_pretrained(resolved_model.load_ref)
+        with loading(SEGMENTATION_MODEL):
+            model = Model.from_pretrained(resolved_model.load_ref)
 
     model.to(torch.device(device_str))
     _model_cache[cache_key] = model

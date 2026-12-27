@@ -18,6 +18,7 @@ import whisper
 from ...utils.config_manager import config_manager
 from ...utils.languages import resolve_transcription_language_code
 from ...utils.model_cache_paths import whisper_cache_root
+from ...utils.model_receipts import loading, whisper_receipt
 from .base import CAPTURE_LANGUAGE, LANGUAGE_DETECTION_AUDIO, TranscriptionEngine
 from .errors import (
     TranscriptionError,
@@ -44,6 +45,14 @@ _model_cache = {}
 # text wherever a window falls back. Any fixed value works; it only has to stay
 # the same between runs.
 FALLBACK_SAMPLING_SEED = 0
+
+
+def _load_model(model_size: str, device: str):
+    # The root model status and preparation use, from one resolver.
+    with loading(whisper_receipt(model_size)):
+        return whisper.load_model(
+            model_size, device=device, download_root=whisper_cache_root()
+        )
 
 
 def _transcribe_seeded(model, audio_path: str, device: str, **kwargs) -> dict:
@@ -298,10 +307,7 @@ class WhisperEngine(TranscriptionEngine):
             if model_size not in _model_cache:
                 logger.info(f"Loading Whisper model: {model_size}")
 
-                # The root model status and preparation use, from one resolver.
-                _model_cache[model_size] = whisper.load_model(
-                    model_size, device=device, download_root=whisper_cache_root()
-                )
+                _model_cache[model_size] = _load_model(model_size, device)
                 logger.info(f"Whisper model {model_size} loaded successfully.")
             model = _model_cache[model_size]
 

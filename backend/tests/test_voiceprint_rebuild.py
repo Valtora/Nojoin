@@ -12,6 +12,8 @@ cleared, or explicitly held back for retry -- and that the counts say which.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -710,6 +712,44 @@ def test_a_second_run_has_nothing_left_to_do(tmp_path: Path) -> None:
     assert second["speakers_cleared_unrebuildable"] == 0
 
     engine.dispose()
+
+
+def test_a_run_with_nothing_stale_never_loads_torch(tmp_path: Path) -> None:
+    """It runs every six hours, and torch costs seconds and hundreds of megabytes."""
+    engine = _make_engine(tmp_path, "nothing-stale")
+    current = EMBEDDING_METHOD_VERSION
+    with engine.begin() as connection:
+        _add_user(connection, 1)
+        _add_recording(connection, 10, 1)
+        _add_person(connection, 1, 1, embedding=STALE_VECTOR, embedding_version=current)
+        _add_speaker(
+            connection,
+            SpeakerRow(100, 10, embedding_version=current, global_speaker_id=1),
+        )
+    engine.dispose()
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "from sqlalchemy import create_engine\n"
+            "from sqlmodel import Session\n"
+            "from backend.worker.tasks.voiceprint_rebuild import (\n"
+            "    rebuild_voiceprints_task as task,\n"
+            ")\n"
+            "task._session = Session(create_engine(sys.argv[1]))\n"
+            "stale = task.run()['stale_speakers_found']\n"
+            "print(stale, 'torch' in sys.modules)\n",
+            str(engine.url),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        cwd=Path(__file__).resolve().parents[2],
+    )
+
+    assert result.stdout.splitlines()[-1:] == ["0 False"], result.stderr
 
 
 def test_a_rebuilt_speaker_is_measured_and_a_cleared_one_forgets_its_speech(
