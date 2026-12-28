@@ -80,10 +80,20 @@ async def _link_extracted_voice(rid: str, db: AsyncSession, user: User) -> Any:
     )
 
 
+def _link_the_speaker(engine: Engine, recording_id: int) -> None:
+    """The person a split takes the line from."""
+    with Session(engine) as session:
+        owner = session.get_one(Recording, recording_id).user_id
+        person = GlobalSpeaker(name="Blair Example", user_id=owner)
+        session.add(person)
+        session.flush()
+        speaker = session.exec(select(RecordingSpeaker)).one()
+        speaker.global_speaker_id = person.id
+        session.commit()
+
+
 async def _split_person(rid: str, db: AsyncSession, user: User) -> Any:
-    person = GlobalSpeaker(name="Blair Example", user_id=user.id)
-    db.add(person)
-    await db.flush()
+    person = (await db.execute(select(GlobalSpeaker))).scalar_one()
     request = SpeakerSplitRequest(
         new_speaker_name="Alice Example",
         segments=[SegmentSelection(recording_id=rid, start=20, end=29)],
@@ -301,6 +311,8 @@ def test_edits_wait_for_a_running_reprocess(
 ) -> None:
     engine, recording_id, _ = publication_database
     _seed_previous(engine, recording_id)
+    if edit == "person split":
+        _link_the_speaker(engine, recording_id)
     asyncio.run(_reset(engine, recording_id))
     before = _snapshot(engine, recording_id)
 
@@ -317,6 +329,8 @@ def test_an_edit_that_waited_for_a_reprocess_to_start_is_refused(
     """It read "not running" before the row lock that the reprocess held."""
     engine, recording_id, _ = publication_database
     _seed_previous(engine, recording_id)
+    if edit == "person split":
+        _link_the_speaker(engine, recording_id)
     before = _snapshot(engine, recording_id)
 
     async def race() -> HTTPException:

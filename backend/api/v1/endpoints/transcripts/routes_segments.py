@@ -1,19 +1,13 @@
 import logging
-import uuid
 from collections.abc import Collection
-from typing import Optional
 
 from fastapi import Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
-from sqlalchemy.orm.attributes import flag_modified
-from sqlmodel import select
 
 from backend.api.deps import get_current_user, get_db
 from backend.core.task_dispatch import dispatch_task
 from backend.models.pipeline import SpeakerCorrectionScope
 from backend.models.recording_public import TranscriptPublicRead
-from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing.pipeline_metrics import record_pipeline_metric
@@ -40,25 +34,16 @@ from backend.utils.canonical_pipeline.live_compatibility import compatibility_se
 from backend.utils.canonical_pipeline.public_ids import SegmentIdConflictError
 from backend.utils.config_manager import is_meeting_edge_enabled
 from backend.utils.notes_save import notes_run_under_way
-from backend.utils.speaker_assignment import (
-    matches_speaker_name,
-    reconcile_segment_assignment,
-    segment_references_label,
-)
-from backend.utils.speaker_names.events import (
-    UserNameAct,
-    adopt_speaker,
-    speaker_to_adopt,
-)
 from backend.utils.transcript_change import change_sequence_bump
 
+from ..edit_fence import FINAL_WORDS_ON_THEIR_WAY
 from .edits import (
     AfterRevision,
     ChangesOnly,
     begin_edit,
     commit_edit,
-    edit_reaches_the_lines,
     get_transcript_to_edit,
+    require_lines_to_edit,
     run_change,
     whole_transcript,
 )
@@ -70,7 +55,6 @@ from .helpers import (
     _apply_find_replace,
     _dispatch_meeting_edge_refresh,
     _get_owned_recording,
-    _get_recording_speaker_display_name,
     _notes_busy_error,
     _require_recording_transcript_mutations_supported,
 )
@@ -143,273 +127,48 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
     if segment_index < 0 or segment_index >= len(segments):
         raise HTTPException(status_code=400, detail="Invalid segment index")
 
-    if await edit_reaches_the_lines(db, edit, segments):
-        await db.run_sync(ensure_canonical_backfill, recording.id)
-        if not edit.live:
-            # Lines just built for an older transcript carry their identity here.
-            segments = transcript.segments
+    await require_lines_to_edit(db, edit, segments)
+    await db.run_sync(ensure_canonical_backfill, recording.id)
+    if not edit.live:
+        # Lines just built for an older transcript carry their identity here.
+        segments = transcript.segments
 
-        canonical_segment = dict(segments[segment_index])
-        utterance_id = canonical_segment.get("id")
-        if not utterance_id:
-            raise HTTPException(
-                status_code=409, detail="Canonical utterance identifier is unavailable"
-            )
-
-        new_speaker_name = update.new_speaker_name.strip()
-        if not new_speaker_name:
-            raise HTTPException(status_code=400, detail="Speaker name cannot be empty")
-
-        utterance, _ = await run_change(
-            db,
-            lambda sync_session: update_canonical_utterance_speaker(
-                sync_session,
-                recording_id=recording.id,
-                utterance_public_id=str(utterance_id),
-                new_speaker_name=new_speaker_name,
-                global_speaker_id=update.global_speaker_id,
-                diarization_label=update.diarization_label,
-                scope=SpeakerCorrectionScope.UTTERANCE_ONLY,
-                actor_user_id=current_user.id,
-            ),
-        )
-        await db.commit()
-        start, end = utterance.start_ms / 1000.0, utterance.end_ms / 1000.0
-        record_pipeline_metric(
-            stage="speaker_correction_applied",
-            recording_id=recording.id,
-            payload={
-                "correction_kind": "segment_speaker",
-                "segment_index": segment_index,
-                "utterance_id": utterance_id,
-                "old_label": canonical_segment.get("speaker"),
-                "new_label": utterance.speaker_label,
-                "duration_s": round(end - start, 3),
-            },
-            log=logger,
-        )
-        await _dispatch_meeting_edge_refresh(
-            recording.id,
-            enabled=is_meeting_edge_enabled(getattr(current_user, "settings", None)),
+    canonical_segment = dict(segments[segment_index])
+    utterance_id = canonical_segment.get("id")
+    if not utterance_id:
+        raise HTTPException(
+            status_code=409, detail="Canonical utterance identifier is unavailable"
         )
 
-        try:
-            target_speaker_id = utterance.recording_speaker_id
-            if target_speaker_id is not None and end - start > 0.5:
-                await dispatch_task(
-                    "backend.worker.tasks.update_speaker_embedding_task",
-                    args=[recording.id, start, end, target_speaker_id],
-                    kwargs=_segment_learning_kwargs(grant),
-                )
-        except Exception as e:  # noqa: BLE001 -- boundary: the embedding update is a courtesy; the speaker change was saved
-            logger.error(f"Failed to dispatch embedding update task: {e}")
-
-        return {"status": "success", "speaker": utterance.speaker_label}
-
-    segment = dict(transcript.segments[segment_index])
-    old_label = segment.get("speaker")
     new_speaker_name = update.new_speaker_name.strip()
-
     if not new_speaker_name:
         raise HTTPException(status_code=400, detail="Speaker name cannot be empty")
 
-    # Determine the diarization_label to assign to the segment.
-
-    target_label = None
-    target_recording_speaker = None
-
-    # Check if speaker exists in this recording (by name or global name)
-    stmt = (
-        select(RecordingSpeaker)
-        .where(RecordingSpeaker.recording_id == recording.id)
-        .options(selectinload(RecordingSpeaker.global_speaker))
-    )
-    result = await db.execute(stmt)
-    recording_speakers = result.scalars().all()
-    target_speaker_id: Optional[int] = None
-    current_recording_speaker = next(
-        (
-            recording_speaker
-            for recording_speaker in recording_speakers
-            if recording_speaker.diarization_label == old_label
-        ),
-        None,
-    )
-
-    current_global_speaker_id = (
-        current_recording_speaker.global_speaker_id
-        if current_recording_speaker
-        else None
-    )
-    current_speaker_name = (
-        _get_recording_speaker_display_name(current_recording_speaker)
-        if current_recording_speaker
-        else old_label
-    )
-
-    if update.diarization_label == old_label:
-        return {"status": "unchanged", "speaker": old_label}
-
-    if (
-        update.global_speaker_id is not None
-        and current_global_speaker_id == update.global_speaker_id
-    ):
-        return {"status": "unchanged", "speaker": old_label}
-
-    if (
-        update.diarization_label is None
-        and update.global_speaker_id is None
-        and matches_speaker_name(current_speaker_name, new_speaker_name)
-    ):
-        return {"status": "unchanged", "speaker": old_label}
-
-    if update.diarization_label is not None:
-        target_recording_speaker = next(
-            (
-                recording_speaker
-                for recording_speaker in recording_speakers
-                if recording_speaker.diarization_label == update.diarization_label
-            ),
-            None,
-        )
-
-        if not target_recording_speaker:
-            raise HTTPException(
-                status_code=404, detail="Speaker not found in recording"
-            )
-
-        target_label = target_recording_speaker.diarization_label
-        target_speaker_id = target_recording_speaker.id
-
-    if target_label is None and update.global_speaker_id is not None:
-        stmt = select(GlobalSpeaker).where(
-            GlobalSpeaker.id == update.global_speaker_id,
-            GlobalSpeaker.user_id == recording.user_id,
-        )
-        result = await db.execute(stmt)
-        global_speaker = result.scalar_one_or_none()
-
-        if not global_speaker:
-            raise HTTPException(status_code=404, detail="Global speaker not found")
-
-        target_recording_speaker = next(
-            (
-                rs
-                for rs in recording_speakers
-                if rs.global_speaker_id == global_speaker.id
-            ),
-            None,
-        )
-
-        if target_recording_speaker:
-            target_label = target_recording_speaker.diarization_label
-            target_speaker_id = target_recording_speaker.id
-        else:
-            target_recording_speaker = speaker_to_adopt(
-                recording_speakers, global_speaker.name
-            )
-
-            if target_recording_speaker:
-                adopted = target_recording_speaker
-                # Moving a line to the person adopts the speaker of that name:
-                # the user's link, as a rename's is.
-                act = UserNameAct(
-                    global_speaker.name, global_speaker.id, current_user.id, "api"
-                )
-                await db.run_sync(
-                    lambda session: adopt_speaker(session, adopted, global_speaker, act)
-                )
-                await db.flush()
-                target_label = target_recording_speaker.diarization_label
-                target_speaker_id = target_recording_speaker.id
-            else:
-                target_label = f"MANUAL_{uuid.uuid4().hex[:8]}"
-                target_recording_speaker = RecordingSpeaker(
-                    recording_id=recording.id,
-                    diarization_label=target_label,
-                    global_speaker_id=global_speaker.id,
-                    name=None,
-                )
-                db.add(target_recording_speaker)
-                await db.flush()
-                target_speaker_id = target_recording_speaker.id
-
-    # Try to find a local match when no global speaker was explicitly selected.
-    if target_label is None:
-        for rs in recording_speakers:
-            if matches_speaker_name(rs.local_name, new_speaker_name):
-                target_label = rs.diarization_label
-                target_recording_speaker = rs
-                target_speaker_id = rs.id
-                break
-
-            if matches_speaker_name(rs.name, new_speaker_name):
-                target_label = rs.diarization_label
-                target_recording_speaker = rs
-                target_speaker_id = rs.id
-                break
-
-            if matches_speaker_name(
-                rs.global_speaker.name if rs.global_speaker else None,
-                new_speaker_name,
-            ):
-                target_label = rs.diarization_label
-                target_recording_speaker = rs
-                target_speaker_id = rs.id
-                break
-
-    if target_label is None:
-        target_label = f"MANUAL_{uuid.uuid4().hex[:8]}"
-        target_recording_speaker = RecordingSpeaker(
+    utterance, _ = await run_change(
+        db,
+        lambda sync_session: update_canonical_utterance_speaker(
+            sync_session,
             recording_id=recording.id,
-            diarization_label=target_label,
-            local_name=new_speaker_name,
-            name=None,
-        )
-        db.add(target_recording_speaker)
-        await db.flush()
-        target_speaker_id = target_recording_speaker.id
-
-    updated_segments = [dict(entry) for entry in transcript.segments]
-    reconcile_segment_assignment(
-        updated_segments, segment_index, old_label, target_label
+            utterance_public_id=str(utterance_id),
+            new_speaker_name=new_speaker_name,
+            global_speaker_id=update.global_speaker_id,
+            diarization_label=update.diarization_label,
+            scope=SpeakerCorrectionScope.UTTERANCE_ONLY,
+            actor_user_id=current_user.id,
+        ),
     )
-    updated_segments[segment_index]["speaker_manually_edited"] = True
-    transcript.segments = updated_segments
-    flag_modified(transcript, "segments")
-    db.add(transcript)
-
-    # Remove the old speaker's local row once no segment uses its label.
-    if old_label and old_label != target_label:
-        is_used = any(
-            segment_references_label(entry, old_label) for entry in transcript.segments
-        )
-
-        if not is_used:
-            stmt = select(RecordingSpeaker).where(
-                RecordingSpeaker.recording_id == recording.id,
-                RecordingSpeaker.diarization_label == old_label,
-            )
-            result = await db.execute(stmt)
-            old_speaker_entry = result.scalar_one_or_none()
-
-            if old_speaker_entry:
-                await db.delete(old_speaker_entry)
-                # The GlobalSpeaker stays; only the local association goes.
-
-    await db.execute(change_sequence_bump(recording.id))
     await db.commit()
+    start, end = utterance.start_ms / 1000.0, utterance.end_ms / 1000.0
     record_pipeline_metric(
         stage="speaker_correction_applied",
         recording_id=recording.id,
         payload={
             "correction_kind": "segment_speaker",
             "segment_index": segment_index,
-            "old_label": old_label,
-            "new_label": target_label,
-            "duration_s": round(
-                float(segment.get("end", 0.0)) - float(segment.get("start", 0.0)), 3
-            ),
+            "utterance_id": utterance_id,
+            "old_label": canonical_segment.get("speaker"),
+            "new_label": utterance.speaker_label,
+            "duration_s": round(end - start, 3),
         },
         log=logger,
     )
@@ -418,28 +177,18 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
         enabled=is_meeting_edge_enabled(getattr(current_user, "settings", None)),
     )
 
-    # Update embeddings (active learning).
     try:
-        if target_speaker_id is not None:
-            start = segment["start"]
-            end = segment["end"]
-            duration = end - start
-
-            if duration > 0.5:
-                await dispatch_task(
-                    "backend.worker.tasks.update_speaker_embedding_task",
-                    args=[
-                        recording.id,
-                        start,
-                        end,
-                        target_speaker_id,
-                    ],
-                    kwargs=_segment_learning_kwargs(grant),
-                )
+        target_speaker_id = utterance.recording_speaker_id
+        if target_speaker_id is not None and end - start > 0.5:
+            await dispatch_task(
+                "backend.worker.tasks.update_speaker_embedding_task",
+                args=[recording.id, start, end, target_speaker_id],
+                kwargs=_segment_learning_kwargs(grant),
+            )
     except Exception as e:  # noqa: BLE001 -- boundary: the embedding update is a courtesy; the speaker change was saved
         logger.error(f"Failed to dispatch embedding update task: {e}")
 
-    return {"status": "success", "speaker": target_label}
+    return {"status": "success", "speaker": utterance.speaker_label}
 
 
 @router.put(
@@ -474,62 +223,35 @@ async def update_transcript_segment_text(  # noqa: PLR0913 - FastAPI dependencie
     if segment_index < 0 or segment_index >= len(segments):
         raise HTTPException(status_code=400, detail="Invalid segment index")
 
-    if await edit_reaches_the_lines(db, edit, segments):
-        await db.run_sync(ensure_canonical_backfill, recording.id)
-        if not edit.live:
-            # Lines just built for an older transcript carry their identity here.
-            segments = transcript.segments
+    await require_lines_to_edit(db, edit, segments)
+    await db.run_sync(ensure_canonical_backfill, recording.id)
+    if not edit.live:
+        # Lines just built for an older transcript carry their identity here.
+        segments = transcript.segments
 
-        utterance_id = segments[segment_index].get("id")
-        if not utterance_id:
-            raise HTTPException(
-                status_code=409, detail="Canonical utterance identifier is unavailable"
-            )
-
-        await run_change(
-            db,
-            lambda sync_session: update_canonical_utterance_text(
-                sync_session,
-                recording_id=recording.id,
-                utterance_public_id=str(utterance_id),
-                text=update.text,
-                actor_user_id=current_user.id,
-            ),
+    utterance_id = segments[segment_index].get("id")
+    if not utterance_id:
+        raise HTTPException(
+            status_code=409, detail="Canonical utterance identifier is unavailable"
         )
-        await commit_edit(db, edit)
-        record_pipeline_metric(
-            stage="transcript_text_correction_applied",
+
+    await run_change(
+        db,
+        lambda sync_session: update_canonical_utterance_text(
+            sync_session,
             recording_id=recording.id,
-            payload={
-                "segment_index": segment_index,
-                "utterance_id": utterance_id,
-                "text_chars": len(update.text),
-            },
-            log=logger,
-        )
-        await _dispatch_meeting_edge_refresh(
-            recording.id,
-            enabled=is_meeting_edge_enabled(getattr(current_user, "settings", None)),
-        )
-        return await whole_transcript(db, edit)
-
-    updated_segments = [dict(entry) for entry in transcript.segments]
-    updated_segments[segment_index]["text"] = update.text
-    updated_segments[segment_index]["text_manually_edited"] = True
-    transcript.segments = updated_segments
-    flag_modified(transcript, "segments")
-
-    full_text = " ".join([s["text"] for s in transcript.segments])
-    transcript.text = full_text
-
-    db.add(transcript)
-    await db.execute(change_sequence_bump(recording.id))
+            utterance_public_id=str(utterance_id),
+            text=update.text,
+            actor_user_id=current_user.id,
+        ),
+    )
     await commit_edit(db, edit)
     record_pipeline_metric(
         stage="transcript_text_correction_applied",
         recording_id=recording.id,
         payload={
             "segment_index": segment_index,
+            "utterance_id": utterance_id,
             "text_chars": len(update.text),
         },
         log=logger,
@@ -538,7 +260,6 @@ async def update_transcript_segment_text(  # noqa: PLR0913 - FastAPI dependencie
         recording.id,
         enabled=is_meeting_edge_enabled(getattr(current_user, "settings", None)),
     )
-
     return await whole_transcript(db, edit)
 
 
@@ -585,14 +306,12 @@ async def find_and_replace(  # noqa: PLR0913 - FastAPI dependencies are paramete
         raise HTTPException(status_code=400, detail="Find text cannot be empty")
 
     settling = settling_required(transcript)
-    canonical = await edit_reaches_the_lines(db, edit, transcript.segments)
+    await require_lines_to_edit(db, edit, transcript.segments)
     # Replaced on a copy, so the stored lines are written once, with the rows.
     # A transcript whose lines are still to be built is replaced as it stands,
     # and they are built from the result.
     staged = transcript
-    if settling or (
-        canonical and await db.run_sync(has_active_utterances, recording.id)
-    ):
+    if settling or await db.run_sync(has_active_utterances, recording.id):
         segments = await db.run_sync(compatibility_segments, transcript)
         staged = Transcript(
             segments=[dict(segment) for segment in segments], notes=transcript.notes
@@ -612,14 +331,13 @@ async def find_and_replace(  # noqa: PLR0913 - FastAPI dependencies are paramete
         if segment.get("id") and segment.get("text") != text
     }
 
-    if canonical:
-        await db.run_sync(ensure_canonical_backfill, recording.id)
-        await _apply_segment_replace(
-            db,
-            recording_id=recording.id,
-            segments=[dict(segment) for segment in (staged.segments or [])],
-            text_edit_ids=replaced_ids,
-        )
+    await db.run_sync(ensure_canonical_backfill, recording.id)
+    await _apply_segment_replace(
+        db,
+        recording_id=recording.id,
+        segments=[dict(segment) for segment in (staged.segments or [])],
+        text_edit_ids=replaced_ids,
+    )
 
     if staged is not transcript:
         transcript.notes = staged.notes
@@ -663,40 +381,29 @@ async def update_transcript_segments(
 
     edit = await begin_edit(db, recording, transcript)
 
-    if any(
-        segment.get("id") for segment in update.segments
-    ) or await edit_reaches_the_lines(db, edit, transcript.segments):
-        await db.run_sync(ensure_canonical_backfill, recording.id)
+    await require_lines_to_edit(db, edit, transcript.segments)
+    await db.run_sync(ensure_canonical_backfill, recording.id)
 
-        canonical_segments = [dict(segment) for segment in update.segments]
-        if canonical_segments and not any(
-            segment.get("id") for segment in canonical_segments
-        ):
-            current = await db.run_sync(compatibility_segments, transcript)
-            if len(canonical_segments) == len(current):
-                for segment, line in zip(canonical_segments, current):
-                    segment["id"] = line.get("id")
+    canonical_segments = [dict(segment) for segment in update.segments]
+    current = await db.run_sync(compatibility_segments, transcript)
+    if len(canonical_segments) == len(current) and not any(
+        segment.get("id") for segment in canonical_segments
+    ):
+        for segment, line in zip(canonical_segments, current):
+            segment["id"] = line.get("id")
+    # Until then the final words keep a line changed by hand, and no other list.
+    if (
+        edit.in_processing
+        and transcript.transcript_status != "completed"
+        and {segment.get("id") for segment in canonical_segments}
+        != {line.get("id") for line in current}
+    ):
+        raise HTTPException(status_code=409, detail=FINAL_WORDS_ON_THEIR_WAY)
 
-        await _apply_segment_replace(
-            db, recording_id=recording.id, segments=canonical_segments
-        )
+    await _apply_segment_replace(
+        db, recording_id=recording.id, segments=canonical_segments
+    )
 
-        await commit_edit(db, edit)
-        await _dispatch_meeting_edge_refresh(
-            recording.id,
-            enabled=is_meeting_edge_enabled(getattr(current_user, "settings", None)),
-        )
-
-        return await whole_transcript(db, edit)
-
-    transcript.segments = update.segments
-    flag_modified(transcript, "segments")
-
-    full_text = " ".join([s.get("text", "") for s in transcript.segments])
-    transcript.text = full_text
-
-    db.add(transcript)
-    await db.execute(change_sequence_bump(recording.id))
     await commit_edit(db, edit)
     await _dispatch_meeting_edge_refresh(
         recording.id,

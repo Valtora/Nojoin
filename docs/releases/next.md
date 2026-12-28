@@ -42,11 +42,15 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The final transcript of a long meeting is ready sooner: about 17 seconds sooner after 90 minutes (#1379).
 - Splitting, merging or deleting a speaker while recording on the CPU, or with **Refine live words** off, is no longer undone by the next live text or lost when you stop (#1385).
 - A line whose speaker you had set by hand no longer shows a label such as `MANUAL_1a2b3c4d` after you delete that speaker, or merge them into another while recording (#1385).
-- An API client's find and replace, or edit of a line by its position, is no longer lost when it is made between the end of a recording and its final transcript (#1385).
+- An API client's find and replace, edit of a line by its position or save of the whole transcript is no longer lost when it is made between the end of a recording and its final transcript. Where it cannot be kept, it is refused with 409 (#1385, #1386).
 - Parakeet takes about 650 MB less of a GPU's memory (#1384).
 - When Parakeet or Whisper runs out of GPU memory in final processing, the second attempt starts with the first one's memory free. It used to start with that memory still taken, and could end in **Error** for want of it (#1384).
 - A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
 - A speaker change made just as a reprocess starts is refused with a message instead of being accepted and then lost, and splitting a person, extracting a voiceprint or scanning for matching voices no longer holds up live text or undoes a change made meanwhile. A speech model can no longer be deleted while it is being downloaded, however long that takes (#1382).
+- **Split / Unmerge Speaker** now moves every line you choose, including one whose speaker you had set by hand, and the new person's voiceprint learns from it. Lines you did not choose stay, even inside a chosen one, and so do someone else's words. If the transcript has changed since you opened the list, nothing is split and a message says so (#1386).
+- Splitting a speaker to the name of one you had merged into them no longer reports success with nothing moved, and splitting to the name they already have is refused with a message (#1386).
+- Splitting, merging or deleting a speaker while a meeting's speakers are being inferred, or between the end of a recording and its final transcript, now reaches the transcript (#1386).
+- People no longer counts a meeting for someone whose last line in it you split away (#1386).
 
 ### Meetings, tags and search
 

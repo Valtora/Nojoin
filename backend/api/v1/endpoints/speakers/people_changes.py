@@ -30,8 +30,12 @@ from backend.models.recording import Recording
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
-from backend.utils.canonical_pipeline import update_recording_speaker_identity
+from backend.utils.canonical_pipeline import (
+    recording_ready_for_canonical_backfill,
+    update_recording_speaker_identity,
+)
 from backend.utils.canonical_pipeline.constants import _recording_speaker_display_name
+from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.notes_propagation import (
     propagate_person_rename_to_notes,
     propagate_speaker_rename_to_notes,
@@ -42,11 +46,7 @@ from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
 from backend.utils.speaker_names.sources import KIND_DISMISS, KIND_NAME
 from backend.utils.transcript_change import change_sequence_bump
 
-from .helpers import (
-    _canonical_lines_lead,
-    _flag_notes_if_lines_cross_background,
-    _merge_local_speakers,
-)
+from .helpers import _flag_notes_if_lines_cross_background, _merge_local_speakers
 
 logger = logging.getLogger(__name__)
 
@@ -190,8 +190,8 @@ async def _merge_in_meeting(
 ) -> None:
     """Join one speaker to the target's own in the meeting, or make it theirs.
 
-    ``canonical`` says the meeting's lines lead. Without it the meeting is being
-    processed, and a speaker not joined here is left to ``_hand_over_links``.
+    ``canonical`` says the meeting's lines lead. Without it the meeting is still
+    being captured, and a speaker not joined here is left to ``_hand_over_links``.
     """
     recording_id, label = link.recording_id, link.diarization_label
     joined = await _standing_link(db, recording_id, target_id)
@@ -347,7 +347,8 @@ async def move_links_to_person(
                     db,
                     link,
                     target_id,
-                    canonical=_canonical_lines_lead(recording, transcript),
+                    canonical=settling_required(transcript)
+                    or recording_ready_for_canonical_backfill(recording.status),
                     actor_user_id=actor_user_id,
                 )
         except (LookupError, TypeError, ValueError):

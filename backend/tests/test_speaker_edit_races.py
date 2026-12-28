@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import uuid4
 
@@ -23,7 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import Session, col, select
 
 from backend.api.v1.endpoints.edit_fence import hold_transcript_for_edit
-from backend.api.v1.endpoints.speakers import routes_global, routes_voiceprint
+from backend.api.v1.endpoints.speakers import (
+    routes_global,
+    routes_recording,
+    routes_voiceprint,
+)
 from backend.api.v1.endpoints.speakers.helpers import (
     SegmentSelection,
     SpeakerSplitRequest,
@@ -48,7 +52,11 @@ from backend.tests.test_capture_stop_publication import _wait_for_lock_wait
 from backend.tests.test_reprocess_running_edits import EDITOR, _api_engine, _snapshot
 from backend.utils.canonical_pipeline import (
     append_utterances_from_segments,
+    apply_compatibility_segment_replace,
+    finalize_utterances_from_segments,
+    serialize_canonical_utterances,
     update_utterance_speaker,
+    update_utterance_text,
 )
 from backend.utils.canonical_pipeline.background import (
     LineChoice,
@@ -619,26 +627,195 @@ def test_a_split_of_a_capture_goes_through_while_the_original_talks(
         ]
 
 
-def test_a_split_leaves_a_line_set_by_hand_and_its_voice_with_the_original(
-    publication_database: Database, worker: Worker
-) -> None:
-    library = _library(publication_database)
-    meeting = library.meetings[0]
-    with Session(library.engine) as session:
+def _set_speaker(library: Library, meeting: Meeting, line: int, name: str) -> None:
+    """Someone sets a line's speaker by hand."""
+    with _meanwhile(library) as session:
+        lines = list_active_utterances(session, meeting.id)
         update_utterance_speaker(
+            session,
+            recording_id=meeting.id,
+            utterance_public_id=lines[line].public_id,
+            new_speaker_name=name,
+        )
+
+
+def _split_in_the_meeting(meeting: Meeting, chosen_in: str = "") -> Edit:
+    chosen_in = chosen_in or meeting.public_id
+    request = SpeakerSplitRequest(
+        new_speaker_name=CAROL,
+        segments=[SegmentSelection(recording_id=chosen_in, start=0, end=5)],
+    )
+    return lambda db, user: routes_recording.split_local_speaker(
+        meeting.public_id, SPEAKER, request, db, user
+    )
+
+
+def _lines(library: Library, meeting: Meeting) -> list[tuple[str, str, bool]]:
+    """Each line's words, who says them, and whether a person set that."""
+    with Session(library.engine) as session:
+        names = {
+            speaker.id: speaker.local_name or speaker.name
+            for speaker in session.exec(
+                select(RecordingSpeaker).where(
+                    RecordingSpeaker.recording_id == meeting.id
+                )
+            )
+        }
+        return [
+            (
+                line.text,
+                names[line.recording_speaker_id] or "",
+                line.manual_speaker_locked,
+            )
+            for line in list_active_utterances(session, meeting.id)
+        ]
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("route", ["person", "speaker in the meeting"])
+def test_a_split_moves_a_chosen_line_whose_speaker_was_set_by_hand(
+    publication_database: Database, worker: Worker, route: str, live: bool
+) -> None:
+    """Choosing it is the later decision, and it holds as the earlier one did. A
+    line set by hand and not chosen stays, for this write and every other."""
+    library = _library(publication_database, live=live, local_name=ALICE)
+    meeting = library.meetings[0]
+    _set_speaker(library, meeting, 0, ALICE)
+    _set_speaker(library, meeting, 1, ALICE)
+    with _meanwhile(library) as session:
+        update_utterance_text(
             session,
             recording_id=meeting.id,
             utterance_public_id=list_active_utterances(session, meeting.id)[
                 0
             ].public_id,
-            new_speaker_name=ALICE,
+            text="corrected",
         )
-        session.commit()
+        session.flush()
+        before = serialize_canonical_utterances(session, meeting.id)
+
+    split = (
+        _split(library, meeting)
+        if route == "person"
+        else _split_in_the_meeting(meeting)
+    )
+    result = asyncio.run(_run(library, split))
+
+    assert not isinstance(result, HTTPException), result.detail
+    lines = [("corrected", CAROL, True), ("old two", ALICE, True)]
+    assert _lines(library, meeting)[:2] == lines
+    if route == "person":
+        assert worker.spans == [[(0.0, 5.0)], [(5.0, 10.0), (10.0, 15.0)]]
+
+    # An undo sends back the lines as they were, and a reprocess hears one voice.
+    with _meanwhile(library) as session:
+        apply_compatibility_segment_replace(
+            session, recording_id=meeting.id, segments=before
+        )
+    assert _lines(library, meeting)[:2] == lines
+    with _meanwhile(library) as session:
+        finalize_utterances_from_segments(
+            session,
+            recording_id=meeting.id,
+            segments=[
+                {"start": start, "end": start + 5, "text": words, "speaker": SPEAKER}
+                for start, words in ((0, "again"), (5, "again two"), (10, "again 3"))
+            ],
+            idempotency_key="reprocess",
+        )
+    assert [who for _, who, _ in _lines(library, meeting)] == [CAROL, ALICE, ALICE]
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_a_split_leaves_somebody_elses_words_inside_a_chosen_line(
+    publication_database: Database, by_hand: bool
+) -> None:
+    library = _library(publication_database)
+    meeting = library.meetings[0]
+    with _meanwhile(library) as session:
+        blairs = _add_speaker(
+            session,
+            meeting.id,
+            diarization_label="SPEAKER_01",
+            global_speaker_id=library.blair,
+            name=BLAIR,
+        )
+        _add_lines(session, meeting.id, (2, 3, "yes"))
+        line = next(
+            line
+            for line in list_active_utterances(session, meeting.id)
+            if line.text == "yes"
+        )
+        line.recording_speaker_id, line.speaker_label = blairs, "SPEAKER_01"
+        line.manual_speaker_locked = by_hand
 
     asyncio.run(_run(library, _split(library, meeting)))
 
-    assert _words_by_person(library, meeting)["old one"] == ALICE
-    assert worker.spans[1] == [(0.0, 5.0), (5.0, 10.0), (10.0, 15.0)]
+    words = _words_by_person(library, meeting)
+    assert (words["old one"], words["yes"]) == (CAROL, BLAIR)
+
+
+@pytest.mark.parametrize(
+    "why", ["set to somebody else", "under half of a line", "not in this meeting"]
+)
+@pytest.mark.parametrize("route", ["person", "speaker in the meeting"])
+def test_a_split_of_what_is_no_longer_the_speakers_line_is_refused(
+    publication_database: Database, worker: Worker, route: str, why: str
+) -> None:
+    """The page was read before the change. The span's voice could be anybody's,
+    and nobody is created to hold no line."""
+    library = _library(publication_database)
+    meeting = library.meetings[0]
+    if why == "set to somebody else":
+        _set_speaker(library, meeting, 0, BLAIR)
+    elif why == "under half of a line":
+        with _meanwhile(library) as session:
+            line = list_active_utterances(session, meeting.id)[0]
+            line.end_ms = 12_000
+    chosen_in = "gone" if why == "not in this meeting" else meeting.public_id
+    before = _snapshot(library.engine, meeting.id)
+    split = (
+        _split(library, replace(meeting, public_id=chosen_in))
+        if route == "person"
+        else _split_in_the_meeting(meeting, chosen_in)
+    )
+
+    refused = asyncio.run(_run(library, split))
+
+    assert refused.status_code == 409
+    assert "choose them again" in refused.detail
+    assert _snapshot(library.engine, meeting.id) == before
+    assert worker.spans == []
+
+
+def test_a_split_of_an_older_meeting_moves_a_chosen_line_set_by_hand(
+    publication_database: Database, worker: Worker
+) -> None:
+    """Its lines are only in the stored copy, which names a speaker as shown."""
+    library = _library(publication_database)
+    meeting = library.meetings[0]
+    with _meanwhile(library) as session:
+        for line in list_active_utterances(session, meeting.id):
+            session.delete(line)
+        transcript = _load_transcript(session, meeting.id)
+        transcript.segments = [
+            {
+                "start": start,
+                "end": start + 5,
+                "text": words,
+                "speaker": ALICE,
+                "speaker_manually_edited": True,
+            }
+            for start, words in ((0.0, "old one"), (5.0, "old two"))
+        ]
+
+    asyncio.run(_run(library, _split(library, meeting)))
+
+    assert _lines(library, meeting) == [
+        ("old one", CAROL, True),
+        ("old two", ALICE, True),
+    ]
+    assert worker.spans == [[(0.0, 5.0)], [(5.0, 10.0)]]
 
 
 def test_a_split_adds_to_the_voice_the_new_person_has_by_then(
@@ -695,6 +872,7 @@ def test_a_split_drops_a_refusal_made_while_it_extracted(
     [
         "other lines",
         "chosen line",
+        "chosen line set by hand to the same person",
         "remaining line",
         "chosen line to the background",
         "remaining line to the background",
@@ -727,7 +905,7 @@ def test_a_split_of_a_meeting_that_changed_meanwhile_is_refused(
                         session,
                         recording_id=meeting.id,
                         utterance_public_id=line.public_id,
-                        new_speaker_name=BLAIR,
+                        new_speaker_name=ALICE if "same" in change else BLAIR,
                     )
         before.append(_snapshot(library.engine, meeting.id))
 
