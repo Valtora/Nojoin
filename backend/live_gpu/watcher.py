@@ -62,9 +62,6 @@ QUIET_S = 60.0
 # How far back a chunk or a capture's start counts as new when the watch begins,
 # so that one which came while this process was starting is not left for the next.
 LOOK_BACK_S = 20.0
-# A chunk is written and then renamed into its folder, so it is a little older
-# than the change to the folder.
-RENAME_S = 2.0
 _PR_SET_PDEATHSIG = 1
 
 
@@ -85,27 +82,34 @@ def wait_for_call(call_fd: int, timeout_s: float) -> bool:
 def upload_folders(root: Path) -> dict[Path, int]:
     """Each recording's upload folder and when something in it last changed."""
     found = {}
-    try:
-        with os.scandir(root) as entries:
-            for entry in entries:
+    with contextlib.suppress(OSError), os.scandir(root) as entries:  # none yet
+        for entry in entries:
+            with contextlib.suppress(OSError):  # it went, and the rest did not
                 if entry.name.isdigit() and entry.is_dir():
                     found[Path(entry.path)] = entry.stat().st_mtime_ns
-    except OSError:
-        pass  # no upload yet, or a folder went while it was read
     return found
 
 
-def has_chunk_since(folder: Path, since_ns: int) -> bool:
+def chunks_in(folder: Path) -> set[str]:
+    """All but the first: an imported WAV file has that name too, and a capture is
+    announced before its first chunk."""
     try:
-        with os.scandir(folder) as entries:
-            for entry in entries:
-                name, extension = os.path.splitext(entry.name)
-                if name.isdigit() and extension == ".wav":
-                    if entry.stat().st_mtime_ns > since_ns:
-                        return True
+        names = set(os.listdir(folder))
     except OSError:
-        pass
-    return False
+        return set()  # it went
+    return {n for n in names if n.endswith(".wav") and n[:-4].isdigit()} - {"0.wav"}
+
+
+def just_came(path: Path) -> bool:
+    """Whether a file got its name in the last seconds, for when the watch begins.
+
+    One from the future is old: the host's clock was set back since.
+    """
+    try:
+        named_at = path.stat().st_ctime_ns
+    except OSError:
+        return False
+    return 0 <= time.time_ns() - named_at < LOOK_BACK_S * 1e9
 
 
 def capture_started_at(root: Path) -> int:
@@ -191,41 +195,35 @@ def decide(board: Board) -> Verdict:
 
 def watch(board: Board, call_fd: int, root: Path) -> None:
     """Return once this process has taken the live work."""
-    now = time.time_ns()
-    looked_at = now - int(LOOK_BACK_S * 1e9)
-    # News is a time that differs from the last one seen, not a later one: the
-    # host's clock can be set back, and what was there before lies in the future.
     started = capture_started_at(root)
-    capture_seen = 0 if looked_at < started <= now else started
-    seen = {
-        folder: at
-        for folder, at in upload_folders(root).items()
-        if not looked_at < at <= now
+    capture_seen = 0 if just_came(root / CAPTURE_STARTED) else started
+    chunks = {
+        folder: {c for c in chunks_in(folder) if not just_came(folder / c)}
+        for folder in upload_folders(root)
     }
+    seen: dict[Path, int] = {}
     changed_at = time.monotonic()
     warmth = Warmth()
     while True:
         called = wait_for_call(call_fd, WATCH_EVERY_S)
         board.beat()
         warmth.look(board)
-        now = time.time_ns()
         folders = upload_folders(root)
         started = capture_started_at(root)  # two seconds before its first chunk
         starting, capture_seen = started not in (0, capture_seen), started
         changed = [folder for folder, at in folders.items() if seen.get(folder) != at]
-        # A folder also changes when files in it are deleted, so look for a chunk
-        # written since the last look.
-        since = looked_at - int(RENAME_S * 1e9)
-        seen, looked_at = folders, now
+        # News is a chunk that was not there at the last look. No time says so: a
+        # chunk can wait before it gets its name, and the clock can be set back.
+        seen, had = folders, chunks
+        chunks = {f: chunks_in(f) if f in changed else had[f] for f in folders}
+        arrived = any(chunks[folder] - had.get(folder, set()) for folder in changed)
         if changed or called or starting:
             changed_at = time.monotonic()
         if board.owner == WORKER:
             if time.monotonic() - changed_at >= QUIET_S:
                 board.swap(WORKER, OPEN)
             continue
-        if not (called or starting) and not any(
-            has_chunk_since(folder, since) for folder in changed
-        ):
+        if not (called or starting or arrived):
             continue
         config_manager.reload()
         if not config_manager.get("enable_live_transcription"):
