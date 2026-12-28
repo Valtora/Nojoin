@@ -4,6 +4,7 @@ from backend.models.recording import is_side_run_hold
 from backend.models.transcript import TRANSCRIPTION_FAILED_NOTES_MESSAGE
 from backend.processing.engines.errors import is_task_interruption
 from backend.services.meeting_captures import place_generated_captures
+from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.context_window import ContextWindowExceededError
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import (
@@ -28,7 +29,7 @@ from .constants import *
 from .notes_index import index_notes
 from .notes_progress import notes_progress_writer
 from .side_runs import claim_heartbeat, hand_back_side_run_hold
-from .speaker_name_apply import apply_inferred_names
+from .speaker_name_apply import apply_inferred_names, speakers_as_they_are
 
 
 @celery_app.task(
@@ -352,6 +353,11 @@ def infer_speakers_task(self, recording_id: int):
                 meeting_context=meeting_context,
                 eligible_labels=eligible_labels,
             )
+            # A speaker may have been deleted, merged or named meanwhile. Under
+            # the transcript's lock, which such a change takes, none is until
+            # the names are saved.
+            transcript = _load_transcript(session, recording_id, lock=True)
+            speakers = speakers_as_they_are(session, recording_id)
             suggestion_count += _persist_generated_speaker_name_suggestions(
                 session,
                 recording=recording,
@@ -397,12 +403,13 @@ def infer_speakers_task(self, recording_id: int):
         _complete_speaker_inference_task(session, recording)
 
     except Exception as e:
-        if stopped := is_task_interruption(e):
-            session.rollback()  # nothing a stopped run wrote is kept
-        else:
+        if not (stopped := is_task_interruption(e)):
             logger.error(f"Speaker inference task failed: {e}", exc_info=True)
         # A stopped run hands the meeting back too: that is clean-up, not model work.
         try:
+            # Nothing it wrote is kept, and a session whose write failed takes no
+            # other statement until it is rolled back.
+            session.rollback()
             recording = session.get(Recording, recording_id)
             _complete_speaker_inference_task(session, recording)
         except Exception as db_err:  # noqa: BLE001 -- boundary: the status reset is best-effort after the real failure was logged

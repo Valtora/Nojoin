@@ -41,6 +41,7 @@ from backend.worker.tasks.capture_reading import (
 from backend.worker.tasks.constants import *  # noqa: F401,F403 -- shared task surface
 from backend.worker.tasks.notes_progress import notes_progress_writer
 from backend.worker.tasks.side_runs import claim_heartbeat
+from backend.worker.tasks.speaker_name_apply import speakers_as_they_are
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,6 @@ def _apply_automatic_meeting_intelligence_result(
     session,
     recording: Recording,
     transcript: Transcript,
-    speakers: Sequence[RecordingSpeaker],
     result: AutomaticMeetingIntelligenceResult,
     *,
     meeting_context: MeetingEventContext | None,
@@ -136,6 +136,7 @@ def _apply_automatic_meeting_intelligence_result(
         for segment in (transcript.segments or [])
         if isinstance(segment, dict)
     ]
+    speakers = speakers_as_they_are(session, recording.id)
     eligible_labels = get_speakers_eligible_for_llm_renaming(speakers)
     llm_result = build_mapping_based_speaker_suggestions(
         result.speaker_mapping,
@@ -452,7 +453,6 @@ def _run_automatic_meeting_intelligence_stage_impl(
             session,
             recording,
             transcript,
-            speakers,
             result,
             meeting_context=meeting_context,
             provider=llm_config.provider,
