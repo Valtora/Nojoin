@@ -37,6 +37,7 @@ from backend.utils.document_storage import (
 )
 from backend.utils.generation_claim import generation_active
 from backend.utils.held_processing_step import hold_processing_step
+from backend.utils.import_batch import RETRIED_IMPORT_STEPS
 from backend.utils.languages import validate_transcription_language
 from backend.utils.recording_storage import (
     delete_recording_artifacts_after_commit,
@@ -230,9 +231,11 @@ def _ensure_reprocessable(
 
     # A failed recording with no audio left, such as an import whose file was
     # refused, keeps the reason it failed rather than losing it to a run that
-    # can only find no audio.
-    if recording.status == RecordingStatus.ERROR and not _recording_has_audio(
-        recording
+    # can only find no audio. An import the server failed on kept its upload.
+    if (
+        recording.status == RecordingStatus.ERROR
+        and recording.processing_step not in RETRIED_IMPORT_STEPS
+        and not _recording_has_audio(recording)
     ):
         raise HTTPException(
             status_code=409,

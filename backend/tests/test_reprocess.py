@@ -372,6 +372,22 @@ CREATE TABLE speaker_correction_events (
 """
 
 
+# What a reprocess clears, beside the transcript, before it queues the next run.
+GENERATED_STATE_SCHEMAS = (
+    CHAT_MESSAGES_SCHEMA,
+    CONTEXT_CHUNKS_SCHEMA,
+    GLOBAL_SPEAKERS_SCHEMA,
+    RECORDING_SPEAKERS_SCHEMA,
+    PROCESSING_RUNS_SCHEMA,
+    DIARIZATION_WINDOW_RESULTS_SCHEMA,
+    TRANSCRIPT_UTTERANCES_SCHEMA,
+    TRANSCRIPT_UTTERANCE_EVENTS_SCHEMA,
+    RECORDING_SPEAKER_ALIASES_SCHEMA,
+    SPEAKER_CORRECTION_EVENTS_SCHEMA,
+    SPEAKER_NAME_EVENTS_SCHEMA,
+)
+
+
 def build_test_user(user_id: int = 1, username: str = "alice"):
     from datetime import datetime
     from types import SimpleNamespace
@@ -398,19 +414,10 @@ async def test_session_maker() -> sessionmaker:
     async with engine.begin() as connection:
         await connection.execute(text(RECORDINGS_SCHEMA))
         await connection.execute(text(TRANSCRIPTS_SCHEMA))
-        await connection.execute(text(CHAT_MESSAGES_SCHEMA))
-        await connection.execute(text(CONTEXT_CHUNKS_SCHEMA))
-        await connection.execute(text(GLOBAL_SPEAKERS_SCHEMA))
-        await connection.execute(text(RECORDING_SPEAKERS_SCHEMA))
         await connection.execute(text(RECORDING_AUDIO_CHUNKS_SCHEMA))
         await connection.execute(text(RECORDING_AUDIO_WINDOW_MANIFESTS_SCHEMA))
-        await connection.execute(text(PROCESSING_RUNS_SCHEMA))
-        await connection.execute(text(DIARIZATION_WINDOW_RESULTS_SCHEMA))
-        await connection.execute(text(TRANSCRIPT_UTTERANCES_SCHEMA))
-        await connection.execute(text(TRANSCRIPT_UTTERANCE_EVENTS_SCHEMA))
-        await connection.execute(text(RECORDING_SPEAKER_ALIASES_SCHEMA))
-        await connection.execute(text(SPEAKER_CORRECTION_EVENTS_SCHEMA))
-        await connection.execute(text(SPEAKER_NAME_EVENTS_SCHEMA))
+        for schema in GENERATED_STATE_SCHEMAS:
+            await connection.execute(text(schema))
         await connection.execute(text(TIMELINE_NOTES_SCHEMA))
 
     try:

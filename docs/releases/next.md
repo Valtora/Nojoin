@@ -42,6 +42,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - A recording sent as WAV in more than one format, by an API client or an older tab, is now converted and processed. It used to end in an error, and its audio was deleted later. WAV from a program that never fills in the length is no longer lost without a word (#1392).
 - Recorded audio is written to the disk before the browser drops its own copy, so a power cut on the server no longer costs up to half a minute of a meeting (#1392).
 - After an import fails while Nojoin puts it together, the uploaded parts are kept for a full 24 hours, and the message says so (#1392).
+- An import that fails because of the server, for example a full disk or a file it cannot read, no longer loses the file. Nojoin keeps it, no longer calls it unreadable, and **Retry processing** starts it again. A disk that fails partway through a file can no longer leave an import with its end missing (#1392).
 - Discarding or deleting a recording whose stop failed no longer leaves its audio file on the server (#1392).
 - When the audio cannot be saved as you stop a recording, as on a full disk, the recording stays as it was, so you can stop it again or resume it. Its audio used to be set aside and deleted after a day, and new audio could replace the start of the meeting if you resumed (#1391).
 

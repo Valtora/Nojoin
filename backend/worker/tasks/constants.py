@@ -102,6 +102,7 @@ from backend.utils.recording_storage import (
     cleanup_stale_recording_artifacts,
     mark_recording_audio_chunks_ready_for_cleanup,
     unended_capture_ids,
+    waiting_join_ids,
 )
 from backend.utils.speaker_name_suggestions import (
     SPEAKER_SUGGESTION_STATUS_ACCEPTED,

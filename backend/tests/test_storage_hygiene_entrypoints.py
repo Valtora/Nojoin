@@ -36,6 +36,7 @@ from backend.tests.storage_hygiene_harness import (
     uuid_name,
     write_file,
 )
+from backend.utils.import_batch import JOINING_FILES_FAILED_STEP, JOINING_FILES_STEP
 from backend.utils.storage_hygiene import storage_hygiene_mode
 
 
@@ -403,20 +404,27 @@ def test_the_daily_cleanup_runs_storage_hygiene_in_the_configured_mode(
 
 
 @pytest.mark.usefixtures("lock", "daily_mode")
-def test_the_daily_cleanup_keeps_the_audio_of_a_capture_nobody_ended(
+def test_the_daily_cleanup_keeps_what_can_still_be_finished(
     layout: Layout, db: Engine
 ) -> None:
-    """Paused, or cut off from its tab, it can still be resumed or stopped. A
-    file import whose page closed cannot."""
+    """A capture paused, or cut off from its tab, can be resumed or stopped, and
+    a join still queued, or one the server failed on, can run. A file import
+    whose page closed cannot."""
     segments = {}
     with Session(db) as session:
-        for name, status, client in (
-            ("paused", RecordingStatus.PAUSED, ClientStatus.PAUSED),
-            ("cut off", RecordingStatus.UPLOADING, ClientStatus.RECORDING),
-            ("import", RecordingStatus.UPLOADING, None),
+        for name, status, client, step in (
+            ("paused", RecordingStatus.PAUSED, ClientStatus.PAUSED, None),
+            ("cut off", RecordingStatus.UPLOADING, ClientStatus.RECORDING, None),
+            ("queued join", RecordingStatus.QUEUED, None, JOINING_FILES_STEP),
+            ("failed join", RecordingStatus.ERROR, None, JOINING_FILES_FAILED_STEP),
+            ("import", RecordingStatus.UPLOADING, None, None),
         ):
             recording = Recording(
-                name=name, audio_path=name, status=status, client_status=client
+                name=name,
+                audio_path=name,
+                status=status,
+                client_status=client,
+                processing_step=step,
             )
             session.add(recording)
             session.flush()
@@ -431,6 +439,8 @@ def test_the_daily_cleanup_keeps_the_audio_of_a_capture_nobody_ended(
     assert [name for name, path in segments.items() if path.exists()] == [
         "paused",
         "cut off",
+        "queued join",
+        "failed join",
     ]
 
 

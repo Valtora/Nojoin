@@ -43,6 +43,12 @@ SERVER_SIGNALS = frozenset({signal.SIGKILL, signal.SIGXFSZ, signal.SIGTERM})
 # maps to it only through AVERROR(EPERM), itself a server-side failure.
 _FFMPEG_SIGNALLED_EXIT = 255
 
+# What ffmpeg and ffprobe print when the server is out of threads or file
+# handles, whatever they were doing. No damaged file makes them say so.
+_RAN_OUT_MARKERS = ("Resource temporarily unavailable", "Too many open files")
+# The program loader's exit status when it could not open or map a library.
+_LOADER_FAILED_EXIT = 127
+
 # ffmpeg error text that points at the server, unless it is about the input
 # (``_INPUT_NOT_OPENED``).
 _SERVER_FAULT_MARKERS = (
@@ -63,8 +69,10 @@ _INPUT_NOT_OPENED = "Error opening input"
 class ToolFailure(Exception):
     """ffprobe or ffmpeg did not finish for a reason on the server's side.
 
-    It could not be started, ran past its timeout (and was killed for it), or
-    was ended by one of ``SERVER_SIGNALS``. It says nothing about the file.
+    It could not be started, ran past its timeout (and was killed for it), was
+    ended by one of ``SERVER_SIGNALS``, ran out of threads or file handles, or
+    failed on a file the server itself cannot read. It says nothing about the
+    file.
     """
 
 
@@ -75,6 +83,13 @@ class UnreadableMediaError(RuntimeError):
 def killed_by_server_signal(returncode: int) -> bool:
     """The process was ended by one of ``SERVER_SIGNALS``."""
     return returncode < 0 and -returncode in SERVER_SIGNALS
+
+
+def _server_ran_out(returncode: int, stderr: str) -> bool:
+    """The tool lacked threads, file handles or the memory to start."""
+    return returncode == _LOADER_FAILED_EXIT or any(
+        marker in stderr for marker in _RAN_OUT_MARKERS
+    )
 
 
 def read_through(path: str | Path) -> None:
@@ -101,11 +116,14 @@ def ffmpeg_failed_on_the_server(
     ffmpeg traps SIGTERM and SIGINT and exits 255 (``_FFMPEG_SIGNALLED_EXIT``),
     whatever it printed about the file before; a signal it cannot trap shows
     as that signal: SIGKILL or SIGXFSZ is the server's, a crash on the file
-    (SIGSEGV, SIGABRT) the file's. Any other error is the file's unless it
-    names the server (``_SERVER_FAULT_MARKERS``). A source that ffmpeg could
+    (SIGSEGV, SIGABRT) the file's, unless ffmpeg had just run out of threads
+    (``_server_ran_out``). Any other error is the file's unless it names the
+    server (``_SERVER_FAULT_MARKERS``). A source that ffmpeg could
     not open is judged by the server itself: one it can read from start to end
     is to blame, whatever ffmpeg called the error.
     """
+    if _server_ran_out(returncode, stderr):
+        return True
     if returncode < 0:
         return killed_by_server_signal(returncode)
     if returncode == _FFMPEG_SIGNALLED_EXIT:
@@ -116,10 +134,16 @@ def ffmpeg_failed_on_the_server(
 
 
 def _failure(returncode: int, stderr: bytes, path: str) -> Exception:
-    """The exception for ffprobe exiting with ``returncode`` on ``path``."""
+    """The exception for ffprobe exiting with ``returncode`` on ``path``.
+
+    As with ffmpeg (``ffmpeg_failed_on_the_server``), only a file the server
+    can read from start to end is to blame.
+    """
     message = stderr.decode(errors="replace").strip()
-    if killed_by_server_signal(returncode):
+    if killed_by_server_signal(returncode) or _server_ran_out(returncode, message):
         return ToolFailure(f"ffprobe was ended ({returncode}) on {path}: {message}")
+    if not _server_can_read(path):
+        return ToolFailure(f"The server cannot read {path} ({returncode}): {message}")
     return UnreadableMediaError(
         f"ffprobe could not read {path} ({returncode}): {message}"
     )
@@ -129,7 +153,8 @@ def run_ffprobe(arguments: list[str], path: str, *, timeout: float) -> dict[str,
     """Run ffprobe with ``arguments`` on ``path`` and return its JSON output.
 
     Raises:
-        ToolFailure: ffprobe could not be started, timed out or was killed.
+        ToolFailure: ffprobe could not be started, timed out, was killed or
+            ran out of what it needs, or the server cannot read the file.
         UnreadableMediaError: ffprobe exited with an error or wrote no JSON.
     """
     ensure_ffmpeg_in_path()

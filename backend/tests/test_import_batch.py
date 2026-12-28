@@ -13,6 +13,7 @@ ffmpeg cases make their audio with ffmpeg and skip without it.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import shutil
 import subprocess
@@ -29,7 +30,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlmodel import Session, create_engine
 
 from backend.api.deps import get_current_user, get_db
-from backend.tests.media_tools import FFMPEG, FFPROBE
+from backend.tests.media_tools import FFMPEG, FFPROBE, write_silent_wav
 from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
@@ -40,16 +41,18 @@ from backend.tests.sqlite_schemas import (
     TIMELINE_NOTES_SCHEMA,
 )
 from backend.tests.test_reprocess import (
+    GENERATED_STATE_SCHEMAS,
     RECORDING_AUDIO_CHUNKS_SCHEMA,
     RECORDING_AUDIO_WINDOW_MANIFESTS_SCHEMA,
     RECORDINGS_SCHEMA,
     TRANSCRIPTS_SCHEMA,
     build_test_user,
 )
-from backend.utils import rate_limit
+from backend.utils import import_join, rate_limit
 from backend.utils.import_audio import KEEPING_AUDIO_STEP, NoAudioStreamError
 from backend.utils.import_batch import (
     FILE_NOT_UPLOADED_DETAIL,
+    JOINING_FILES_FAILED_STEP,
     JOINING_FILES_STEP,
     MAX_IMPORT_BATCH_BYTES,
     MAX_IMPORT_BATCH_FILES,
@@ -93,6 +96,8 @@ def db_path(tmp_path: Path) -> Path:
             RECORDING_AUDIO_WINDOW_MANIFESTS_SCHEMA,
             DOCUMENTS_SCHEMA,
             *SHARING_SCHEMAS,
+            # A retry clears what a run generated before it queues the next.
+            *GENERATED_STATE_SCHEMAS,
             TAGS_SCHEMA,
             RECORDING_TAGS_SCHEMA,
             TIMELINE_NOTES_SCHEMA,
@@ -258,10 +263,10 @@ def _notes(env: _Env) -> list[tuple[str, int, str]]:
 _JOIN_BODY = type(join_imported_files_task._get_current_object()).run
 
 
-def _run_join(env: _Env, recording_id: int) -> None:
+def _run_join(env: _Env, *args) -> None:
     session = Session(env.engine)
     try:
-        _JOIN_BODY(types.SimpleNamespace(session=session), recording_id)
+        _JOIN_BODY(types.SimpleNamespace(session=session), *args)
     finally:
         session.close()
 
@@ -681,6 +686,61 @@ async def test_a_batch_with_nothing_readable_fails_and_keeps_nothing(
     assert [path for path in env.recordings.rglob("*") if path.is_file()] == []
     assert _notes(env) == []
     assert _dispatched_names(env) == [JOIN_TASK]
+
+
+@needs_ffmpeg
+@pytest.mark.anyio
+async def test_files_the_server_cannot_read_are_kept_until_a_retry(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The disk gives up partway through the second file, after the first was put
+    back together and its parts removed."""
+    sources = [
+        write_silent_wav(env.tmp / f"standup-part{seconds}.wav", seconds)
+        for seconds in (1, 2)
+    ]
+    await _upload_batch(env, sources)
+    recording_id = _recording(env)["id"]
+    real_read = import_join.read_through
+
+    def fail(path: str) -> None:
+        if Path(path).name.startswith("1."):
+            raise OSError(errno.EIO, "Input/output error", path)
+        real_read(path)
+
+    with monkeypatch.context() as disk:
+        disk.setattr(import_join, "read_through", fail)
+        _run_join(env, recording_id)
+
+    row = _recording(env)
+    assert (row["status"], row["processing_step"]) == (
+        "ERROR",
+        JOINING_FILES_FAILED_STEP,
+    )
+    assert [f["status"] for f in _files_rows(env)] == ["uploaded", "uploaded"]
+    assert _dispatched_names(env) == [JOIN_TASK]
+
+    chosen = {"transcription_backend": "parakeet"}
+    retried = await env.client.post(
+        f"/api/v1/recordings/{row['public_id']}/reprocess", json=chosen
+    )
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["processing_step"] == JOINING_FILES_STEP
+    task, args, _ = env.dispatched[-1]
+    assert (task, args) == (JOIN_TASK, [recording_id, chosen])
+
+    _run_join(env, *args)
+
+    assert [(f["status"], f["offset_ms"]) for f in _files_rows(env)] == [
+        ("joined", 0),
+        ("joined", 1000),
+    ]
+    assert _recording(env)["duration_seconds"] == pytest.approx(3.0, abs=0.1)
+    assert env.dispatched[-1] == (
+        KEEP_TASK,
+        [recording_id],
+        {"engine_override": chosen},
+    )
 
 
 @needs_ffmpeg

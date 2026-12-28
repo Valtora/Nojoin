@@ -25,7 +25,7 @@ from backend.utils.browser_capture_audio import (
     decode_browser_flac_segment,
     partial_path,
     put_in_place,
-    read_wav_format,
+    read_wav_header,
 )
 from backend.utils.config_manager import config_manager
 from backend.utils.import_audio_probe import (
@@ -39,7 +39,7 @@ from backend.utils.recording_audio_registration import (
     register_recording_audio_chunk,
 )
 from backend.utils.recording_audio_sync import (
-    STAGED_BROWSER_SEGMENT_SUFFIXES,
+    STAGED_SUFFIXES_IN_ORDER,
     STAGED_WAV_SUFFIX,
     TRANSCODE_FAILED_SUFFIX,
     build_recording_audio_chunk_fields,
@@ -99,7 +99,7 @@ def _locate_staged_browser_segment(recording_id: int, sequence: int) -> Path | N
     if not temp_dir.exists():
         return None
 
-    for suffix in sorted(STAGED_BROWSER_SEGMENT_SUFFIXES):
+    for suffix in STAGED_SUFFIXES_IN_ORDER:
         candidate = temp_dir / f"{sequence}{suffix}"
         if candidate.exists():
             return candidate
@@ -165,7 +165,7 @@ def _run_ffmpeg_transcode(input_path: Path, output_path: Path) -> None:
 def _refuse_unusable_segment(source: Path, wav_path: Path) -> None:
     """Raise on a transcoded segment with no audio, or more than one may hold."""
     # ffmpeg is content with a file that has headers and nothing else.
-    read_wav_format(wav_path)
+    read_wav_header(wav_path)
     second = BROWSER_LIVE_SAMPLE_RATE_HZ * BROWSER_LIVE_CHANNEL_COUNT
     second *= PCM_SAMPLE_WIDTH_BYTES
     limit = _longest_segment_seconds(source)
@@ -176,7 +176,9 @@ def _refuse_unusable_segment(source: Path, wav_path: Path) -> None:
         )
 
 
-def convert_segment(source: Path, wav_path: Path) -> None:
+def convert_segment(
+    source: Path, wav_path: Path, *, keep_old_as: Path | None = None
+) -> None:
     """Write ``source`` as the canonical WAV ``wav_path``, which it may itself be.
 
     ``source`` is kept, as ``<sequence>.wave`` when ``wav_path`` takes its name.
@@ -193,14 +195,13 @@ def convert_segment(source: Path, wav_path: Path) -> None:
     # conversion writes a file of its own, for Stop converts a segment the
     # worker may be converting at that moment.
     partial = partial_path(wav_path.with_name(f"{wav_path.name}.{uuid4().hex}"))
-    kept = source.with_suffix(STAGED_WAV_SUFFIX) if source == wav_path else None
     # When a disk fails to deliver the rest of a file, ffmpeg converts what it
     # has and reports success. So the server reads it through first.
     read_through(source)
     try:
         _run_ffmpeg_transcode(source, partial)
         _refuse_unusable_segment(source, partial)
-        put_in_place(partial, wav_path, keep_old_as=kept)
+        put_in_place(partial, wav_path, keep_old_as=keep_old_as)
     finally:
         partial.unlink(missing_ok=True)
 

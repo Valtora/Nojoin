@@ -15,6 +15,7 @@ converted by then stays, beside the upload or the WAV it was made from.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from collections import defaultdict
 from collections.abc import Iterable
@@ -26,12 +27,13 @@ from backend.utils.browser_capture_audio import (
     PCM_SAMPLE_WIDTH_BYTES,
     BrowserAudioFormatError,
     WavFormat,
-    read_wav_format,
+    WavHeader,
+    read_wav_header,
     why_cut_short,
 )
 from backend.utils.recording_audio_sync import (
     SEGMENT_CORRUPT_SUFFIX,
-    STAGED_BROWSER_SEGMENT_SUFFIXES,
+    STAGED_SUFFIXES_IN_ORDER,
     STAGED_WAV_SUFFIX,
     TRANSCODE_FAILED_SUFFIX,
 )
@@ -77,16 +79,33 @@ def _files_by_sequence(temp_dir: Path) -> dict[int, dict[str, Path]]:
     return files
 
 
-def _staged_upload(files: dict[str, Path]) -> Path | None:
-    """The upload a sequence's WAV is converted from, where it is still there."""
-    return next(
-        (
-            files[suffix]
-            for suffix in sorted(STAGED_BROWSER_SEGMENT_SUFFIXES)
-            if suffix in files
-        ),
-        None,
-    )
+def _wav_header(path: Path) -> WavHeader | None:
+    """What a WAV says of itself, or None when it says nothing."""
+    try:
+        return read_wav_header(path)
+    except BrowserAudioFormatError:
+        return None
+
+
+def _wav_seconds(path: Path) -> float:
+    try:
+        header = read_wav_header(path)
+    except BrowserAudioFormatError:
+        return 0.0
+    # Not made out here, but ffmpeg may read all of it.
+    return math.inf if header is None else header.seconds
+
+
+def _sources(files: dict[str, Path]) -> list[Path]:
+    """What a sequence's WAV can be made from, the one to try first in front.
+
+    An upload in another format comes before the WAV made from it, and the
+    longer of two WAVs before the other.
+    """
+    found = [files[s] for s in (*STAGED_SUFFIXES_IN_ORDER, WAV_SUFFIX) if s in files]
+    wavs = [path for path in found if path.suffix in (STAGED_WAV_SUFFIX, WAV_SUFFIX)]
+    uploads = [path for path in found if path not in wavs]
+    return uploads + sorted(wavs, key=_wav_seconds, reverse=True)
 
 
 def _why_no_audio(files: dict[str, Path]) -> str:
@@ -96,39 +115,55 @@ def _why_no_audio(files: dict[str, Path]) -> str:
     return marker.read_text(encoding="utf-8", errors="replace").strip()
 
 
-def _convert(temp_dir: Path, sequence: int, files: dict[str, Path]) -> WavFormat:
-    """Make the sequence's WAV again, from its upload where that is still there."""
+def _convert(wav_path: Path, sources: list[Path]) -> None:
+    """Make a segment's WAV again, from the first source that has audio in it.
+
+    The WAV it had is kept beside it, unless the uploaded one is there: only a
+    WAV can say that audio is missing, should this Stop fail later on.
+    """
     from backend.processing.segment_transcode import convert_segment
 
-    source = _staged_upload(files) or files.get(WAV_SUFFIX)
-    if source is None:
-        raise BrowserAudioFormatError(_why_no_audio(files))
-    convert_segment(source, stored_wav_path(temp_dir, sequence))
-    return CAPTURE_WAV_FORMAT
-
-
-def _ready_segment(temp_dir: Path, sequence: int, files: dict[str, Path]) -> WavFormat:
-    """Leave the sequence with a WAV that can be joined, and return its format."""
-    stored = files.get(WAV_SUFFIX)
-    if stored is not None:
+    uploaded_wav = wav_path.with_suffix(STAGED_WAV_SUFFIX)
+    for source in sources:
         try:
-            wav_format = read_wav_format(stored)
+            read_wav_header(source)  # Raises on an empty file, whatever its type.
+            replaces_wav = source == wav_path or (
+                wav_path in sources and uploaded_wav not in sources
+            )
+            convert_segment(
+                source, wav_path, keep_old_as=uploaded_wav if replaces_wav else None
+            )
+            return
         except BrowserAudioFormatError:
-            if _staged_upload(files) is None:
+            if source == sources[-1]:
                 raise
-            wav_format = None
-        if wav_format is not None:
-            return wav_format
-    return _convert(temp_dir, sequence, files)
 
 
-def _why_kept_in_part(files: dict[str, Path]) -> str | None:
-    """What a joined segment lacks. Only a WAV says how much it should hold.
+def _ready_segment(
+    wav_path: Path, files: dict[str, Path]
+) -> tuple[WavFormat, str | None]:
+    """Leave the sequence with a WAV that can be joined.
 
-    Its upload says so too, once converted: that is kept beside the WAV.
+    Returns its format and what it lacks, which only a WAV can say: the one that
+    was uploaded or the one that was stored. A WAV made again from a cut one
+    has the cut one beside it, so a later Stop finds the same.
     """
-    upload = files.get(STAGED_WAV_SUFFIX) or files.get(WAV_SUFFIX)
-    return why_cut_short(upload) if upload is not None else None
+    wavs = [
+        _wav_header(files[suffix])
+        for suffix in (STAGED_WAV_SUFFIX, WAV_SUFFIX)
+        if suffix in files
+    ]
+    joined = wavs[-1] if WAV_SUFFIX in files else None
+    if joined is None or not joined.is_whole:
+        sources = _sources(files)
+        if not sources:
+            raise BrowserAudioFormatError(_why_no_audio(files))
+        _convert(wav_path, sources)
+        joined = read_wav_header(wav_path)
+    if joined is None:
+        raise OSError(f"{wav_path.name} was converted, but does not read as a WAV")
+    lacks = [why_cut_short(wav, joined) for wav in wavs if wav is not None]
+    return joined.format, next(filter(None, lacks), None)
 
 
 def _can_be_joined(formats: Iterable[WavFormat]) -> bool:
@@ -154,13 +189,14 @@ def ready_stored_segments(temp_dir: Path, registered: Iterable[int]) -> StoredSe
             found.set_aside.add(sequence)
             continue
         try:
-            in_part = _why_kept_in_part(own)
-            formats[sequence] = _ready_segment(temp_dir, sequence, own)
+            formats[sequence], lacks = _ready_segment(
+                stored_wav_path(temp_dir, sequence), own
+            )
         except BrowserAudioFormatError as exc:
             found.damaged[sequence] = str(exc)
             continue
-        if in_part is not None:
-            found.cut_short[sequence] = in_part
+        if lacks is not None:
+            found.cut_short[sequence] = lacks
 
     # A meeting sent in one format throughout is joined in it, as it always was.
     if not _can_be_joined(formats.values()):
@@ -168,9 +204,11 @@ def ready_stored_segments(temp_dir: Path, registered: Iterable[int]) -> StoredSe
             if wav_format == CAPTURE_WAV_FORMAT:
                 continue
             try:
-                _convert(temp_dir, sequence, files[sequence])
+                stored = stored_wav_path(temp_dir, sequence)
+                _convert(stored, [stored])
             except BrowserAudioFormatError as exc:
                 found.damaged[sequence] = str(exc)
+                found.cut_short.pop(sequence, None)
                 del formats[sequence]
 
     found.readable = set(formats)
@@ -197,7 +235,7 @@ def set_aside_damaged_segments(
                 reason,
             )
             own = files.get(sequence, {})
-            source = _staged_upload(own) or own.get(WAV_SUFFIX)
+            source = next(iter(_sources(own)), None)
             if source is not None:
                 os.replace(source, temp_dir / f"{sequence}{SEGMENT_CORRUPT_SUFFIX}")
             if TRANSCODE_FAILED_SUFFIX in own:

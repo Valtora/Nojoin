@@ -30,6 +30,7 @@ from backend.utils.import_audio_probe import (
     has_audio,
     is_empty_track,
     probe_streams,
+    read_through,
     seconds,
     track_end,
     track_span,
@@ -55,6 +56,12 @@ AUDIO_ONLY_SUFFIXES = frozenset({".wav", ".mp3", ".aac", ".flac"})
 # The step a QUEUED import shows until ``keep_imported_audio_task`` has kept
 # its audio and queued it for processing.
 KEEPING_AUDIO_STEP = "Extracting audio..."
+# What it shows when the server, not the file, made that fail. The upload is
+# kept, and a retry starts at that step again (``RETRIED_IMPORT_STEPS``).
+KEEPING_AUDIO_FAILED_STEP = (
+    "The server failed while extracting this file's audio, for example because "
+    "its disk is full. Nojoin kept the file: retry processing to try again."
+)
 
 # Upper bound on one extraction, and on a full read of a track's packets. A
 # stream copy runs at disk speed (6.5 s for a 3.5 GB, one-hour OBS recording,
@@ -162,9 +169,9 @@ class AudioExtractionError(ImportRefusedError):
 class ImportServerError(Exception):
     """The server failed while keeping the audio; the file may be fine.
 
-    ffmpeg or ffprobe could not be started, timed out or was killed, or the
-    disk filled up. Answered as a server error, never as advice to convert the
-    file.
+    ffmpeg or ffprobe could not be started, timed out or was killed, the disk
+    filled up or the file could not be read from it. Answered as a server error,
+    never as advice to convert the file, and the caller keeps the file.
     """
 
 
@@ -219,8 +226,8 @@ def keep_imported_audio(source_path: str, work_dir: Path) -> KeptAudio:
             extraction ffmpeg failed or whose result did not verify.
         ImportServerError: a failure on the server's side (see the class).
 
-    On any of these ``source_path`` is left in place for the caller to remove,
-    and nothing else is left behind.
+    On any of these ``source_path`` is left in place, for the caller to remove
+    unless the server failed, and nothing else is left behind.
     """
     if confined_recording_path(source_path) is None:
         raise ImportServerError(f"{source_path} is outside the recordings directories.")
@@ -229,8 +236,11 @@ def keep_imported_audio(source_path: str, work_dir: Path) -> KeptAudio:
         return KeptAudio(source_path)
     is_container = suffix in MEDIA_CONTAINER_SUFFIXES
     try:
+        # ffprobe and ffmpeg take a disk that fails partway for the end of the
+        # file and report success, so part of the audio would be kept as all of it.
+        read_through(source_path)
         probe = probe_streams(source_path)
-    except ToolFailure as exc:
+    except (ToolFailure, OSError) as exc:
         raise ImportServerError(str(exc)) from exc
     except UnreadableMediaError as exc:
         if is_container:

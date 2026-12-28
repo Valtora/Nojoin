@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from backend.tests.media_tools import FFMPEG, FFPROBE
-from backend.utils import import_audio
+from backend.utils import import_audio, import_audio_probe
 from backend.utils.audio import get_audio_duration
 from backend.utils.import_audio import (
     AudioExtractionError,
@@ -29,8 +29,10 @@ from backend.utils.import_audio import (
 )
 from backend.utils.import_audio_probe import (
     ToolFailure,
+    UnreadableMediaError,
     decoded_audio_stream,
     ffmpeg_failed_on_the_server,
+    probe_streams,
     track_span,
 )
 
@@ -82,6 +84,34 @@ def test_a_file_ffmpeg_cannot_open_is_to_blame_when_the_server_can_read_it(
 
     assert not ffmpeg_failed_on_the_server(251, stderr, [file])
     assert ffmpeg_failed_on_the_server(251, stderr, [file, gone])
+
+
+_NO_THREAD = "pthread_create() failed: Resource temporarily unavailable"
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stderr"),
+    [
+        (245, f"[aost#0:0/pcm_s16le @ 0x7d] {_NO_THREAD}"),
+        (-signal.SIGSEGV, f"[aist#0:0/opus @ 0x7b] {_NO_THREAD}"),
+        (232, "[in#0 @ 0x5] Error opening input: Too many open files"),
+        (127, "libavfilter.so.11: failed to map segment from shared object"),
+    ],
+)
+def test_a_server_that_runs_out_never_blames_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, returncode: int, stderr: str
+) -> None:
+    file = tmp_path / "meeting.webm"
+    file.write_bytes(b"\x1aE")
+
+    def run_out(command, **_kwargs):
+        raise subprocess.CalledProcessError(returncode, command, stderr=stderr.encode())
+
+    monkeypatch.setattr(import_audio_probe.subprocess, "run", run_out)
+
+    assert ffmpeg_failed_on_the_server(returncode, stderr, [file])
+    with pytest.raises(ToolFailure):
+        probe_streams(str(file))
 
 
 # A Matroska track that holds no packets.
@@ -468,6 +498,21 @@ def test_ffprobe_failing_to_run_is_a_server_failure(
     with pytest.raises(ImportServerError):
         keep_imported_audio(str(source), tmp_path)
     assert source.exists()
+
+
+@needs_ffmpeg
+def test_ffprobe_blames_only_a_file_the_server_can_read(tmp_path: Path) -> None:
+    """ffprobe exits with 1 for a damaged file and for a refused permission."""
+    source = tmp_path / "screen.mkv"
+    source.write_bytes(b"not a matroska file")
+
+    for probe in (probe_streams, lambda path: track_span(path, 0, None, timeout=60)):
+        with pytest.raises(UnreadableMediaError):
+            probe(str(source))
+        source.chmod(0)
+        with pytest.raises(ToolFailure, match="cannot read"):
+            probe(str(source))
+        source.chmod(0o600)
 
 
 @needs_ffmpeg

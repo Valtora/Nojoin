@@ -3,10 +3,10 @@
 Every import route stores the upload as it arrived, marks the recording QUEUED
 with ``KEEPING_AUDIO_STEP`` and queues this task in place of processing. The
 task runs ``keep_imported_audio``, points the recording at what it kept and
-queues processing and the playback proxy. A file that import refuses, or a
-server fault while keeping its audio, marks the recording ERROR and removes its
-files, so no recording is left holding a video. See "Imported Media Input" in
-docs/ARCHITECTURE.md.
+queues processing and the playback proxy. A file that import refuses marks the
+recording ERROR and removes its files. A server fault marks it ERROR too but
+keeps the upload, and a retry runs this task again, so no recording is processed
+while it holds a video. See "Imported Media Input" in docs/ARCHITECTURE.md.
 
 The audio is extracted into the recording's temp directory and moved beside
 the upload only while the task holds the recording's audio lock and then its
@@ -38,6 +38,7 @@ from backend.models.pipeline import RecordingAudioChunk, RecordingAudioWindowMan
 from backend.models.recording import ClientStatus, Recording, RecordingStatus
 from backend.utils.audio import get_audio_duration
 from backend.utils.import_audio import (
+    KEEPING_AUDIO_FAILED_STEP,
     KEEPING_AUDIO_STEP,
     ImportRefusedError,
     ImportServerError,
@@ -60,11 +61,6 @@ from .pipeline import _sweeps_recordings
 
 logger = logging.getLogger(__name__)
 
-SERVER_FAILURE_DETAIL = (
-    "The server failed while extracting this file's audio. Delete this "
-    "recording and import the file again."
-)
-
 _IMPORT_SOURCE_KIND = "import"
 
 
@@ -83,8 +79,13 @@ def _waiting_for_audio(recording_id: int, audio_path: str):
     base=DatabaseTask,
     bind=True,
 )
-def keep_imported_audio_task(self, recording_id: int) -> None:
-    """Keep the audio of an import, then queue it for processing."""
+def keep_imported_audio_task(
+    self, recording_id: int, engine_override: dict | None = None
+) -> None:
+    """Keep the audio of an import, then queue it for processing.
+
+    ``engine_override`` is the engine chosen for a retry, passed on to it.
+    """
     session = self.session
     recording = session.get(Recording, recording_id)
     if (
@@ -109,7 +110,8 @@ def keep_imported_audio_task(self, recording_id: int) -> None:
         logger.error(
             "Could not keep the audio of recording %s", recording_id, exc_info=True
         )
-        _fail(session, recording_id, source, proxy_path, SERVER_FAILURE_DETAIL)
+        # The upload stays, for a retry.
+        _mark_failed(session, recording_id, source, KEEPING_AUDIO_FAILED_STEP)
         return
 
     stored = None
@@ -137,7 +139,9 @@ def keep_imported_audio_task(self, recording_id: int) -> None:
             )
 
     task = celery_app.send_task(
-        "backend.worker.tasks.process_recording_task", args=[recording_id]
+        "backend.worker.tasks.process_recording_task",
+        args=[recording_id],
+        kwargs={"engine_override": engine_override},
     )
     session.execute(
         update(Recording)
@@ -265,6 +269,19 @@ def _fail(
 ) -> None:
     """Mark the recording ERROR with ``detail`` and remove its files, unless it
     no longer waits for this task."""
+    if not _mark_failed(session, recording_id, source, detail):
+        return
+    delete_recording_artifacts(
+        recording_id=recording_id,
+        audio_path=source,
+        proxy_path=proxy_path,
+        logger=logger,
+    )
+
+
+def _mark_failed(session: Session, recording_id: int, source: str, detail: str) -> bool:
+    """Mark the recording ERROR with ``detail``; False if it no longer waits for
+    this task."""
     result = session.execute(
         update(Recording)
         .where(_waiting_for_audio(recording_id, source))
@@ -276,14 +293,9 @@ def _fail(
     )
     if result.rowcount != 1:
         session.rollback()
-        return
+        return False
     session.commit()
-    delete_recording_artifacts(
-        recording_id=recording_id,
-        audio_path=source,
-        proxy_path=proxy_path,
-        logger=logger,
-    )
+    return True
 
 
 @worker_ready.connect

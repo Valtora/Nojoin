@@ -44,6 +44,7 @@ from backend.utils.final_run_records import (
     latest_final_run_query,
     retire_earlier_runs,
 )
+from backend.utils.import_batch import RETRIED_IMPORT_STEPS
 from backend.utils.recording_audio_sync import (
     build_recording_audio_chunk_fields,
     find_missing_chunk_sequences,
@@ -91,8 +92,11 @@ def _recording_has_audio(recording: Recording) -> bool:
     """Whether anything playable exists, or can be made, for this recording.
 
     An empty master, such as one left by an interrupted write, cannot make a
-    proxy, so it does not count as audio.
+    proxy, so it does not count as audio. Nor does the upload of an import the
+    server failed on: its audio has yet to be taken from it.
     """
+    if recording.processing_step in RETRIED_IMPORT_STEPS:
+        return False
     if _recording_has_proxy(recording):
         return True
     audio_path = confined_recording_path(recording.audio_path)
@@ -669,7 +673,17 @@ async def _requeue_for_processing(
     engine_override: dict | None = None,
     queued_step: str = "Queued for processing...",
 ) -> None:
-    """Reset generated state and re-dispatch the processing pipeline."""
+    """Reset generated state and re-dispatch the processing pipeline.
+
+    An import the server failed on goes back to the step that failed, which
+    queues the processing itself.
+    """
+    task_name = "backend.worker.tasks.process_recording_task"
+    task_args = [recording.id, True, engine_override]
+    failed_import = RETRIED_IMPORT_STEPS.get(recording.processing_step or "")
+    if failed_import is not None:
+        queued_step, task_name = failed_import
+        task_args = [recording.id, engine_override]
     await _reset_generated_recording_state(db, recording.id)
 
     recording.status = RecordingStatus.QUEUED
@@ -684,10 +698,7 @@ async def _requeue_for_processing(
     await db.commit()
     await db.refresh(recording)
 
-    task = await dispatch_task(
-        "backend.worker.tasks.process_recording_task",
-        args=[recording.id, True, engine_override],
-    )
+    task = await dispatch_task(task_name, args=task_args)
     recording.celery_task_id = task.id
     db.add(recording)
     await db.commit()

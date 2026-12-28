@@ -12,6 +12,18 @@ package installed beside the image's own; unset, they are the tools on
 from __future__ import annotations
 
 import os
+import wave
+from pathlib import Path
 
 FFMPEG = os.environ.get("NOJOIN_TEST_FFMPEG") or "ffmpeg"
 FFPROBE = os.environ.get("NOJOIN_TEST_FFPROBE") or "ffprobe"
+
+
+def write_silent_wav(path: Path, seconds: float) -> Path:
+    """A 48 kHz mono WAV, for a test whose ffmpeg cannot generate one."""
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(48_000)
+        out.writeframes(bytes(2 * int(48_000 * seconds)))
+    return path

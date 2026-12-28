@@ -20,7 +20,10 @@ def cleanup_temp_recordings(self):
     cleaned_count += cleanup_stale_recording_artifacts(
         max_age_hours=24,
         logger=logger,
-        keep_uploads_of=unended_capture_ids(self.session),
+        keep_uploads_of=[
+            *unended_capture_ids(self.session),
+            *waiting_join_ids(self.session),
+        ],
     )
     cleaned_count += cleanup_stale_pipeline_temp_files(max_age_hours=24)
     cleaned_count += cleanup_orphaned_uploading_recordings(

@@ -96,7 +96,11 @@ def test_the_roots_are_both_recordings_directories_and_the_documents_directory(
 
 def _recording(audio_path: str | None, proxy_path: str | None) -> SimpleNamespace:
     return SimpleNamespace(
-        id=1, user_id=1, audio_path=audio_path, proxy_path=proxy_path
+        id=1,
+        user_id=1,
+        audio_path=audio_path,
+        proxy_path=proxy_path,
+        processing_step=None,
     )
 
 
@@ -265,15 +269,15 @@ def test_an_import_outside_the_recordings_directories_is_not_kept(
     failed: list[str] = []
     monkeypatch.setattr(
         imported_audio,
-        "_fail",
-        lambda session, recording_id, source, proxy_path, detail: failed.append(detail),
+        "_mark_failed",
+        lambda session, recording_id, source, detail: failed.append(detail),
     )
     task = imported_audio.keep_imported_audio_task
     monkeypatch.setattr(task, "_session", session, raising=False)
 
     task.run(5)
 
-    assert failed == [imported_audio.SERVER_FAILURE_DETAIL]
+    assert failed == [imported_audio.KEEPING_AUDIO_FAILED_STEP]
     assert Path(source).read_bytes() == b"data"
 
 

@@ -52,6 +52,12 @@ SEGMENT_CORRUPT_SUFFIX = ".corrupt"
 # normally decoded during its upload request, so a FLAC file left on disk means
 # that request died between storing and decoding it.
 STAGED_BROWSER_SEGMENT_SUFFIXES = frozenset({*TRANSCODED_SEGMENT_SUFFIXES, ".flac"})
+# The one to convert first in front. The WAV is last, for Stop keeps a damaged
+# WAV under its name beside an upload in another format.
+STAGED_SUFFIXES_IN_ORDER = (
+    *sorted(STAGED_BROWSER_SEGMENT_SUFFIXES - {STAGED_WAV_SUFFIX}),
+    STAGED_WAV_SUFFIX,
+)
 # A chunked import's parts are byte ranges of the uploaded file, not audio of
 # their own, so they are never probed for a duration.
 IMPORT_PART_SOURCE_KIND = "import_part"

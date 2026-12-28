@@ -472,6 +472,18 @@ def unended_capture_ids(session) -> list[int]:
     return list(session.exec(select(Recording.id).where(live_capture_clause())))
 
 
+def waiting_join_ids(session) -> list[int]:
+    """The joined imports still to be joined, or to be retried once the server
+    can: their files are only in ``temp/`` until then."""
+    from backend.models.recording import Recording
+    from backend.utils.import_batch import JOINING_FILES_FAILED_STEP, JOINING_FILES_STEP
+
+    waiting = (JOINING_FILES_STEP, JOINING_FILES_FAILED_STEP)
+    return list(
+        session.exec(select(Recording.id).where(Recording.processing_step.in_(waiting)))
+    )
+
+
 def cleanup_stale_recording_artifacts(
     *,
     max_age_hours: int = 24,
@@ -480,8 +492,8 @@ def cleanup_stale_recording_artifacts(
 ) -> int:
     """Remove what lies in ``temp/`` and ``failed/`` for longer than this.
 
-    ``keep_uploads_of`` names the recordings whose segments stay in ``temp/``
-    however old they are (``unended_capture_ids``).
+    ``keep_uploads_of`` names the recordings whose uploads stay in ``temp/``
+    however old they are (``unended_capture_ids``, ``waiting_join_ids``).
     """
     kept = {str(recording_id) for recording_id in keep_uploads_of}
     cutoff_time = time.time() - (max_age_hours * 60 * 60)

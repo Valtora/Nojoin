@@ -46,6 +46,7 @@ from backend.utils.import_audio_probe import (
     has_audio,
     is_empty_track,
     probe_streams,
+    read_through,
     track_end,
     track_span,
 )
@@ -108,8 +109,11 @@ def read_join_source(path: str) -> JoinTrack:
         ImportServerError: a failure on the server's side.
     """
     try:
+        # As in ``keep_imported_audio``: a disk that fails partway reads as a
+        # shorter file.
+        read_through(path)
         probe = probe_streams(path)
-    except ToolFailure as exc:
+    except (ToolFailure, OSError) as exc:
         raise ImportServerError(str(exc)) from exc
     except UnreadableMediaError as exc:
         raise AudioExtractionError(str(exc)) from exc

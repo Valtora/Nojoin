@@ -8,7 +8,7 @@ The web app holds the same limits in ``frontend/src/lib/importBatch.ts``, and
 
 from __future__ import annotations
 
-from backend.utils.import_audio import KEEPING_AUDIO_STEP
+from backend.utils.import_audio import KEEPING_AUDIO_FAILED_STEP, KEEPING_AUDIO_STEP
 
 # At most this many files in one batch.
 MAX_IMPORT_BATCH_FILES = 20
@@ -36,10 +36,28 @@ MAX_IMPORT_FILE_PARTS = 100_000
 # The step a QUEUED joined import shows until ``join_imported_files_task`` has
 # joined its files and handed it to ``keep_imported_audio_task``.
 JOINING_FILES_STEP = "Joining files..."
+JOINING_FILES_FAILED_STEP = (
+    "The server failed while joining these files, for example because its disk "
+    "is full. Nojoin kept them: retry processing to try again."
+)
 
 # The steps of an import whose audio is still being prepared on the CPU lane.
 # The GPU worker's startup sweep leaves them to the CPU worker's own.
 IMPORT_PREPARATION_STEPS = frozenset({KEEPING_AUDIO_STEP, JOINING_FILES_STEP})
+
+# The reason a failed import shows when the server was at fault, with the step a
+# retry starts again and its task. Processing comes only after that: until then
+# the upload may hold video, or be parts nobody has joined.
+RETRIED_IMPORT_STEPS = {
+    KEEPING_AUDIO_FAILED_STEP: (
+        KEEPING_AUDIO_STEP,
+        "backend.worker.tasks.keep_imported_audio_task",
+    ),
+    JOINING_FILES_FAILED_STEP: (
+        JOINING_FILES_STEP,
+        "backend.worker.tasks.join_imported_files_task",
+    ),
+}
 
 # Why a file of a joined import was left out when its parts did not all arrive.
 FILE_NOT_UPLOADED_DETAIL = "This file did not finish uploading, so it was left out."

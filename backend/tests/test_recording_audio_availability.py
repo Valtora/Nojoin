@@ -51,6 +51,7 @@ def _recording(tmp_path: Path, *, audio: bytes | None, proxy: bool) -> SimpleNam
         user_id=1,
         audio_path=str(audio_path),
         proxy_path=str(proxy_path) if proxy else None,
+        processing_step=None,
     )
 
 

@@ -60,10 +60,13 @@ from backend.tests.test_recording_segment_transcode import (  # noqa: F401 -- fi
     transcode_dispatches,
 )
 from backend.utils.browser_capture_audio import (
+    WavHeader,
     browser_master_path,
     put_in_place,
+    why_cut_short,
     write_browser_master_audio,
 )
+from backend.utils.stored_capture_segments import ready_stored_segments
 from backend.utils.stored_paths import require_recording_path
 
 needs_ffmpeg = pytest.mark.skipif(
@@ -277,6 +280,150 @@ async def test_stop_keeps_what_a_cut_short_segment_still_holds(
     assert np.array_equal(master, np.concatenate(spoken))
     (metric,) = [m for m in captured_metrics if m["stage"] == "segment_kept_in_part"]
     assert metric["payload"]["sequence"] == 1
+
+
+# What is joined for a stored WAV and the upload beside it: the whole segment
+# ("whole"), the part the WAV or the upload still holds, or nothing ("left
+# out"). "told" when the answer says that some is missing.
+_NOTHING, _WHOLE, _WAV_PART = ("left out", "told"), ("whole", ""), ("wav", "told")
+STORED_PAIRS = {
+    # (WAV, upload): what is joined
+    ("whole", "none"): _WHOLE,
+    ("whole", "empty"): _WHOLE,
+    ("whole", "zeroes"): _WHOLE,
+    # Cut after the WAV was made from it.
+    ("whole", "cut"): _WHOLE,
+    ("whole", "whole"): _WHOLE,
+    ("cut", "none"): _WAV_PART,
+    ("cut", "empty"): _WAV_PART,
+    ("cut", "zeroes"): _WAV_PART,
+    ("cut", "whole"): _WHOLE,
+    **{
+        (stored, upload): _WHOLE if upload == "whole" else _NOTHING
+        for stored in ("none", "empty", "zeroes")
+        for upload in ("none", "empty", "zeroes", "whole")
+    },
+}
+# A cut upload alone, and beside a WAV that is cut too but holds more. A WebM
+# or an Ogg cut short plays up to there, and does not say how long it was.
+CUT_UPLOADS = {
+    "webm": (("upload", ""), ("upload", "told")),
+    "ogg": (("upload", ""), ("upload", "told")),
+    "m4a": (_NOTHING, _WAV_PART),
+    "flac": (_NOTHING, _WAV_PART),
+    "wave": (("upload", "told"), _WAV_PART),
+}
+
+
+def _upload_bytes(folder: Path, kind: str) -> bytes:
+    """Two seconds of audio as a client uploads them."""
+    source, encoded = folder / "source.wav", folder / f"source.{kind}"
+    source.write_bytes(make_wav(88_200, rate=44_100, channels=1))
+    if kind == "wave":
+        return source.read_bytes()
+    if kind == "flac":
+        return make_flac_bytes(seed=9)
+    codec, muxer = {
+        "webm": ("libopus", "webm"),
+        "ogg": ("libopus", "ogg"),
+        "m4a": ("pcm_s16le", "mov"),
+    }[kind]
+    command = ["ffmpeg", "-loglevel", "error", "-y", "-i", source, "-c:a", codec]
+    if kind == "ogg":
+        # Several pages, for only whole ones can be read.
+        command += ["-page_duration", "200000"]
+    subprocess.run([*command, "-f", muxer, encoded], check=True)
+    return encoded.read_bytes()
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("kind", CUT_UPLOADS)
+def test_every_pair_of_a_stored_wav_and_its_upload(tmp_path: Path, kind: str) -> None:
+    alone, beside_a_cut_wav = CUT_UPLOADS[kind]
+    expected = {
+        **STORED_PAIRS,
+        **{(stored, "cut"): alone for stored in ("none", "empty", "zeroes")},
+        ("cut", "cut"): beside_a_cut_wav,
+    }
+    wav = make_wav(SEGMENT_FRAMES, rate=16_000, channels=2)
+    upload = _upload_bytes(tmp_path, kind)
+    kept = SEGMENT_FRAMES * 3 // 4
+    states = {
+        "wav": {"whole": wav, "cut": wav[: 44 + 4 * kept]},
+        kind: {"whole": upload, "cut": upload[: len(upload) // 2]},
+    }
+    for bodies in states.values():
+        bodies.update(none=None, empty=b"", zeroes=bytes(4_000))
+
+    found = {}
+    for sequence, pair in enumerate(expected):
+        folder = tmp_path / str(sequence)
+        folder.mkdir()
+        for suffix, state in zip(states, pair, strict=True):
+            body = states[suffix][state]
+            if body is not None:
+                (folder / f"0.{suffix}").write_bytes(body)
+        # The second Stop is the one after a Stop that failed later on.
+        for stop in (1, 2):
+            segments = ready_stored_segments(folder, [0])
+            frames = 0
+            if segments.readable:
+                frames = soundfile.info(folder / "0.wav").frames
+            joined = {0: "left out", kept: "wav", SEGMENT_FRAMES: "whole"}
+            told = segments.cut_short or segments.damaged
+            found[pair, stop] = joined.get(frames, "upload"), "told" if told else ""
+
+    assert found == {
+        (pair, stop): verdict for pair, verdict in expected.items() for stop in (1, 2)
+    }
+
+
+@needs_ffmpeg
+def test_a_float_wav_goes_before_the_cut_wav_made_from_it(tmp_path: Path) -> None:
+    """Python cannot read its header, so it does not say how long it is."""
+    samples = _pcm(88_200, 1, seed=9) / 32_768
+    uploaded = tmp_path / "0.wave"
+    soundfile.write(uploaded, samples, 44_100, format="WAV", subtype="FLOAT")
+    stored = make_wav(SEGMENT_FRAMES, rate=16_000, channels=2)
+    (tmp_path / "0.wav").write_bytes(stored[:-4_000])
+
+    segments = ready_stored_segments(tmp_path, [0])
+
+    assert (segments.readable, segments.cut_short) == ({0}, {})
+    assert soundfile.info(tmp_path / "0.wav").frames == SEGMENT_FRAMES
+
+
+@pytest.mark.parametrize(
+    ("rate", "stated", "held", "joined", "told"),
+    [
+        pytest.param(16_000, 32_000, 31_999, 31_999, True, id="made-from-the-cut-one"),
+        pytest.param(16_000, 32_000, 31_999, 32_000, False, id="made-before-the-cut"),
+        # Both lengths come to 32,000 frames once converted.
+        pytest.param(44_100, 88_200, 88_199, 32_000, True, id="cut-by-a-hair"),
+        pytest.param(16_000, 32_000, 10_000, 24_000, True, id="cut-twice"),
+    ],
+)
+def test_a_cut_wav_is_told_of_unless_what_is_joined_holds_it_all(
+    rate: int, stated: int, held: int, joined: int, told: bool
+) -> None:
+    uploaded = WavHeader("1.wave", (rate, 2, 2), stated, held, True)
+    whole = WavHeader("1.wav", (16_000, 2, 2), joined, joined, True)
+
+    assert (why_cut_short(uploaded, whole) is not None) == told
+
+
+def test_the_worker_converts_an_upload_before_the_damaged_wav_kept_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        segment_transcode, "recording_upload_temp_dir", lambda *_, **__: tmp_path
+    )
+    for name in ("0.wave", "0.webm"):
+        (tmp_path / name).touch()
+
+    located = segment_transcode._locate_staged_browser_segment(1, 0)
+
+    assert located == tmp_path / "0.webm"
 
 
 @pytest.mark.anyio

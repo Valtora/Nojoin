@@ -166,9 +166,10 @@ def _open_wav(handle: BinaryIO, name: str) -> tuple[wave.Wave_read, WavFormat]:
 
 
 @dataclass(frozen=True)
-class _WavHeader:
+class WavHeader:
     """What a WAV's header states, beside what the file holds."""
 
+    name: str
     format: WavFormat
     stated_frames: int
     held_frames: int
@@ -191,9 +192,17 @@ class _WavHeader:
             and not self.length_unknown
         )
 
+    @property
+    def seconds(self) -> float:
+        return self.held_frames / self.format[0]
 
-def _read_wav_header(path: Path) -> _WavHeader | None:
-    """A WAV's header, or None when it cannot be made out or is not PCM."""
+
+def read_wav_header(path: Path) -> WavHeader | None:
+    """A WAV's header, or None when it cannot be made out or is not PCM.
+
+    Raises ``BrowserAudioFormatError`` for a file with no audio in it, and
+    ``OSError`` for one that cannot be read.
+    """
     with path.open("rb") as handle:
         size = os.fstat(handle.fileno()).st_size
         if size == 0:
@@ -211,53 +220,48 @@ def _read_wav_header(path: Path) -> _WavHeader | None:
     if rate <= 0:
         return None
     frame_bytes = channels * width
-    return _WavHeader(
+    held_frames = (size - first_sample) // frame_bytes
+    if held_frames == 0:
+        raise BrowserAudioFormatError(f"Segment {path.name} holds no audio")
+    return WavHeader(
+        name=path.name,
         format=wav_format,
         stated_frames=stated_frames,
-        held_frames=(size - first_sample) // frame_bytes,
+        held_frames=held_frames,
         ends_after_audio=stated_end >= first_sample + stated_frames * frame_bytes,
     )
 
 
-def read_wav_format(path: Path) -> WavFormat | None:
-    """The format of a WAV that holds all the audio its header says it does.
-
-    None for one that only a conversion can read: not PCM, cut short, or with a
-    length in its header that was never filled in.
-
-    Raises ``BrowserAudioFormatError`` for a file with no audio in it, and
-    ``OSError`` for one that cannot be read.
-    """
-    header = _read_wav_header(path)
-    if header is None:
-        return None
-    if header.held_frames == 0:
-        raise BrowserAudioFormatError("The segment holds no audio")
-    return header.format if header.is_whole else None
-
-
-def why_cut_short(path: Path) -> str | None:
+def why_cut_short(wav: WavHeader, joined: WavHeader) -> str | None:
     """How much of a WAV is missing, or None when nothing is or nobody can tell.
 
-    Its header gives it away: it states more audio than the file holds.
+    Its header gives it away: it states more audio than the file holds. The WAV
+    that is ``joined`` can still be whole, when it was made before the cut or
+    from another copy: it then holds more than the cut one, and all it states.
     """
-    header = _read_wav_header(path)
-    if header is None or header.length_unknown:
+    if wav.length_unknown or wav.stated_frames <= wav.held_frames:
         return None
-    if header.stated_frames <= header.held_frames:
+    # A length in the joined WAV's frames, which a conversion gets right to one.
+    scale = joined.format[0] / wav.format[0]
+    if (
+        joined.held_frames >= wav.held_frames * scale + 1
+        and joined.held_frames > wav.stated_frames * scale - 1
+    ):
         return None
     return (
-        f"Segment {path.name} holds {header.held_frames} of its "
-        f"{header.stated_frames} frames"
+        f"Segment {wav.name} holds {wav.held_frames} of its {wav.stated_frames} frames"
     )
 
 
 def is_capture_wav(path: Path) -> bool:
     """Whether a segment can be stored as it is, read from its header alone."""
     try:
-        return read_wav_format(path) == CAPTURE_WAV_FORMAT
+        header = read_wav_header(path)
     except BrowserAudioFormatError:
         return False
+    return (
+        header is not None and header.is_whole and header.format == CAPTURE_WAV_FORMAT
+    )
 
 
 def write_browser_master_audio(
