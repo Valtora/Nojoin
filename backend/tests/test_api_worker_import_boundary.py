@@ -46,11 +46,13 @@ BACKEND_ROOT = REPO_ROOT / "backend"
 REQUIREMENTS = REPO_ROOT / "requirements"
 
 # What the API container imports from this repository: the app, its routes and
-# services, and the MCP server it mounts.
+# services, the MCP server it mounts, and Finalize's own module, which imports
+# the transcode when it runs.
 API_ROOTS = (
     BACKEND_ROOT / "main.py",
     BACKEND_ROOT / "api",
     BACKEND_ROOT / "mcp_server",
+    BACKEND_ROOT / "utils" / "stored_capture_segments.py",
 )
 
 _BLOCKER = """

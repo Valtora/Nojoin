@@ -23,7 +23,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
 from backend.live_gpu import CAPTURE_STARTED
-from backend.processing.live_diarization.files import LIVE_LABEL_FILENAMES
 from backend.tests.test_live_speaker_labels_lifecycle import write_label_state
 from backend.tests.test_recording_segment_transcode import (  # noqa: F401 -- fixtures
     TRUSTED_ORIGIN,
@@ -219,6 +218,12 @@ def test_a_segment_in_any_other_shape_is_refused(tmp_path: Path, body: bytes) ->
     assert not (tmp_path / "0.wav").exists()
 
 
+def test_a_segment_that_cannot_be_read_is_not_called_corrupt(tmp_path: Path) -> None:
+    """The upload fails then, and the browser sends the segment again."""
+    with pytest.raises(OSError):
+        decode_browser_flac_segment(tmp_path / "gone.flac", tmp_path / "0.wav")
+
+
 def test_a_segment_of_hours_is_refused_before_it_is_decoded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -361,6 +366,7 @@ async def test_a_corrupt_segment_costs_one_gap_and_holds_nothing_back(
     )
     assert finalize.status_code == 200
     assert finalize.json()["duration_seconds"] == pytest.approx(4.0)
+    assert finalize.json()["left_out_segments"] == 1
 
 
 @pytest.mark.anyio
@@ -415,6 +421,7 @@ async def test_finalize_writes_an_exact_master_and_judges_coverage_by_the_browse
 
     assert finalize.status_code == 200
     assert finalize.json()["duration_seconds"] == pytest.approx(6.5)
+    assert "left_out_segments" not in finalize.json()
     async with test_session_maker() as session:
         audio_path = (
             await session.execute(
@@ -542,42 +549,3 @@ async def test_finalize_removes_the_label_state(
     assert not any(path.exists() for path in paths)
     # Only the labels' files: the lane's own state is not this feature's.
     assert kept.exists()
-
-
-@pytest.mark.anyio
-async def test_a_master_that_cannot_be_built_leaves_no_label_state_behind(
-    client: AsyncClient,
-    test_session_maker: sessionmaker,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from backend.api.v1.endpoints import recordings as recordings_module
-    from backend.utils import recording_storage
-
-    failed_root = tmp_path / "failed"
-    monkeypatch.setattr(
-        recording_storage, "recordings_failed_dir", lambda create=True: failed_root
-    )
-
-    def refuse(paths, output_path):
-        raise BrowserAudioFormatError("segments differ")
-
-    monkeypatch.setattr(recordings_module, "write_browser_master_audio", refuse)
-    public_id, live_dir, _ = await _capture_with_label_state(
-        client, test_session_maker, tmp_path
-    )
-    failed_root.mkdir()
-
-    finalize = await client.post(
-        f"/api/v1/recordings/{public_id}/finalize",
-        headers={"Origin": TRUSTED_ORIGIN},
-    )
-
-    assert finalize.status_code == 400
-    # The segments were set aside for recovery, without the label state.
-    moved = list(failed_root.iterdir())
-    assert len(moved) == 1
-    assert any(moved[0].glob("*.wav"))
-    leftovers = [p for p in moved[0].rglob("*") if p.name in LIVE_LABEL_FILENAMES]
-    assert leftovers == []
-    assert not live_dir.exists()

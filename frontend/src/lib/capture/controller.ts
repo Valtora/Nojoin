@@ -1535,6 +1535,7 @@ export class CaptureController {
       await this.segmentStore.clear(targetRecordingId).catch(() => {});
       await this.disposeRuntime();
       this.reportCoverageOnStop(recording);
+      this.reportDamagedAudio(recording);
       this.setState({
         status: "idle",
         error: null,
@@ -2837,6 +2838,35 @@ export class CaptureController {
             "that finished uploading has been kept."
           : "The missing audio was not recorded."),
     });
+  };
+
+  /**
+   * Says what the server left out of the recording, which nothing else will.
+   * How much is known only for segments left out whole.
+   */
+  private reportDamagedAudio = (recording: Recording) => {
+    const seconds = (recording.left_out_segments ?? 0) * CAPTURE_SEGMENT_SECONDS;
+    const keptInPart = Boolean(recording.cut_short_segments);
+    if (seconds === 0 && !keptInPart) {
+      return;
+    }
+
+    const minutes = Math.round(seconds / 60);
+    const amount = seconds < 90 ? `${seconds} seconds` : `${minutes} minutes`;
+    const leftOut = `About ${amount} of this recording's audio were damaged and are left out.`;
+    let message = `${leftOut} The rest is being processed.`;
+    if (seconds === 0) {
+      message =
+        "Some of this recording's audio was damaged. Everything that could be read " +
+        "is kept and is being processed.";
+    } else if (keptInPart) {
+      message =
+        `${leftOut} More of it was damaged and is kept as far as it could be read. ` +
+        "The rest is being processed.";
+    }
+    useNotificationStore
+      .getState()
+      .addNotification({ type: "warning", persistent: true, message });
   };
 
   private handlePageResume = () => {

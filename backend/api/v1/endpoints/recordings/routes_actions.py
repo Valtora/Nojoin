@@ -37,8 +37,12 @@ from backend.utils.document_storage import (
 )
 from backend.utils.generation_claim import generation_active
 from backend.utils.held_processing_step import hold_processing_step
+from backend.utils.import_batch import RETRIED_IMPORT_STEPS
 from backend.utils.languages import validate_transcription_language
-from backend.utils.recording_storage import delete_recording_artifacts_after_commit
+from backend.utils.recording_storage import (
+    delete_recording_artifacts_after_commit,
+    recording_artifacts,
+)
 
 from ..edit_fence import hold_transcript_for_edit
 from .helpers import (
@@ -151,7 +155,7 @@ async def delete_recording(
 
     # The paths are read under the lock, and the files go once the delete has
     # committed, so a failed commit keeps them for the row it leaves.
-    artifacts = [(recording.id, recording.audio_path, recording.proxy_path)]
+    artifacts = recording_artifacts(recording)
     document_paths = await recording_document_paths(db, [recording.id])
     await close_asks_for_deleted(db, [recording.id])
 
@@ -227,9 +231,11 @@ def _ensure_reprocessable(
 
     # A failed recording with no audio left, such as an import whose file was
     # refused, keeps the reason it failed rather than losing it to a run that
-    # can only find no audio.
-    if recording.status == RecordingStatus.ERROR and not _recording_has_audio(
-        recording
+    # can only find no audio. An import the server failed on kept its upload.
+    if (
+        recording.status == RecordingStatus.ERROR
+        and recording.processing_step not in RETRIED_IMPORT_STEPS
+        and not _recording_has_audio(recording)
     ):
         raise HTTPException(
             status_code=409,
@@ -406,7 +412,7 @@ async def permanently_delete_recording(
     await revoke_recording_task(recording)
 
     # Read under the lock and removed after the commit, as in delete_recording.
-    artifacts = [(recording.id, recording.audio_path, recording.proxy_path)]
+    artifacts = recording_artifacts(recording)
     document_paths = await recording_document_paths(db, [recording.id])
     await close_asks_for_deleted(db, [recording.id])
 

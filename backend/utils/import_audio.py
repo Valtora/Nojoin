@@ -26,10 +26,11 @@ from backend.utils.import_audio_probe import (
     ToolFailure,
     UnreadableMediaError,
     decoded_audio_stream,
+    ffmpeg_failed_on_the_server,
     has_audio,
     is_empty_track,
-    killed_by_server_signal,
     probe_streams,
+    read_through,
     seconds,
     track_end,
     track_span,
@@ -55,6 +56,12 @@ AUDIO_ONLY_SUFFIXES = frozenset({".wav", ".mp3", ".aac", ".flac"})
 # The step a QUEUED import shows until ``keep_imported_audio_task`` has kept
 # its audio and queued it for processing.
 KEEPING_AUDIO_STEP = "Extracting audio..."
+# What it shows when the server, not the file, made that fail. The upload is
+# kept, and a retry starts at that step again (``RETRIED_IMPORT_STEPS``).
+KEEPING_AUDIO_FAILED_STEP = (
+    "The server failed while extracting this file's audio, for example because "
+    "its disk is full. Nojoin kept the file: retry processing to try again."
+)
 
 # Upper bound on one extraction, and on a full read of a track's packets. A
 # stream copy runs at disk speed (6.5 s for a 3.5 GB, one-hour OBS recording,
@@ -111,21 +118,6 @@ _DOWNMIX_CHANNELS = "2"
 _DURATION_TOLERANCE_S = 1.0
 _DURATION_TOLERANCE_RATIO = 0.001
 
-# ffmpeg's exit status once it has trapped SIGTERM or SIGINT. A file error
-# maps to it only through AVERROR(EPERM), itself a server-side failure.
-_FFMPEG_SIGNALLED_EXIT = 255
-
-# ffmpeg error text that points at the server rather than at the file.
-_SERVER_FAULT_MARKERS = (
-    "No space left on device",
-    "Disk quota exceeded",
-    "File too large",
-    "Input/output error",
-    "Read-only file system",
-    "Permission denied",
-    "Cannot allocate memory",
-)
-
 
 class ImportRefusedError(RuntimeError):
     """An uploaded file that import will not keep, because of the file itself.
@@ -177,9 +169,9 @@ class AudioExtractionError(ImportRefusedError):
 class ImportServerError(Exception):
     """The server failed while keeping the audio; the file may be fine.
 
-    ffmpeg or ffprobe could not be started, timed out or was killed, or the
-    disk filled up. Answered as a server error, never as advice to convert the
-    file.
+    ffmpeg or ffprobe could not be started, timed out or was killed, the disk
+    filled up or the file could not be read from it. Answered as a server error,
+    never as advice to convert the file, and the caller keeps the file.
     """
 
 
@@ -234,8 +226,8 @@ def keep_imported_audio(source_path: str, work_dir: Path) -> KeptAudio:
             extraction ffmpeg failed or whose result did not verify.
         ImportServerError: a failure on the server's side (see the class).
 
-    On any of these ``source_path`` is left in place for the caller to remove,
-    and nothing else is left behind.
+    On any of these ``source_path`` is left in place, for the caller to remove
+    unless the server failed, and nothing else is left behind.
     """
     if confined_recording_path(source_path) is None:
         raise ImportServerError(f"{source_path} is outside the recordings directories.")
@@ -244,8 +236,11 @@ def keep_imported_audio(source_path: str, work_dir: Path) -> KeptAudio:
         return KeptAudio(source_path)
     is_container = suffix in MEDIA_CONTAINER_SUFFIXES
     try:
+        # ffprobe and ffmpeg take a disk that fails partway for the end of the
+        # file and report success, so part of the audio would be kept as all of it.
+        read_through(source_path)
         probe = probe_streams(source_path)
-    except ToolFailure as exc:
+    except (ToolFailure, OSError) as exc:
         raise ImportServerError(str(exc)) from exc
     except UnreadableMediaError as exc:
         if is_container:
@@ -364,7 +359,7 @@ def _write_audio_track(
         _remove_quietly(target)
         message = f"Could not extract the audio of {source_path}: {_reason(exc)}"
         logger.warning("%s", message)
-        if _is_server_fault(exc):
+        if _is_server_fault(exc, [source_path]):
             raise ImportServerError(message) from exc
         raise AudioExtractionError(message) from exc
     except BaseException:
@@ -382,25 +377,12 @@ def _reason(exc: BaseException) -> str:
     return str(exc)
 
 
-def _is_server_fault(exc: BaseException) -> bool:
-    """The failure lies with the server (tools, disk, time), not the file.
-
-    An ffmpeg that was stopped is the server's failure, whoever stopped it:
-    the timeout (``TimeoutExpired``), or a signal from outside. ffmpeg traps
-    SIGTERM and SIGINT and exits 255 (``_FFMPEG_SIGNALLED_EXIT``), whatever
-    it printed about the file before; a signal it cannot trap shows as that
-    signal: SIGKILL or SIGXFSZ is the server's, a crash on the file (SIGSEGV,
-    SIGABRT) the file's. Any other error ffmpeg reports is the file's unless
-    it names the server (``_SERVER_FAULT_MARKERS``).
-    """
+def _is_server_fault(exc: BaseException, sources: list[str]) -> bool:
+    """The failure lies with the server (tools, disk, time), not the sources."""
     if isinstance(exc, (ToolFailure, subprocess.TimeoutExpired, OSError)):
         return True
     if isinstance(exc, subprocess.CalledProcessError):
-        if exc.returncode < 0:
-            return killed_by_server_signal(exc.returncode)
-        return exc.returncode == _FFMPEG_SIGNALLED_EXIT or any(
-            marker in _reason(exc) for marker in _SERVER_FAULT_MARKERS
-        )
+        return ffmpeg_failed_on_the_server(exc.returncode, _reason(exc), sources)
     return False
 
 

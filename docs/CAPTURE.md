@@ -49,7 +49,7 @@ Nojoin keeps none of the shared video. While you record, it reads one still from
 
 Microphone-only recording has no shared picture: the camera button is hidden and the shortcut does nothing. In desktop Chromium, a hint explains that screen captures need a shared tab, window or screen. You can still attach files to notes.
 
-A segment the server cannot decode is set aside and left out instead of stopping the meeting, so the audio after it moves two seconds earlier. The API logs it as a `segment_corrupt_skipped` pipeline metric.
+A segment that cannot be read is left out, whether it arrives damaged or its stored copy is found damaged when you stop, so the audio after it moves two seconds earlier. A stored WAV that has lost its end is kept as far as it goes. When you stop, a message that stays until you close it says that audio was damaged, and about how much was left out whole. For a segment kept in part it gives no amount. The API logs a `segment_corrupt_skipped` pipeline metric for each segment left out and a `segment_kept_in_part` one for each kept in part.
 
 ## Starting A Recording
 
@@ -312,6 +312,11 @@ The recording was stopped in another tab or on another device and sent for proce
 ### Stop did not finish
 
 The meeting button and the recording header name the stage while stopping. The header keeps the upload backlog visible even if the server still reports recording or paused; its transport is disabled while Stop finishes. The transcript remains visible. If stopping fails, the recording returns to paused with an error, and Nojoin pauses it on the server too, once it can reach it. Until the server has that pause, **Start Meeting** says the last recording was not stopped instead of starting a new one. You can then stop it again from this tab's controls on the recording's page or from the global resume-or-discard dialog. A failed discard works the same way: the recording stays paused, on the server too, and you can discard it again. Stopping does not need the original capture, so it works after a reload.
+
+Two of these errors are about the audio itself:
+
+- **Nojoin could not save this recording**: the server could not read or write the audio, for example because its disk is full. Nothing was removed or left out. Free some space, then stop it again, or resume it.
+- **None of this recording's audio can be read**: every stored segment is damaged, so there is nothing to process. The files stay in `data/recordings/temp/` until you discard the recording. You can also resume it and record more, and the damaged part is then left out.
 
 ### The browser did not start audio
 

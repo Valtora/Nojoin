@@ -9,8 +9,9 @@ file it cannot read is left out with the reason, as is one finalize found
 incomplete; the rest carry on. It then writes a point note where each file
 begins, or would have begun, marks the recording ``KEEPING_AUDIO_STEP`` and
 hands it to ``keep_imported_audio_task``, which queues processing and the
-playback proxy as for any import. When no file can be read, or the server
-fails, the recording is marked ERROR with the reason and its files removed.
+playback proxy as for any import. When no file can be read, the recording is
+marked ERROR with the reason and its files removed. When the server fails it is
+marked ERROR too, but the uploaded files stay, and a retry runs this task again.
 
 As ``keep_imported_audio_task`` does, it holds no transaction while ffmpeg
 runs, and stores its result only while the recording still waits for it with
@@ -46,6 +47,7 @@ from backend.utils.import_audio import (
 )
 from backend.utils.import_batch import (
     FILE_NOT_UPLOADED_DETAIL,
+    JOINING_FILES_FAILED_STEP,
     JOINING_FILES_STEP,
     part_file_name,
 )
@@ -62,10 +64,6 @@ from .pipeline import _sweeps_recordings
 logger = logging.getLogger(__name__)
 
 KEEP_TASK = "backend.worker.tasks.keep_imported_audio_task"
-SERVER_FAILURE_DETAIL = (
-    "The server failed while joining these files. Delete this recording and "
-    "import the files again."
-)
 NOTHING_JOINED_DETAIL = "None of these files could be read, so nothing was joined."
 _WORK_DIR = "join"
 
@@ -105,8 +103,13 @@ def _waiting_for_join(recording_id: int, audio_path: str):
     base=DatabaseTask,
     bind=True,
 )
-def join_imported_files_task(self, recording_id: int) -> None:
-    """Join a batch import's files, then hand it on as an ordinary import."""
+def join_imported_files_task(
+    self, recording_id: int, engine_override: dict | None = None
+) -> None:
+    """Join a batch import's files, then hand it on as an ordinary import.
+
+    ``engine_override`` is the engine chosen for a retry, passed on to it.
+    """
     session = self.session
     recording = session.get(Recording, recording_id)
     if (
@@ -134,7 +137,9 @@ def join_imported_files_task(self, recording_id: int) -> None:
         logger.error(
             "Could not join the files of recording %s", recording_id, exc_info=True
         )
-        _fail(session, recording_id, target, proxy_path, SERVER_FAILURE_DETAIL)
+        # The uploaded files stay, for a retry.
+        if _mark_failed(session, recording_id, target, JOINING_FILES_FAILED_STEP):
+            session.commit()
         return
     except ImportRefusedError as exc:
         logger.info("Refused the join of recording %s: %s", recording_id, exc)
@@ -164,7 +169,9 @@ def join_imported_files_task(self, recording_id: int) -> None:
         return
     _remove_upload_leftovers(temp_dir, work_dir)
 
-    task = celery_app.send_task(KEEP_TASK, args=[recording_id])
+    task = celery_app.send_task(
+        KEEP_TASK, args=[recording_id], kwargs={"engine_override": engine_override}
+    )
     session.execute(
         update(Recording)
         .where(Recording.id == recording_id)
@@ -384,6 +391,22 @@ def _fail(  # noqa: PLR0913 - the reason, and the files to record it on
 ) -> None:
     """Mark the recording ERROR with ``detail`` and remove its files and
     parts, unless it no longer waits for this task."""
+    if not _mark_failed(session, recording_id, target, detail):
+        return
+    if files_left_out is not None:
+        _record_files(session, *files_left_out)
+    session.commit()
+    delete_recording_artifacts(
+        recording_id=recording_id,
+        audio_path=target,
+        proxy_path=proxy_path,
+        logger=logger,
+    )
+
+
+def _mark_failed(session: Session, recording_id: int, target: str, detail: str) -> bool:
+    """Mark the recording ERROR with ``detail``, for the caller to commit; False
+    if it no longer waits for this task."""
     result = session.execute(
         update(Recording)
         .where(_waiting_for_join(recording_id, target))
@@ -395,16 +418,8 @@ def _fail(  # noqa: PLR0913 - the reason, and the files to record it on
     )
     if result.rowcount != 1:
         session.rollback()
-        return
-    if files_left_out is not None:
-        _record_files(session, *files_left_out)
-    session.commit()
-    delete_recording_artifacts(
-        recording_id=recording_id,
-        audio_path=target,
-        proxy_path=proxy_path,
-        logger=logger,
-    )
+        return False
+    return True
 
 
 def _remove_upload_leftovers(temp_dir: Path, work_dir: Path) -> None:

@@ -37,16 +37,26 @@ from backend.utils.time_units import samples_to_ms, seconds_to_ms
 logger = logging.getLogger(__name__)
 
 BROWSER_AUDIO_SEGMENT_SUFFIXES = frozenset({".webm", ".ogg", ".m4a"})
+# An uploaded WAV that is not in the stored format waits for its transcode
+# under this name, so nothing takes it for a stored segment.
+STAGED_WAV_SUFFIX = ".wave"
+# What the transcode task turns into a canonical WAV.
+TRANSCODED_SEGMENT_SUFFIXES = frozenset(
+    {*BROWSER_AUDIO_SEGMENT_SUFFIXES, STAGED_WAV_SUFFIX}
+)
 TRANSCODE_FAILED_SUFFIX = ".transcode_failed"
-# Terminally corrupt segments are quarantined under this suffix during finalize
-# so they stop counting as pending uploads and their sequence gap is accepted.
+# A damaged segment is set aside under this suffix, and its sequence counts as
+# left out rather than as still uploading.
 SEGMENT_CORRUPT_SUFFIX = ".corrupt"
 # Every staged browser upload that still has to become a canonical WAV. FLAC is
 # normally decoded during its upload request, so a FLAC file left on disk means
 # that request died between storing and decoding it.
-STAGED_BROWSER_SEGMENT_SUFFIXES = frozenset({*BROWSER_AUDIO_SEGMENT_SUFFIXES, ".flac"})
-PENDING_TRANSCODE_SUFFIXES = frozenset(
-    {*STAGED_BROWSER_SEGMENT_SUFFIXES, TRANSCODE_FAILED_SUFFIX}
+STAGED_BROWSER_SEGMENT_SUFFIXES = frozenset({*TRANSCODED_SEGMENT_SUFFIXES, ".flac"})
+# The one to convert first in front. The WAV is last, for Stop keeps a damaged
+# WAV under its name beside an upload in another format.
+STAGED_SUFFIXES_IN_ORDER = (
+    *sorted(STAGED_BROWSER_SEGMENT_SUFFIXES - {STAGED_WAV_SUFFIX}),
+    STAGED_WAV_SUFFIX,
 )
 # A chunked import's parts are byte ranges of the uploaded file, not audio of
 # their own, so they are never probed for a duration.
@@ -699,49 +709,3 @@ def find_missing_chunk_sequences(chunk_rows: list[RecordingAudioChunk]) -> list[
             expected_sequence += 1
         expected_sequence = sequence_no + 1
     return missing_sequences
-
-
-def list_recording_upload_sequences(
-    recording_id: int,
-    *,
-    suffixes: set[str] | frozenset[str] | None = None,
-    temp_dir: Path | None = None,
-) -> set[int]:
-    temp_dir = temp_dir or recording_upload_temp_dir(recording_id, create=False)
-    if not temp_dir.exists():
-        return set()
-
-    sequences: set[int] = set()
-    for entry in temp_dir.iterdir():
-        if not entry.is_file():
-            continue
-        entry_suffix = entry.suffix.lower()
-        if suffixes is not None and entry_suffix not in suffixes:
-            continue
-        try:
-            sequences.add(int(entry.stem))
-        except ValueError:
-            continue
-    return sequences
-
-
-def find_pending_recording_upload_sequences(
-    recording_id: int,
-    *,
-    chunk_rows: list[RecordingAudioChunk],
-    temp_dir: Path | None = None,
-) -> list[int]:
-    pending_sequences = list_recording_upload_sequences(
-        recording_id,
-        suffixes=PENDING_TRANSCODE_SUFFIXES,
-        temp_dir=temp_dir,
-    )
-    if not pending_sequences:
-        return []
-
-    available_sequences = {int(row.sequence_no) for row in chunk_rows}
-    return sorted(
-        sequence
-        for sequence in pending_sequences
-        if sequence not in available_sequences
-    )

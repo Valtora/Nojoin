@@ -46,6 +46,7 @@ from backend.utils.import_audio_probe import (
     has_audio,
     is_empty_track,
     probe_streams,
+    read_through,
     track_end,
     track_span,
 )
@@ -108,8 +109,11 @@ def read_join_source(path: str) -> JoinTrack:
         ImportServerError: a failure on the server's side.
     """
     try:
+        # As in ``keep_imported_audio``: a disk that fails partway reads as a
+        # shorter file.
+        read_through(path)
         probe = probe_streams(path)
-    except ToolFailure as exc:
+    except (ToolFailure, OSError) as exc:
         raise ImportServerError(str(exc)) from exc
     except UnreadableMediaError as exc:
         raise AudioExtractionError(str(exc)) from exc
@@ -138,7 +142,7 @@ def _decoded_duration_ms(path: str, stream_index: int) -> int:
     cmd = [*FFMPEG, "-nostdin", "-hide_banner", "-nostats", "-v", "info"]
     cmd += ["-i", path, "-map", f"0:{stream_index}"]
     cmd += ["-af", f"{_normalise()},{count}", "-f", "null", "-"]
-    result = _run(cmd, path, timeout=EXTRACT_TIMEOUT_S)
+    result = _run(cmd, path, sources=[path], timeout=EXTRACT_TIMEOUT_S)
     counts = _SAMPLE_COUNT.findall(result.stderr.decode(errors="replace"))
     if not counts:
         raise AudioExtractionError(f"ffmpeg reported no length for {path}")
@@ -146,15 +150,17 @@ def _decoded_duration_ms(path: str, stream_index: int) -> int:
     return (samples * 1000 + JOINED_SAMPLE_RATE // 2) // JOINED_SAMPLE_RATE
 
 
-def _run(cmd: list[str], path: str, *, timeout: float) -> subprocess.CompletedProcess:
-    """Run ffmpeg; turn a failure into the file's or the server's error."""
+def _run(
+    cmd: list[str], path: str, *, sources: list[str], timeout: float
+) -> subprocess.CompletedProcess:
+    """Run ffmpeg on ``sources``; turn a failure into theirs or the server's error."""
     ensure_ffmpeg_in_path()
     try:
         return subprocess.run(cmd, check=True, capture_output=True, timeout=timeout)
     except (subprocess.SubprocessError, OSError) as exc:
         message = f"Could not read the audio of {path}: {_reason(exc)}"
         logger.warning("%s", message)
-        if _is_server_fault(exc):
+        if _is_server_fault(exc, sources):
             raise ImportServerError(message) from exc
         raise AudioExtractionError(message) from exc
 
@@ -197,7 +203,8 @@ def join_tracks(tracks: list[JoinTrack], output: str) -> None:
     timeout = max(EXTRACT_TIMEOUT_S, total_s / _JOIN_REALTIME_FACTOR)
     Path(output).parent.mkdir(parents=True, exist_ok=True)
     try:
-        _run(join_command(tracks, output), output, timeout=timeout)
+        sources = [track.path for track in tracks]
+        _run(join_command(tracks, output), output, sources=sources, timeout=timeout)
         _verify_joined(output, total_s)
     except AudioExtractionError as exc:
         _remove_quietly(output)

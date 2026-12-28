@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
@@ -380,12 +381,16 @@ def _build_window_spec(
     is_partial: bool,
     is_sealed: bool,
 ) -> AudioWindowSpec:
-    overlapping_chunks = [
-        row
-        for row in group
-        if int(row.absolute_end_ms) > window_start_ms
-        and int(row.absolute_start_ms) < window_end_ms
-    ]
+    # A group's chunks are placed end to end, so those a window overlaps are one
+    # run. Reading every chunk for every window took seconds after some hours,
+    # on the API's event loop when a recording is stopped.
+    first = bisect_right(
+        group, window_start_ms, key=lambda row: int(row.absolute_end_ms)
+    )
+    end = bisect_left(
+        group, window_end_ms, lo=first, key=lambda row: int(row.absolute_start_ms)
+    )
+    overlapping_chunks = group[first:end]
     if not overlapping_chunks:
         raise ValueError("window must overlap at least one audio chunk")
 

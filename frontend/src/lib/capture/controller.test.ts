@@ -895,6 +895,31 @@ describe("capture controller", () => {
     expect(controller.getState().status).toBe("idle");
   });
 
+  it.each([
+    [1, undefined, /^About 2 seconds of .* left out\. The rest is being processed\.$/],
+    [90, undefined, /^About 3 minutes of/],
+    [undefined, 3, /^Some of this recording's audio was damaged\. Everything/],
+    [2, 3, /^About 4 seconds of .* left out\. More of it was damaged and is kept/],
+    [undefined, undefined, null],
+  ])("says what a stop found damaged: %s left out, %s cut short", async (leftOut, cut, said) => {
+    apiMocks.finalizeRecordingCapture.mockResolvedValue({
+      id: "rec-1",
+      status: "QUEUED",
+      left_out_segments: leftOut,
+      cut_short_segments: cut,
+    });
+    const controller = new CaptureController();
+    await offerRecovery(controller);
+
+    await controller.stop();
+
+    expect(notificationMocks.addNotification.mock.calls).toEqual(
+      said
+        ? [[{ type: "warning", persistent: true, message: expect.stringMatching(said) }]]
+        : [],
+    );
+  });
+
   it("finalizes a paused recording identified only by the server", async () => {
     // A fresh tab has no sessionStorage context, so the id has to be passed in.
     apiMocks.finalizeRecordingCapture.mockResolvedValue({
@@ -2872,6 +2897,22 @@ describe("a capture taken over or stopped elsewhere (issues #570, #590)", () => 
       expect(controller.getState().pausedRecording).toBeNull();
       expect(controller.getState().error).toMatch(/was not stopped or discarded/);
       expect(apiMocks.initRecording).toHaveBeenCalledOnce();
+    });
+
+    it("starts after the next stop, which says what audio was damaged", async () => {
+      const { controller } = await failedStop(capture("rec-1"));
+      notificationMocks.addNotification.mockClear();
+      apiMocks.finalizeRecordingCapture.mockResolvedValue({ id: "rec-1", status: "QUEUED", left_out_segments: 1 });
+      apiMocks.getUnfinishedCaptures.mockResolvedValue([]);
+
+      await controller.stop();
+
+      expect(notificationMocks.addNotification.mock.calls).toEqual([
+        [{ type: "warning", persistent: true, message: expect.stringMatching(/^About 2 seconds of/) }],
+      ]);
+      expect(controller.getState()).toMatchObject({ status: "idle", error: null, putAwayOfferId: null });
+      apiMocks.initRecording.mockResolvedValue({ id: "rec-3", name: "Next", capture_epoch: 1 });
+      await expect(controller.start("Next")).resolves.toMatchObject({ recordingId: "rec-3" });
     });
 
     it("starts once the recording it held was stopped elsewhere, and says so", async () => {

@@ -17,12 +17,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.api import deps
 from backend.api.deps import get_db
+from backend.api.v1.endpoints.recordings.constants import NO_READABLE_AUDIO_DETAIL
 from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     RECORDING_AUDIO_CHUNK_CURSORS_SCHEMA,
     RECORDING_SPEAKERS_SCHEMA,
     TRANSCRIPT_UTTERANCES_SCHEMA,
 )
+from backend.utils.browser_capture_audio import BrowserAudioFormatError
 
 TRUSTED_ORIGIN = "https://nojoin.example.com"
 BASE_URL = TRUSTED_ORIGIN
@@ -977,7 +979,7 @@ def test_sync_recording_audio_chunks_preserves_received_at_on_rescan(
 
 
 @pytest.mark.anyio
-async def test_failed_webm_transcode_quarantines_corrupt_segment_on_finalize(
+async def test_a_webm_that_cannot_be_transcoded_is_marked_and_kept(
     client: AsyncClient,
     test_session_maker: sessionmaker,
     live_dispatches,
@@ -1013,7 +1015,7 @@ async def test_failed_webm_transcode_quarantines_corrupt_segment_on_finalize(
         segment_transcode_module,
         "_run_ffmpeg_transcode",
         lambda input_path, output_path: (_ for _ in ()).throw(
-            RuntimeError("broken container")
+            BrowserAudioFormatError("broken container")
         ),
     )
 
@@ -1042,45 +1044,17 @@ async def test_failed_webm_transcode_quarantines_corrupt_segment_on_finalize(
         }
     ]
 
-    # The finalize rescue transcode also fails, so the segment is terminally
-    # corrupt: it is quarantined and, with no other valid segments, finalize
-    # reports a non-retriable 400 instead of the retriable 409.
-    finalize_metrics: list[dict[str, object]] = []
-    from backend.api.v1.endpoints import recordings as recordings_module
-
-    monkeypatch.setattr(
-        recordings_module,
-        "record_pipeline_metric",
-        lambda *, stage, recording_id, payload, log: finalize_metrics.append(
-            {
-                "stage": stage,
-                "recording_id": recording_id,
-                "payload": payload,
-            }
-        ),
-    )
-
+    # Stop cannot read it either, and there is no other segment: a 400 rather
+    # than the 409 of a segment still uploading, and the upload stays.
     finalize_response = await client.post(
         f"/api/v1/recordings/{recording_public_id}/finalize",
         headers={"Origin": TRUSTED_ORIGIN},
     )
 
     assert finalize_response.status_code == 400
-    assert finalize_response.json()["detail"] == "No valid segments found"
-    assert not (upload_dir / "0.webm").exists()
-    assert not failure_marker.exists()
-    corrupt_path = upload_dir / "0.corrupt"
-    assert corrupt_path.exists()
-    assert corrupt_path.read_bytes() == b"corrupted-webm"
-    assert {
-        "stage": "segment_corrupt_skipped",
-        "recording_id": recording_id,
-        "payload": {
-            "sequence": 0,
-            "quarantined_path": str(corrupt_path),
-            "error": "RuntimeError: broken container",
-        },
-    } in finalize_metrics
+    assert finalize_response.json()["detail"] == NO_READABLE_AUDIO_DETAIL
+    assert (upload_dir / "0.webm").read_bytes() == b"corrupted-webm"
+    assert failure_marker.exists()
 
 
 @pytest.mark.anyio
@@ -1123,7 +1097,7 @@ async def test_finalize_skips_corrupt_middle_segment_and_accepts_gap(
 
     def fake_ffmpeg_transcode(input_path, output_path):
         if input_path.name.startswith("1."):
-            raise RuntimeError("truncated container")
+            raise BrowserAudioFormatError("truncated container")
         output_path.write_bytes(make_wav_bytes(channels=BROWSER_LIVE_CHANNEL_COUNT))
 
     monkeypatch.setattr(
@@ -1171,11 +1145,7 @@ async def test_finalize_skips_corrupt_middle_segment_and_accepts_gap(
         {
             "stage": "segment_corrupt_skipped",
             "recording_id": recording_id,
-            "payload": {
-                "sequence": 1,
-                "quarantined_path": str(corrupt_path),
-                "error": "",
-            },
+            "payload": {"sequence": 1, "error": "truncated container"},
         }
     ]
 
@@ -1200,7 +1170,9 @@ async def test_finalize_still_reports_upload_in_progress_for_genuine_sequence_ga
             f"/api/v1/recordings/{recording_public_id}/segment",
             params={"sequence": sequence},
             headers={"Origin": TRUSTED_ORIGIN},
-            files={"file": (f"{sequence}.wav", make_wav_bytes(), "audio/wav")},
+            files={
+                "file": (f"{sequence}.wav", make_wav_bytes(channels=2), "audio/wav")
+            },
         )
         assert upload_response.status_code == 200
 
@@ -1323,7 +1295,7 @@ async def test_wav_upload_keeps_existing_fast_path(
         f"/api/v1/recordings/{recording_public_id}/segment",
         params={"sequence": 0},
         headers={"Origin": TRUSTED_ORIGIN},
-        files={"file": ("0.wav", make_wav_bytes(), "audio/wav")},
+        files={"file": ("0.wav", make_wav_bytes(channels=2), "audio/wav")},
     )
 
     assert upload_response.status_code == 200
@@ -1474,23 +1446,17 @@ async def test_finalize_runs_concatenation_off_the_event_loop(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("master_builds", [True, False])
 async def test_finalize_removes_the_live_speaker_label_state(
     client: AsyncClient,
     test_session_maker: sessionmaker,
     transcode_dispatches,
     monkeypatch,
     tmp_path,
-    master_builds: bool,
 ) -> None:
     """The label state holds speaker centroids and turn embeddings, and nothing
-    reads it once the capture ends. A master that cannot be built sets the
-    segments aside in ``failed/`` for recovery; the label state does not go too.
-    """
-    from backend.api.v1.endpoints import recordings as recordings_module
+    reads it once the capture ends."""
     from backend.processing.browser_live_audio import BROWSER_LIVE_CHANNEL_COUNT
     from backend.processing.live_diarization.files import LIVE_LABEL_FILENAMES
-    from backend.utils.browser_capture_audio import BrowserAudioFormatError
 
     set_session_cookie(client)
     init_response = await client.post(
@@ -1519,15 +1485,6 @@ async def test_finalize_removes_the_live_speaker_label_state(
             make_wav_bytes(channels=BROWSER_LIVE_CHANNEL_COUNT)
         ),
     )
-    if not master_builds:
-
-        def _unreadable_master(paths, destination):
-            raise BrowserAudioFormatError("Segment 0 is not 16 kHz")
-
-        monkeypatch.setattr(
-            recordings_module, "write_browser_master_audio", _unreadable_master
-        )
-
     live_dir = _recording_temp_dir(tmp_path, recording_id, create=True) / "live"
     live_dir.mkdir()
     (live_dir / "state.json").write_text("{}")
@@ -1539,88 +1496,5 @@ async def test_finalize_removes_the_live_speaker_label_state(
         headers={"Origin": TRUSTED_ORIGIN},
     )
 
-    assert finalize_response.status_code == (200 if master_builds else 400)
-    if master_builds:
-        kept = live_dir
-    else:
-        (failed_root,) = (tmp_path / "failed").iterdir()
-        kept = failed_root / "live"
-    assert sorted(path.name for path in kept.iterdir()) == ["state.json"]
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("move", ["succeeds", "fails"])
-async def test_a_master_that_cannot_be_built_keeps_the_segments(
-    client: AsyncClient,
-    test_session_maker: sessionmaker,
-    monkeypatch,
-    tmp_path,
-    move: str,
-) -> None:
-    """Finalize removes the partial master and keeps the segments its failed
-    chunk rows name: in ``failed/`` after the move, or in ``temp/<id>/`` when
-    the move raised. Passing the id to the cleanup removed ``temp/<id>/`` too,
-    so a failed move lost the only copy of the meeting (#574).
-    """
-    from backend.api.v1.endpoints import recordings as recordings_module
-    from backend.processing.browser_live_audio import BROWSER_LIVE_CHANNEL_COUNT
-    from backend.utils.browser_capture_audio import BrowserAudioFormatError
-
-    set_session_cookie(client)
-    init_response = await client.post(
-        "/api/v1/recordings/init",
-        params={"name": "Unbuildable master"},
-        headers={"Origin": TRUSTED_ORIGIN},
-    )
-    recording_public_id = init_response.json()["id"]
-    recording_id = await _lookup_internal_recording_id(
-        test_session_maker, public_id=recording_public_id
-    )
-    segment = make_wav_bytes(channels=BROWSER_LIVE_CHANNEL_COUNT)
-    upload_response = await client.post(
-        f"/api/v1/recordings/{recording_public_id}/segment",
-        params={"sequence": 0},
-        headers={"Origin": TRUSTED_ORIGIN},
-        files={"file": ("0.wav", segment, "audio/wav")},
-    )
-    assert upload_response.status_code == 200
-
-    masters: list[Path] = []
-
-    def _partial_master(paths, destination):
-        masters.append(Path(destination))
-        Path(destination).write_bytes(b"partial master")
-        raise BrowserAudioFormatError("the segments cannot be joined")
-
-    monkeypatch.setattr(
-        recordings_module, "write_browser_master_audio", _partial_master
-    )
-    if move == "fails":
-
-        def _unwritable_failed_dir(recording_id, *, logger):
-            raise OSError("failed/ is not writable")
-
-        monkeypatch.setattr(
-            recordings_module,
-            "move_recording_upload_to_failed",
-            _unwritable_failed_dir,
-        )
-
-    finalize_response = await client.post(
-        f"/api/v1/recordings/{recording_public_id}/finalize",
-        headers={"Origin": TRUSTED_ORIGIN},
-    )
-
-    assert finalize_response.status_code == 400
-    assert len(masters) == 1 and not masters[0].exists()
-    temp_dir = _recording_temp_dir(tmp_path, recording_id, create=False)
-    if move == "succeeds":
-        assert not temp_dir.exists()
-        (kept_dir,) = (tmp_path / "failed").iterdir()
-    else:
-        kept_dir = temp_dir
-    assert (kept_dir / "0.wav").read_bytes() == segment
-    chunk_rows = await _chunk_rows_for_recording(
-        test_session_maker, recording_id=recording_id
-    )
-    assert chunk_rows == [(0, str(kept_dir / "0.wav"))]
+    assert finalize_response.status_code == 200
+    assert [path.name for path in live_dir.iterdir()] == ["state.json"]

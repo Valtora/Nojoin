@@ -111,7 +111,7 @@ def test_ffprobe_reads_no_other_protocol(served_wav) -> None:
 
     with pytest.raises(RuntimeError):
         audio_utils.get_audio_duration(url)
-    with pytest.raises(import_audio_probe.UnreadableMediaError):
+    with pytest.raises(import_audio_probe.ToolFailure):
         import_audio_probe.run_ffprobe(["-show_streams"], url, timeout=30)
 
     assert requested == []

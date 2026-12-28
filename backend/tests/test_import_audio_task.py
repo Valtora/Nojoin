@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import importlib
 import os
 import resource
@@ -38,11 +39,12 @@ from sqlmodel import Session, SQLModel, create_engine
 from backend.api.deps import (
     get_current_recording_client_user,
     get_current_user,
+    get_current_user_stream,
     get_db,
 )
 from backend.celery_app import celery_app
 from backend.models.recording import Recording, RecordingStatus
-from backend.tests.media_tools import FFMPEG, FFPROBE
+from backend.tests.media_tools import FFMPEG, FFPROBE, write_silent_wav
 from backend.tests.shared_app import shared_api_app
 from backend.tests.sqlite_schemas import (
     DOCUMENTS_SCHEMA,
@@ -50,6 +52,7 @@ from backend.tests.sqlite_schemas import (
     SHARING_SCHEMAS,
 )
 from backend.tests.test_reprocess import (
+    GENERATED_STATE_SCHEMAS,
     RECORDING_AUDIO_CHUNKS_SCHEMA,
     RECORDING_AUDIO_WINDOW_MANIFESTS_SCHEMA,
     RECORDINGS_SCHEMA,
@@ -58,6 +61,7 @@ from backend.tests.test_reprocess import (
 )
 from backend.utils import import_audio
 from backend.utils.import_audio import (
+    KEEPING_AUDIO_FAILED_STEP,
     KEEPING_AUDIO_STEP,
     AudioExtractionError,
     KeptAudio,
@@ -67,7 +71,6 @@ from backend.utils.import_audio import (
 from backend.utils.recording_storage import recording_upload_temp_dir
 from backend.worker.tasks import imported_audio
 from backend.worker.tasks.imported_audio import (
-    SERVER_FAILURE_DETAIL,
     keep_imported_audio_task,
     requeue_imports_waiting_for_audio,
 )
@@ -102,6 +105,8 @@ def db_path(tmp_path: Path) -> Path:
             RECORDING_AUDIO_WINDOW_MANIFESTS_SCHEMA,
             DOCUMENTS_SCHEMA,
             *SHARING_SCHEMAS,
+            # A retry clears what a run generated before it queues the next.
+            *GENERATED_STATE_SCHEMAS,
             # The chunked finalize refuses a joined import (#993).
             RECORDING_IMPORT_FILES_SCHEMA,
         ):
@@ -139,6 +144,7 @@ async def _api_client(async_engine, monkeypatch: pytest.MonkeyPatch):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = build_test_user
+    app.dependency_overrides[get_current_user_stream] = build_test_user
     app.dependency_overrides[get_current_recording_client_user] = build_test_user
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://testserver", timeout=60
@@ -291,11 +297,11 @@ def _staged_import_chunks(env: _Env) -> list[tuple[str, int]]:
 _TASK_BODY = type(keep_imported_audio_task._get_current_object()).run
 
 
-def _run_task(env: _Env, recording_id: int) -> None:
+def _run_task(env: _Env, *args) -> None:
     """Run the task as a worker does, on its own session."""
     session = Session(env.engine)
     try:
-        _TASK_BODY(types.SimpleNamespace(session=session), recording_id)
+        _TASK_BODY(types.SimpleNamespace(session=session), *args)
     finally:
         session.close()
 
@@ -353,6 +359,22 @@ def _assert_failed_and_removed(env: _Env, detail: str) -> None:
     assert (row["status"], row["processing_step"]) == ("ERROR", detail)
     assert _files(env.recordings) == []
     assert _dispatched_names(env) == [KEEP_TASK]
+
+
+def _assert_failed_and_kept(env: _Env, source: Path) -> None:
+    """ERROR for the server's reason, the upload as it came, nothing queued."""
+    row = _recording(env)
+    assert (row["status"], row["processing_step"]) == (
+        "ERROR",
+        KEEPING_AUDIO_FAILED_STEP,
+    )
+    assert Path(row["audio_path"]).read_bytes() == source.read_bytes()
+    assert _dispatched_names(env) == [KEEP_TASK]
+
+
+def _public_id(env: _Env) -> str:
+    with env.engine.connect() as connection:
+        return connection.execute(text("SELECT public_id FROM recordings")).scalar_one()
 
 
 def _fixed_chunk_duration(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -597,6 +619,7 @@ async def test_a_finalize_that_fails_keeps_the_parts_its_failed_rows_name(
     response = await _post(env, "chunked", source)
 
     assert response.status_code == 500
+    assert "keeps the uploaded parts for 24 hours" in response.json()["detail"]
     row = _recording(env)
     assert row["status"] == "ERROR"
     assert not Path(row["audio_path"]).exists()
@@ -639,7 +662,7 @@ async def test_the_kept_audio_replaces_the_upload_before_processing(
     assert row["duration_seconds"] == pytest.approx(2.0, abs=0.1)
     assert row["file_size_bytes"] == Path(row["audio_path"]).stat().st_size
     assert env.dispatched[1:] == [
-        (PROCESS_TASK, [recording_id], None),
+        (PROCESS_TASK, [recording_id], {"engine_override": None}),
         (PROXY_TASK, [recording_id], None),
     ]
     assert row["celery_task_id"] == "stub-task-2"
@@ -893,13 +916,11 @@ def _limit_ffmpeg_output(monkeypatch: pytest.MonkeyPatch, max_bytes: int) -> Non
 @pytest.mark.anyio
 @needs_ffmpeg
 @pytest.mark.parametrize("route", ["import", "chunked"])
-async def test_a_server_fault_fails_the_import_without_a_retry(
+async def test_a_full_disk_fails_the_import_and_keeps_the_upload(
     env: _Env, monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
-    """A full disk is not the file's fault: the recording says the server
-    failed, not that the file should be converted. Like a processing fault
-    that is not a network error, it is not retried; nothing of the upload is
-    kept."""
+    """It is not the file's fault: the recording says the server failed, not
+    that the file should be converted."""
     source = env.tmp / "screen.mkv"
     _screen_recording(source, ["-c:a", "aac"])
     recording_id = await _import(env, route, source)
@@ -907,7 +928,67 @@ async def test_a_server_fault_fails_the_import_without_a_retry(
 
     _run_task(env, recording_id)
 
-    _assert_failed_and_removed(env, SERVER_FAILURE_DETAIL)
+    _assert_failed_and_kept(env, source)
+
+
+def _unreadable(path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The server may not open the file; what puts that right."""
+    path.chmod(0)
+    return lambda: path.chmod(0o600)
+
+
+def _fails_partway(path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The disk gives up partway, which ffprobe and ffmpeg take for the end."""
+
+    def fail(source: str) -> None:
+        raise OSError(errno.EIO, os.strerror(errno.EIO), source)
+
+    real = import_audio.read_through
+    monkeypatch.setattr(import_audio, "read_through", fail)
+    return lambda: monkeypatch.setattr(import_audio, "read_through", real)
+
+
+@pytest.mark.anyio
+@needs_ffmpeg
+@pytest.mark.parametrize("break_disk", [_unreadable, _fails_partway])
+@pytest.mark.parametrize("name", ["screen.mkv", "meeting.webm"])
+async def test_an_upload_the_server_cannot_read_is_kept_until_a_retry(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, break_disk, name: str
+) -> None:
+    source = env.tmp / name
+    wav = write_silent_wav(env.tmp / "meeting.wav", seconds=2)
+    _ffmpeg("-i", str(wav), "-c:a", "libopus", "-f", "webm", str(source))
+    recording_id = await _import(env, "import", source)
+    mend = break_disk(Path(_recording(env)["audio_path"]), monkeypatch)
+
+    _run_task(env, recording_id)
+    mend()
+
+    _assert_failed_and_kept(env, source)
+    public_id = _public_id(env)
+    # Nothing waits for a proxy that only a retry can bring.
+    stream = await env.client.get(f"/api/v1/recordings/{public_id}/stream")
+    assert stream.status_code == 404
+
+    chosen = {"transcription_backend": "parakeet"}
+    env.dispatched.clear()
+    retried = await env.client.post(
+        f"/api/v1/recordings/{public_id}/reprocess", json=chosen
+    )
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["processing_step"] == KEEPING_AUDIO_STEP
+    [(task, args, _)] = env.dispatched
+    assert (task, args) == (KEEP_TASK, [recording_id, chosen])
+
+    _run_task(env, *args)
+
+    row = _recording(env)
+    assert (row["status"], row["processing_step"]) == ("QUEUED", None)
+    assert row["duration_seconds"] == pytest.approx(2.0, abs=0.1)
+    assert env.dispatched[1:] == [
+        (PROCESS_TASK, [recording_id], {"engine_override": chosen}),
+        (PROXY_TASK, [recording_id], None),
+    ]
 
 
 def _fake_keep(calls: list[str], after=None):
