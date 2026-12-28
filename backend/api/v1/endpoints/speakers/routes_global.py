@@ -89,6 +89,7 @@ from .people_split import (
     chosen_lines_changed,
     hold_split_people,
     read_meeting_split,
+    refuse_own_name,
     split_meeting_changed,
 )
 from .router import router
@@ -623,6 +624,7 @@ async def split_speaker(
         raise HTTPException(
             status_code=400, detail="No segments provided for splitting"
         )
+    refuse_own_name(request.new_speaker_name, original_speaker.name)
 
     recording_segments = defaultdict(list)
     for s in request.segments:
@@ -641,6 +643,8 @@ async def split_speaker(
         for public_id in recording_segments
         if public_id in recordings_by_public_id
     ]
+    if len(meetings) < len(recording_segments):
+        raise chosen_lines_changed()
     split_recording_ids = [rec.id for rec in meetings]
 
     await _require_recordings_support_speaker_mutations(db, split_recording_ids)
@@ -651,10 +655,6 @@ async def split_speaker(
         )
         for rec in meetings
     }
-    if len(meetings) < len(recording_segments) or not all(
-        split.chosen.complete for split in planned.values()
-    ):
-        raise chosen_lines_changed()
     user_settings = current_user.settings or {}
     hf_token = user_settings.get("hf_token") or speakers_module.config_manager.get(
         "hf_token"

@@ -11,14 +11,16 @@ of the wrong speech, and the whole split is refused.
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
+from sqlmodel import col, select
 
 from backend.models.recording import Recording
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.services.person_meetings import counted_speaker
+from backend.utils.speaker_assignment import matches_speaker_name
 
 from .helpers import (
     SegmentSelection,
@@ -38,23 +40,21 @@ Span = tuple[float, float]
 
 @dataclass(frozen=True)
 class ChosenLines:
-    """The lines of one meeting, and which of them a split moves.
-
-    The page offers a speaker's own lines, so those are what a chosen span
-    takes, one whose speaker was set by hand included: choosing it is the later
-    decision. Somebody else's words inside the span stay theirs.
-    """
+    """The lines of one meeting, and which of the person's a split moves."""
 
     lines: list[dict[str, Any]]
     moving: frozenset[int]
-    # Whether every span takes a line. One that takes none was chosen from an
-    # older transcript, and its voice could be anybody's.
-    complete: bool
+    staying: frozenset[int]
 
     def moved_to(self, label: str) -> list[dict[str, Any]]:
-        """Every line, with those that move given to the speaker ``label``."""
+        """Every line, with those that move given to the speaker ``label``.
+
+        One set by hand stays marked so, as the choice of who splits.
+        """
         return [
-            {**line, "speaker": label} if index in self.moving else line
+            {**line, "speaker": label, "speaker_edit_source": "api"}
+            if index in self.moving
+            else line
             for index, line in enumerate(self.lines)
         ]
 
@@ -67,6 +67,9 @@ class ChosenLines:
             if self.lines[index].get("id")
         }
 
+    def spans(self, indexes: frozenset[int]) -> list[Span]:
+        return [_times(self.lines[index]) for index in sorted(indexes)]
+
 
 def choose_lines(
     lines: list[dict[str, Any]],
@@ -74,23 +77,48 @@ def choose_lines(
     speakers: list[RecordingSpeaker],
     person: GlobalSpeaker | None = None,
 ) -> ChosenLines:
-    """What the chosen spans take of these speakers' lines."""
+    """What the chosen spans take of these speakers' lines, or a 409.
+
+    The page offers a speaker's own lines, so a span takes the one with its
+    times, whoever set its speaker: choosing it is the later decision. Another
+    line inside it was left where it is. A span no line has the times of comes
+    from a list out of date, and takes the lines it covers more than half of.
+    One that takes none is refused, since its voice could be anybody's, and so
+    is one of two lines with the same times, which nothing sent tells apart.
+    """
     theirs = lines_of(speakers, person)
+    own = {index: line for index, line in enumerate(lines) if theirs(line)}
+    spans = [(selection.start, selection.end) for selection in selections]
+    moving: set[int] = set()
+    for selection, span in zip(selections, spans, strict=True):
+        taken = {i for i, line in own.items() if _same_times(span, _times(line))}
+        if len(taken) > sum(_same_times(span, other) for other in spans):
+            raise chosen_line_unclear()
+        taken = taken or {i for i, line in own.items() if span_selects(selection, line)}
+        if not taken:
+            raise chosen_lines_changed()
+        moving |= taken
+    return ChosenLines(lines, frozenset(moving), frozenset(own.keys() - moving))
 
-    def takes(span: SegmentSelection, line: dict[str, Any]) -> bool:
-        # A line of no length has no half to cover.
-        whole = abs(line["start"] - span.start) + abs(line["end"] - span.end) < 0.01
-        return whole or span_selects(span, line)
 
-    taken = [
-        {
-            index
-            for index, line in enumerate(lines)
-            if theirs(line) and takes(span, line)
-        }
-        for span in selections
-    ]
-    return ChosenLines(lines, frozenset().union(*taken), all(taken))
+def _times(line: dict[str, Any]) -> Span:
+    return line["start"], line["end"]
+
+
+def _same_times(span: Span, other: Span) -> bool:
+    return abs(span[0] - other[0]) < 0.01 and abs(span[1] - other[1]) < 0.01
+
+
+def spans_outside(spans: list[Span], lines: list[Span]) -> list[Span]:
+    """The parts of the spans in which none of these lines is spoken."""
+    for start, end in lines:
+        spans = [
+            part
+            for span in spans
+            for part in ((span[0], min(span[1], start)), (max(span[0], end), span[1]))
+            if part[0] < part[1]
+        ]
+    return spans
 
 
 @dataclass(frozen=True)
@@ -188,16 +216,25 @@ async def read_meeting_split(
             for index, line in enumerate(lines)
             if index in chosen.moving
         ],
-        # Only the spans that take no line in the background (#1283).
-        taught=spans_that_teach(selections, lines, background),
-        remaining=[
-            (line["start"], line["end"])
-            for index, line in enumerate(lines)
-            if index not in chosen.moving
-            and theirs(line)
-            and line_teaches(line, background)
-            and not _still_settling(line)
-        ],
+        # Only the spans that take no line in the background (#1283). Where a
+        # line that moves and one that stays are spoken at once, the audio holds
+        # both voices and teaches neither person. Two lines with the same times
+        # are one piece of audio.
+        taught=spans_outside(
+            list(dict.fromkeys(spans_that_teach(selections, lines, background))),
+            chosen.spans(chosen.staying),
+        ),
+        remaining=spans_outside(
+            [
+                _times(line)
+                for index, line in enumerate(lines)
+                if index not in chosen.moving
+                and theirs(line)
+                and line_teaches(line, background)
+                and not _still_settling(line)
+            ],
+            chosen.spans(chosen.moving),
+        ),
         chosen=chosen,
         originals=originals,
     )
@@ -241,6 +278,70 @@ def chosen_lines_changed() -> HTTPException:
             "was split. Reload the page and choose them again."
         ),
     )
+
+
+def chosen_line_unclear() -> HTTPException:
+    """Refuse a chosen line that has the times of another of the speaker's."""
+    return HTTPException(
+        status_code=409,
+        detail=(
+            "Two of these lines have the same times, so a split cannot tell them "
+            "apart, and nothing was split. Choose both, or change the speaker on "
+            "the line itself in the transcript."
+        ),
+    )
+
+
+def refuse_own_name(new_name: str, *own: str | None) -> None:
+    """Refuse to split someone's lines to the name they already have."""
+    if any(matches_speaker_name(name, new_name) for name in own):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"These lines are already {new_name}'s, so nothing was split. "
+                "Enter another name."
+            ),
+        )
+
+
+async def speaker_to_split_to(
+    db: AsyncSession, source: RecordingSpeaker, new_name: str
+) -> str:
+    """The label of the meeting's speaker with this name, created if new.
+
+    One merged into another only names that one now, so it is passed over.
+    """
+    person = (
+        await db.get(GlobalSpeaker, source.global_speaker_id)
+        if source.global_speaker_id
+        else None
+    )
+    refuse_own_name(
+        new_name,
+        source.diarization_label,
+        source.local_name,
+        source.name,
+        person.name if person else None,
+    )
+    speakers = await db.execute(
+        select(RecordingSpeaker).where(
+            RecordingSpeaker.recording_id == source.recording_id,
+            col(RecordingSpeaker.merged_into_id).is_(None),
+        )
+    )
+    for speaker in speakers.scalars():
+        if new_name in (speaker.local_name, speaker.name, speaker.diarization_label):
+            return speaker.diarization_label
+    label = f"SPLIT_{uuid4().hex[:8]}"
+    db.add(
+        RecordingSpeaker(
+            recording_id=source.recording_id,
+            diarization_label=label,
+            local_name=new_name,
+        )
+    )
+    await db.flush()
+    return label
 
 
 def split_meeting_changed() -> HTTPException:

@@ -518,6 +518,7 @@ def apply_compatibility_segment_replace(
 
         store_projection(session, transcript, projection_segments)
         session.execute(change_sequence_bump(recording_id))
+        refresh_recording_speaker_usage_state(session, recording_id)
         return utterances
 
     return replace_utterances_from_segments(
