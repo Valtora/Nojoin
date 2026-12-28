@@ -6,51 +6,123 @@ The offline processor and the CPU streaming reference own separate extractors.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import numpy as np
 
 from backend.processing.nemotron_types import NemotronGeometry, NemotronStateError
 
-# One minute. The whole recording at once takes 45 MB of RAM a minute.
-OFFLINE_PART_FRAMES = 6_000
+logger = logging.getLogger(__name__)
+
+# One minute of audio.
+PART_FRAMES = 6_000
+# Whether parts give what the processor gives, by the threads torch computes with.
+_same_in_parts: dict[int, bool] = {}
 
 
-def offline_features(extractor: Any, audio: np.ndarray, *, device: str) -> Any:
-    """The offline processor's features, made in parts that go straight to ``device``.
+def offline_inputs(processor: Any, audio: np.ndarray) -> Any:
+    """The processor's answer for a whole recording, in a fifth of the memory.
 
-    Every value is the one the processor gives for the whole recording. Each
-    frame depends only on its own 512 samples, and the last part takes in a
-    short rest, since a matrix product with a few columns rounds differently.
+    The processor takes 45 MiB for each minute. The speakers must not change with
+    the way the features are made, so parts are used only where they give the same
+    bits, which is tried once on noise. Elsewhere the processor makes them.
+    """
+    part = PART_FRAMES * NemotronGeometry().hop_length
+    if len(audio) > part and _parts_match(processor):
+        return _in_parts(processor.feature_extractor, audio)
+    return _whole(processor, audio)
+
+
+def _whole(processor: Any, audio: np.ndarray) -> Any:
+    return processor(
+        audio, sampling_rate=16000, is_streaming=False, return_tensors="pt"
+    )
+
+
+def _parts_match(processor: Any) -> bool:
+    import torch
+
+    from backend.processing.engines.errors import is_task_interruption
+
+    threads = torch.get_num_threads()
+    if threads in _same_in_parts:
+        return _same_in_parts[threads]
+    try:
+        # Three minutes that leave one frame over, and a little less that does not
+        # divide by what a processor or its threads take at a time.
+        noise = np.random.default_rng(710).standard_normal(
+            3 * PART_FRAMES * NemotronGeometry().hop_length, dtype=np.float32
+        ) * np.float32(0.1)
+        same = all(
+            _same(_whole(processor, part), _in_parts(processor.feature_extractor, part))
+            for part in (noise, noise[: len(noise) * 10 // 11])
+        )
+        why = "they are not the same on this processor"
+    except Exception as exc:  # noqa: BLE001 -- boundary: the processor's own way needs no check
+        if is_task_interruption(exc):
+            raise
+        same, why = False, f"the check failed: {exc}"
+    _same_in_parts[threads] = same
+    if not same:
+        logger.warning(
+            "The final speaker model's features are made for each recording at once, "
+            "which takes 45 MB of memory a minute, and not in parts: %s.",
+            why,
+        )
+    return same
+
+
+def _same(one: Any, other: Any) -> bool:
+    import torch
+
+    return set(one) == set(other) and all(torch.equal(one[k], other[k]) for k in one)
+
+
+def _in_parts(extractor: Any, audio: np.ndarray) -> Any:
+    """As the pinned processor does it, but for the Fourier step a part at a time.
+
+    A frame's spectrum is its own. The filters are applied to all frames at once,
+    because how that product rounds can depend on how many there are.
     """
     import torch
+    from transformers.feature_extraction_utils import BatchFeature
+    from transformers.models.nemotron_asr_streaming.feature_extraction_nemotron_asr_streaming import (
+        LOG_ZERO_GUARD_VALUE,
+    )
 
     hop, half = extractor.hop_length, extractor.n_fft // 2
     frames = len(audio) // hop + 1
-    # Laid out in memory as the processor's: (batch, mel, frame) underneath.
-    features = torch.empty(
-        (1, extractor.feature_size, frames), dtype=torch.float32, device=device
-    ).permute(0, 2, 1)
-    parts = max(frames // OFFLINE_PART_FRAMES, 1)
-    for part in range(parts):
-        start = part * OFFLINE_PART_FRAMES
-        end = frames if part == parts - 1 else start + OFFLINE_PART_FRAMES
+    window = torch.hann_window(extractor.win_length, periodic=False)
+    power = torch.empty((1, half + 1, frames))
+    for start in range(0, frames, PART_FRAMES):
+        end = min(start + PART_FRAMES, frames)
         first, last = start * hop - half, (end - 1) * hop + half
-        # One sample more in front, for the pre-emphasis of the first.
-        samples = torch.tensor(audio[max(first - 1, 0) : last])
-        emphasised = samples[1:] - extractor.preemphasis * samples[:-1]
-        if start == 0:
-            emphasised = torch.cat((samples[:1], emphasised))
+        part = torch.tensor(audio[max(first, 0) : last])
+        # A part's first sample lacks the one before it, and the window is nought
+        # there: it covers 400 of the 512 samples.
+        part = torch.cat((part[:1], part[1:] - extractor.preemphasis * part[:-1]))
         before = max(-first, 0)
-        after = last - first - before - len(emphasised)
-        waveform = torch.nn.functional.pad(emphasised, (before, after))[None]
-        made = extractor._torch_extract_fbank_features(waveform, "cpu", center=False)
-        if made.shape != (1, end - start, extractor.feature_size):
-            raise NemotronStateError("Nemotron offline feature geometry differs")
-        features[:, start:end] = made
-    mask = torch.arange(frames, device=device)[None, :] < frames - 1
+        part = torch.nn.functional.pad(
+            part, (before, last - first - before - len(part))
+        )
+        spectrum = torch.stft(
+            part[None],
+            extractor.n_fft,
+            hop_length=hop,
+            win_length=extractor.win_length,
+            window=window,
+            return_complex=True,
+            center=False,
+        )
+        magnitudes = torch.sqrt(torch.view_as_real(spectrum).pow(2).sum(-1))
+        power[:, :, start:end] = magnitudes.pow(2)
+    features = extractor.mel_filters @ power
+    del power
+    features = torch.log(features + LOG_ZERO_GUARD_VALUE).permute(0, 2, 1)
+    mask = torch.arange(frames)[None, :] < frames - 1
     features *= mask.unsqueeze(-1)
-    return {"input_features": features, "attention_mask": mask}
+    return BatchFeature({"input_features": features, "attention_mask": mask})
 
 
 class CudaFrontend:
