@@ -20,29 +20,23 @@ detail of the problem, and take it out again for the next release
 
 ## Nojoin {{VERSION}}
 
-Nojoin 4.3.0 tightens security across accounts, uploads, connected apps and the Docker setup, and keeps your notes safe while a meeting is processed.
-
-### Security update
-
-- This release fixes security problems. Update as soon as you can.
+Nojoin 4.4.0 makes long meetings and large libraries faster, keeps live text up to date, and uses less memory. It also fixes several ways to lose part of a recording.
 
 ### Before you upgrade
 
 - Let any recording finish first.
-- Do not clear or change `DATA_ENCRYPTION_KEY` in your `.env`. If it is empty, check that `data/.data_encryption_key` is not, as the full notes show.
-- To give the database its own network, edit your `docker-compose.yml` as [Upgrading From Before 4.3.0](https://github.com/Valtora/Nojoin/blob/main/docs/DEPLOYMENT.md#upgrading-from-before-430) shows. Everything works without it.
-- Behind a proxy or tunnel, list it in `NOJOIN_TRUSTED_PROXIES`, or remote users can share one rate limit.
-- API clients: settings, people, recordings and documents return fewer fields, and chat no longer saves notes by itself.
-- An assistant's answer to an invitation waits for your approval if it carries a note.
-- Two database migrations run on the first start. Rolling back needs a schema downgrade first.
+- Two database migrations run on the first start. With more than a thousand meetings it can take a couple of minutes longer. If `docker compose up -d` calls the api unhealthy, wait until it is healthy and run it again.
+- If you keep your own `nginx.conf`, copy the new `gzip` lines to have replies compressed.
+- To use less CPU at rest, copy the new `healthcheck` blocks into your `docker-compose.yml`.
+- If you added PgBouncer yourself, change its `ignore_startup_parameters` first, as the full notes show.
 
 ### What's new
 
-- Meeting Chat shows the changes it proposes to your notes, and saves them only when you choose **Accept**.
-- Notes you edit while a meeting is processed are kept and saved afterwards, and you choose if someone else changed them too.
-- Disconnecting an app ends its access at once, and signing out clears your notifications and Nojoin's cached files from the browser.
-- A document that is too large to read in full keeps the pages read so far, with a warning.
-- Cloudflare's request log is now off for the telemetry service. It had held IP addresses for up to seven days, although the documentation said otherwise.
+- Long meetings open much faster, the page no longer freezes while loading, and correcting a line or using **Replace All** is about three times as fast.
+- Live text appears about a second sooner, and keeps up while another meeting is processed on a GPU with room for both.
+- Final processing takes about half the host memory for a long recording, and Whisper about half the GPU memory.
+- A full disk, a damaged piece of audio or a recording left paused for a day no longer costs you the recording.
+- **Model downloads** shows the speech models nothing uses, so an administrator can delete them.
 
 ### Upgrade
 
