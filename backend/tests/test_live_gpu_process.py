@@ -9,6 +9,7 @@ made-up card and no models.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import signal
@@ -285,6 +286,68 @@ def test_live_work_is_open_again_a_minute_after_the_worker_did_the_last(
     assert owners == [WORKER, WORKER, WORKER, WORKER, OPEN]
 
 
+HOUR = 3600
+
+
+@pytest.mark.parametrize(
+    ("before", "then", "news"),
+    [
+        ({CAPTURE_STARTED: -5}, {}, True),
+        ({CAPTURE_STARTED: -HOUR}, {}, False),
+        ({CAPTURE_STARTED: -HOUR}, {CAPTURE_STARTED: "removed"}, False),
+        ({CAPTURE_STARTED: HOUR}, {}, False),
+        ({CAPTURE_STARTED: HOUR}, {CAPTURE_STARTED: "written"}, True),
+        ({"7/4.wav": -5}, {}, True),
+        ({"7/4.wav": HOUR}, {}, False),
+        ({"7/4.wav": HOUR}, {"7/5.wav": "written"}, True),
+        ({"7/3.wav": -HOUR, "7/4.wav": -HOUR}, {"7/3.wav": "removed"}, False),
+    ],
+    ids=[
+        "started while this process was starting",
+        "started long ago",
+        "cleaned up",
+        "clock set back since a start",
+        "clock set back and another start",
+        "chunk while this process was starting",
+        "clock set back since a chunk",
+        "clock set back and the meeting resumed",
+        "stopped after a pause",
+    ],
+)
+def test_what_is_news_to_a_process_that_starts_watching(
+    monkeypatch, tmp_path, before, then, news
+) -> None:
+    for name, age in before.items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"audio")
+        at = time.time() + age
+        os.utime(path, (at, at))
+        if path.parent != tmp_path:
+            os.utime(path.parent, (at, at))
+    looks = 0
+
+    def wait(*_args: Any) -> bool:
+        nonlocal looks
+        looks += 1
+        if looks == 2:
+            for name, what in then.items():
+                path = tmp_path / name
+                path.unlink() if what == "removed" else path.write_bytes(b"audio")
+        if looks == 4:
+            raise watcher.WorkerGone
+        return False
+
+    monkeypatch.setattr(watcher, "wait_for_call", wait)
+    monkeypatch.setattr(watcher, "decide", lambda _board: fit.Verdict(True, ""))
+    monkeypatch.setattr(watcher.config_manager, "reload", lambda: None)
+    monkeypatch.setattr(watcher.config_manager, "get", lambda _key: True)
+    board = Board()
+    with contextlib.suppress(watcher.WorkerGone):
+        watcher.watch(board, 0, tmp_path)
+    assert (board.owner == LIVE_PROCESS) is news
+
+
 # -- the second process itself -------------------------------------------------
 
 
@@ -380,20 +443,6 @@ def test_it_gets_ready_when_a_capture_starts_and_not_when_a_file_is_sent(
     (probe.uploads / "44" / "0.part").write_bytes(b"audio")
     left_alone()
 
-    an_hour = 3600
-    for since_then in (an_hour, -an_hour):  # the second: the clock was set back
-        announce_capture(probe.uploads)
-        _until(probe.serving)
-        # Once given up, neither its start nor its chunk is news again.
-        chunk = probe.uploads / "45" / "0.wav"
-        chunk.parent.mkdir(exist_ok=True)
-        chunk.write_bytes(b"audio")
-        at = time.time() - since_then
-        for path in (chunk, chunk.parent, probe.uploads / CAPTURE_STARTED):
-            os.utime(path, (at, at))
-        probe.order("done")
-        _until(lambda: not probe.process.board.loaded)
-        left_alone()
     announce_capture(probe.uploads)
     _until(probe.serving)
 
@@ -661,31 +710,38 @@ def lane(tmp_path, monkeypatch) -> Iterator[Any]:
     yield SimpleNamespace(root=tmp_path, calls=calls, outcomes=outcomes, board=Board())
 
 
+@pytest.mark.parametrize("config", [PARAKEET, WHISPER], ids=["parakeet", "whisper"])
 def test_a_step_waits_for_the_speech_model_that_is_already_loading(
-    monkeypatch,
+    monkeypatch, config
 ) -> None:
     from backend.processing import transcribe
-    from backend.processing.engines import onnx_asr_engine
+    from backend.processing.engines import onnx_asr_engine, whisper_engine
     from backend.tests.test_onnx_providers import ModelStub
 
     begun, finish = Event(), Event()
     loads: list[str] = []
 
-    def load_model(onnx_id: str, **_kwargs: Any) -> Any:
-        loads.append(onnx_id)
+    def load_model(name: str, *_args: Any, **_kwargs: Any) -> Any:
+        loads.append(name)
         begun.set()
         assert finish.wait(20)
         return ModelStub()
 
     monkeypatch.setitem(sys.modules, "onnx_asr", SimpleNamespace(load_model=load_model))
     monkeypatch.setattr(onnx_asr_engine, "gpu_is_present", lambda: False)
+    monkeypatch.setattr(whisper_engine, "_load_model", load_model)
+    monkeypatch.setattr(whisper_engine, "_model_cache", {})
     monkeypatch.setattr(transcribe, "_ENGINE_REGISTRY", {})
 
-    drain.load_speech_model(PARAKEET)
+    def step_model() -> Any:
+        if config is WHISPER:
+            return whisper_engine._cached_model("turbo", "cpu")
+        return transcribe.transcription_engine("parakeet")._get_model(config)
+
+    drain.load_speech_model(config)
     assert begun.wait(20)
-    engine = transcribe.transcription_engine("parakeet")
     with ThreadPoolExecutor(1) as pool:
-        step = pool.submit(engine._get_model, PARAKEET)
+        step = pool.submit(step_model)
         assert not step.done()
         finish.set()
         assert isinstance(step.result(20), ModelStub)
