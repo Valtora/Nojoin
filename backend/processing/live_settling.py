@@ -221,7 +221,6 @@ def _seal_decisions(
 
 def _disable_cpu_episode(step: SettlingStep) -> None:
     from backend.core.db import get_sync_session
-    from backend.utils.canonical_pipeline.live_compatibility import store_missing_lines
     from backend.utils.canonical_pipeline.live_settling import close_live_settling
 
     session = get_sync_session()
@@ -232,8 +231,6 @@ def _disable_cpu_episode(step: SettlingStep) -> None:
             resolve_capture_settling_policy(
                 transcript, device="cpu", disable_on_cpu=True
             )
-            if transcript is not None:
-                store_missing_lines(session, transcript)
             session.commit()
     finally:
         session.close()

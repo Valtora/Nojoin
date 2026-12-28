@@ -109,7 +109,11 @@ def test_live_projection_fallback_and_authoritative_empty(
     assert (
         result["metrics"]["talk_time"]["label:LIVE_PROVISIONAL_1"]["speech_ms"] == 3_000
     )
-    transcript.settling_state = {"eligible": True, "policy": {"enabled": True}}
+    transcript.settling_state = {
+        "eligible": True,
+        "policy": {"enabled": True},
+        "phase": "live",
+    }
     session.commit()
     assert _live(session)["metrics"]["utterance_count"] == 0
 

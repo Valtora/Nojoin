@@ -43,6 +43,7 @@ from .constants import (
     _append_utterance_event,
     _load_transcript,
 )
+from .live_compatibility import drop_stored_lines, has_deferred_live_projection
 from .segmentation import _speaker_state_for_utterance
 
 if TYPE_CHECKING:
@@ -262,7 +263,9 @@ def apply_live_speaker_labels(
             open_from_s = start_s if open_from_s is None else min(open_from_s, start_s)
         elif open_from_s is None:
             settled = max(settled, end_ms)
-    if transcript is not None:
+    if transcript is not None and has_deferred_live_projection(transcript):
+        drop_stored_lines(session, transcript)
+    elif transcript is not None:
         # Every row, not only the lines read here: an edit holding an older copy
         # of the projection may have written it back over settled lines.
         _refresh_projection(session, transcript, _live_rows(session, recording_id))

@@ -1,5 +1,6 @@
 import json
 import logging
+from collections.abc import Collection
 from typing import Any, List, Optional, cast
 
 from fastapi import HTTPException
@@ -265,7 +266,10 @@ async def _persist_segments_for_speaker_work(
     recording: Recording,
     transcript: Transcript | None,
     segments: list[dict],
+    chosen_ids: Collection[str] = (),
 ) -> None:
+    """Write every line back. One whose speaker a person set keeps that speaker,
+    unless ``chosen_ids`` names it as one this change is about."""
     if transcript is None:
         return
     if _canonical_lines_lead(recording, transcript):
@@ -275,6 +279,7 @@ async def _persist_segments_for_speaker_work(
                     sync_session,
                     recording_id=recording.id,
                     segments=segments,
+                    speaker_edit_ids=chosen_ids,
                 )
             )
         except SegmentIdConflictError as exc:
@@ -382,9 +387,10 @@ async def _merge_local_speakers(
     """
     recording = await db.get(Recording, recording_id)
     transcript = await _recording_transcript(db, recording_id)
-    if recording is not None and (
-        settling_required(transcript)
-        or recording_ready_for_canonical_backfill(recording.status)
+    if (
+        recording is not None
+        and transcript is not None
+        and _canonical_lines_lead(recording, transcript)
     ):
         try:
             async with db.begin_nested():

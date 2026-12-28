@@ -7,7 +7,12 @@ from backend.utils.transcript_change import change_sequence_bump
 from .assignment import _resolve_recording_speaker_for_value, _state_for_segment
 from .constants import *
 from .guards import freeze_live_line, protect_text_replacement, settling_required
-from .live_compatibility import capture_segment_sort_key, store_projection
+from .live_compatibility import (
+    capture_segment_sort_key,
+    has_deferred_live_projection,
+    orders_by_capture_clock,
+    store_projection,
+)
 from .projection_segments import _build_projection_segment
 from .public_ids import public_ids_for_write
 from .queries import (
@@ -258,6 +263,7 @@ def apply_compatibility_segment_replace(
     recording_id: int,
     segments: Sequence[dict[str, Any]],
     text_edit_ids: Collection[str] = (),
+    speaker_edit_ids: Collection[str] = (),
 ) -> list[TranscriptUtterance]:
     """Write a whole-transcript segment list onto the canonical lines.
 
@@ -265,7 +271,9 @@ def apply_compatibility_segment_replace(
     such as the one a speaker change sends back, never undoes an edit.
     ``text_edit_ids`` names the lines whose incoming text is the person's own
     edit, such as a find and replace (issue #842): their text goes through
-    the lock, and they stay locked against later passes.
+    the lock, and they stay locked against later passes. A speaker a person set
+    is kept the same way, and ``speaker_edit_ids`` names the lines whose
+    incoming speaker, and whether it is set by hand, replaces it.
     """
     transcript = _load_transcript(session, recording_id, lock=True)
     if transcript is None:
@@ -285,6 +293,12 @@ def apply_compatibility_segment_replace(
         recording = session.get(Recording, recording_id)
         recording_speakers = ensure_recording_speaker_aliases(session, recording_id)
         aliases = SpeakerAliases()
+        # Set by hand, or the next live label or the final pass undoes the edit.
+        marks_changes = (
+            has_deferred_live_projection(transcript)
+            or settling_required(transcript)
+            or transcript.transcript_status != "completed"
+        )
         utterances: list[TranscriptUtterance] = []
         projection_segments: list[dict[str, Any]] = []
         for index, segment in enumerate(segments):
@@ -301,6 +315,9 @@ def apply_compatibility_segment_replace(
             keeps_locked_text = (
                 old_text_locked and utterance.public_id not in text_edit_ids
             )
+            keeps_locked_speaker = (
+                old_speaker_locked and utterance.public_id not in speaker_edit_ids
+            )
             effective_segment = dict(segment)
             effective_segment["text"] = (
                 utterance.text
@@ -316,7 +333,7 @@ def apply_compatibility_segment_replace(
                 else segment.get("text_edit_source")
             )
 
-            if old_speaker_locked:
+            if keeps_locked_speaker:
                 recording_speaker = (
                     session.get(RecordingSpeaker, utterance.recording_speaker_id)
                     if utterance.recording_speaker_id is not None
@@ -343,20 +360,18 @@ def apply_compatibility_segment_replace(
                     if recording_speaker is not None
                     else str(segment.get("speaker") or UNKNOWN_SPEAKER)
                 )
-            effective_segment["speaker_manually_edited"] = old_speaker_locked or bool(
+            effective_segment["speaker_manually_edited"] = keeps_locked_speaker or bool(
                 segment.get("speaker_manually_edited") is True
             )
             effective_segment["speaker_edit_source"] = (
                 utterance.speaker_last_edit_source
-                if old_speaker_locked
+                if keeps_locked_speaker
                 else segment.get("speaker_edit_source")
             )
 
-            # Rolling lines use capture-clock keys so later windows can append
-            # between existing lines. An explicit edit must retain that order.
             effective_sort_key = (
                 utterance.sort_key
-                if (transcript.settling_state or {}).get("eligible")
+                if orders_by_capture_clock(transcript)
                 else _sort_key_for_index(index)
             )
             effective_start_ms = _segment_to_ms(segment.get("start", 0.0))
@@ -370,7 +385,7 @@ def apply_compatibility_segment_replace(
                 if recording_speaker is not None
                 else str(effective_segment.get("speaker") or UNKNOWN_SPEAKER)
             )
-            if settling_required(transcript):
+            if marks_changes:
                 if effective_text != utterance.text:
                     effective_segment.update(
                         text_manually_edited=True, text_edit_source="api"

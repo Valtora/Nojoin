@@ -136,9 +136,12 @@ _MEETINGS = text("""
                         THEN (s->'end')::numeric END AS end_s
         ) AS times
         WHERE t.recording_id NOT IN (SELECT recording_id FROM canonical)
+          -- ``rows_are_the_transcript``: no row there means no words.
           AND NOT (
-              COALESCE(t.settling_state->>'eligible', 'false') = 'true'
+              COALESCE(t.settling_state->>'phase', '') IN ('live', 'paused')
+              OR COALESCE(t.settling_state->>'eligible', 'false') = 'true'
               AND COALESCE(t.settling_state->'policy'->>'enabled', 'false') = 'true'
+              AND COALESCE(t.settling_state->>'settled', 'false') = 'true'
           )
           AND abs(times.start_s) <= 9223372036854775.807
           AND abs(times.end_s) <= 9223372036854775.807

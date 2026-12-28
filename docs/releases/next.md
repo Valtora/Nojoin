@@ -32,6 +32,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - While one recording is processed, the live transcript of another meeting keeps up instead of falling minutes behind, on a GPU with room for both: an 8 GB card with Parakeet or Whisper Turbo. Other hosts work as before (#1384).
 - Correcting a line during a long recording no longer makes the live transcript fall behind for the rest of the meeting (#1377).
 - Correcting a line while a long recording is paused takes effect at once instead of after several seconds, and pausing is quicker (#1383).
+- A long recording transcribed on the CPU, or with **Refine live words** off, stays quick too: after three hours, correcting a line takes effect at once instead of after three seconds, and each live transcription step no longer spends about five seconds on the database (#1385).
 - Live text shows about a second sooner after it is spoken. Three hours into a meeting, an open page downloads under 1 MB a minute instead of about 14 MB, and audio uploads no longer wait while pages read the whole transcript again (#1381).
 - While recording, the box for naming a speaker on the newest line stays open as more speech arrives. It used to close after about two seconds and lose the name (#1381).
 
@@ -39,6 +40,9 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - Changing a line's text or speaker, and **Replace All**, are about three times as fast in a long meeting (#1377).
 - The final transcript of a long meeting is ready sooner: about 17 seconds sooner after 90 minutes (#1379).
+- Splitting, merging or deleting a speaker while recording on the CPU, or with **Refine live words** off, is no longer undone by the next live text or lost when you stop (#1385).
+- A line whose speaker you had set by hand no longer shows a label such as `MANUAL_1a2b3c4d` after you delete that speaker, or merge them into another while recording (#1385).
+- An API client's find and replace, or edit of a line by its position, is no longer lost when it is made between the end of a recording and its final transcript (#1385).
 - Parakeet takes about 650 MB less of a GPU's memory (#1384).
 - Whisper takes about half the GPU memory it did, 2.5 GB instead of 5.3 GB for Turbo, and transcribes a little faster (#1387).
 - When Parakeet or Whisper runs out of GPU memory in final processing, the second attempt starts with the first one's memory free. It used to start with that memory still taken, and could end in **Error** for want of it (#1384).
@@ -50,6 +54,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - A long meeting opens much faster: its first lines appear without waiting for the rest, and the page no longer freezes while it loads (#1376).
 - Opening a meeting downloads far less, and a recordings list left open downloads next to nothing while no meeting changes. A browser tab in the background stops checking for changes unless a recording it shows is in progress, and catches up when you return to it (#1376).
 - Searching your meetings and opening a transcript are faster, most of all in a large library (#1375).
+- The words of a recording in which live transcription heard no speech no longer go missing from search, backups and the page if its final processing ends in an error after transcribing (#1385).
 
 ### Notes and AI providers
 

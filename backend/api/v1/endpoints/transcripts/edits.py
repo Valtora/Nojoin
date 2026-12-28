@@ -23,15 +23,20 @@ from backend.utils.canonical_pipeline import (
     ensure_canonical_backfill,
     get_canonical_transcript_revision,
     has_active_utterances,
+    recording_ready_for_canonical_backfill,
 )
+from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.live_compatibility import (
     compatibility_segments,
     has_deferred_live_projection,
-    lines_kept_in_rows_only,
     prepare_live_compatibility_mutation,
 )
 
-from ..edit_fence import hold_transcript_for_edit, refuse_while_reprocess_runs
+from ..edit_fence import (
+    FINAL_WORDS_ON_THEIR_WAY,
+    hold_transcript_for_edit,
+    refuse_while_reprocess_runs,
+)
 from .helpers import TranscriptUtteranceListRead
 from .utterance_reads import read_utterances
 
@@ -129,6 +134,28 @@ async def begin_edit(
     return edit
 
 
+async def edit_reaches_the_lines(
+    db: AsyncSession, edit: TranscriptEdit, stored: list[dict[str, Any]] | None
+) -> bool:
+    """Whether an edit writes the canonical lines, not only their stored copy.
+
+    It does wherever there are any: those a capture leaves wait for the final
+    words, which keep what was set by hand on a line and replace the copy. A 409
+    while those words are in the copy and are not lines yet.
+    """
+    if (
+        settling_required(edit.transcript)
+        or edit.live
+        or recording_ready_for_canonical_backfill(edit.recording.status)
+    ):
+        return True
+    if not await db.run_sync(has_active_utterances, edit.recording.id):
+        return False
+    if not all(line.get("id") for line in stored or []):
+        raise HTTPException(status_code=409, detail=FINAL_WORDS_ON_THEIR_WAY)
+    return True
+
+
 async def run_change(db: AsyncSession, change: Callable[[Session], Any]) -> Any:
     """Run a change to canonical lines, answering 404 or 409 as it refuses."""
     try:
@@ -196,7 +223,7 @@ async def whole_transcript(
 ) -> TranscriptPublicRead:
     """The edited transcript with every line, an edit's reply unless asked otherwise."""
     recording, transcript = edit.recording, edit.transcript
-    if not lines_kept_in_rows_only(transcript):
+    if not has_deferred_live_projection(transcript):
         return serialize_transcript(transcript, recording_public_id=recording.public_id)
     lines = await db.run_sync(compatibility_segments, transcript)
     return serialize_transcript(

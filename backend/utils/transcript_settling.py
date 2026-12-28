@@ -103,6 +103,16 @@ def new_capture_settling_state(*, capture_epoch: int) -> CaptureSettlingState | 
     }
 
 
+def new_capture_state(*, capture_epoch: int) -> dict[str, Any]:
+    """What a new capture's transcript says of it: always at least its phase.
+
+    With settling off the phase is all it says. It has no eligibility marker, so
+    a later resume cannot make it settle, and nothing else about it changes.
+    """
+    marked = new_capture_settling_state(capture_epoch=capture_epoch)
+    return dict(marked) if marked is not None else {"phase": "live"}
+
+
 def capture_publication_token(
     recording: Recording, transcript: Transcript | None
 ) -> CapturePublicationToken:
@@ -138,7 +148,11 @@ def update_capture_settling_state(
 ) -> None:
     """Publish a lifecycle boundary under the same fence as live results."""
     state = getattr(transcript, "settling_state", None)
-    if transcript is None or not state or "policy" not in state:
+    if transcript is None or not state:
+        return
+    if "policy" not in state:
+        if "phase" in state:
+            transcript.settling_state = {**state, "phase": phase}
         return
     updated = dict(state)
     if phase == "live" and (

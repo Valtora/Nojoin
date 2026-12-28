@@ -11,7 +11,11 @@ from .background import background_fields
 from .constants import *
 from .finalization import finalize_utterances_from_segments
 from .guards import freeze_live_line, protect_text_replacement, settling_required
-from .live_compatibility import capture_segment_sort_key
+from .live_compatibility import (
+    capture_segment_sort_key,
+    refresh_projection_after_edit,
+    rows_are_the_transcript,
+)
 from .persistence import (
     apply_compatibility_segment_replace,
     replace_utterances_from_segments,
@@ -188,7 +192,7 @@ def append_utterances_from_segments(
         )
         utterances.append(utterance)
 
-    refresh_transcript_projection_from_canonical(session, recording_id)
+    refresh_projection_after_edit(session, recording_id)
     return utterances
 
 
@@ -650,17 +654,14 @@ def _transcript_segments_for_read(
         )
         return fallback_segments
 
-    if canonical_segments or _settling_read_is_authoritative(transcript):
+    if canonical_segments or _rows_are_authoritative(transcript):
         return [dict(segment) for segment in canonical_segments]
     return fallback_segments
 
 
-def _settling_read_is_authoritative(transcript: Transcript | None) -> bool:
-    """An empty marked live projection means no current words, not old JSON."""
-    state = getattr(transcript, "settling_state", None) or {}
-    return bool(
-        state.get("eligible") and state.get("policy", {}).get("enabled") is True
-    )
+def _rows_are_authoritative(transcript: Transcript | None) -> bool:
+    """No row there means no current words, not that the stored copy has them."""
+    return rows_are_the_transcript(getattr(transcript, "settling_state", None))
 
 
 def build_transcript_text_for_read(
@@ -693,7 +694,7 @@ def build_transcript_text_for_read(
         if transcript is not None
         else _load_transcript(session, recording_id)
     )
-    if _settling_read_is_authoritative(transcript):
+    if _rows_are_authoritative(transcript):
         return ""
     return str(getattr(transcript, "text", "") or "") if transcript is not None else ""
 
