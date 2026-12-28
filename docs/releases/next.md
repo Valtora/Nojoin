@@ -37,7 +37,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - While recording, the box for naming a speaker on the newest line stays open as more speech arrives. It used to close after about two seconds and lose the name (#1381).
 - The daily clean-up no longer deletes the audio of a recording that has been paused, or cut off from its tab, for more than a day (#1391).
 - A damaged stretch of audio no longer makes a recording impossible to stop. Nojoin keeps what it can read of it, leaves out the rest, says so in a message, and processes the recording as usual (#1392).
-- Stopping a recording of several hours no longer holds up everyone else on the server: after four hours, for under a second instead of about eleven. The stop itself takes about half as long (#1392).
+- Stopping a recording of several hours no longer holds up everyone else on the server: after four hours, for under a second instead of about eleven. The stop itself is faster too, at about 15 seconds instead of 25 (#1392).
 - When the server's disk fills while you stop a recording, audio still waiting to be converted is no longer left out, and the recording can no longer be saved with its end missing. Stop it again once there is space (#1392).
 - A recording sent as WAV in more than one format, by an API client or an older tab, is now converted and processed. It used to end in an error, and its audio was deleted later. WAV from a program that never fills in the length is no longer lost without a word (#1392).
 - Recorded audio is written to the disk before the browser drops its own copy, so a power cut on the server no longer costs up to half a minute of a meeting (#1392).
