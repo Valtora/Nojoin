@@ -385,9 +385,18 @@ export interface TranscriptUtteranceList {
   settling_required?: boolean;
   recording_id: RecordingId;
   revision: number;
+  /** When the event behind `revision` was written. */
+  revision_at?: string;
+  /** The same for the revision asked with; absent if that event is gone. */
+  after_revision_at?: string;
   utterances: TranscriptUtterance[];
   tombstones: string[];
   speakers: RecordingSpeaker[];
+  /**
+   * Label of a merged speaker -> that of the speaker it is part of now. Whole on
+   * every read: a merge relabels overlaps without an event.
+   */
+  merged_speakers?: Record<string, string>;
   /**
    * Live label (`LIVE_PROVISIONAL_<n>`) -> the name the user gave it during
    * capture. Whole on every read, delta or not: naming changes no utterance.

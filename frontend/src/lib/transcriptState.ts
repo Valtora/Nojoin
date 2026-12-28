@@ -13,6 +13,11 @@ import {
 export interface LocalTranscriptState {
   recordingId: RecordingId;
   revision: number;
+  /**
+   * When the event `revision` names was written, which tells it from another
+   * under the same number: a restored database hands the numbers out again.
+   */
+  revisionAt?: string;
   segments: TranscriptSegment[];
   deferredById: Record<string, TranscriptSegment | null>;
 }
@@ -170,6 +175,7 @@ export const applyTranscriptDelta = ({
   return {
     recordingId,
     revision: delta.revision,
+    revisionAt: delta.revision_at,
     segments: nextSegments,
     deferredById: nextDeferred,
   };

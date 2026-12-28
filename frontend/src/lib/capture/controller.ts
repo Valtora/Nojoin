@@ -571,8 +571,17 @@ export class CaptureController {
    * flight cannot put back a recording the action has just resolved.
    */
   private captureActionTicket = 0;
+  /** The tickets under which a Start is asking about the capture this tab holds. */
+  private readonly startsAsking = new Set<number>();
 
   private navigationTicket = 0;
+
+  /**
+   * The capture action ticket at which the user put the recovery offer away
+   * (`putAwayOfferId`). Until their next action, or a navigation, checks leave
+   * this tab's own paused capture alone too, which they otherwise always offer.
+   */
+  private offerPutAwayAt: number | null = null;
 
   private unconfirmedPause: UnconfirmedPause | null = null;
 
@@ -598,6 +607,7 @@ export class CaptureController {
       elapsedSeconds: recordedSecondsThrough(pausedContext?.lastSequence ?? -1),
       recordingId: pausedContext?.recordingId ?? null,
       pausedRecording: null,
+      putAwayOfferId: null,
       attentionRecordings: [],
       runtimeActive: false,
       ownedRecordingId: null,
@@ -627,8 +637,10 @@ export class CaptureController {
   openRecording = async (recordingId: RecordingId | null) => {
     const ticket = ++this.navigationTicket;
     // No offer over this tab's own capture action (notably a permission prompt
-    // during Resume); that action looks again itself when it ends.
-    if (!recordingId || this.runtime || this.state.status === "starting" ||
+    // during Resume); that action looks again itself when it ends. What a failed
+    // Stop left is offered again on its own page, like any other.
+    const owned = this.getOwnedRecordingId();
+    if (!recordingId || (owned && owned !== recordingId) || this.state.status === "starting" ||
       this.state.status === "finalizing") return;
     await this.refreshPausedRecording({
       recordingId,
@@ -642,7 +654,46 @@ export class CaptureController {
    * again, since passive checks keep an offer but never make one.
    */
   dismissRecoveryOffer = () => {
-    this.setState({ pausedRecording: null });
+    this.offerPutAwayAt = this.captureActionTicket;
+    this.setState({ pausedRecording: null, putAwayOfferId: this.state.pausedRecording?.id ?? null });
+  };
+
+  /**
+   * Lets go of the capture a failed Stop left in this tab if it has ended
+   * elsewhere since. Only the server can say, and asked to pause a paused
+   * capture it changes nothing. A pause still owed finds out by itself.
+   * Resolves with whether this very pause found that.
+   */
+  private releaseIfEndedElsewhere = async (): Promise<boolean> => {
+    if (!this.runtime || this.state.status !== "paused" || this.unconfirmedPause) return false;
+    this.unconfirmedPause = owePause(this.runtime.recordingId);
+    return isEndedForThisTab(await this.sendServerPause({ drainFirst: false }));
+  };
+
+  /**
+   * What a Start does first in a tab that still holds a capture, which only a
+   * failed stop or discard leaves enabled: until the pause reaches the server
+   * and the recording is offered, or once the user put that offer away. It
+   * offers the recording again, or says why nothing starts.
+   *
+   * Resolves with whether the capture has ended elsewhere, so that Start can go
+   * on. An action begun while the server was asked has taken Start's place.
+   */
+  private clearHeldCaptureForStart = async (held: RecordingId): Promise<boolean> => {
+    let ticket = this.captureActionTicket;
+    const ended = await this.releaseIfEndedElsewhere();
+    // Letting go of the capture took a ticket itself.
+    if (ended) ticket += 1;
+    if (ticket !== this.captureActionTicket) return false;
+    const offered = await this.refreshPausedRecording(ended ? { onDemand: true } : { recordingId: held })
+      .catch(() => null);
+    if (offered || ticket !== this.captureActionTicket) return false;
+    if (!ended) {
+      this.setState({
+        error: "The last recording was not stopped or discarded. Stop or discard it from its page before starting a new one.",
+      });
+    }
+    return ended;
   };
 
   /** Closes the source question, starting and resuming nothing. */
@@ -729,21 +780,30 @@ export class CaptureController {
     if (!explicit && (this.state.status === "starting" || this.state.status === "finalizing")) {
       return this.state.pausedRecording;
     }
+    if (options.onDemand) await this.releaseIfEndedElsewhere();
     const ticket = this.captureActionTicket;
     const unfinished = await getUnfinishedCaptures();
     const captures = unfinished.filter(isLiveCaptureInProgress);
-    const attentionRecordings = await findAttentionRecordings(
+    const found = await findAttentionRecordings(
       captures, this.getOwnedRecordingId(), reclaimableCapture());
     if (ticket !== this.captureActionTicket || options.isCurrent?.() === false) {
       // An action began meanwhile and will look again itself when it ends.
       return this.state.pausedRecording;
     }
-    const ownedPause = captures.find((recording) =>
-      recording.id === this.getOwnedRecordingId() && recording.status === RecordingStatus.PAUSED);
+    if (explicit) this.offerPutAwayAt = null;
+    const putAwayOfferId = this.offerPutAwayAt === ticket ? this.state.putAwayOfferId : null;
+    const ownedPause = captures.find((recording) => recording.id === this.getOwnedRecordingId() &&
+      recording.status === RecordingStatus.PAUSED);
+    // Put away, it is shown by its badge alone.
+    const putAway = ownedPause?.id === putAwayOfferId ? ownedPause : undefined;
+    const attentionRecordings = putAway ? [...found, putAway] : found;
+    // While this tab holds a capture it can stop no other, so it offers none.
+    const request = options.onDemand && this.runtime
+      ? { recordingId: this.runtime.recordingId } : options;
     // Read the current offer at completion, so a passive check that finishes
     // after an explicit one keeps what it offered.
-    const decision = ownedPause ??
-      selectRecoveryOffer(attentionRecordings, this.state.pausedRecording?.id ?? null, options);
+    const decision = (putAway ? undefined : ownedPause) ??
+      selectRecoveryOffer(found, this.state.pausedRecording?.id ?? null, request);
     void this.settleAudioKeptForFinishedCaptures(unfinished);
     // A check that finds what is already shown publishes nothing: the
     // recordings list asks after every poll, and a new state re-renders each
@@ -751,8 +811,9 @@ export class CaptureController {
     const unchanged =
       JSON.stringify(decision) === JSON.stringify(this.state.pausedRecording) &&
       JSON.stringify(attentionRecordings) === JSON.stringify(this.state.attentionRecordings) &&
+      putAwayOfferId === this.state.putAwayOfferId &&
       this.state.ownedRecordingId === this.getOwnedRecordingId();
-    if (!unchanged) this.setState({ pausedRecording: decision, attentionRecordings });
+    if (!unchanged) this.setState({ pausedRecording: decision, putAwayOfferId, attentionRecordings });
     if (this.runtime || captures.length === 0) {
       this.stopCaptureRecheck();
     } else {
@@ -845,12 +906,13 @@ export class CaptureController {
   ): Promise<StartCaptureResponse> => {
     if (this.state.status === "starting" || this.state.status === "finalizing") return null;
     if (this.runtime) {
-      // Only a failed stop or discard leaves Start enabled over this tab's own
-      // capture, until its pause reaches the server and the recording is offered.
-      this.setState({
-        error: "The last recording was not stopped or discarded. Stop or discard it from its page before starting a new one.",
-      });
-      return null;
+      // Another click while the first still asks the server adds nothing.
+      const ticket = this.captureActionTicket;
+      if (this.startsAsking.has(ticket)) return null;
+      this.startsAsking.add(ticket);
+      const goOn = await this.clearHeldCaptureForStart(this.runtime.recordingId);
+      this.startsAsking.delete(ticket);
+      return goOn ? this.start(name, options) : null;
     }
     this.captureActionTicket += 1;
     const support = detectCaptureSupport();

@@ -45,6 +45,9 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - An import that fails because of the server, for example a full disk or a file it cannot read, no longer loses the file. Nojoin keeps it, no longer calls it unreadable, and **Retry processing** starts it again. A disk that fails partway through a file can no longer leave an import with its end missing (#1392).
 - Discarding or deleting a recording whose stop failed no longer leaves its audio file on the server (#1392).
 - When the audio cannot be saved as you stop a recording, as on a full disk, the recording stays as it was, so you can stop it again or resume it. Its audio used to be set aside and deleted after a day, and new audio could replace the start of the meeting if you resumed (#1391).
+- After a **Stop** that failed, **Not now** closes the dialog that offers the recording. It used to open again at once. **Resume** stays on the recording's page, and the recording keeps its **Paused, needs attention** badge. If it has been stopped or discarded elsewhere, **Start Meeting** in that tab now starts the new meeting, where it used to refuse until you reloaded the page (#1393).
+- During a meeting, when someone merges two speakers in another tab or on another device, an open page also updates who it shows as talking over a line. It used to take up to 15 minutes (#1393).
+- A page left open while the database is restored shows the restored transcript as soon as it reaches the server again. When the meeting went on meanwhile, it could show lines that were gone for up to 15 minutes. An edit on the open page of a finished recording then also shows the restored transcript (#1393).
 
 ### Transcription and speakers
 
@@ -87,6 +90,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - `GET /api/v1/system/models/unused` lists those unused models for an administrator, and `DELETE /api/v1/system/models/unused/{id}` deletes one, or answers 409 when it may be in use. `GET /api/v1/system/models/status` is unchanged (#1380).
 - The routes that edit a line, split it, release its locks, move it to the background or replace text take `changes_only=true`, which answers with the lines that changed instead of the whole transcript, and `after_revision` to include every change since then. The default replies are unchanged (#1377).
 - `GET /api/v1/recordings/{id}` takes `lines=false`, which leaves the transcript's lines out of the reply. The recordings lists send an `ETag` and answer `If-None-Match` with a 304 while nothing in them has changed (#1376).
+- `GET /api/v1/transcripts/{id}/utterances` and the MCP tool `get_transcript_utterances` also say when the newest event and the one named by `after_revision` were written (`revision_at`, `after_revision_at`), so that a client keeping a copy can tell when its cursor no longer holds, and which speakers were merged into which (`merged_speakers`) (#1393).
 
 ### Deployment and dependencies
 

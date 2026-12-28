@@ -481,6 +481,7 @@ def _release_the_hold(session: Session, recording_id: int) -> None:
         # Its hold was released, and a reprocess queued.
         (_finish_the_inference, RecordingStatus.QUEUED, RecordingStatus.QUEUED),
         (_release_the_hold, RecordingStatus.QUEUED, RecordingStatus.QUEUED),
+        (update_recording_status, RecordingStatus.QUEUED, RecordingStatus.QUEUED),
     ],
 )
 async def test_a_meeting_is_handed_back_under_its_transcripts_lock(

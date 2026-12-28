@@ -208,6 +208,32 @@ describe("the page after an edit's reply", () => {
     expect(mocks.getTranscript).toHaveBeenCalledTimes(1);
   });
 
+  it("reads the whole transcript when the reply counts from an event that is gone, as after a restore", async () => {
+    mocks.getTranscript.mockResolvedValue({
+      recording_id: "rec-1", revision: 7, revision_at: "2026-11-01T10:00:07", speakers: [], tombstones: [],
+      utterances: [line("u1", "First"), line("u2", "Lost")],
+    });
+    const hook = await mount();
+    const after = { ...reply(8, [line("u1", "Edited", 2)], [0, 1]), revision_at: "2026-11-01T11:00:08" };
+    const delta = { ...after, after_revision_at: "2026-11-01T11:00:07" };
+    mocks.text.mockResolvedValueOnce(delta);
+    mocks.getTranscript.mockImplementation(async (_id: string, revision?: number) =>
+      revision ? delta : { ...after, utterances: [line("u1", "Edited", 2), line("u2", "Restored")] });
+
+    await edit(hook, 0, "Edited");
+    expect(lines(hook)).toEqual(["Edited", "Restored"]);
+    expect(mocks.getTranscript.mock.calls).toEqual([["rec-1", 7], ["rec-1", undefined]]);
+
+    // The cursor of that read holds again.
+    mocks.text.mockResolvedValueOnce({
+      ...reply(9, [line("u1", "Once more", 3)], [1, 2]),
+      revision_at: "2026-11-01T11:00:09", after_revision_at: "2026-11-01T11:00:08",
+    });
+    await edit(hook, 0, "Once more");
+    expect(lines(hook)).toEqual(["Once more", "Restored"]);
+    expect(mocks.getTranscript).toHaveBeenCalledTimes(2);
+  });
+
   it("reads the transcript when the server answers an edit in full", async () => {
     const hook = await mount();
     mocks.text.mockResolvedValueOnce({ id: 1, segments: [], text: "" });
