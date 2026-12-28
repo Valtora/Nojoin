@@ -56,7 +56,8 @@ interface RunFailure {
 /**
  * Why the last run failed, above the transcript. Only the owner can reprocess
  * a meeting, so only the owner is offered Retry processing; anyone else it is
- * shared with is told who can.
+ * shared with is told who can. Nobody is once the server has nothing to retry
+ * with: the reason says what to do instead.
  */
 function RunFailureNotice({ failure, processed, recording, onRetry }: {
   failure: RunFailure;
@@ -69,7 +70,7 @@ function RunFailureNotice({ failure, processed, recording, onRetry }: {
     <div className="min-w-0 space-y-1">
       <p className="font-semibold">{failure.title}</p>
       {failure.reason ? <p className="wrap-anywhere">{failure.reason}</p> : null}
-      {ownsRecording(recording) ? (
+      {recording.can_retry === false ? null : ownsRecording(recording) ? (
         <Button
           size="sm"
           className="mt-2"
@@ -352,7 +353,7 @@ export default function TranscriptSection({
     }
     : null;
   const shownFailure = failure ?? processedWithProblem;
-  const retryable = shownFailure !== null;
+  const retryable = shownFailure !== null && recording.can_retry !== false;
   const [retrying, setRetrying] = useState(false);
   // A retry started elsewhere ends the failure: the dialog does not come
   // back with the next one.

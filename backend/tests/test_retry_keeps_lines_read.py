@@ -17,7 +17,7 @@ from sqlalchemy import Engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlmodel import Session, select
 
-from backend.api.v1.endpoints.recordings import routes_actions, routes_query
+from backend.api.v1.endpoints.recordings import helpers, routes_actions, routes_query
 from backend.models.pipeline import TranscriptUtterance, TranscriptUtteranceState
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.recording_public import RecordingPublicRead
@@ -123,7 +123,7 @@ def test_a_failed_first_pass_keeps_its_lines_until_the_retry_publishes(
     failed_status: str,
 ) -> None:
     engine, recording_id, _ = publication_database
-    monkeypatch.setattr(routes_actions, "_recording_has_audio", lambda recording: True)
+    monkeypatch.setattr(helpers, "_recording_has_audio", lambda recording: True)
     _set(engine, recording_id, RecordingStatus.ERROR, failed_status)
     assert _keeps(_read(engine, recording_id)) is True
 

@@ -140,7 +140,7 @@ def test_retry_resets_generated_products_in_place(
     transcript_id = _seed_generated_products(
         engine, recording_id, RecordingStatus.ERROR
     )
-    monkeypatch.setattr(routes_actions, "_recording_has_audio", lambda recording: True)
+    monkeypatch.setattr(helpers, "_recording_has_audio", lambda recording: True)
     asyncio.run(_reprocess(engine, recording_id))
     with Session(engine) as session:
         transcript = _load_transcript(session, recording_id)
@@ -211,7 +211,7 @@ def test_a_retry_ends_the_last_notes_run_and_keeps_only_its_notes(
             transcript.set_notes_error_message("The AI provider did not answer.")
         session.add(transcript)
         session.commit()
-    monkeypatch.setattr(routes_actions, "_recording_has_audio", lambda recording: True)
+    monkeypatch.setattr(helpers, "_recording_has_audio", lambda recording: True)
     asyncio.run(_reprocess(engine, recording_id))
     with Session(engine) as session:
         transcript = _load_transcript(session, recording_id)
@@ -251,7 +251,7 @@ def test_retrying_a_restored_failed_reprocess_starts_from_no_speakers(
             session.add(line)
         session.commit()
         assert session.exec(select(RecordingSpeaker)).first() is not None
-    monkeypatch.setattr(routes_actions, "_recording_has_audio", lambda recording: True)
+    monkeypatch.setattr(helpers, "_recording_has_audio", lambda recording: True)
     asyncio.run(_reprocess(engine, recording_id))
     with Session(engine) as session:
         transcript = _load_transcript(session, recording_id)
@@ -317,7 +317,7 @@ def test_retrying_a_failed_first_pass_keeps_the_work_done_on_live_lines(
     assert set(texts) == {"corrected", "middle", "last"}
     assert speakers
 
-    monkeypatch.setattr(routes_actions, "_recording_has_audio", lambda recording: True)
+    monkeypatch.setattr(helpers, "_recording_has_audio", lambda recording: True)
     # The retry can fail too, so the work has to outlive more than one.
     for _ in range(2):
         _fail_first_pass(engine, recording_id)

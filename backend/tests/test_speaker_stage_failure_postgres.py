@@ -21,7 +21,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import Engine, event
 from sqlmodel import Session, select
 
-from backend.api.v1.endpoints.recordings import routes_actions
+from backend.api.v1.endpoints.recordings import helpers
 from backend.core.exceptions import AudioProcessingError
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.speaker import RecordingSpeaker
@@ -350,7 +350,7 @@ def test_retry_processing_replaces_the_lines_of_a_failed_speaker_stage(
         )
     _assert_every_read_shows(engine, recording_id, FINAL_TEXTS)
     first_run = _transcript_view(engine, recording_id)
-    monkeypatch.setattr(routes_actions, "_recording_has_audio", lambda recording: True)
+    monkeypatch.setattr(helpers, "_recording_has_audio", lambda recording: True)
     asyncio.run(_reprocess(engine, recording_id))
     # The failed run's words stay readable until the retry replaces them.
     _assert_every_read_shows(engine, recording_id, FINAL_TEXTS)

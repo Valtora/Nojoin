@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import Engine
 from sqlmodel import Session, select
 
-from backend.api.v1.endpoints.recordings import routes_actions
+from backend.api.v1.endpoints.recordings import helpers, routes_actions
 from backend.core.backup.format import (
     RESTORED_RECORDING_INTERRUPTED_MESSAGE,
     RESTORED_REPROCESS_INTERRUPTED_MESSAGE,
@@ -54,7 +54,7 @@ FAILED_STEP = "Speaker identification failed: voiceprints failed"
 
 @pytest.fixture(autouse=True)
 def recordings_have_audio(monkeypatch: pytest.MonkeyPatch, stub_celery_dispatch: Any):
-    monkeypatch.setattr(routes_actions, "_recording_has_audio", lambda recording: True)
+    monkeypatch.setattr(helpers, "_recording_has_audio", lambda recording: True)
 
 
 @contextmanager

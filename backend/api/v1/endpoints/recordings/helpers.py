@@ -33,6 +33,7 @@ from backend.models.recording import (
     capture_looks_stalled,
     live_capture_clause,
 )
+from backend.models.recording_public import RecordingPublicRead
 from backend.models.speaker import RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
@@ -44,7 +45,8 @@ from backend.utils.final_run_records import (
     latest_final_run_query,
     retire_earlier_runs,
 )
-from backend.utils.import_batch import RETRIED_IMPORT_STEPS
+from backend.utils.import_audio import UPLOAD_GONE_DETAIL
+from backend.utils.import_batch import JOINING_FILES_FAILED_STEP, RETRIED_IMPORT_STEPS
 from backend.utils.recording_audio_sync import (
     build_recording_audio_chunk_fields,
     find_missing_chunk_sequences,
@@ -56,6 +58,7 @@ from backend.utils.recording_audio_sync import (
 )
 from backend.utils.recording_storage import (
     RECORDING_UPLOAD_RETENTION_HOURS,
+    recording_upload_temp_dir,
 )
 from backend.utils.reprocess_publication import (
     NOTES_KEPT_ON_REQUEUE,
@@ -106,6 +109,39 @@ def _recording_has_audio(recording: Recording) -> bool:
         return os.path.getsize(audio_path) > 0
     except OSError:
         return False
+
+
+def _kept_upload_exists(recording: Recording) -> bool:
+    """Whether an import the server failed on still has the files it kept."""
+    if recording.processing_step == JOINING_FILES_FAILED_STEP:
+        folder = recording_upload_temp_dir(recording.id, create=False)
+        return any(path.is_file() for path in folder.rglob("*"))
+    audio_path = confined_recording_path(recording.audio_path)
+    return bool(audio_path and os.path.exists(audio_path))
+
+
+def _why_retry_would_fail(recording: Recording) -> str | None:
+    """Why a retry of a failed recording can only fail; None when it may work.
+
+    One with no audio left, such as an import whose file was refused, keeps the
+    reason it failed. An import the server failed on needs the files it kept.
+    """
+    if recording.processing_step in RETRIED_IMPORT_STEPS:
+        return None if _kept_upload_exists(recording) else UPLOAD_GONE_DETAIL
+    if _recording_has_audio(recording):
+        return None
+    return recording.processing_step or "This recording has no audio."
+
+
+def _say_whether_to_retry(read: RecordingPublicRead, recording: Recording) -> None:
+    """Fill ``can_retry`` on a failed recording's read, and correct a reason
+    that says its upload was kept when that has gone since."""
+    if recording.status != RecordingStatus.ERROR:
+        return
+    reason = _why_retry_would_fail(recording)
+    read.can_retry = reason is None
+    if reason is not None and read.processing_step in RETRIED_IMPORT_STEPS:
+        read.processing_step = reason
 
 
 async def revoke_recording_task(recording: Recording) -> None:

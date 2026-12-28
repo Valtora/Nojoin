@@ -341,6 +341,10 @@ class RecordingPublicRead(PublicModel):
     # None when the endpoint did not check: only the reads that load a recording
     # for display (list and detail) look at the disk.
     has_audio: Optional[bool] = None
+    # False on a failed recording that a retry can only fail on again, since
+    # nothing of its audio is left: reprocess refuses it with the reason it
+    # shows. None when it has not failed, or the endpoint did not check, as above.
+    can_retry: Optional[bool] = None
     duration_seconds: Optional[float] = None
     file_size_bytes: Optional[int] = None
     status: RecordingStatus

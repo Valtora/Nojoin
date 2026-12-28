@@ -63,6 +63,7 @@ from backend.utils import import_audio
 from backend.utils.import_audio import (
     KEEPING_AUDIO_FAILED_STEP,
     KEEPING_AUDIO_STEP,
+    UPLOAD_GONE_DETAIL,
     AudioExtractionError,
     KeptAudio,
     NoAudioStreamError,
@@ -989,6 +990,51 @@ async def test_an_upload_the_server_cannot_read_is_kept_until_a_retry(
         (PROCESS_TASK, [recording_id], {"engine_override": chosen}),
         (PROXY_TASK, [recording_id], None),
     ]
+
+
+@pytest.mark.anyio
+@needs_ffmpeg
+async def test_a_disk_that_fails_after_the_first_read_costs_no_upload(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ffprobe then sees a damaged file, which a healthy disk may show whole."""
+    _fixed_chunk_duration(monkeypatch)
+    source = env.tmp / "screen.mkv"
+    source.write_bytes(b"what a failing disk left to read")
+    recording_id = await _import(env, "import", source)
+    disk = iter([None, OSError(errno.EIO, os.strerror(errno.EIO))])
+
+    def read(path: str) -> None:
+        fault = next(disk)
+        if fault is not None:
+            raise fault
+
+    monkeypatch.setattr(import_audio, "read_through", read)
+
+    _run_task(env, recording_id)
+
+    _assert_failed_and_kept(env, source)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", ["screen.mkv", "meeting.wav"])
+async def test_an_import_whose_upload_has_gone_says_so_and_cannot_be_retried(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _fixed_chunk_duration(monkeypatch)
+    source = env.tmp / name
+    source.write_bytes(b"an upload")
+    recording_id = await _import(env, "import", source)
+    Path(_recording(env)["audio_path"]).unlink()
+
+    _run_task(env, recording_id)
+
+    _assert_failed_and_removed(env, UPLOAD_GONE_DETAIL)
+    refused = await env.client.post(
+        f"/api/v1/recordings/{_public_id(env)}/reprocess",
+        json={"transcription_backend": "whisper"},
+    )
+    assert (refused.status_code, refused.json()["detail"]) == (409, UPLOAD_GONE_DETAIL)
 
 
 def _fake_keep(calls: list[str], after=None):

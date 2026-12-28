@@ -99,7 +99,7 @@ def read_through(path: str | Path) -> None:
             pass
 
 
-def _server_can_read(path: str | Path) -> bool:
+def server_can_read(path: str | Path) -> bool:
     try:
         read_through(path)
     except OSError:
@@ -129,7 +129,7 @@ def ffmpeg_failed_on_the_server(
     if returncode == _FFMPEG_SIGNALLED_EXIT:
         return True
     if _INPUT_NOT_OPENED in stderr:
-        return not all(_server_can_read(source) for source in sources)
+        return not all(server_can_read(source) for source in sources)
     return any(marker in stderr for marker in _SERVER_FAULT_MARKERS)
 
 
@@ -142,7 +142,7 @@ def _failure(returncode: int, stderr: bytes, path: str) -> Exception:
     message = stderr.decode(errors="replace").strip()
     if killed_by_server_signal(returncode) or _server_ran_out(returncode, message):
         return ToolFailure(f"ffprobe was ended ({returncode}) on {path}: {message}")
-    if not _server_can_read(path):
+    if not server_can_read(path):
         return ToolFailure(f"The server cannot read {path} ({returncode}): {message}")
     return UnreadableMediaError(
         f"ffprobe could not read {path} ({returncode}): {message}"

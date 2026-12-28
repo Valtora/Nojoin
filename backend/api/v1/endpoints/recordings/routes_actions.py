@@ -37,7 +37,6 @@ from backend.utils.document_storage import (
 )
 from backend.utils.generation_claim import generation_active
 from backend.utils.held_processing_step import hold_processing_step
-from backend.utils.import_batch import RETRIED_IMPORT_STEPS
 from backend.utils.languages import validate_transcription_language
 from backend.utils.recording_storage import (
     delete_recording_artifacts_after_commit,
@@ -48,9 +47,9 @@ from ..edit_fence import hold_transcript_for_edit
 from .helpers import (
     _get_owned_calendar_event,
     _get_owned_recording,
-    _recording_has_audio,
     _recording_has_proxy,
     _requeue_for_processing,
+    _why_retry_would_fail,
     lock_recording_for_delete,
     revoke_recording_task,
 )
@@ -229,18 +228,10 @@ def _ensure_reprocessable(
     ):
         raise HTTPException(status_code=409, detail=REPROCESS_NOTES_GENERATING_MESSAGE)
 
-    # A failed recording with no audio left, such as an import whose file was
-    # refused, keeps the reason it failed rather than losing it to a run that
-    # can only find no audio. An import the server failed on kept its upload.
-    if (
-        recording.status == RecordingStatus.ERROR
-        and recording.processing_step not in RETRIED_IMPORT_STEPS
-        and not _recording_has_audio(recording)
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail=recording.processing_step or "This recording has no audio.",
-        )
+    if recording.status == RecordingStatus.ERROR:
+        reason = _why_retry_would_fail(recording)
+        if reason is not None:
+            raise HTTPException(status_code=409, detail=reason)
 
 
 @router.post("/{recording_id}/reprocess", response_model=RecordingPublicRead)

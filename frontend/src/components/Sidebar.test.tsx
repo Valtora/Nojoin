@@ -349,6 +349,8 @@ describe("Sidebar", () => {
       ["Rename", "Show Recording Info", "Archive", "Move to Bin"]],
     ["a failed recording", { status: RecordingStatus.ERROR },
       ["Rename", "Retry Processing", "Show Recording Info", "Archive", "Move to Bin"]],
+    ["a failed recording with no audio left", { status: RecordingStatus.ERROR, can_retry: false },
+      ["Rename", "Show Recording Info", "Archive", "Move to Bin"]],
   ] as const)("offers on %s only what the server would do (#832, #833)", async (_, state, expected) => {
     getRecordings.mockResolvedValue([{ ...recording, ...state }]);
     lastMenuItems = [];

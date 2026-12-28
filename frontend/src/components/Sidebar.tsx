@@ -701,7 +701,8 @@ export default function Sidebar() {
         ...(recording.status !== RecordingStatus.PROCESSING &&
         recording.status !== RecordingStatus.QUEUED &&
         recording.status !== RecordingStatus.UPLOADING &&
-        recording.status !== RecordingStatus.PAUSED
+        recording.status !== RecordingStatus.PAUSED &&
+        recording.can_retry !== false
           ? [
               {
                 label: "Retry Processing",
