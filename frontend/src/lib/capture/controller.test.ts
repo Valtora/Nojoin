@@ -2899,6 +2899,22 @@ describe("a capture taken over or stopped elsewhere (issues #570, #590)", () => 
       expect(apiMocks.initRecording).toHaveBeenCalledOnce();
     });
 
+    it("starts after the next stop, which says what audio was damaged", async () => {
+      const { controller } = await failedStop(capture("rec-1"));
+      notificationMocks.addNotification.mockClear();
+      apiMocks.finalizeRecordingCapture.mockResolvedValue({ id: "rec-1", status: "QUEUED", left_out_segments: 1 });
+      apiMocks.getUnfinishedCaptures.mockResolvedValue([]);
+
+      await controller.stop();
+
+      expect(notificationMocks.addNotification.mock.calls).toEqual([
+        [{ type: "warning", persistent: true, message: expect.stringMatching(/^About 2 seconds of/) }],
+      ]);
+      expect(controller.getState()).toMatchObject({ status: "idle", error: null, putAwayOfferId: null });
+      apiMocks.initRecording.mockResolvedValue({ id: "rec-3", name: "Next", capture_epoch: 1 });
+      await expect(controller.start("Next")).resolves.toMatchObject({ recordingId: "rec-3" });
+    });
+
     it("starts once the recording it held was stopped elsewhere, and says so", async () => {
       const started = await failedStop(capture("rec-1"));
       const errors: (string | null)[] = [];
