@@ -558,6 +558,13 @@ async def get_transcript_utterances(
     reflects current names, so speaker renames are visible even when no
     utterance changed.
 
+    `revision_at` says when the event behind `revision` was written, and
+    `after_revision_at` the same for the cursor you sent. If the second is
+    missing, or not the `revision_at` you got with that cursor, the events it
+    counted are gone, as after a database restore: take a full snapshot.
+    `merged_speakers` maps the label of a merged speaker to the one it is part
+    of now, for `overlapping_speakers` in utterances you hold already.
+
     Long transcripts are paged: `utterances` holds at most `limit` entries
     starting at `offset`, `total_utterances` is the full match count, and
     `next_offset` is the offset of the next page, or null when this page is

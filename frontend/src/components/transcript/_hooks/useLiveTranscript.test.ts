@@ -394,6 +394,35 @@ describe("useLiveTranscript", () => {
     expect(askedFrom().at(-1)).toBe(3);
   });
 
+  it.each(["another event has its number", "no event has it"])(
+    "reads the whole transcript once when a restore took the cursor's event and %s", async (now) => {
+      // Restored from a backup during an outage, the meeting went on: its new
+      // events passed the cursor before the page could ask again.
+      const at = (revision: number) => ({ revision_at: `event ${revision}` });
+      getTranscriptUtterances
+        .mockResolvedValueOnce({ ...buildDelta(9, [buildUtterance("a", 0, "kept", 5), buildUtterance("b", 2, "lost", 9)]), ...at(9) })
+        .mockResolvedValueOnce({ ...buildDelta(9, []), ...at(9), after_revision_at: "event 9" })
+        .mockResolvedValueOnce({
+          ...buildDelta(12, [buildUtterance("d", 6, "said last", 12)]), ...at(12),
+          ...(now === "no event has it" ? {} : { after_revision_at: "event 9, written later" }),
+        })
+        .mockResolvedValueOnce({
+          ...buildDelta(12, [buildUtterance("a", 0, "kept", 5), buildUtterance("c", 4, "said since", 8), buildUtterance("d", 6, "said last", 12)]),
+          ...at(12),
+        })
+        .mockResolvedValue({ ...buildDelta(12, []), ...at(12), after_revision_at: "event 12" });
+      const { result } = renderHook(() => useLiveTranscript(buildRecording()));
+      await flushPendingRequests();
+      await advanceOnePoll();
+      expect(askedFrom()).toEqual([undefined, 9]);
+      await advanceOnePoll();
+
+      expect(askedFrom()).toEqual([undefined, 9, 9, undefined]);
+      expect(result.current.segments.map((segment) => segment.text)).toEqual(["kept", "said since", "said last"]);
+      await advance(5 * 60_000);
+      expect(askedFrom().filter((from) => from === undefined)).toHaveLength(2);
+    });
+
   it("replaces an import's saved words by its lines, which come under other ids", async () => {
     // Opened between the words being saved and the speakers being published.
     getTranscriptUtterances
@@ -658,6 +687,69 @@ describe("useLiveTranscript", () => {
     expect(result.current.liveSpeakerNames).toEqual({});
     expect(result.current.liveSpeakerNames).toBe(empty);
   });
+  describe("when another client merges two speakers", () => {
+    const line = (id: string, start: number, speaker: string, overlapping: string[] = []) => ({
+      ...buildUtterance(id, start, `line ${id}`, 4), speaker, overlapping_speakers: overlapping,
+    });
+    const merged = { merged_speakers: { SPEAKER_02: "SPEAKER_01" } };
+    // No line of SPEAKER_02's is spoken while the first two are.
+    const before = [
+      line("a", 0, "SPEAKER_00", ["SPEAKER_02"]), line("b", 2, "SPEAKER_01", ["SPEAKER_02", "SPEAKER_00"]), line("c", 9, "SPEAKER_02"),
+    ];
+    const overlaps = (result: { current: ReturnType<typeof useLiveTranscript> }) =>
+      result.current.segments.map((segment) => segment.overlapping_speakers);
+
+    it("follows the merge in the lines it holds, with no read of the whole transcript", async () => {
+      getTranscriptUtterances
+        .mockResolvedValueOnce(buildDelta(4, before))
+        .mockResolvedValueOnce({
+          ...buildDelta(5, [line("c", 9, "SPEAKER_01"), line("d", 12, "SPEAKER_00", ["SPEAKER_01"])]), ...merged,
+        })
+        // SPEAKER_01 then joins another speaker: SPEAKER_02 goes with it.
+        .mockResolvedValue({ ...buildDelta(5, []), merged_speakers: { SPEAKER_02: "SPEAKER_03", SPEAKER_01: "SPEAKER_03" } });
+      const { result } = renderHook(() => useLiveTranscript(buildRecording()));
+      await flushPendingRequests();
+      expect(overlaps(result)).toEqual([["SPEAKER_02"], ["SPEAKER_02", "SPEAKER_00"], []]);
+
+      await advanceOnePoll();
+      expect(overlaps(result)).toEqual([["SPEAKER_01"], ["SPEAKER_00"], [], ["SPEAKER_01"]]);
+      const shown = result.current.segments[2];
+      await advanceOnePoll();
+      expect(overlaps(result)).toEqual([["SPEAKER_03"], ["SPEAKER_03", "SPEAKER_00"], [], ["SPEAKER_03"]]);
+      expect(result.current.segments[2]).toBe(shown);
+
+      await advance(5 * 60_000);
+      expect(askedFrom().filter((from) => from === undefined)).toHaveLength(1);
+    });
+
+    it("reads the whole transcript once when a merge is undone, since the lines held no longer say who it was", async () => {
+      let undone = false;
+      getTranscriptUtterances.mockImplementation(async (_id: string, afterRevision?: number) => ({
+        ...buildDelta(5, afterRevision === undefined ? [line("a", 0, "SPEAKER_00", [undone ? "SPEAKER_02" : "SPEAKER_01"])] : []),
+        ...(undone ? {} : merged),
+      }));
+      const { result } = renderHook(() => useLiveTranscript(buildRecording()));
+      await flushPendingRequests();
+      await advance(60_000);
+      undone = true;
+      await advance(3 * LIVE_TRANSCRIPT_POLL_INTERVAL_MS);
+
+      expect(overlaps(result)).toEqual([["SPEAKER_02"]]);
+      await advance(5 * 60_000);
+      expect(askedFrom().filter((from) => from === undefined)).toHaveLength(2);
+    });
+
+    it("reads nothing more when the merge undone is of nobody the lines list", async () => {
+      getTranscriptUtterances
+        .mockResolvedValueOnce({ ...buildDelta(5, [line("a", 0, "SPEAKER_01", ["SPEAKER_00"])]), ...merged })
+        .mockResolvedValue(buildDelta(5, []));
+      renderHook(() => useLiveTranscript(buildRecording()));
+      await flushPendingRequests();
+      await advance(5 * 60_000);
+      expect(askedFrom().filter((from) => from === undefined)).toHaveLength(1);
+    });
+  });
+
   it("reads a merged live label's lines as the label it joined, and a merge's answer at once", async () => {
     const line = (id: string, start: number, speaker: string, overlapping?: string[]) => ({
       ...buildUtterance(id, start, `line ${id}`, 4), speaker,

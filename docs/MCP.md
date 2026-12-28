@@ -165,7 +165,7 @@ What does not wait: a write with `notify_attendees` false, or one with nobody to
 `get_transcript_utterances` is for tools that keep their own copy of transcripts, such as a sidecar or knowledge base. Conversational assistants should use `get_transcript`.
 
 1. Poll `list_recordings` and compare each recording's `transcript_revision` and `notes_status` with the values you stored. A recording is fully processed once `status` is `PROCESSED` and `notes_status` is `completed`.
-2. Call `get_transcript_utterances` with your stored cursor as `after_revision` to receive only the changed utterances plus tombstones. Omit it for a full snapshot.
+2. Call `get_transcript_utterances` with your stored cursor as `after_revision` to receive only the changed utterances plus tombstones. Omit it for a full snapshot. Keep the `revision_at` that comes with each `revision`: when a reply's `after_revision_at` is missing or differs from the one you kept, the events your cursor counted are gone, as after a restore or a reprocess, so take a full snapshot in place of your copy.
 3. Page with `limit` (1 to 500, default 100) and `offset`. `total_utterances` is the full count, `next_offset` is null on the last page, and `tombstones` and `speakers` are complete on every page. If `revision` changes between pages, the transcript moved mid-read: restart from offset 0.
 
 Treat the cursor as opaque and the response as additive, since new fields may appear. Reprocessing replaces every utterance id, but the cursor keeps increasing. A line the user moves to the background arrives as a tombstone, and comes back as a changed utterance when they restore it.
