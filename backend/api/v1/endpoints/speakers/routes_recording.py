@@ -77,6 +77,7 @@ from .helpers import (
     _serialize_recording_speakers,
     _speaker_is_background,
 )
+from .people_split import choose_lines, chosen_lines_changed
 from .router import router
 
 logger = logging.getLogger(__name__)
@@ -894,6 +895,19 @@ async def split_local_speaker(  # noqa: PLR0913 - FastAPI dependencies are param
     if not request.segments:
         raise HTTPException(status_code=400, detail="No segments provided")
 
+    transcript = await _recording_transcript(db, recording.id)
+    chosen = choose_lines(
+        await _load_segments_for_speaker_work(
+            db, recording=recording, transcript=transcript
+        ),
+        request.segments,
+        [source_speaker],
+    )
+    if not chosen.complete or any(
+        span.recording_id != recording.public_id for span in request.segments
+    ):
+        raise chosen_lines_changed()
+
     target_label = None
     stmt = select(RecordingSpeaker).where(RecordingSpeaker.recording_id == recording.id)
     result = await db.execute(stmt)
@@ -918,48 +932,13 @@ async def split_local_speaker(  # noqa: PLR0913 - FastAPI dependencies are param
         db.add(new_rs)
         await db.flush()
 
-    stmt = select(Transcript).where(Transcript.recording_id == recording.id)
-    result = await db.execute(stmt)
-    transcript = result.scalar_one_or_none()
-
-    transcript_segments = await _load_segments_for_speaker_work(
+    await _persist_segments_for_speaker_work(
         db,
         recording=recording,
         transcript=transcript,
+        segments=chosen.moved_to(target_label),
+        chosen_ids=chosen.ids,
     )
-    if transcript and transcript_segments:
-        segments_to_move = set()
-        for s in request.segments:
-            segments_to_move.add((s.recording_id, s.start, s.end))
-
-        new_segments = []
-        segments_updated = False
-
-        for segment in transcript_segments:
-            seg_copy = dict(segment)
-            matches = False
-            for r_id, start, end in segments_to_move:
-                if (
-                    r_id == recording.public_id
-                    and abs(segment["start"] - start) < 0.01
-                    and abs(segment["end"] - end) < 0.01
-                ):
-                    matches = True
-                    break
-
-            if matches:
-                seg_copy["speaker"] = target_label
-                segments_updated = True
-
-            new_segments.append(seg_copy)
-
-        if segments_updated:
-            await _persist_segments_for_speaker_work(
-                db,
-                recording=recording,
-                transcript=transcript,
-                segments=new_segments,
-            )
 
     await db.execute(change_sequence_bump(recording.id))
     await db.commit()

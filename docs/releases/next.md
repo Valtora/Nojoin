@@ -40,6 +40,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - The final transcript of a long meeting is ready sooner: about 17 seconds sooner after 90 minutes (#1379).
 - A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
 - A speaker change made just as a reprocess starts is refused with a message instead of being accepted and then lost, and splitting a person, extracting a voiceprint or scanning for matching voices no longer holds up live text or undoes a change made meanwhile. A speech model can no longer be deleted while it is being downloaded, however long that takes (#1382).
+- **Split / Unmerge Speaker** now moves every line you choose, including one whose speaker you had set by hand, and the new person's voiceprint learns from it. Someone else's words inside a chosen line stay with them, and if the transcript has changed since you opened the list, nothing is split and a message says so (#1386).
 
 ### Meetings, tags and search
 

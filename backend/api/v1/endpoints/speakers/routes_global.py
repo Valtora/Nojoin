@@ -86,6 +86,7 @@ from .people_changes import (
     rename_person,
 )
 from .people_split import (
+    chosen_lines_changed,
     hold_split_people,
     read_meeting_split,
     split_meeting_changed,
@@ -650,6 +651,10 @@ async def split_speaker(
         )
         for rec in meetings
     }
+    if len(meetings) < len(recording_segments) or not all(
+        split.chosen.complete for split in planned.values()
+    ):
+        raise chosen_lines_changed()
     user_settings = current_user.settings or {}
     hf_token = user_settings.get("hf_token") or speakers_module.config_manager.get(
         "hf_token"
@@ -712,7 +717,8 @@ async def split_speaker(
                 db,
                 recording=rec,
                 transcript=await _recording_transcript(db, rec.id),
-                segments=split.lines_moved_to(split_label),
+                segments=split.chosen.moved_to(split_label),
+                chosen_ids=split.chosen.ids,
             )
         if len(split.originals) == 1:
             apply_split_to_original_speaker(split.originals[0], voiceprint)

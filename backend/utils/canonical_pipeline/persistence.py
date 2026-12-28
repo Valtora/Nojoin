@@ -258,6 +258,7 @@ def apply_compatibility_segment_replace(
     recording_id: int,
     segments: Sequence[dict[str, Any]],
     text_edit_ids: Collection[str] = (),
+    speaker_edit_ids: Collection[str] = (),
 ) -> list[TranscriptUtterance]:
     """Write a whole-transcript segment list onto the canonical lines.
 
@@ -265,7 +266,9 @@ def apply_compatibility_segment_replace(
     such as the one a speaker change sends back, never undoes an edit.
     ``text_edit_ids`` names the lines whose incoming text is the person's own
     edit, such as a find and replace (issue #842): their text goes through
-    the lock, and they stay locked against later passes.
+    the lock, and they stay locked against later passes. A speaker a person set
+    is kept the same way, and ``speaker_edit_ids`` names the lines the person
+    has now chosen for another, such as those of a split.
     """
     transcript = _load_transcript(session, recording_id, lock=True)
     if transcript is None:
@@ -301,6 +304,9 @@ def apply_compatibility_segment_replace(
             keeps_locked_text = (
                 old_text_locked and utterance.public_id not in text_edit_ids
             )
+            keeps_locked_speaker = (
+                old_speaker_locked and utterance.public_id not in speaker_edit_ids
+            )
             effective_segment = dict(segment)
             effective_segment["text"] = (
                 utterance.text
@@ -316,7 +322,7 @@ def apply_compatibility_segment_replace(
                 else segment.get("text_edit_source")
             )
 
-            if old_speaker_locked:
+            if keeps_locked_speaker:
                 recording_speaker = (
                     session.get(RecordingSpeaker, utterance.recording_speaker_id)
                     if utterance.recording_speaker_id is not None
@@ -348,6 +354,8 @@ def apply_compatibility_segment_replace(
             )
             effective_segment["speaker_edit_source"] = (
                 utterance.speaker_last_edit_source
+                if keeps_locked_speaker
+                else "api"
                 if old_speaker_locked
                 else segment.get("speaker_edit_source")
             )
