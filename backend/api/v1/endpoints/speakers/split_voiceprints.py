@@ -14,7 +14,6 @@ background (``line_teaches``).
 from typing import Any, List
 
 from fastapi import HTTPException
-from sqlalchemy import not_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -127,29 +126,6 @@ def apply_split_to_original_speaker(
     speaker.embedding = voiceprint.embedding
     speaker.embedding_version = voiceprint.version
     speaker.embedding_speech_seconds = voiceprint.speech_seconds
-
-
-async def speakers_uncounted_before_split(
-    db: AsyncSession, person_id: int, split_recording_ids: List[int]
-) -> set[int]:
-    """The original's speakers in the split recordings that no longer count.
-
-    Those ``counted_speaker()`` leaves out: merged into another, or with every
-    line moved to someone else. Counted, one would stop the original's one
-    speaker in a recording taking the remainder's voiceprint, and a refusal
-    of its own would keep the remainder out of the original's. The split
-    reads them before it writes the moved lines, which refreshes speaker
-    statuses: a speaker the split empties then reads inactive too, and must
-    still lose its old voiceprint (``apply_split_to_original_speaker``).
-    """
-    rows = await db.execute(
-        select(RecordingSpeaker.id).where(
-            RecordingSpeaker.global_speaker_id == person_id,
-            RecordingSpeaker.recording_id.in_(split_recording_ids),
-            not_(counted_speaker()),
-        )
-    )
-    return set(rows.scalars().all())
 
 
 async def original_links_elsewhere(

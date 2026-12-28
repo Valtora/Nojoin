@@ -24,14 +24,14 @@ from backend.utils.canonical_pipeline import (
     get_canonical_transcript_revision,
     has_active_utterances,
 )
-from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.canonical_pipeline.live_compatibility import (
     compatibility_segments,
     has_deferred_live_projection,
     prepare_live_compatibility_mutation,
 )
 
-from .helpers import TranscriptUtteranceListRead, _refuse_while_reprocess_runs
+from ..edit_fence import hold_transcript_for_edit, refuse_while_reprocess_runs
+from .helpers import TranscriptUtteranceListRead
 from .utterance_reads import read_utterances
 
 ChangesOnly = Annotated[
@@ -109,14 +109,12 @@ async def begin_edit(
     A change that stores every line itself, as a split does, needs no stored
     copy brought up to date first.
     """
-    # Refused at once if it can be, and again below: whatever held the row while
-    # this waited for it may have been a reprocess starting.
-    _refuse_while_reprocess_runs(transcript)
+    # Refused at once if it can be, rather than after waiting for the fence.
+    refuse_while_reprocess_runs(transcript)
     if db.get_bind().dialect.name == "postgresql":
         await db.execute(_COMPRESS_WITH_LZ4)
-    if await db.run_sync(_load_transcript, recording.id, lock=True) is None:
+    if await hold_transcript_for_edit(db, recording) is None:
         raise HTTPException(status_code=404, detail="Transcript not found")
-    _refuse_while_reprocess_runs(transcript)
     edit = TranscriptEdit(
         recording=recording,
         transcript=transcript,

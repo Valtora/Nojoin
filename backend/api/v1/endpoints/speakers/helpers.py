@@ -1,6 +1,6 @@
 import json
 import logging
-from typing import Any, List, Optional
+from typing import Any, List, Optional, cast
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
@@ -55,14 +55,14 @@ from backend.utils.canonical_pipeline.notes_propagation import (
     propagate_speaker_merge_to_notes,
 )
 from backend.utils.canonical_pipeline.public_ids import SegmentIdConflictError
-from backend.utils.reprocess_publication import (
-    REPROCESS_RUNNING_MESSAGE,
-    reprocess_replacement_running,
-)
 from backend.utils.speaker_name_suggestions import (
     supersede_pending_transcript_speaker_suggestions,
 )
 
+from ..edit_fence import (
+    hold_transcript_for_edit,
+    refuse_early_while_reprocess_runs,
+)
 from .split_voiceprints import background_speaker_ids, spans_that_teach
 
 logger = logging.getLogger(__name__)
@@ -143,26 +143,34 @@ async def _require_recording_speaker_mutations_supported(
 ) -> None:
     """Refuse a speaker edit on a legacy recording or one being reprocessed.
 
-    The running pass replaces the recording's speakers, names and corrections
-    when it publishes, so an edit accepted now would answer 200 and then vanish.
+    Enough on its own only for a route that saves much later and takes the
+    fence then (``hold_transcript_for_edit``). Any other calls
+    ``_begin_speaker_edit``.
     """
     if not recording_supports_unified_mutations(recording):
         raise HTTPException(
             status_code=409, detail=LEGACY_RECORDING_REPROCESS_REQUIRED_DETAIL
         )
-    transcript = (
-        await db.execute(
-            select(Transcript).where(Transcript.recording_id == recording.id)
-        )
-    ).scalar_one_or_none()
-    if reprocess_replacement_running(transcript):
-        raise HTTPException(status_code=409, detail=REPROCESS_RUNNING_MESSAGE)
+    await refuse_early_while_reprocess_runs(db, cast(int, recording.id))
+
+
+async def _begin_speaker_edit(db: AsyncSession, recording: Recording) -> None:
+    """Hold the recording's fence for one speaker edit, or refuse it with a 409.
+
+    The caller commits once, when the whole edit is made.
+    """
+    await _require_recording_speaker_mutations_supported(db, recording)
+    await hold_transcript_for_edit(db, recording)
 
 
 async def _require_recordings_support_speaker_mutations(
     db: AsyncSession,
     recording_ids: list[int],
 ) -> None:
+    """Refuse a change to several meetings when any is legacy or being reprocessed.
+
+    The caller holds each one's fence before it saves, as one meeting's edit does.
+    """
     unique_ids = sorted(
         {
             int(recording_id)
@@ -189,6 +197,8 @@ async def _require_recordings_support_speaker_mutations(
         raise HTTPException(
             status_code=409, detail=LEGACY_RECORDING_REPROCESS_REQUIRED_DETAIL
         )
+    for recording_id in unique_ids:
+        await refuse_early_while_reprocess_runs(db, recording_id)
 
 
 def _copy_transcript_segments(raw_segments) -> list[dict]:
@@ -202,21 +212,30 @@ def _copy_transcript_segments(raw_segments) -> list[dict]:
     ]
 
 
-async def _load_segments_for_speaker_work(
+def _canonical_lines_lead(recording: Recording, transcript: Transcript) -> bool:
+    """Whether speaker work reads and writes the canonical lines, not the stored copy."""
+    return (
+        settling_required(transcript)
+        or has_deferred_live_projection(transcript)
+        or recording_ready_for_canonical_backfill(recording.status)
+    )
+
+
+async def _read_segments_for_speaker_work(
     db: AsyncSession,
     *,
     recording: Recording,
     transcript: Transcript | None,
 ) -> list[dict]:
+    """The lines a voiceprint is about to be extracted from, read without the fence.
+
+    The worker can take two minutes over them, and a capture under way takes the
+    fence for every step of its live text, so nothing may hold it meanwhile. A
+    route that saves takes it once the worker has answered.
+    """
     if transcript is None:
         return []
-    if has_deferred_live_projection(transcript):
-        await db.run_sync(prepare_live_compatibility_mutation, recording.id)
-    if (
-        settling_required(transcript)
-        or has_deferred_live_projection(transcript)
-        or recording_ready_for_canonical_backfill(recording.status)
-    ):
+    if _canonical_lines_lead(recording, transcript):
         # Speaker work writes every line back, those in the background too.
         return await db.run_sync(
             lambda sync_session: build_transcript_segments_for_read(
@@ -224,6 +243,20 @@ async def _load_segments_for_speaker_work(
             )
         )
     return _copy_transcript_segments(getattr(transcript, "segments", None))
+
+
+async def _load_segments_for_speaker_work(
+    db: AsyncSession,
+    *,
+    recording: Recording,
+    transcript: Transcript | None,
+) -> list[dict]:
+    """The lines as an edit is about to write them back, under the fence."""
+    if transcript is not None and has_deferred_live_projection(transcript):
+        await db.run_sync(prepare_live_compatibility_mutation, recording.id)
+    return await _read_segments_for_speaker_work(
+        db, recording=recording, transcript=transcript
+    )
 
 
 async def _persist_segments_for_speaker_work(
@@ -235,11 +268,7 @@ async def _persist_segments_for_speaker_work(
 ) -> None:
     if transcript is None:
         return
-    if (
-        settling_required(transcript)
-        or has_deferred_live_projection(transcript)
-        or recording_ready_for_canonical_backfill(recording.status)
-    ):
+    if _canonical_lines_lead(recording, transcript):
         try:
             await db.run_sync(
                 lambda sync_session: apply_compatibility_segment_replace(
@@ -348,9 +377,8 @@ async def _merge_local_speakers(
 
     The recording may come from any pipeline: merging two people joins their
     speakers in every meeting they share. The route that merges speakers inside
-    one meeting refuses an older one itself
-    (``_require_recording_speaker_mutations_supported``). A merge the canonical
-    pipeline refuses changes nothing.
+    one meeting refuses an older one itself (``_begin_speaker_edit``). A merge
+    the canonical pipeline refuses changes nothing.
     """
     recording = await db.get(Recording, recording_id)
     transcript = await _recording_transcript(db, recording_id)
@@ -491,12 +519,8 @@ async def _spans_to_learn_from(
     A voiceprint never learns from the background (#1283), however a span was
     chosen; the sample lists offer none, so this guards the server.
     """
-    transcript = (
-        await db.execute(
-            select(Transcript).where(Transcript.recording_id == recording.id)
-        )
-    ).scalar_one_or_none()
-    lines = await _load_segments_for_speaker_work(
+    transcript = await _recording_transcript(db, recording.id)
+    lines = await _read_segments_for_speaker_work(
         db, recording=recording, transcript=transcript
     )
     return spans_that_teach(
@@ -514,12 +538,8 @@ async def _sampled_speakers(
     speaker's id. Only a line that names none gives its speaker label, which
     on an older transcript can be a display name that several speakers carry.
     """
-    transcript = (
-        await db.execute(
-            select(Transcript).where(Transcript.recording_id == recording.id)
-        )
-    ).scalar_one_or_none()
-    lines = await _load_segments_for_speaker_work(
+    transcript = await _recording_transcript(db, recording.id)
+    lines = await _read_segments_for_speaker_work(
         db, recording=recording, transcript=transcript
     )
     ids: set[int] = set()
