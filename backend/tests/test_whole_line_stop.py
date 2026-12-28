@@ -32,7 +32,7 @@ from backend.api.v1.endpoints.transcripts.helpers import (
     TranscriptUtteranceTextPatch,
 )
 from backend.models.pipeline import TranscriptUtterance
-from backend.models.recording import Recording, RecordingStatus
+from backend.models.recording import SPEAKER_INFERENCE_STEP, Recording, RecordingStatus
 from backend.models.transcript import Transcript
 from backend.tests.test_canonical_publication_fence import Database
 from backend.tests.test_canonical_publication_fence import (
@@ -248,7 +248,8 @@ def test_an_edit_waits_for_final_words_that_are_not_lines_yet(
 def test_a_bulk_save_cannot_take_out_a_line_before_the_final_words(
     publication_database: Database,
 ) -> None:
-    """They keep a line changed by hand, and would bring this one back."""
+    """They keep a line changed by hand, and would bring this one back. Once they
+    are lines it can, as while the meeting's speakers are inferred."""
     library = _capture(publication_database, CAPTURES["settling off"])
     _stop(library)
 
@@ -259,6 +260,19 @@ def test_a_bulk_save_cannot_take_out_a_line_before_the_final_words(
     assert isinstance(refused, HTTPException)
     assert refused.detail == edits.FINAL_WORDS_ON_THEIR_WAY
     assert _words(library) == SPOKEN
+
+    _publish_the_final_words(library)
+    with Session(library.engine) as session:
+        _transcript(session, library).complete_transcription()
+        recording = session.get_one(Recording, library.meetings[0].id)
+        recording.status = RecordingStatus.PROCESSING
+        recording.processing_step = SPEAKER_INFERENCE_STEP
+        session.commit()
+
+    saved = asyncio.run(_run(library, _write_all(library, lines)))
+
+    assert not isinstance(saved, HTTPException), saved.detail
+    assert _words(library) == SPOKEN[1:]
 
 
 @pytest.mark.parametrize("capture", list(CAPTURES))
