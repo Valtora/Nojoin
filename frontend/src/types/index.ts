@@ -792,6 +792,12 @@ export interface Recording extends Omit<BaseDBModel, "id"> {
    * Null when the endpoint did not check; only list and detail reads do.
    */
   has_audio?: boolean | null;
+  /**
+   * False on a failed recording with nothing left to retry with, such as an
+   * import whose file was refused. Null when it has not failed or was not
+   * checked.
+   */
+  can_retry?: boolean | null;
   duration_seconds?: number;
   file_size_bytes?: number;
   status: RecordingStatus;

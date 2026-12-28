@@ -198,6 +198,7 @@ export const hasPolledRecordingChanged = (current: Recording, polled: Recording)
   polled.has_proxy !== current.has_proxy ||
   polled.capture_playback_sequence !== current.capture_playback_sequence ||
   polled.has_audio !== current.has_audio ||
+  polled.can_retry !== current.can_retry ||
   // The live Max Speakers field follows it, so a cap set here or in another
   // tab survives the field remounting (#871).
   polled.max_speakers !== current.max_speakers ||

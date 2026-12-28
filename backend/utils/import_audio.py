@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -62,6 +64,9 @@ KEEPING_AUDIO_FAILED_STEP = (
     "The server failed while extracting this file's audio, for example because "
     "its disk is full. Nojoin kept the file: retry processing to try again."
 )
+
+# The reason once the upload itself has gone: only the user can bring it back.
+UPLOAD_GONE_DETAIL = "The upload is no longer on the server. Import it again."
 
 # Upper bound on one extraction, and on a full read of a track's packets. A
 # stream copy runs at disk speed (6.5 s for a 3.5 GB, one-hour OBS recording,
@@ -131,6 +136,12 @@ class ImportRefusedError(RuntimeError):
     detail = "This file cannot be imported."
 
 
+class UploadGoneError(ImportRefusedError):
+    """The upload is not there any more, so a retry would find nothing either."""
+
+    detail = UPLOAD_GONE_DETAIL
+
+
 class NoAudioStreamError(ImportRefusedError):
     """The file holds no audio track, or only empty ones."""
 
@@ -182,6 +193,37 @@ class KeptAudio:
     path: str
 
 
+def _read_upload(path: str) -> None:
+    try:
+        read_through(path)
+    except FileNotFoundError as exc:
+        raise UploadGoneError(str(exc)) from exc
+    except OSError as exc:
+        raise ImportServerError(str(exc)) from exc
+
+
+@contextmanager
+def reading_upload(path: str) -> Iterator[None]:
+    """Use an upload that the server can read from start to end.
+
+    ffprobe and ffmpeg take a disk that fails partway for the end of the file
+    and report success, so part of the audio would be kept as all of it. When
+    the import fails, the upload is read again: the disk may have failed only
+    after the first time, and a file is refused, and deleted, for its own
+    faults alone.
+
+    Raises:
+        UploadGoneError: the upload is not there.
+        ImportServerError: the server cannot read it.
+    """
+    _read_upload(path)
+    try:
+        yield
+    except (ImportRefusedError, ImportServerError):
+        _read_upload(path)
+        raise
+
+
 class _OutputPlan(NamedTuple):
     suffix: str
     codec_arguments: list[str]
@@ -200,18 +242,19 @@ class _CopyChangedCodec(RuntimeError):
 def keep_imported_audio(source_path: str, work_dir: Path) -> KeptAudio:
     """Return what to store as an import's ``audio_path``.
 
-    A file in one of ``AUDIO_ONLY_SUFFIXES`` is kept unchanged without being
-    probed. A media container, or any other file that carries video, has one
-    audio track extracted to a new audio-only file in ``work_dir``, and once
-    that file verifies (one audio stream, as long as the source track) its path
-    is returned for the caller to move into place. ``work_dir``, created if
-    need be, is the recording's temp directory: a caller killed mid-extraction
-    leaves an ffmpeg that runs on to the end, and its file is removed with the
-    recording or by the daily sweep. ``source_path`` is never deleted here: the caller deletes it once it has stored the new path,
-    so a caller that cannot store it loses nothing
-    (``keep_imported_audio_task``). Any other file is kept unchanged,
-    including an audio-only file with several tracks and a non-container file
-    ffprobe cannot read, both of which import has always stored as uploaded.
+    A file in one of ``AUDIO_ONLY_SUFFIXES`` is read once and kept unchanged,
+    without being probed. A media container, or any other file that carries
+    video, has one audio track extracted to a new audio-only file in
+    ``work_dir``, and once that file verifies (one audio stream, as long as the
+    source track) its path is returned for the caller to move into place.
+    ``work_dir``, created if need be, is the recording's temp directory: a
+    caller killed mid-extraction leaves an ffmpeg that runs on to the end, and
+    its file is removed with the recording or by the daily sweep.
+    ``source_path`` is never deleted here: the caller deletes it once it has
+    stored the new path, so a caller that cannot store it loses nothing
+    (``keep_imported_audio_task``). Any other file is kept unchanged, including
+    an audio-only file with several tracks and a non-container file ffprobe
+    cannot read, both of which import has always stored as uploaded.
 
     The track is the one ffmpeg selects by default, so a file is stored with
     the audio the pipeline would have decoded from it.
@@ -220,6 +263,7 @@ def keep_imported_audio(source_path: str, work_dir: Path) -> KeptAudio:
     so call it off the event loop.
 
     Raises:
+        UploadGoneError: ``source_path`` is not there.
         NoAudioStreamError: no audio track, or only empty ones.
         UnreadableAudioStreamError: the selected track's format is unreadable.
         AudioExtractionError: a container ffprobe cannot read, or an
@@ -231,32 +275,36 @@ def keep_imported_audio(source_path: str, work_dir: Path) -> KeptAudio:
     """
     if confined_recording_path(source_path) is None:
         raise ImportServerError(f"{source_path} is outside the recordings directories.")
+    with reading_upload(source_path):
+        kept = _audio_to_keep(source_path, work_dir)
+    return KeptAudio(kept)
+
+
+def _audio_to_keep(source_path: str, work_dir: Path) -> str:
+    """The path ``keep_imported_audio`` returns for a file the server can read."""
     suffix = Path(source_path).suffix.lower()
     if suffix in AUDIO_ONLY_SUFFIXES:
-        return KeptAudio(source_path)
+        return source_path
     is_container = suffix in MEDIA_CONTAINER_SUFFIXES
     try:
-        # ffprobe and ffmpeg take a disk that fails partway for the end of the
-        # file and report success, so part of the audio would be kept as all of it.
-        read_through(source_path)
         probe = probe_streams(source_path)
-    except (ToolFailure, OSError) as exc:
+    except ToolFailure as exc:
         raise ImportServerError(str(exc)) from exc
     except UnreadableMediaError as exc:
         if is_container:
             logger.warning("Refusing imported container %s: %s", source_path, exc)
             raise AudioExtractionError(str(exc)) from exc
         logger.warning("Keeping imported file %s as uploaded: %s", source_path, exc)
-        return KeptAudio(source_path)
+        return source_path
 
     streams = probe.get("streams") or []
     track = _selected_audio_track(streams, source_path)
     if not is_container and not _carries_video(streams):
-        return KeptAudio(source_path)
+        return source_path
 
     extracted = _extract_audio_track(source_path, track, probe, work_dir)
     logger.info("Kept the audio of imported file %s as %s", source_path, extracted)
-    return KeptAudio(extracted)
+    return extracted
 
 
 def _carries_video(streams: list[dict]) -> bool:

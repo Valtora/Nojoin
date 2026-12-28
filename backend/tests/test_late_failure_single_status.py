@@ -16,7 +16,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import Engine, event
 from sqlmodel import Session
 
-from backend.api.v1.endpoints.recordings import routes_actions
+from backend.api.v1.endpoints.recordings import helpers
 from backend.core.exceptions import AudioProcessingError
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.recording_public import serialize_recording
@@ -109,7 +109,7 @@ def test_a_reprocess_failing_after_it_published_reads_the_same(
     with Session(engine) as session:
         recording_id = _capture(session)
         _process(monkeypatch, session, recording_id)
-    monkeypatch.setattr(routes_actions, "_recording_has_audio", lambda recording: True)
+    monkeypatch.setattr(helpers, "_recording_has_audio", lambda recording: True)
     asyncio.run(_reprocess(engine, recording_id))
     monkeypatch.setattr(
         pipeline, "auto_link_recording", _link_fails(RuntimeError("step failed"))

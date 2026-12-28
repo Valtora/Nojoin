@@ -6,6 +6,7 @@ cases skip where ffmpeg is not installed, as the suite's other media tests do.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import random
@@ -813,3 +814,11 @@ def test_a_format_that_cannot_hold_video_is_kept_without_probing(
         str(source)
     )
     assert source.read_bytes() == b"audio"
+
+    def fail(path: str) -> None:
+        raise OSError(errno.EIO, "Input/output error", path)
+
+    # A disk that fails partway would lose the end of these too.
+    monkeypatch.setattr(import_audio, "read_through", fail)
+    with pytest.raises(ImportServerError):
+        keep_imported_audio(str(source), tmp_path)
