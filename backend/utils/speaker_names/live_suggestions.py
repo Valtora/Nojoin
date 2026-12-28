@@ -22,7 +22,7 @@ from backend.models.pipeline import TranscriptUtterance
 from backend.models.recording import Recording
 from backend.models.transcript import Transcript
 from backend.utils.canonical_pipeline import build_transcript_segments_for_read
-from backend.utils.canonical_pipeline.constants import ACTIVE_UTTERANCE_STATES
+from backend.utils.canonical_pipeline.constants import active_line_clause
 from backend.utils.live_speaker_labels import live_speaker_display_name
 from backend.utils.meeting_notes import (
     MeetingEventContext,
@@ -143,7 +143,7 @@ def has_unnamed_live_labels(session: Any, transcript: Transcript) -> bool:
     heard = session.execute(
         select(TranscriptUtterance.speaker_label)
         .where(TranscriptUtterance.recording_id == transcript.recording_id)
-        .where(col(TranscriptUtterance.state).in_(ACTIVE_UTTERANCE_STATES))
+        .where(active_line_clause())
         .distinct()
     ).scalars()
     groups = live_speaker_groups(session, transcript.recording_id)
@@ -634,7 +634,7 @@ def live_speaker_suggestions(
         session.execute(
             select(TranscriptUtterance.speaker_label)
             .where(TranscriptUtterance.recording_id == recording.id)
-            .where(col(TranscriptUtterance.state).in_(ACTIVE_UTTERANCE_STATES))
+            .where(active_line_clause())
             .where(col(TranscriptUtterance.speaker_label).in_(pending))
         ).scalars()
     )

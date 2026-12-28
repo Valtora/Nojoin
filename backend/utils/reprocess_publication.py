@@ -19,8 +19,8 @@ from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
 from backend.utils.canonical_pipeline.background_carry import hold_background_choices
 from backend.utils.canonical_pipeline.constants import (
-    ACTIVE_UTTERANCE_STATES,
     _load_transcript,
+    active_line_clause,
 )
 from backend.utils.capture_resume import durable_resume_state
 from backend.utils.final_run_records import keep_latest_final_run
@@ -88,7 +88,7 @@ def holds_unpublished_live_lines(session: Session, recording_id: int) -> bool:
     """
     lines = select(TranscriptUtterance.id).where(
         TranscriptUtterance.recording_id == recording_id,
-        col(TranscriptUtterance.state).in_(ACTIVE_UTTERANCE_STATES),
+        active_line_clause(),
     )
     published = lines.where(
         (col(TranscriptUtterance.source_kind) != "live")

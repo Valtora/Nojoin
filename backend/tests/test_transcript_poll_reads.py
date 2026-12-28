@@ -8,6 +8,7 @@ minute 180 took a second of the API per poll. The answers stay what they were.
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -22,6 +23,8 @@ from backend.models.pipeline import (
     TranscriptUtteranceEvent,
     TranscriptUtteranceState,
 )
+from backend.models.recording import Recording
+from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
 from backend.tests.test_canonical_publication_fence import Database
 from backend.tests.test_canonical_publication_fence import (
@@ -50,6 +53,22 @@ from backend.utils.canonical_pipeline.live_labels import (
     LiveLabelDecision,
     apply_live_speaker_labels,
 )
+from backend.utils.canonical_pipeline.speaker import (
+    active_recording_speaker_ids_for_read,
+)
+from backend.utils.reprocess_publication import holds_unpublished_live_lines
+from backend.utils.speaker_name_suggestions import SPEAKER_SUGGESTION_STATUS_PENDING
+from backend.utils.speaker_names.live import SURFACE_LIVE, live_speaker_names
+from backend.utils.speaker_names.live_suggestions import (
+    LIVE_SUGGESTION_ORIGIN,
+    has_unnamed_live_labels,
+    live_speaker_suggestions,
+)
+from backend.utils.speaker_names.sources import AUTHORITY, KIND_NAME, SOURCE_USER
+
+CURRENT_LINES = "ix_transcript_utterances_active"
+LINE_STATE = re.compile(r"\btranscript_utterances\.state (IN|=|!=)")
+LIVE_ONE, LIVE_TWO = "LIVE_PROVISIONAL_1", "LIVE_PROVISIONAL_2"
 
 
 def _replace(session: Session, recording_id: int, public_id: str, event: str) -> None:
@@ -355,28 +374,105 @@ def test_a_plain_read_sees_that_the_row_is_gone(
         assert _load_transcript(session, recording_id) is None
 
 
+def _read_the_transcript(session: Session, recording_id: int) -> None:
+    queries.has_active_utterances(session, recording_id)
+    queries.list_active_utterances(session, recording_id)
+    queries.count_active_utterances(session, recording_id)
+
+
+def _poll_the_page(session: Session, recording_id: int) -> None:
+    """The rest of a poll: who speaks, the live names given and those proposed."""
+    recording = session.get(Recording, recording_id)
+    transcript = _load_transcript(session, recording_id)
+    assert recording is not None and transcript is not None
+    active_recording_speaker_ids_for_read(session, recording_id)
+    assert live_speaker_names(session, recording_id) == {LIVE_ONE: "Alice Example"}
+    assert live_speaker_suggestions(session, recording, transcript) == {
+        LIVE_TWO: "Bob Example"
+    }
+
+
+def _run_a_live_step(session: Session, recording_id: int) -> None:
+    transcript = _load_transcript(session, recording_id)
+    assert transcript is not None
+    assert has_unnamed_live_labels(session, transcript)
+
+
+def _poll_a_retry(session: Session, recording_id: int) -> None:
+    assert holds_unpublished_live_lines(session, recording_id)
+
+
+@pytest.mark.parametrize(
+    ("read", "statements"),
+    [
+        (_read_the_transcript, 3),
+        (_poll_the_page, 3),
+        (_run_a_live_step, 1),
+        (_poll_a_retry, 1),
+    ],
+)
 def test_reading_current_lines_can_use_their_index_under_a_reused_plan(
     publication_database: Database,
+    read: Callable[[Session, int], None],
+    statements: int,
 ) -> None:
     """A reused plan knows no bound value, so the states must be in the text."""
     engine, recording_id, _ = publication_database
     with Session(engine) as session:
         session.execute(update(TranscriptUtterance).values(source_kind="live"))
+        _name_one_live_speaker_and_propose_another(session, recording_id)
         with _watch() as loads:
-            queries.has_active_utterances(session, recording_id)
-            queries.list_active_utterances(session, recording_id)
-            queries.count_active_utterances(session, recording_id)
+            read(session, recording_id)
+        of_lines = [sent for sent in loads.statements if LINE_STATE.search(sent)]
+        assert len(of_lines) == statements
         session.execute(text("SET LOCAL enable_seqscan = off"))
-        # The two indexes on the recording alone tie on a table this small.
-        session.execute(text("DROP INDEX ix_transcript_utterances_recording_id"))
-        assert len(loads.statements) == 3
-        for statement in loads.statements:
-            generic = re.sub(r"%\(recording_id\w*\)s", "$1", statement)
-            generic = re.sub(r"LIMIT %\(\w+\)s", "LIMIT 1", generic)
+        # The other indexes can win on a table this small.
+        for index in TranscriptUtterance.__table__.indexes:
+            if index.name != CURRENT_LINES:
+                session.execute(text(f"DROP INDEX {index.name}"))
+        for statement in of_lines:
+            bound = itertools.count(1)
+            generic = re.sub(r"LIMIT %\(\w+\)s", "LIMIT 1", statement)
+            generic = re.sub(r"%\(\w+\)s", lambda _: f"${next(bound)}", generic)
             plan = "\n".join(
                 session.connection()
                 .exec_driver_sql(f"EXPLAIN (GENERIC_PLAN) {generic}")
                 .scalars()
             )
-            assert "ix_transcript_utterances_active" in plan, plan
+            scans = re.findall(r"Scan.* on transcript_utterances", plan)
+            assert scans and plan.count(CURRENT_LINES) == len(scans), plan
         session.rollback()
+
+
+def _name_one_live_speaker_and_propose_another(
+    session: Session, recording_id: int
+) -> None:
+    lines = session.exec(select(TranscriptUtterance)).all()
+    for line, label in zip(lines, (LIVE_ONE, LIVE_TWO, LIVE_TWO), strict=True):
+        line.speaker_label = label
+        session.add(line)
+    session.add(
+        SpeakerNameEvent(
+            recording_id=recording_id,
+            kind=KIND_NAME,
+            name="Alice Example",
+            source=SOURCE_USER,
+            authority=AUTHORITY[SOURCE_USER],
+            surface=SURFACE_LIVE,
+            anchor_start_ms=0,
+            anchor_end_ms=1000,
+            anchor_label=LIVE_ONE,
+        )
+    )
+    transcript = _load_transcript(session, recording_id)
+    assert transcript is not None
+    transcript.speaker_name_suggestions = [
+        {
+            "diarization_label": LIVE_TWO,
+            "suggested_name": "Bob Example",
+            "origin": LIVE_SUGGESTION_ORIGIN,
+            "status": SPEAKER_SUGGESTION_STATUS_PENDING,
+        }
+    ]
+    session.add(transcript)
+    session.flush()
