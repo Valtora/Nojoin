@@ -308,7 +308,7 @@ The worker decides each time somebody starts to record, on what is free at that 
 | Speech model | Free GPU memory | Free host memory |
 | --- | --- | --- |
 | Parakeet `parakeet-tdt-0.6b-v3` | 6.9 GiB, so an 8 GB card with little else on it | 8.8 GiB |
-| Whisper `turbo` | 11.8 GiB, so a card with more than 12 GB | 11.3 GiB |
+| Whisper `turbo` | 5.7 GiB, so an 8 GB card | 10.9 GiB |
 
 Any other model, and a host without a GPU, keeps one process. About 6 GiB of the host memory is for final processing, with one process or two: it needs that much for a few seconds with a 90-minute recording, and more with a longer one, which is checked again before its processing starts. A memory limit on the container counts as the host's.
 

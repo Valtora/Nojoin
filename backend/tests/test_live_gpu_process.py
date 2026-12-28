@@ -169,7 +169,7 @@ def test_the_first_decision_does_not_stand_when_something_it_rests_on_changes(
     ("change", "says"),
     [
         ({"switch": "off"}, "NOJOIN_LIVE_GPU_PROCESS is off"),
-        ({"card": fit.Card(6144, 6000)}, "6144 MiB are too few"),
+        ({"card": fit.Card(4096, 4000)}, "4096 MiB are too few"),
         ({"gpu": False}, ""),
         ({"pool": PreforkPool}, "does not run with --pool=solo"),
         ({"pool": PreforkPool, "queues": ["cpu"]}, ""),

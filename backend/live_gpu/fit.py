@@ -22,18 +22,12 @@ Engine = tuple[str, str]
 # within seconds of a capture's first words and does not grow with the meetings.
 LIVE_MIB: dict[Engine, int] = {
     ("parakeet", "parakeet-tdt-0.6b-v3"): 3900,
-    ("whisper", "turbo"): 5850,
+    ("whisper", "turbo"): 3000,
 }
 # Final processing with the engine. Speaker separation alone peaks at 2,690.
 FINAL_MIB: dict[Engine, int] = {
     ("parakeet", "parakeet-tdt-0.6b-v3"): 3100,
-    ("whisper", "turbo"): 5600,
-}
-# Whisper's pair does not fit on the card it was measured on, so its two figures
-# come from separate peaks. They get as much room again as Parakeet's pair, which
-# did run side by side, left free there.
-SPARE_MIB: dict[Engine, int] = {
-    ("whisper", "turbo"): 600,
+    ("whisper", "turbo"): 2800,
 }
 # A final pass that transcribes through an endpoint runs no engine here.
 FINAL_WITHOUT_ENGINE_MIB = 2690
@@ -41,7 +35,7 @@ FINAL_WITHOUT_ENGINE_MIB = 2690
 # Whisper is built there before it moves to the card.
 LIVE_RAM_MIB: dict[Engine, int] = {
     ("parakeet", "parakeet-tdt-0.6b-v3"): 2560,
-    ("whisper", "turbo"): 5120,
+    ("whisper", "turbo"): 4700,
 }
 # What final processing adds to it at its peak. The speaker model's sound features
 # are made for the whole recording at once, so that grows with the recording.
@@ -195,7 +189,7 @@ def fits(
         return Verdict(False, "two have not been measured with this pass's engine")
     if free_mib is None:
         return Verdict(False, "the card's free memory could not be read")
-    need = live_mib + final_mib + SPARE_MIB.get(live, 0)
+    need = live_mib + final_mib
     room = (
         f"{free_mib} MiB of GPU memory is free and two need {need} "
         f"with {' '.join(live)}"

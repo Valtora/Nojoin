@@ -5,6 +5,7 @@ import contextlib
 import gc
 import logging
 import os
+import threading
 import warnings
 from collections.abc import Iterator
 from typing import Literal
@@ -13,6 +14,7 @@ import numpy as np
 import soundfile
 import torch
 import whisper
+from torch.overrides import TorchFunctionMode
 
 from ...utils.config_manager import config_manager
 from ...utils.languages import resolve_transcription_language_code
@@ -38,6 +40,8 @@ _triton_fallback_logged = False
 
 # Cache for loaded models to avoid reloading
 _model_cache = {}
+# The live process loads the model in a thread while it imports the rest.
+_load_lock = threading.Lock()
 
 # Whisper re-decodes a 30-second window by sampling at a raised temperature when
 # its greedy output fails the compression-ratio or log-probability threshold.
@@ -47,12 +51,62 @@ _model_cache = {}
 FALLBACK_SAMPLING_SEED = 0
 
 
+class _BuiltInHalf(TorchFunctionMode):
+    """What this thread builds without naming a type is in half precision."""
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = kwargs or {}
+        if func is torch.empty and kwargs.get("dtype") is None:
+            kwargs = {**kwargs, "dtype": torch.half}
+        return func(*args, **kwargs)
+
+
 def _load_model(model_size: str, device: str):
+    """Load a Whisper model, on a GPU in the precision it computes in.
+
+    ``whisper.load_model`` leaves a full-precision copy on the GPU beside the
+    checkpoint's half: 4.6 GB for turbo, whose linear and convolution layers
+    then cast their weights back to half at every use. Those layers keep them in
+    half here, which gives the same numbers. The norms and embeddings, which
+    Whisper uses in full precision, get it back.
+    """
+    on_gpu = device.startswith("cuda")
     # The root model status and preparation use, from one resolver.
     with loading(whisper_receipt(model_size)):
-        return whisper.load_model(
-            model_size, device=device, download_root=whisper_cache_root()
-        )
+        # Put together in the host's memory, in half so that it takes no more there
+        # than it did.
+        with _BuiltInHalf() if on_gpu else contextlib.nullcontext():
+            model = whisper.load_model(
+                model_size,
+                device="cpu" if on_gpu else device,
+                download_root=whisper_cache_root(),
+            )
+    if not on_gpu:
+        return model
+    for module in model.modules():
+        if not isinstance(module, torch.nn.Linear | torch.nn.Conv1d):
+            for own in (*module.parameters(recurse=False), *module.buffers(False)):
+                if own.dtype == torch.half:
+                    own.data = own.data.float()
+    return model.to(device)
+
+
+def _cached_model(model_size: str, device: str):
+    with _load_lock:
+        if model_size not in _model_cache:
+            logger.info(f"Loading Whisper model: {model_size}")
+            _model_cache[model_size] = _load_model(model_size, device)
+            logger.info(f"Whisper model {model_size} loaded successfully.")
+        return _model_cache[model_size]
+
+
+def _selected(config: dict) -> tuple[str, str]:
+    """The model size and the device ``config`` asks for."""
+    get_config = config.get if config else config_manager.get
+    device = get_config("processing_device", "auto")
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    return get_config("whisper_model_size", "base"), device
 
 
 def _transcribe_seeded(model, audio_path: str, device: str, **kwargs) -> dict:
@@ -266,6 +320,9 @@ class WhisperEngine(TranscriptionEngine):
             "precision": {"cuda": "fp16", "cpu": "fp32"}.get(device or ""),
         }
 
+    def load(self, config: dict) -> None:
+        _cached_model(*_selected(config))
+
     def transcribe(self, audio_path: str, config: dict) -> dict:
         """Transcribes the given audio file using OpenAI Whisper.
 
@@ -287,12 +344,7 @@ class WhisperEngine(TranscriptionEngine):
                 engine=self.name,
             )
 
-        get_config = config.get if config else config_manager.get
-        model_size = get_config("whisper_model_size", "base")
-        device = get_config("processing_device", "auto")
-
-        if device == "auto":
-            device = "cuda" if torch.cuda.is_available() else "cpu"
+        model_size, device = _selected(config)
 
         logger.info(
             f"Starting transcription for {audio_path} using model: {model_size}, device: {device}"
@@ -304,12 +356,7 @@ class WhisperEngine(TranscriptionEngine):
 
         model = None
         try:
-            if model_size not in _model_cache:
-                logger.info(f"Loading Whisper model: {model_size}")
-
-                _model_cache[model_size] = _load_model(model_size, device)
-                logger.info(f"Whisper model {model_size} loaded successfully.")
-            model = _model_cache[model_size]
+            model = _cached_model(model_size, device)
 
             use_fp16 = device == "cuda"
 

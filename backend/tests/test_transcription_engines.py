@@ -704,9 +704,7 @@ def test_whisper_cuda_oom_raises_and_drops_the_cached_model(monkeypatch):
 
     model_cache: dict = {}
     monkeypatch.setattr(whisper_engine, "_model_cache", model_cache)
-    monkeypatch.setattr(
-        whisper_engine.whisper, "load_model", lambda *a, **k: _OomModel()
-    )
+    monkeypatch.setattr(whisper_engine, "_load_model", lambda *a: _OomModel())
     monkeypatch.setattr(whisper_engine.os.path, "exists", lambda p: True)
     monkeypatch.setattr(whisper_engine.torch.cuda, "empty_cache", lambda: None)
 
@@ -720,6 +718,59 @@ def test_whisper_cuda_oom_raises_and_drops_the_cached_model(monkeypatch):
     assert "CUDA out of memory" in str(caught.value)
     # The failed model is dropped so the next attempt reloads from scratch.
     assert model_cache == {}
+
+
+def test_whisper_keeps_half_precision_on_a_gpu_and_computes_the_same(monkeypatch):
+    """whisper.load_model leaves turbo's weights on the GPU in full precision, and
+    its layers cast them to half at every use. They are half from the start here."""
+    import torch
+    from whisper.model import ModelDimensions, Whisper
+
+    from backend.processing.engines import whisper_engine
+
+    def built() -> Whisper:
+        return Whisper(ModelDimensions(80, 8, 16, 2, 1, 32, 8, 16, 2, 1))
+
+    torch.manual_seed(0)
+    reference = built()
+    # In half precision in the file, as Whisper publishes them.
+    checkpoint = {
+        name: torch.randn_like(value).half()
+        for name, value in reference.state_dict().items()
+    }
+    reference.load_state_dict(checkpoint)
+    asked: list[str] = []
+    in_full: set[str] = set()
+    placed: list[str] = []
+
+    def load_model(_size, device, download_root):
+        asked.append(device)
+        model = built()
+        in_full.update(n for n, p in model.named_parameters() if p.dtype != torch.half)
+        model.load_state_dict(checkpoint)
+        return model
+
+    monkeypatch.setattr(whisper_engine.whisper, "load_model", load_model)
+    monkeypatch.setattr(Whisper, "to", lambda m, device: placed.append(device) or m)
+    model = whisper_engine._load_model("turbo", "cuda")
+
+    assert (asked, placed) == (["cpu"], ["cuda"])
+    assert not in_full, "a full-precision copy was held beside the file's"
+    mel = torch.randn(1, 80, 16).half()
+    tokens = torch.tensor([[1, 2, 3]])
+    with torch.inference_mode():
+        assert torch.equal(model(mel, tokens), reference(mel, tokens))
+    in_half = {n for n, p in model.named_parameters() if p.dtype == torch.half}
+    layers = {
+        f"{name}.{own}"
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear | torch.nn.Conv1d)
+        for own, _ in module.named_parameters()
+    }
+    # Whisper itself uses the norms and embeddings in full precision.
+    assert in_half == layers
+    mask = model.decoder.mask
+    assert mask.dtype == torch.float32 and torch.equal(mask, reference.decoder.mask)
 
 
 def test_whisper_missing_audio_raises():
@@ -894,7 +945,7 @@ def test_whisper_oom_frees_the_model(monkeypatch):
         return model
 
     monkeypatch.setattr(whisper_engine, "_model_cache", {})
-    monkeypatch.setattr(whisper_engine.whisper, "load_model", _load_model)
+    monkeypatch.setattr(whisper_engine, "_load_model", _load_model)
     monkeypatch.setattr(whisper_engine.os.path, "exists", lambda p: True)
     monkeypatch.setattr(whisper_engine.torch.cuda, "empty_cache", lambda: None)
     # pytest keeps every log record, and with it the traceback.
