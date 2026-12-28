@@ -43,12 +43,17 @@ LIVE_RAM_MIB: dict[Engine, int] = {
     ("parakeet", "parakeet-tdt-0.6b-v3"): 2560,
     ("whisper", "turbo"): 4700,
 }
-# What final processing adds to it at its peak. Silence is muted in the whole
-# recording at once, so that grows with it: 2758 at 90 minutes and 4726 at 150.
-# Under two hours, loading Whisper takes more: 4084. About 500 is added to each.
-FINAL_RAM_MIB = 2700
-FINAL_RAM_MIB_A_MINUTE = 17
+# What final processing adds to it at its peak where the speaker model's features
+# have to be made for the whole recording at once: 5813 at 90 minutes and 9397 at
+# 150, and some 500 more. Made in parts it is about half (``nemotron_frontend``),
+# but nothing says beforehand which way this host takes.
+FINAL_RAM_MIB = 1000
+FINAL_RAM_MIB_A_MINUTE = 60
+# However short the recording: loading Whisper took 4084. A pass that transcribes
+# through an endpoint may load the word aligner, 3.7 GB beside the 2070 that the
+# worker holds by then.
 FINAL_RAM_MIB_AT_LEAST = 4600
+FINAL_RAM_MIB_AT_LEAST_WITHOUT_ENGINE = 6400
 # How long a recording room is kept for while none is being processed.
 USUAL_SECONDS = 90 * 60
 
@@ -81,11 +86,18 @@ def final_need_mib(engine: Engine | None) -> int | None:
     return FINAL_WITHOUT_ENGINE_MIB if engine is None else FINAL_MIB.get(engine)
 
 
-def final_ram_mib(seconds: float | None = None) -> int:
-    """What processing a recording of this length takes of the host's memory."""
+def final_ram_mib(engine: Engine | None, seconds: float | None = None) -> int:
+    """What processing a recording of this length takes of the host's memory.
+
+    None for the engine is a pass that transcribes through an endpoint.
+    """
+    at_least = (
+        FINAL_RAM_MIB_AT_LEAST_WITHOUT_ENGINE
+        if engine is None
+        else FINAL_RAM_MIB_AT_LEAST
+    )
     minutes = (seconds or USUAL_SECONDS) / 60
-    grown = FINAL_RAM_MIB + round(FINAL_RAM_MIB_A_MINUTE * minutes)
-    return max(FINAL_RAM_MIB_AT_LEAST, grown)
+    return max(at_least, FINAL_RAM_MIB + round(FINAL_RAM_MIB_A_MINUTE * minutes))
 
 
 def left_to_take(mib: int, pid: int) -> int:

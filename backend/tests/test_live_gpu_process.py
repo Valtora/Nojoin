@@ -50,7 +50,7 @@ PARAKEET = {
 ENGINE = fit.engine_of(PARAKEET)
 WHISPER = {"transcription_backend": "whisper", "whisper_model_size": "turbo"}
 BOTH_MIB = fit.LIVE_MIB[ENGINE] + fit.FINAL_MIB[ENGINE]
-RAM_MIB = fit.LIVE_RAM_MIB[ENGINE] + fit.final_ram_mib()
+RAM_MIB = fit.LIVE_RAM_MIB[ENGINE] + fit.final_ram_mib(ENGINE)
 CAPTURE = 7
 
 
@@ -96,7 +96,7 @@ def test_two_processes_only_where_both_were_measured_to_fit(
     config, final_mib, free_mib, ram_mib, two
 ) -> None:
     verdict = fit.fits(
-        config, final_mib, free_mib, fit.final_ram_mib(), lambda: ram_mib
+        config, final_mib, free_mib, fit.final_ram_mib(ENGINE), lambda: ram_mib
     )
     assert verdict.two is two
 
@@ -112,13 +112,24 @@ def test_free_memory_is_the_containers_when_its_limit_is_nearer(tmp_path) -> Non
     assert fit.read_free_ram_mib(meminfo, tmp_path) == 4096
 
 
+@pytest.mark.parametrize(
+    ("engine", "minutes", "measured"),
+    [
+        (ENGINE, 90, 5813),
+        (ENGINE, 150, 9397),
+        (("whisper", "turbo"), 1, 4084),
+        (None, 1, 2070 + 3789),
+    ],
+    ids=["90 minutes", "150 minutes", "loading Whisper", "loading the word aligner"],
+)
+def test_a_pass_is_given_the_host_memory_it_took(engine, minutes, measured) -> None:
+    assert measured + 500 < fit.final_ram_mib(engine, minutes * 60) < measured + 700
+
+
 def test_a_process_still_takes_only_what_it_does_not_hold(tmp_path) -> None:
     assert fit.left_to_take(10**6, os.getpid()) < 10**6
     assert fit.left_to_take(1, os.getpid()) == 0
     assert fit.left_to_take(5000, 2**22 + 1) == 5000  # no such process
-    # Loading Whisper took 4084 MiB, however short the recording.
-    assert fit.final_ram_mib(4 * 3600) > fit.final_ram_mib() >= fit.final_ram_mib(60)
-    assert fit.final_ram_mib(60) > 4084
 
 
 @pytest.mark.parametrize(
@@ -144,7 +155,7 @@ def test_a_meeting_that_starts_during_a_pass_leaves_the_pass_its_memory(
     )
     board = Board()
     if running is not None:
-        board.begin_pass(*running, fit.final_ram_mib())
+        board.begin_pass(*running, fit.final_ram_mib(ENGINE))
 
     assert watcher.decide(board).two is two
     assert board.loaded is two
@@ -239,7 +250,7 @@ def test_a_host_short_of_memory_says_once_what_two_would_need(
         PARAKEET,
         fit.FINAL_MIB[ENGINE],
         BOTH_MIB,
-        fit.final_ram_mib(),
+        fit.final_ram_mib(ENGINE),
         lambda: RAM_MIB - 1,
     )
     monkeypatch.setattr(watcher, "decide", lambda _board: verdict)
