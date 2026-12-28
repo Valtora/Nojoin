@@ -477,12 +477,14 @@ def _run_automatic_meeting_intelligence_stage_impl(
             # Not a notes failure: the claim is left to expire, as a lost
             # worker leaves it.
             raise
+        # First: after a failed write, a session reads nothing until it is
+        # rolled back, not even the recording's id for the log.
+        session.rollback()
         logger.error(
             "Failed to generate automatic meeting intelligence for recording %s: %s",
             recording.id,
             exc,
         )
-        session.rollback()
         _mark_notes_generation_error(
             session, recording, transcript, exc, notes_run_id=notes_run_id
         )
