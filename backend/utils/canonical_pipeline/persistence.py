@@ -10,6 +10,7 @@ from .guards import freeze_live_line, protect_text_replacement, settling_require
 from .live_compatibility import (
     capture_segment_sort_key,
     has_deferred_live_projection,
+    orders_by_capture_clock,
     store_projection,
 )
 from .projection_segments import _build_projection_segment
@@ -292,7 +293,12 @@ def apply_compatibility_segment_replace(
         recording = session.get(Recording, recording_id)
         recording_speakers = ensure_recording_speaker_aliases(session, recording_id)
         aliases = SpeakerAliases()
-        live = has_deferred_live_projection(transcript)
+        # Set by hand, or the next live label or the final pass undoes the edit.
+        marks_changes = (
+            has_deferred_live_projection(transcript)
+            or settling_required(transcript)
+            or transcript.transcript_status != "completed"
+        )
         utterances: list[TranscriptUtterance] = []
         projection_segments: list[dict[str, Any]] = []
         for index, segment in enumerate(segments):
@@ -363,11 +369,9 @@ def apply_compatibility_segment_replace(
                 else segment.get("speaker_edit_source")
             )
 
-            # Live lines use capture-clock keys so later windows can append
-            # between existing lines. An explicit edit must retain that order.
             effective_sort_key = (
                 utterance.sort_key
-                if live or (transcript.settling_state or {}).get("eligible")
+                if orders_by_capture_clock(transcript)
                 else _sort_key_for_index(index)
             )
             effective_start_ms = _segment_to_ms(segment.get("start", 0.0))
@@ -381,8 +385,7 @@ def apply_compatibility_segment_replace(
                 if recording_speaker is not None
                 else str(effective_segment.get("speaker") or UNKNOWN_SPEAKER)
             )
-            if live or settling_required(transcript):
-                # Set by hand, or the next live label or the final pass undoes it.
+            if marks_changes:
                 if effective_text != utterance.text:
                     effective_segment.update(
                         text_manually_edited=True, text_edit_source="api"

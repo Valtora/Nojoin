@@ -22,6 +22,12 @@ from backend.utils.reprocess_publication import (
     reprocess_replacement_running,
 )
 
+# A first pass stores its final words before it makes lines of them.
+FINAL_WORDS_ON_THEIR_WAY = (
+    "The final transcript of this recording is being saved. Please try again in a "
+    "moment."
+)
+
 
 def refuse_while_reprocess_runs(transcript: Transcript | None) -> None:
     """Answer an edit of a transcript that a reprocess is replacing with a 409."""

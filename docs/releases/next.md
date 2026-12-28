@@ -40,6 +40,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Changing a line's text or speaker, and **Replace All**, are about three times as fast in a long meeting (#1377).
 - The final transcript of a long meeting is ready sooner: about 17 seconds sooner after 90 minutes (#1379).
 - Splitting, merging or deleting a speaker while recording on the CPU, or with **Refine live words** off, is no longer undone by the next live text or lost when you stop (#1385).
+- A line whose speaker you had set by hand no longer shows a label such as `MANUAL_1a2b3c4d` after you delete that speaker, or merge them into another while recording (#1385).
+- An API client's find and replace, or edit of a line by its position, is no longer lost when it is made between the end of a recording and its final transcript (#1385).
 - A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
 - A speaker change made just as a reprocess starts is refused with a message instead of being accepted and then lost, and splitting a person, extracting a voiceprint or scanning for matching voices no longer holds up live text or undoes a change made meanwhile. A speech model can no longer be deleted while it is being downloaded, however long that takes (#1382).
 

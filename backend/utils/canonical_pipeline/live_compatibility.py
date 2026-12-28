@@ -2,7 +2,6 @@
 
 from collections.abc import Mapping
 from typing import Any
-from uuid import uuid4
 
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
@@ -94,10 +93,20 @@ def compatibility_segments(
     return transcript.segments or []
 
 
+def orders_by_capture_clock(transcript: Transcript) -> bool:
+    """Whether the lines of this transcript are in the order of their start times.
+
+    A capture's are, so that a later window can add a line between two others.
+    That holds past a Stop, which can fail and leave the capture to be resumed.
+    """
+    state = transcript.settling_state or {}
+    return bool(state.get("phase") or state.get("eligible"))
+
+
 def capture_segment_sort_key(transcript: Transcript, index: int, start_ms: int) -> str:
-    """Keep marked CPU and rolling lines on the same capture-clock ordering."""
-    if has_deferred_live_projection(transcript):
-        return f"{start_ms:020d}:{uuid4().hex[:8]}"
+    """The place of a new line, the ``index``-th of those there are."""
+    if orders_by_capture_clock(transcript):
+        return f"{start_ms:020d}:{index:08d}"
     return _sort_key_for_index(index)
 
 
