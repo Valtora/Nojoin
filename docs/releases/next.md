@@ -31,7 +31,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - In a long meeting, new lines reach the live transcript sooner, and the database work of each live transcription step takes about half the time it did after three hours (#1375).
 - Correcting a line during a long recording no longer makes the live transcript fall behind for the rest of the meeting (#1377).
 - Correcting a line while a long recording is paused takes effect at once instead of after several seconds, and pausing is quicker (#1383).
-- A long recording transcribed on the CPU, or with **Refine live words** off, stays quick too: after three hours, correcting a line takes effect at once instead of after three seconds, and each live transcription step no longer spends about five seconds on the database (#1384).
+- A long recording transcribed on the CPU, or with **Refine live words** off, stays quick too: after three hours, correcting a line takes effect at once instead of after three seconds, and each live transcription step no longer spends about five seconds on the database (#1385).
 - Live text shows about a second sooner after it is spoken. Three hours into a meeting, an open page downloads under 1 MB a minute instead of about 14 MB, and audio uploads no longer wait while pages read the whole transcript again (#1381).
 - While recording, the box for naming a speaker on the newest line stays open as more speech arrives. It used to close after about two seconds and lose the name (#1381).
 
@@ -39,7 +39,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 - Changing a line's text or speaker, and **Replace All**, are about three times as fast in a long meeting (#1377).
 - The final transcript of a long meeting is ready sooner: about 17 seconds sooner after 90 minutes (#1379).
-- Splitting, merging or deleting a speaker while recording on the CPU, or with **Refine live words** off, is no longer undone by the next live text or lost when you stop (#1384).
+- Splitting, merging or deleting a speaker while recording on the CPU, or with **Refine live words** off, is no longer undone by the next live text or lost when you stop (#1385).
 - A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
 - A speaker change made just as a reprocess starts is refused with a message instead of being accepted and then lost, and splitting a person, extracting a voiceprint or scanning for matching voices no longer holds up live text or undoes a change made meanwhile. A speech model can no longer be deleted while it is being downloaded, however long that takes (#1382).
 
@@ -48,7 +48,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - A long meeting opens much faster: its first lines appear without waiting for the rest, and the page no longer freezes while it loads (#1376).
 - Opening a meeting downloads far less, and a recordings list left open downloads next to nothing while no meeting changes. A browser tab in the background stops checking for changes unless a recording it shows is in progress, and catches up when you return to it (#1376).
 - Searching your meetings and opening a transcript are faster, most of all in a large library (#1375).
-- The words of a recording in which live transcription heard no speech no longer go missing from search, backups and the page if its final processing ends in an error after transcribing (#1384).
+- The words of a recording in which live transcription heard no speech no longer go missing from search, backups and the page if its final processing ends in an error after transcribing (#1385).
 
 ### Notes and AI providers
 
