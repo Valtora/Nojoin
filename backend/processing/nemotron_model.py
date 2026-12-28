@@ -19,7 +19,11 @@ from typing import Any
 
 import numpy as np
 
-from backend.processing.nemotron_frontend import CudaFrontend, check_streaming_frontend
+from backend.processing.nemotron_frontend import (
+    CudaFrontend,
+    check_streaming_frontend,
+    offline_inputs,
+)
 from backend.processing.nemotron_types import (
     NativeWindowResult,
     NemotronGeometry,
@@ -205,9 +209,7 @@ class NemotronRuntime:
             torch.inference_mode(),
             torch.autocast(device_type=self.device.split(":")[0], enabled=False),
         ):
-            inputs = self.offline_processor(
-                audio, sampling_rate=16000, is_streaming=False, return_tensors="pt"
-            )
+            inputs = offline_inputs(self.offline_processor, audio)
             if (
                 set(inputs) != {"input_features", "attention_mask"}
                 or inputs["input_features"].shape != (1, frames, 128)

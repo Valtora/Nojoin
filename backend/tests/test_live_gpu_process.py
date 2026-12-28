@@ -41,6 +41,7 @@ from backend.live_gpu import (
 from backend.live_gpu.board import LIVE_PROCESS, OPEN, WORKER, Board
 from backend.processing import live_drain_lock, live_transcribe
 from backend.processing.live_state import read_live_state, write_live_state
+from backend.utils.transcription_endpoint import ENABLED_KEY
 from backend.worker.tasks import live_handover
 
 PARAKEET = {
@@ -50,7 +51,7 @@ PARAKEET = {
 ENGINE = fit.engine_of(PARAKEET)
 WHISPER = {"transcription_backend": "whisper", "whisper_model_size": "turbo"}
 BOTH_MIB = fit.LIVE_MIB[ENGINE] + fit.FINAL_MIB[ENGINE]
-RAM_MIB = fit.LIVE_RAM_MIB[ENGINE] + fit.final_ram_mib()
+RAM_MIB = fit.LIVE_RAM_MIB[ENGINE] + fit.final_ram_mib(ENGINE)
 CAPTURE = 7
 
 
@@ -96,7 +97,7 @@ def test_two_processes_only_where_both_were_measured_to_fit(
     config, final_mib, free_mib, ram_mib, two
 ) -> None:
     verdict = fit.fits(
-        config, final_mib, free_mib, fit.final_ram_mib(), lambda: ram_mib
+        config, final_mib, free_mib, fit.final_ram_mib(ENGINE), lambda: ram_mib
     )
     assert verdict.two is two
 
@@ -112,11 +113,31 @@ def test_free_memory_is_the_containers_when_its_limit_is_nearer(tmp_path) -> Non
     assert fit.read_free_ram_mib(meminfo, tmp_path) == 4096
 
 
+@pytest.mark.parametrize(
+    ("engine", "minutes", "measured"),
+    [
+        (ENGINE, 90, 5813),
+        (ENGINE, 150, 9397),
+        (ENGINE, 30, 2813),
+        (("whisper", "turbo"), 1, 4084),
+        (None, 1, 2070 + 3789),
+    ],
+    ids=[
+        "90 minutes",
+        "150 minutes",
+        "half an hour",
+        "loading Whisper",
+        "loading the word aligner",
+    ],
+)
+def test_a_pass_is_given_the_host_memory_it_took(engine, minutes, measured) -> None:
+    assert measured + 500 < fit.final_ram_mib(engine, minutes * 60) < measured + 700
+
+
 def test_a_process_still_takes_only_what_it_does_not_hold(tmp_path) -> None:
     assert fit.left_to_take(10**6, os.getpid()) < 10**6
     assert fit.left_to_take(1, os.getpid()) == 0
     assert fit.left_to_take(5000, 2**22 + 1) == 5000  # no such process
-    assert fit.final_ram_mib(4 * 3600) > fit.final_ram_mib() > fit.final_ram_mib(60)
 
 
 @pytest.mark.parametrize(
@@ -142,10 +163,31 @@ def test_a_meeting_that_starts_during_a_pass_leaves_the_pass_its_memory(
     )
     board = Board()
     if running is not None:
-        board.begin_pass(*running, fit.final_ram_mib())
+        board.begin_pass(*running, fit.final_ram_mib(ENGINE))
 
     assert watcher.decide(board).two is two
     assert board.loaded is two
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "short_mib", "two"),
+    [(False, 0, False), (True, 0, True), (True, 1, False)],
+    ids=["an engine here", "an endpoint", "too little for its word aligner"],
+)
+def test_the_room_kept_is_that_of_the_way_final_passes_transcribe(
+    monkeypatch, endpoint, short_mib, two
+) -> None:
+    config = {**PARAKEET, ENABLED_KEY: endpoint}
+    monkeypatch.setattr(watcher.config_manager, "get_all", lambda: config)
+    # Without an engine a pass takes less of the card, and more of the host.
+    monkeypatch.setitem(fit.FINAL_RAM_MIB_AT_LEAST, None, 7000)
+    card = fit.LIVE_MIB[ENGINE] + fit.FINAL_WITHOUT_ENGINE_MIB
+    ram = fit.LIVE_RAM_MIB[ENGINE] + 7000 - short_mib
+    monkeypatch.setattr(watcher, "read_free_gpu_mib", lambda: card)
+    monkeypatch.setattr(watcher, "left_to_take", lambda mib, _pid: mib)
+    monkeypatch.setattr(watcher, "model_on_disk", lambda _config: True)
+    monkeypatch.setattr(watcher, "fits", lambda *a: fit.fits(*a, read_ram=lambda: ram))
+    assert watcher.decide(Board()).two is two
 
 
 def test_the_first_decision_does_not_stand_when_something_it_rests_on_changes(
@@ -237,7 +279,7 @@ def test_a_host_short_of_memory_says_once_what_two_would_need(
         PARAKEET,
         fit.FINAL_MIB[ENGINE],
         BOTH_MIB,
-        fit.final_ram_mib(),
+        fit.final_ram_mib(ENGINE),
         lambda: RAM_MIB - 1,
     )
     monkeypatch.setattr(watcher, "decide", lambda _board: verdict)
@@ -584,8 +626,15 @@ def test_a_live_process_that_does_not_leave_the_card_is_ended(
         ((ENGINE, 5400), fit.FINAL_MIB[ENGINE] - 1, False),
         ((("whisper", "large"), 5400), 99_999, False),
         ((ENGINE, 6 * 3600), fit.FINAL_MIB[ENGINE], False),
+        ((None, 60), fit.FINAL_WITHOUT_ENGINE_MIB, True),
     ],
-    ids=["room", "card full", "unmeasured engine", "too long for the host's memory"],
+    ids=[
+        "room",
+        "card full",
+        "unmeasured engine",
+        "too long for the host's memory",
+        "a short one through an endpoint",
+    ],
 )
 def test_a_final_pass_gets_its_memory_before_it_starts(
     probe, monkeypatch, recording, free_mib, stays
@@ -597,6 +646,8 @@ def test_a_final_pass_gets_its_memory_before_it_starts(
 
     probe.process.begin_pass(PARAKEET, *recording)
 
+    kept = fit.final_need_mib(recording[0]), fit.final_ram_mib(*recording)
+    assert probe.process.board.running_pass()[::2] == kept
     # Not before its models have left the card.
     assert probe.process.board.loaded is stays
     assert probe.process.owns_live_work() is stays

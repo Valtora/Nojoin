@@ -167,8 +167,8 @@ def room_for_two(board: Board) -> tuple[Verdict, int | None]:
     """
     config = config_manager.get_all()
     live = engine_of(config)
-    final_mib = final_need_mib(None if endpoint_enabled(config) else live)
-    final_ram = final_ram_mib()
+    final = None if endpoint_enabled(config) else live
+    final_mib, final_ram = final_need_mib(final), final_ram_mib(final)
     free_now = free_before = read_free_gpu_mib()
     running = board.running_pass()
     if running is not None:
