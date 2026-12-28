@@ -192,25 +192,31 @@ def decide(board: Board) -> Verdict:
 def watch(board: Board, call_fd: int, root: Path) -> None:
     """Return once this process has taken the live work."""
     now = time.time_ns()
-    recent = now - int(LOOK_BACK_S * 1e9)
-    # What lies in the future was there before the host's clock was set back.
-    # Taken for new, it would have this process begin and give up over and over.
+    looked_at = now - int(LOOK_BACK_S * 1e9)
+    # News is a time that differs from the last one seen, not a later one: the
+    # host's clock can be set back, and what was there before lies in the future.
     started = capture_started_at(root)
-    capture_seen = 0 if recent < started <= now else started
-    seen = {f: at if at > now else recent for f, at in upload_folders(root).items()}
+    capture_seen = 0 if looked_at < started <= now else started
+    seen = {
+        folder: at
+        for folder, at in upload_folders(root).items()
+        if not looked_at < at <= now
+    }
     changed_at = time.monotonic()
     warmth = Warmth()
     while True:
         called = wait_for_call(call_fd, WATCH_EVERY_S)
         board.beat()
         warmth.look(board)
+        now = time.time_ns()
         folders = upload_folders(root)
         started = capture_started_at(root)  # two seconds before its first chunk
         starting, capture_seen = started not in (0, capture_seen), started
-        changed = {
-            f: seen.get(f, 0) for f, at in folders.items() if at > seen.get(f, 0)
-        }
-        seen = {f: max(at, seen.get(f, 0)) for f, at in folders.items()}
+        changed = [folder for folder, at in folders.items() if seen.get(folder) != at]
+        # A folder also changes when files in it are deleted, so look for a chunk
+        # written since the last look.
+        since = looked_at - int(RENAME_S * 1e9)
+        seen, looked_at = folders, now
         if changed or called or starting:
             changed_at = time.monotonic()
         if board.owner == WORKER:
@@ -218,8 +224,7 @@ def watch(board: Board, call_fd: int, root: Path) -> None:
                 board.swap(WORKER, OPEN)
             continue
         if not (called or starting) and not any(
-            has_chunk_since(folder, since - int(RENAME_S * 1e9))
-            for folder, since in changed.items()
+            has_chunk_since(folder, since) for folder in changed
         ):
             continue
         config_manager.reload()
