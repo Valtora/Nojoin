@@ -1564,6 +1564,7 @@ async def test_a_master_that_cannot_be_built_keeps_the_segments(
     """
     from backend.api.v1.endpoints import recordings as recordings_module
     from backend.processing.browser_live_audio import BROWSER_LIVE_CHANNEL_COUNT
+    from backend.utils.browser_capture_audio import BrowserAudioFormatError
 
     set_session_cookie(client)
     init_response = await client.post(
@@ -1589,7 +1590,7 @@ async def test_a_master_that_cannot_be_built_keeps_the_segments(
     def _partial_master(paths, destination):
         masters.append(Path(destination))
         Path(destination).write_bytes(b"partial master")
-        raise RuntimeError("the master could not be written")
+        raise BrowserAudioFormatError("the segments cannot be joined")
 
     monkeypatch.setattr(
         recordings_module, "write_browser_master_audio", _partial_master
@@ -1610,7 +1611,7 @@ async def test_a_master_that_cannot_be_built_keeps_the_segments(
         headers={"Origin": TRUSTED_ORIGIN},
     )
 
-    assert finalize_response.status_code == 500
+    assert finalize_response.status_code == 400
     assert len(masters) == 1 and not masters[0].exists()
     temp_dir = _recording_temp_dir(tmp_path, recording_id, create=False)
     if move == "succeeds":

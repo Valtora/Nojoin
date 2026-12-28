@@ -4,7 +4,7 @@ import logging
 import os
 import shutil
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -428,11 +428,28 @@ def move_recording_upload_to_failed(
     return failed_path
 
 
+def unended_capture_ids(session) -> list[int]:
+    """The captures nobody has stopped or discarded, however long ago they paused.
+
+    Their audio is only in ``temp/`` until Stop joins it.
+    """
+    from backend.models.recording import Recording, live_capture_clause
+
+    return list(session.exec(select(Recording.id).where(live_capture_clause())))
+
+
 def cleanup_stale_recording_artifacts(
     *,
     max_age_hours: int = 24,
     logger: logging.Logger,
+    keep_uploads_of: Collection[int] = (),
 ) -> int:
+    """Remove what lies in ``temp/`` and ``failed/`` for longer than this.
+
+    ``keep_uploads_of`` names the recordings whose segments stay in ``temp/``
+    however old they are (``unended_capture_ids``).
+    """
+    kept = {str(recording_id) for recording_id in keep_uploads_of}
     cutoff_time = time.time() - (max_age_hours * 60 * 60)
     cleaned_count = 0
 
@@ -445,7 +462,7 @@ def cleanup_stale_recording_artifacts(
 
         for item in root.iterdir():
             try:
-                if item.stat().st_mtime >= cutoff_time:
+                if item.name in kept or item.stat().st_mtime >= cutoff_time:
                     continue
 
                 if item.is_dir():

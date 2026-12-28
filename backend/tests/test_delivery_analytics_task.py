@@ -233,8 +233,15 @@ def test_audio_outside_the_recordings_directories_counts_as_missing(
     assert payload is None
 
 
+@pytest.mark.parametrize(
+    "step",
+    [
+        "backend.processing.delivery_descriptors.analyse_delivery",
+        "backend.worker.tasks.analytics.merge_analytics_payload",  # As it is saved.
+    ],
+)
 def test_a_failure_mid_run_does_not_leave_the_transcript_generating(
-    tmp_path: Path, audio_file: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, audio_file: Path, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
     """Generating is the one state the interface cannot recover from on its own."""
     engine = _make_engine(tmp_path, "boom")
@@ -244,9 +251,7 @@ def test_a_failure_mid_run_does_not_leave_the_transcript_generating(
     def _explode(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("analysis blew up")
 
-    monkeypatch.setattr(
-        "backend.processing.delivery_descriptors.analyse_delivery", _explode
-    )
+    monkeypatch.setattr(step, _explode)
 
     result = _run(engine, monkeypatch)
 

@@ -135,6 +135,36 @@ def compute_delivery_analytics_task(recording_id: int) -> dict[str, Any]:
                         "skipped_beyond_audio": delivery["skipped_beyond_audio"],
                     }
                 )
+
+            # Merged under a row lock rather than assigned. The AI tier writes the
+            # same column from the IO lane, so assigning the whole payload here
+            # would drop its block whenever the two ran close together.
+            transcript = session.exec(
+                select(Transcript)
+                .where(Transcript.recording_id == recording_id)
+                .with_for_update()
+            ).first()
+            if transcript is None:
+                return {"status": "skipped", "reason": "transcript_not_found"}
+
+            transcript.analytics_payload = merge_analytics_payload(
+                transcript.analytics_payload,
+                {
+                    DELIVERY_KEY: delivery,
+                    "method_version": delivery["method_version"],
+                    "computed_at": utc_now().isoformat(),
+                    # The cursor this was measured against. A later cursor means the
+                    # transcript moved underneath it, which the interface reports as
+                    # stale rather than silently recomputing: rereading the audio is
+                    # work the user should ask for.
+                    "event_watermark": watermark,
+                },
+            )
+            flag_modified(transcript, "analytics_payload")
+            transcript.analytics_status = "completed"
+            transcript.analytics_error_message = None
+            session.add(transcript)
+            session.commit()
         except Exception as exc:  # noqa: BLE001 -- boundary: analytics must never fail a meeting
             logger.warning(
                 "Delivery analytics failed for recording %s: %s",
@@ -154,36 +184,6 @@ def compute_delivery_analytics_task(recording_id: int) -> dict[str, Any]:
                 session.add(transcript)
                 session.commit()
             return {"status": "error", "recording_id": recording_id}
-
-        # Merged under a row lock rather than assigned. The AI tier writes the
-        # same column from the IO lane, so assigning the whole payload here
-        # would drop its block whenever the two ran close together.
-        transcript = session.exec(
-            select(Transcript)
-            .where(Transcript.recording_id == recording_id)
-            .with_for_update()
-        ).first()
-        if transcript is None:
-            return {"status": "skipped", "reason": "transcript_not_found"}
-
-        transcript.analytics_payload = merge_analytics_payload(
-            transcript.analytics_payload,
-            {
-                DELIVERY_KEY: delivery,
-                "method_version": delivery["method_version"],
-                "computed_at": utc_now().isoformat(),
-                # The cursor this was measured against. A later cursor means the
-                # transcript moved underneath it, which the interface reports as
-                # stale rather than silently recomputing: rereading the audio is
-                # work the user should ask for.
-                "event_watermark": watermark,
-            },
-        )
-        flag_modified(transcript, "analytics_payload")
-        transcript.analytics_status = "completed"
-        transcript.analytics_error_message = None
-        session.add(transcript)
-        session.commit()
 
     return {"status": "success", "recording_id": recording_id}
 

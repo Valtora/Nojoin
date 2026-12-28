@@ -35,6 +35,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - A long recording transcribed on the CPU, or with **Refine live words** off, stays quick too: after three hours, correcting a line takes effect at once instead of after three seconds, and each live transcription step no longer spends about five seconds on the database (#1385).
 - Live text shows about a second sooner after it is spoken. Three hours into a meeting, an open page downloads under 1 MB a minute instead of about 14 MB, and audio uploads no longer wait while pages read the whole transcript again (#1381).
 - While recording, the box for naming a speaker on the newest line stays open as more speech arrives. It used to close after about two seconds and lose the name (#1381).
+- The daily clean-up no longer deletes the audio of a recording that has been paused, or cut off from its tab, for more than a day (#1391).
+- When the audio cannot be saved as you stop a recording, as on a full disk, the recording stays as it was, so you can stop it again or resume it. Its audio used to be set aside and deleted after a day, and new audio could replace the start of the meeting if you resumed (#1391).
 
 ### Transcription and speakers
 
@@ -59,6 +61,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Opening a meeting downloads far less, and a recordings list left open downloads next to nothing while no meeting changes. A browser tab in the background stops checking for changes unless a recording it shows is in progress, and catches up when you return to it (#1376).
 - Searching your meetings and opening a transcript are faster, most of all in a large library (#1375).
 - The words of a recording in which live transcription heard no speech no longer go missing from search, backups and the page if its final processing ends in an error after transcribing (#1385).
+- A failure while a meeting's delivery figures are being saved now shows as an error you can retry, instead of leaving them generating (#1391).
 
 ### Notes and AI providers
 
