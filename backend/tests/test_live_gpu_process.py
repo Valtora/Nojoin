@@ -9,6 +9,7 @@ made-up card and no models.
 
 from __future__ import annotations
 
+import ctypes
 import os
 import signal
 import subprocess
@@ -28,7 +29,14 @@ from celery.concurrency.solo import TaskPool as SoloPool
 from celery.exceptions import Ignore
 
 import backend.celery_app as celery_app_module
-from backend.live_gpu import drain, fit, watcher, worker
+from backend.live_gpu import (
+    CAPTURE_STARTED,
+    announce_capture,
+    drain,
+    fit,
+    watcher,
+    worker,
+)
 from backend.live_gpu.board import LIVE_PROCESS, OPEN, WORKER, Board
 from backend.processing import live_drain_lock, live_transcribe
 from backend.processing.live_state import read_live_state, write_live_state
@@ -44,11 +52,12 @@ RAM_MIB = fit.LIVE_RAM_MIB[ENGINE] + fit.final_ram_mib()
 CAPTURE = 7
 
 
-def _until(true: Callable[[], Any], seconds: float = 20.0) -> None:
+def _until[T](true: Callable[[], T], seconds: float = 20.0) -> T:
     end = time.monotonic() + seconds
-    while not true():
+    while not (result := true()):
         assert time.monotonic() < end, "it did not happen in time"
         time.sleep(0.01)
+    return result
 
 
 # -- two processes or one ------------------------------------------------------
@@ -133,16 +142,40 @@ def test_a_meeting_that_starts_during_a_pass_leaves_the_pass_its_memory(
     assert board.loaded is two
 
 
+def test_the_first_decision_does_not_stand_when_something_it_rests_on_changes(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(watcher.config_manager, "get_all", lambda: dict(PARAKEET))
+    monkeypatch.setattr(watcher, "read_free_gpu_mib", lambda: BOTH_MIB)
+    monkeypatch.setattr(
+        watcher, "fits", lambda *a: fit.fits(*a, read_ram=lambda: RAM_MIB)
+    )
+    # The worker alone downloads a model, so without one there is one process.
+    monkeypatch.setattr(watcher, "model_on_disk", lambda _config: False)
+    board = Board()
+    assert not watcher.decide(board).two
+
+    # A pass on an engine nobody measured begins while this one makes up its mind.
+    def look(_config: dict) -> bool:
+        board.begin_pass(None, BOTH_MIB, 0)
+        return True
+
+    monkeypatch.setattr(watcher, "model_on_disk", look)
+    assert not watcher.decide(board).two
+    assert not board.loaded
+
+
 @pytest.mark.parametrize(
     ("change", "says"),
     [
         ({"switch": "off"}, "NOJOIN_LIVE_GPU_PROCESS is off"),
         ({"card": fit.Card(6144, 6000)}, "6144 MiB are too few"),
         ({"gpu": False}, ""),
-        ({"pool": PreforkPool}, ""),
+        ({"pool": PreforkPool}, "does not run with --pool=solo"),
+        ({"pool": PreforkPool, "queues": ["cpu"]}, ""),
         ({"queues": ["cpu", "io"]}, ""),
     ],
-    ids=["forced", "small card", "no GPU", "prefork lane", "another lane"],
+    ids=["forced", "small card", "no GPU", "prefork", "CPU lane", "another lane"],
 )
 def test_the_second_process_starts_only_where_it_could_ever_run(
     monkeypatch, caplog, change, says
@@ -222,6 +255,31 @@ def test_a_host_short_of_memory_says_once_what_two_would_need(
     assert [short in message for message in caplog.messages] == [True]
 
 
+def test_live_work_is_open_again_a_minute_after_the_worker_did_the_last(
+    monkeypatch, tmp_path
+) -> None:
+    board = Board()
+    board.give_to_worker()
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(watcher.time, "monotonic", lambda: clock.now)
+    owners: list[int] = []
+
+    def wait(*_args: Any) -> bool:
+        owners.append(board.owner)
+        if len(owners) == 2:  # one more meeting, whose tasks go to the worker
+            announce_capture(tmp_path)
+            (tmp_path / "7").mkdir()
+        if len(owners) == 5:
+            raise watcher.WorkerGone
+        clock.now += watcher.QUIET_S - 1
+        return False
+
+    monkeypatch.setattr(watcher, "wait_for_call", wait)
+    with pytest.raises(watcher.WorkerGone):
+        watcher.watch(board, 0, tmp_path)
+    assert owners == [WORKER, WORKER, WORKER, WORKER, OPEN]
+
+
 # -- the second process itself -------------------------------------------------
 
 
@@ -259,6 +317,7 @@ def probe(tmp_path, monkeypatch) -> Iterator[Probe]:
     probe = Probe(tmp_path)
     monkeypatch.setenv("NOJOIN_PROBE_DIR", str(probe.orders))
     monkeypatch.setattr(worker.LiveProcess, "module", "backend.tests.live_gpu_probe")
+    monkeypatch.setattr(worker, "LOOK_FOR_STUCK_EVERY_S", 0.05)
     monkeypatch.setattr(
         drain, "queue_waiting_live_work", lambda: probe.queued.append({})
     )
@@ -301,33 +360,28 @@ def test_live_work_goes_to_the_live_process_and_its_tasks_return_at_once(
     assert probe.process.board.owner == WORKER
 
 
-@pytest.mark.parametrize("starts", [True, False], ids=["capture", "file import"])
 def test_it_gets_ready_when_a_capture_starts_and_not_when_a_file_is_sent(
-    probe, starts
+    probe,
 ) -> None:
-    folder = probe.uploads / "44"
-    looks: set[int] = set()
-
-    def left_alone() -> bool:
-        looks.add(probe.process.board._get("beat"))
-        return len(looks) > 3
-
-    if starts:
-        folder.mkdir()
-        _until(probe.serving)
-        # It never sends a chunk: once given up, its folder starts nothing again.
-        os.utime(folder, (1, 1))
-        probe.order("done")
-        _until(lambda: not probe.process.board.loaded)
-        _until(left_alone)
+    def left_alone() -> None:
+        looks: set[int] = set()
+        _until(lambda: looks.add(probe.process.board._get("beat")) or len(looks) > 3)
         assert probe.process.board.owner == OPEN
-        return
-    sent = probe.uploads / "sending"
-    sent.mkdir()
-    (sent / "0.part").write_bytes(b"audio")
-    sent.rename(folder)
-    _until(left_alone)
-    assert probe.process.board.owner == OPEN
+
+    left_alone()  # so it is watching
+    # As an import does it: the folder first, and its parts once they are sent.
+    (probe.uploads / "44").mkdir()
+    left_alone()
+    (probe.uploads / "44" / "0.part").write_bytes(b"audio")
+    left_alone()
+
+    announce_capture(probe.uploads)
+    _until(probe.serving)
+    # It never sends a chunk: once given up, its start is not news again.
+    os.utime(probe.uploads / CAPTURE_STARTED, (1, 1))
+    probe.order("done")
+    _until(lambda: not probe.process.board.loaded)
+    left_alone()
 
 
 def test_it_keeps_its_libraries_while_the_worker_does(probe, monkeypatch) -> None:
@@ -380,12 +434,30 @@ def test_the_worker_takes_over_when_the_live_process_ends(probe, order, caplog) 
     assert ("ran out of GPU memory" in caplog.text) is (order == "full")
 
 
-def test_a_stuck_live_process_is_ended(probe, monkeypatch) -> None:
+def test_a_stuck_live_process_is_ended_without_a_live_task(probe, monkeypatch) -> None:
     probe.chunk()
-    _until(probe.serving)
-    monkeypatch.setattr(worker, "STUCK_S", -1.0)
-    assert not worker.live_process_takes(CAPTURE)
-    _until(lambda: len(probe.queued) == 1)
+    stuck = _until(probe.serving)
+    os.kill(stuck, signal.SIGSTOP)
+    monkeypatch.setattr(worker, "STUCK_S", 0.5)
+    # Final processing is in a call that holds Python's lock past the limit. The
+    # worker could do no live work meanwhile, and does it afterwards.
+    ctypes.PyDLL(None).usleep(900_000)
+    _until(lambda: probe.queued)
+    assert not _alive(stuck)
+    assert probe.process.board.owner == WORKER
+
+
+def test_a_live_process_that_does_not_leave_the_card_is_ended(
+    probe, monkeypatch
+) -> None:
+    probe.chunk()
+    stuck = _until(probe.serving)
+    os.kill(stuck, signal.SIGSTOP)
+    monkeypatch.setattr(worker, "LEAVES_WITHIN_S", 0.1)
+    probe.process.leave_the_card_to_the_pass()
+    # The pass goes on with the card to itself.
+    assert not _alive(stuck)
+    assert probe.process.board.owner == WORKER
 
 
 @pytest.mark.parametrize(
@@ -633,6 +705,45 @@ def test_only_a_full_card_ends_the_live_work_of_every_meeting(lane) -> None:
         live.run()
 
 
+@pytest.fixture
+def serve(lane, monkeypatch) -> Iterator[Any]:
+    """``drain.serve`` with no models. ``serve.then`` is called at each wait."""
+    from backend.processing.engines import errors
+    from backend.utils import logging_config
+
+    monkeypatch.setattr(errors, "another_process_takes_over", False)
+    monkeypatch.setattr(drain.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(logging_config, "setup_logging", lambda: None)
+    ready: list[str] = []
+    monkeypatch.setattr(drain, "import_library", ready.append)
+    monkeypatch.setattr(drain, "load_speech_model", lambda _c: ready.append("model"))
+    config = {**PARAKEET, "enable_live_transcription": True}
+    monkeypatch.setattr(watcher.config_manager, "reload", lambda: None)
+    monkeypatch.setattr(watcher.config_manager, "get_all", lambda: dict(config))
+    lane.board.swap(OPEN, LIVE_PROCESS)
+    looks = 0
+
+    def wait(*_args: Any) -> bool:
+        nonlocal looks
+        looks += 1
+        if looks == 3:
+            raise watcher.WorkerGone
+        serve.then()
+        return False
+
+    monkeypatch.setattr(drain, "wait_for_call", wait)
+    serve = SimpleNamespace(
+        run=lambda: drain.serve(lane.board, 0, lane.root),
+        then=lambda: None,
+        board=lane.board,
+        ready=ready,
+        config=config,
+    )
+    yield serve
+    # A step that a full card ends is left for the worker to do.
+    assert errors.another_process_takes_over
+
+
 @pytest.mark.parametrize(
     ("meeting", "quiet_s", "ends"),
     [
@@ -645,51 +756,70 @@ def test_only_a_full_card_ends_the_live_work_of_every_meeting(lane) -> None:
     ],
 )
 def test_the_card_is_given_back_after_the_meetings_and_not_at_every_pause(
-    lane, monkeypatch, meeting, quiet_s, ends
+    serve, monkeypatch, meeting, quiet_s, ends
 ) -> None:
-    from backend.processing.engines import errors
-    from backend.utils import logging_config, worker_idle_recycle
+    from backend.utils import worker_idle_recycle
     from backend.worker.tasks import live_between_stages
 
     if meeting == "never sent audio":
         monkeypatch.setattr(
             live_between_stages, "newest_waiting_chunk", lambda _f: None
         )
-
-    monkeypatch.setattr(errors, "another_process_takes_over", False)
     clock = SimpleNamespace(now=1000.0)
     monkeypatch.setattr(drain.time, "monotonic", lambda: clock.now)
-    monkeypatch.setattr(drain.signal, "signal", lambda *_: None)
-    ready: list[str] = []
-    monkeypatch.setattr(drain, "import_library", ready.append)
-    monkeypatch.setattr(drain, "load_speech_model", lambda _c: ready.append("model"))
-    monkeypatch.setattr(logging_config, "setup_logging", lambda: None)
+    serve.then = lambda: setattr(clock, "now", 1000.0 + quiet_s)
     monkeypatch.setattr(
         worker_idle_recycle, "capture_in_progress", lambda: meeting != "ended"
     )
-    looks = 0
-
-    def wait(*_args: Any) -> bool:
-        nonlocal looks
-        looks += 1
-        clock.now = 1000.0 + quiet_s
-        if looks == 3:
-            raise watcher.WorkerGone
-        return False
-
-    monkeypatch.setattr(drain, "wait_for_call", wait)
-    lane.board.swap(OPEN, LIVE_PROCESS)
     if ends:
-        drain.serve(lane.board, 0, lane.root)
-        assert lane.board.owner == OPEN
+        serve.run()
+        assert serve.board.owner == OPEN
     else:
         with pytest.raises(watcher.WorkerGone):
-            drain.serve(lane.board, 0, lane.root)
-        assert lane.board.owner == LIVE_PROCESS
+            serve.run()
+        assert serve.board.owner == LIVE_PROCESS
     # All of it before the first wait, and the speech model beside the slow ones.
-    assert ready[0] == "model"
-    assert set(ready) == {"model", *watcher.FIRST_STEPS_IMPORT}
-    assert lane.board.warm
+    assert serve.ready[0] == "model"
+    assert set(serve.ready) == {"model", *watcher.FIRST_STEPS_IMPORT}
+    assert serve.board.warm
+
+
+@pytest.mark.parametrize(
+    ("change", "owner"),
+    [
+        ({"parakeet_model": "another"}, OPEN),
+        ({"enable_live_transcription": False}, OPEN),
+        (None, WORKER),
+    ],
+    ids=["another model", "live text off", "the worker wants the card"],
+)
+def test_it_stops_when_the_live_work_is_no_longer_its_own(
+    lane, serve, change, owner
+) -> None:
+    def then() -> None:
+        serve.config.update(change or {})
+        if change is None:
+            lane.board.give_to_worker()
+
+    serve.then = then
+    serve.run()
+    assert lane.board.owner == owner
+
+
+@pytest.mark.parametrize("refused", ["a step", "the speaker labels"])
+def test_a_full_card_ends_it_for_the_worker_to_take_over(
+    lane, serve, monkeypatch, refused
+) -> None:
+    if refused == "a step":
+        lane.outcomes[1] = RuntimeError("CUDA out of memory")
+    else:
+        # They catch their own failures, so only torch's count says so.
+        monkeypatch.setattr(drain, "gpu_refusals", lambda: 1)
+    with pytest.raises(SystemExit) as ended:
+        serve.run()
+    assert ended.value.code == drain.OUT_OF_MEMORY
+    # The worker reads what is left before it lets another begin.
+    assert lane.board.owner == LIVE_PROCESS
 
 
 # -- a meeting's own final pass --------------------------------------------------

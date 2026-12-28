@@ -36,6 +36,7 @@ DECIDES_WITHIN_S = 5.0
 LEAVES_WITHIN_S = 60.0
 # A live step that has lasted this long is not coming back.
 STUCK_S = 600.0
+LOOK_FOR_STUCK_EVERY_S = 30.0
 # This many failures in an hour and it stays off until the worker restarts.
 MAX_FAILURES = 3
 
@@ -53,7 +54,8 @@ class LiveProcess:
         self.call_fd: int | None = None
         self.call_lock = threading.Lock()
         self.child = self._start()
-        threading.Thread(target=self._keep, name="live-process", daemon=True).start()
+        for loop in (self._keep, self._end_when_stuck):
+            threading.Thread(target=loop, name="live-process", daemon=True).start()
 
     def _start(self) -> subprocess.Popen:
         read_fd, call_fd = os.pipe()
@@ -61,6 +63,7 @@ class LiveProcess:
         root = str(Path(__file__).resolve().parents[2])
         path = os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH")]))
         arguments = [str(self.board.fd), str(read_fd), str(self.upload_folders)]
+        self.board.beat()  # for it: its own first one comes with its first look
         try:
             child = subprocess.Popen(
                 [sys.executable, "-m", self.module, *arguments],
@@ -132,7 +135,6 @@ class LiveProcess:
             while self.board.owner == OPEN and time.monotonic() < until:
                 time.sleep(0.02)
             self.board.swap(OPEN, WORKER)
-        self.end_if_stuck()
         return self.owns_live_work()
 
     def _waiting(self, recording_id: int) -> bool:
@@ -141,10 +143,18 @@ class LiveProcess:
 
         return newest_waiting_chunk(self.upload_folders / str(recording_id)) is not None
 
-    def end_if_stuck(self) -> None:
-        if self.owns_live_work() and self.board.seconds_since_beat() > STUCK_S:
-            logger.error("The live process has not moved for %.0f s", STUCK_S)
-            self._kill()
+    def _end_when_stuck(self) -> None:
+        """End it once it no longer moves, whatever this worker is doing.
+
+        A native call of final processing that holds Python's lock delays this
+        until it returns. Nothing is lost: the worker could not have taken the
+        live work over before then.
+        """
+        while not self.stopping:
+            time.sleep(LOOK_FOR_STUCK_EVERY_S)
+            if self._alive() and self.board.seconds_since_beat() > STUCK_S:
+                logger.error("The live process has not moved for %.0f s", STUCK_S)
+                self._kill()
 
     def begin_pass(
         self,
@@ -255,12 +265,13 @@ def start_live_process(sender: Any = None, **_kwargs: Any) -> None:
     from backend.celery_app import GPU_QUEUE
     from backend.processing.onnx_providers import gpu_is_present
 
-    if not isinstance(getattr(sender, "pool", None), SoloPool):
-        return
     queues = getattr(sender.app.amqp.queues, "consume_from", None) or {}
     if GPU_QUEUE not in queues or not gpu_is_present():
         return
     one = "Live transcription shares one GPU process with final processing: %s."
+    if not isinstance(getattr(sender, "pool", None), SoloPool):
+        logger.info(one, "this worker does not run with --pool=solo")
+        return
     if fit.switched_off():
         logger.info(one, f"{fit.SWITCH_ENV} is off")
         return

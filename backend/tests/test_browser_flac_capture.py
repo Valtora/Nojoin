@@ -22,6 +22,7 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
+from backend.live_gpu import CAPTURE_STARTED
 from backend.processing.live_diarization.files import LIVE_LABEL_FILENAMES
 from backend.tests.test_live_speaker_labels_lifecycle import write_label_state
 from backend.tests.test_recording_segment_transcode import (  # noqa: F401 -- fixtures
@@ -287,6 +288,35 @@ async def test_a_flac_upload_reaches_the_live_lane_without_a_transcode(
     assert await _chunk_rows_for_recording(
         test_session_maker, recording_id=recording_id
     ) == [(0, str(upload_dir / "0.wav"))]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("full_disk", [False, True])
+async def test_only_a_capture_has_the_live_process_get_ready(
+    client: AsyncClient,
+    test_session_maker: sessionmaker,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    full_disk: bool,
+) -> None:
+    """A file import makes an upload folder too, and has no live work."""
+    set_session_cookie(client)
+    response = await client.post(
+        "/api/v1/recordings/import/chunked/init",
+        params={"filename": "quarterly-review.mp3"},
+        headers={"Origin": TRUSTED_ORIGIN},
+    )
+    assert response.status_code == 200
+    assert list(tmp_path.glob("upload-*"))
+    assert not (tmp_path / CAPTURE_STARTED).exists()
+
+    def cannot(*_args: object, **_kwargs: object) -> None:
+        raise OSError("No space left on device")
+
+    if full_disk:
+        monkeypatch.setattr(Path, "touch", cannot)
+    await _start(client, test_session_maker)
+    assert (tmp_path / CAPTURE_STARTED).exists() is not full_disk
 
 
 @pytest.mark.anyio

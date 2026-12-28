@@ -4,9 +4,9 @@
 
 It reads the upload folders itself, five times a second, and does not wait to be told:
 the worker may be deep in a native call that holds Python's lock, and that is
-when a meeting that starts needs it most. When a capture starts, a chunk arrives
-or the worker calls because it was handed a live task, it decides whose the live
-work is (``fit``). If it is this process's, it goes on to ``drain`` and does the
+when a meeting that starts needs it most. When a capture starts (``CAPTURE_STARTED``),
+a chunk arrives or the worker calls because it was handed a live task, it decides
+whose the live work is (``fit``). If it is this process's, it goes on to ``drain`` and does the
 work until the meetings are over. Then it executes its own command line again,
 which is the only way to hand back GPU memory and what the ML libraries keep.
 
@@ -26,6 +26,7 @@ import sys
 import time
 from pathlib import Path
 
+from backend.live_gpu import CAPTURE_STARTED
 from backend.live_gpu.board import LIVE_PROCESS, OPEN, WORKER, Board
 from backend.live_gpu.fit import (
     LIVE_MIB,
@@ -58,8 +59,8 @@ FIRST_STEPS_IMPORT = (
 )
 # With no chunk for this long, the live work is open for a new decision.
 QUIET_S = 60.0
-# How far back a chunk or a new folder counts as new when the watch begins, so
-# that one which landed while this process was starting is not left for the next.
+# How far back a chunk or a capture's start counts as new when the watch begins,
+# so that one which came while this process was starting is not left for the next.
 LOOK_BACK_S = 20.0
 # A chunk is written and then renamed into its folder, so it is a little older
 # than the change to the folder.
@@ -107,12 +108,11 @@ def has_chunk_since(folder: Path, since_ns: int) -> bool:
     return False
 
 
-def is_empty(folder: Path) -> bool:
+def capture_started_at(root: Path) -> int:
     try:
-        with os.scandir(folder) as entries:
-            return next(entries, None) is None
+        return (root / CAPTURE_STARTED).stat().st_mtime_ns
     except OSError:
-        return False
+        return 0  # nobody has, or an API of another version does not say
 
 
 def model_on_disk(config: dict) -> bool:
@@ -191,12 +191,8 @@ def decide(board: Board) -> Verdict:
 
 def watch(board: Board, call_fd: int, root: Path) -> None:
     """Return once this process has taken the live work."""
-    started_ns = time.time_ns() - int(LOOK_BACK_S * 1e9)
-    seen = {
-        folder: started_ns
-        for folder, changed_at in upload_folders(root).items()
-        if changed_at < started_ns or not is_empty(folder)
-    }
+    capture_seen = time.time_ns() - int(LOOK_BACK_S * 1e9)
+    seen = dict.fromkeys(upload_folders(root), capture_seen)
     changed_at = time.monotonic()
     warmth = Warmth()
     while True:
@@ -204,13 +200,13 @@ def watch(board: Board, call_fd: int, root: Path) -> None:
         board.beat()
         warmth.look(board)
         folders = upload_folders(root)
-        # Starting a capture makes its folder, two seconds before its first chunk.
-        starting = any(f not in seen and is_empty(f) for f in folders)
+        started = capture_started_at(root)  # two seconds before its first chunk
+        starting, capture_seen = started > capture_seen, max(started, capture_seen)
         changed = {
             f: seen.get(f, 0) for f, at in folders.items() if at > seen.get(f, 0)
         }
         seen = {f: max(at, seen.get(f, 0)) for f, at in folders.items()}
-        if changed or called:
+        if changed or called or starting:
             changed_at = time.monotonic()
         if board.owner == WORKER:
             if time.monotonic() - changed_at >= QUIET_S:

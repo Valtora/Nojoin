@@ -31,7 +31,7 @@ def wait_for_last_live_step(task: Task, recording_id: int) -> None:
 
     If one is still running after the wait, the task goes back to the queue as it
     was, its retries included, and the recording stays queued. Other work goes
-    first meanwhile, and a live process that is stuck is ended.
+    first meanwhile.
     """
     if wait_for_live_drain(recording_id, LIVE_STEP_WAIT_S):
         return
@@ -41,9 +41,6 @@ def wait_for_last_live_step(task: Task, recording_id: int) -> None:
         recording_id,
         LIVE_STEP_WAIT_S,
     )
-    process = live_process()
-    if process is not None:
-        process.end_if_stuck()
     task.signature_from_request(countdown=TRY_AGAIN_AFTER_S).apply_async()
     raise Ignore
 

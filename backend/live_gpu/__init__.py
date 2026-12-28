@@ -16,3 +16,24 @@ Tasks keep their one ``gpu`` queue. The live process reads the upload folders
 itself, so a live task that reaches the worker meanwhile returns at once, and a
 Compose file, an API or a worker of another version needs to know nothing of it.
 """
+
+import logging
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+# In the folder of the upload folders: when somebody last started a capture. Not
+# the upload folder itself, because a file import makes one too.
+CAPTURE_STARTED = ".capture-started"
+
+
+def announce_capture(upload_folders: Path) -> None:
+    """Have the live process get ready while the first chunk is being recorded.
+
+    Without it, that process begins when it finds the chunk.
+    """
+    try:
+        upload_folders.mkdir(parents=True, exist_ok=True)
+        (upload_folders / CAPTURE_STARTED).touch()
+    except OSError as exc:
+        logger.warning("Could not note that a capture started: %s", exc)
