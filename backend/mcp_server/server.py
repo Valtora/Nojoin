@@ -552,16 +552,17 @@ async def get_transcript_utterances(
     store the returned `revision`, and pass it back as `after_revision` on
     the next call to receive only what changed (empty lists mean up to
     date). Omit `after_revision` for a full snapshot, which always has empty
-    `tombstones`. The cursor is opaque and increases monotonically per
-    recording; it never resets, including across reprocessing, though
-    reprocessing may replace most utterance ids. The `speakers` list always
+    `tombstones`. The cursor is opaque and increases with every change, but
+    reprocessing may replace the utterances, their ids and the events it
+    counted, with no tombstones for the old ones. The `speakers` list always
     reflects current names, so speaker renames are visible even when no
     utterance changed.
 
     `revision_at` says when the event behind `revision` was written, and
     `after_revision_at` the same for the cursor you sent. If the second is
     missing, or not the `revision_at` you got with that cursor, the events it
-    counted are gone, as after a database restore: take a full snapshot.
+    counted are gone, as after reprocessing or a database restore: take a full
+    snapshot in place of your copy.
     `merged_speakers` maps the label of a merged speaker to the one it is part
     of now, for `overlapping_speakers` in utterances you hold already.
 
