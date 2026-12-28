@@ -780,21 +780,23 @@ async def delete_recording_speaker(
             transcript=transcript,
         )
         if transcript_segments:
-            updated_segments = []
-            changed = False
-            for segment in transcript_segments:
-                segment_copy = dict(segment)
-                if segment_copy.get("speaker") == diarization_label:
-                    segment_copy["speaker"] = "UNKNOWN"
-                    changed = True
-                updated_segments.append(segment_copy)
+            # A line set to the speaker by hand names nobody now either, so a
+            # later run may give it a speaker as it may any other of theirs.
+            theirs = [
+                segment
+                for segment in transcript_segments
+                if segment.get("speaker") == diarization_label
+            ]
+            for segment in theirs:
+                segment.update(speaker="UNKNOWN", speaker_manually_edited=False)
 
-            if changed:
+            if theirs:
                 await _persist_segments_for_speaker_work(
                     db,
                     recording=recording,
                     transcript=transcript,
-                    segments=updated_segments,
+                    segments=transcript_segments,
+                    chosen_ids={str(segment.get("id")) for segment in theirs},
                 )
 
         suggestion_changes = supersede_pending_transcript_speaker_suggestions(

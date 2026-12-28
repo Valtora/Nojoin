@@ -11,7 +11,9 @@ from backend.utils.canonical_pipeline import (
     refresh_transcript_projection_from_canonical,
 )
 from backend.utils.canonical_pipeline.constants import _load_transcript
-from backend.utils.canonical_pipeline.live_compatibility import lines_kept_in_rows_only
+from backend.utils.canonical_pipeline.live_compatibility import (
+    has_deferred_live_projection,
+)
 from backend.utils.capture_resume import move_capture_resume
 from backend.utils.transcript_settling import update_capture_settling_state
 
@@ -64,15 +66,15 @@ async def seal_live_settling(
 
     Stop calls this under the audio lock it already holds, before it touches
     the chunk and window rows. Publishers hold Transcript only for their short
-    publication, so the wait is brief. A capture that kept its lines in the rows
-    alone has their copy stored here, paused or not. Returns the locked
+    publication, so the wait is brief. The copy of the lines, which a capture
+    under way keeps in the rows alone, is stored here. Returns the locked
     transcript.
     """
     transcript = await db.run_sync(
         lambda session: _load_transcript(session, recording.id, lock=True)
     )
     await close_live_words(db, transcript, recording.id)
-    if transcript is not None and lines_kept_in_rows_only(transcript):
+    if transcript is not None and has_deferred_live_projection(transcript):
         await db.run_sync(refresh_transcript_projection_from_canonical, recording.id)
     update_capture_settling_state(
         transcript,

@@ -602,18 +602,17 @@ async def test_webm_upload_defers_live_sync_until_transcode_task(
 
     from backend.processing import segment_transcode as segment_transcode_module
 
-    monkeypatch.setattr(
-        segment_transcode_module,
-        "_run_ffmpeg_transcode",
-        lambda input_path, output_path: output_path.write_bytes(
-            make_wav_bytes(channels=BROWSER_LIVE_CHANNEL_COUNT)
-        ),
-    )
-
-    result = segment_transcode_module.transcode_segment_task.run(recording_id, 0)
-
     wav_path = upload_dir / "0.wav"
     webm_path = upload_dir / "0.webm"
+
+    def ffmpeg(input_path: Path, output_path: Path) -> None:
+        output_path.write_bytes(make_wav_bytes(channels=BROWSER_LIVE_CHANNEL_COUNT))
+        # The live process looks for chunks by name, so half of one has another.
+        assert not list(upload_dir.glob("*.wav"))
+
+    monkeypatch.setattr(segment_transcode_module, "_run_ffmpeg_transcode", ffmpeg)
+
+    result = segment_transcode_module.transcode_segment_task.run(recording_id, 0)
 
     assert result == {"status": "received", "segment": 0}
     assert wav_path.exists()

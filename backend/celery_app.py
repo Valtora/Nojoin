@@ -8,6 +8,7 @@ from celery.signals import setup_logging, task_postrun, task_prerun, worker_read
 
 import backend.utils.worker_idle_recycle  # noqa: F401 -- connects the idle restart's worker signals (#1054)
 from backend.core.redis import REDIS_URL
+from backend.live_gpu.worker import live_process_owns_live_work
 from backend.utils.deployment_warnings import log_deployment_warnings
 from backend.utils.logging_config import setup_logging as configure_logging
 
@@ -75,12 +76,12 @@ def _should_release_model_caches() -> bool:
     """Whether the per-task model-cache release should run.
 
     Skipped while a live capture is recording, to keep every cached model warm
-    across segments.
+    across segments, unless the live process has them (backend/live_gpu).
     """
-    return not _has_active_live_capture()
+    return live_process_owns_live_work() or not _has_active_live_capture()
 
 
-def _return_freed_memory() -> None:
+def return_freed_memory() -> None:
     """Give the pages the task freed back to the system.
 
     The worker image preloads jemalloc, which keeps them for the process until
@@ -137,7 +138,7 @@ def release_worker_model_caches() -> None:
             except Exception as exc:  # noqa: BLE001 -- boundary: CUDA cache release is housekeeping; a torch error must not fail the task
                 logger.debug("CUDA cache cleanup skipped: %s", exc)
 
-        _return_freed_memory()
+        return_freed_memory()
         logger.info("Worker model caches released.")
     except Exception as exc:  # noqa: BLE001 -- boundary: cache release is housekeeping and must never fail the task
         logger.warning("Failed to release worker model caches: %s", exc)
@@ -158,7 +159,9 @@ def reload_config_before_task(**kwargs):
 
 
 @task_postrun.connect
-def release_model_caches_after_task(**kwargs):
+def release_model_caches_after_task(task=None, **kwargs):
+    if getattr(task, "name", None) == LIVE_TASK and live_process_owns_live_work():
+        return  # it left the step to that process and loaded nothing
     release_worker_model_caches()
 
 
@@ -186,6 +189,8 @@ IO_QUEUE = "io"
 # through a subscription CLI, whose binaries ship only there).
 PARSE_QUEUE = "parse"
 
+LIVE_TASK = "backend.processing.live_transcribe.transcribe_segment_live_task"
+
 # Explicit per-task routing. Anything unrouted falls back to the GPU lane
 # (`task_default_queue`), the safe default: a mis-routed GPU task still finds
 # the card, whereas routing it to a GPU-less worker would fail. New tasks must
@@ -193,9 +198,7 @@ PARSE_QUEUE = "parse"
 TASK_ROUTES = {
     # GPU lane: heavy ML inference. Serialised — the host has one 8 GB card.
     "backend.worker.tasks.process_recording_task": {"queue": GPU_QUEUE},
-    "backend.processing.live_transcribe.transcribe_segment_live_task": {
-        "queue": GPU_QUEUE
-    },
+    LIVE_TASK: {"queue": GPU_QUEUE},
     "backend.worker.tasks.extract_embedding_task": {"queue": GPU_QUEUE},
     "backend.worker.tasks.extract_measured_embedding_task": {"queue": GPU_QUEUE},
     "backend.worker.tasks.update_speaker_embedding_task": {"queue": GPU_QUEUE},

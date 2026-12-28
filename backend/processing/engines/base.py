@@ -60,6 +60,13 @@ class TranscriptionEngine(ABC):
     @abstractmethod
     def transcribe(self, audio_path: str, config: dict) -> dict: ...
 
+    def load(self, config: dict) -> None:
+        """Load the model transcribe() will use for ``config``, from any thread.
+
+        Default no-op: transcribe() loads it.
+        """
+        return None
+
     def describe(self, config: dict) -> dict:
         """What the engine ran with for ``config``, as far as it knows.
 

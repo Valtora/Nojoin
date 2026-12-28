@@ -2,6 +2,7 @@
 
 import logging
 import warnings
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -351,6 +352,14 @@ def _fake_onnx_model(calls, recognized=None):
     return _Model()
 
 
+def _write_tone(path, seconds, sample_rate=16000):
+    import numpy as np
+    import soundfile
+
+    tone = np.sin(np.arange(seconds * sample_rate) * 0.1).astype(np.float32) * 0.1
+    soundfile.write(path, tone, sample_rate)
+
+
 def _write_silence(path, seconds, sample_rate=16000):
     """Write `seconds` of 16kHz mono silence to `path`."""
     import numpy as np
@@ -612,6 +621,9 @@ def _onnx_engine_loading(monkeypatch, recognize_outcomes, *, sessions_on_cuda=Tr
             return outcome
 
     class _Model:
+        def recognize(self, waveform):
+            """The silent window of the longest length."""
+
         def with_timestamps(self):
             return _Recognizer()
 
@@ -717,7 +729,96 @@ def test_whisper_missing_audio_raises():
         WhisperEngine().transcribe("/nonexistent/meeting.wav", {})
 
 
-def test_onnx_asr_oom_frees_the_session(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("card", "steps", "done"),
+    [
+        ("room", [2, 3, 4], "load file longest file file"),
+        ("room", [40], "load longest file file"),
+        ("room", ["load", 2, 3], "load longest file file"),
+        ("none", ["load", 2, 3], "load file file"),
+        ("full", [2, 3, 4], "load file longest load file file"),
+        # Tried again after a release for a long file only.
+        ("full", [40, "release", 2, 3], "load longest load file file load file file"),
+        (
+            "full",
+            ["load", "release", 40],
+            "load longest load load longest load file file",
+        ),
+    ],
+    ids=[
+        "words-wait",
+        "long-file",
+        "loaded-ahead",
+        "on-the-cpu",
+        "no-room",
+        "no-room-and-loaded-again",
+        "no-room-and-a-long-file",
+    ],
+)
+def test_onnx_asr_takes_memory_for_the_longest_window_once(
+    card, steps, done, tmp_path, monkeypatch
+):
+    """The GPU's memory grows with each window longer than all before it, so a
+    silent one of the longest length goes early. A meeting's first words do not
+    wait for it, and none are lost where the card has no room for it."""
+    import onnx_asr
+
+    from backend.processing.engines import onnx_asr_engine
+    from backend.processing.engines.parakeet_engine import ParakeetEngine
+
+    order: list[str] = []
+
+    class _Recognizer:
+        def recognize(self, audio, **kwargs):
+            order.append("file")
+            return _FakeRecognized()
+
+    class _Model:
+        def recognize(self, audio):
+            assert len(audio) == 30 * 16_000 and not audio.any()
+            order.append("longest")
+            if card == "full":
+                raise RuntimeError("Failed to allocate memory for requested buffer")
+
+        def with_timestamps(self):
+            return _Recognizer()
+
+    def _load_model(*_args, **_kwargs):
+        # What a failed window took of the card has gone with its model.
+        assert not [m for m in models if m() is not None]
+        order.append("load")
+        model = _Model()
+        models.append(weakref.ref(model))
+        return model
+
+    models: list = []
+    monkeypatch.setattr(onnx_asr, "load_model", _load_model)
+    monkeypatch.setattr(onnx_asr_engine, "verify_gpu_providers", lambda *a, **k: True)
+    monkeypatch.setattr(
+        onnx_asr_engine, "sessions_use_cuda", lambda *a, **k: card != "none"
+    )
+    monkeypatch.setattr(onnx_asr_engine, "gpu_is_present", lambda: True)
+    engine = ParakeetEngine()
+    for step in steps:
+        if step == "load":
+            engine.load({})
+        elif step == "release":
+            engine.release()
+        else:
+            path = tmp_path / f"{step}.wav"
+            _write_tone(path, step)
+            assert engine.transcribe(str(path), {})["text"]
+    assert order == done.split()
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "CUDA failure 2: out of memory ; GPU=0",
+        "CUBLAS failure 3: the resource allocation failed ; GPU=0",
+    ],
+)
+def test_onnx_asr_oom_frees_the_session(message, tmp_path, monkeypatch):
     """After an OOM nothing keeps the session alive: not the engine's cache, not
     the engine's locals, and not the frames the raised error's traceback holds."""
     import weakref
@@ -735,7 +836,10 @@ def test_onnx_asr_oom_frees_the_session(tmp_path, monkeypatch):
             self.model = model
 
         def recognize(self, path, **kwargs):
-            raise RuntimeError("CUDA failure 2: out of memory ; GPU=0")
+            def recognize_batches():  # as in onnx-asr, a function over the model
+                raise RuntimeError(self.model and message)
+
+            recognize_batches()
 
     class _Model:
         def __init__(self):
@@ -755,6 +859,8 @@ def test_onnx_asr_oom_frees_the_session(tmp_path, monkeypatch):
     monkeypatch.setattr(onnx_asr_engine, "verify_gpu_providers", lambda *a, **k: True)
     monkeypatch.setattr(onnx_asr_engine, "sessions_use_cuda", lambda *a, **k: True)
     monkeypatch.setattr(onnx_asr_engine, "gpu_is_present", lambda: True)
+    # pytest keeps every log record, and with it the traceback.
+    monkeypatch.setattr(onnx_asr_engine.logger, "error", lambda *a, **k: None)
     audio_path = tmp_path / "meeting.wav"
     _write_silence(audio_path, 1)
 
@@ -775,7 +881,10 @@ def test_whisper_oom_frees_the_model(monkeypatch):
 
     class _OomModel:
         def transcribe(self, audio_path, **kwargs):
-            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+            def decode_with_fallback():  # as in Whisper, a function over the model
+                raise torch.cuda.OutOfMemoryError(self and "CUDA out of memory.")
+
+            decode_with_fallback()
 
     models = []
 
@@ -788,6 +897,8 @@ def test_whisper_oom_frees_the_model(monkeypatch):
     monkeypatch.setattr(whisper_engine.whisper, "load_model", _load_model)
     monkeypatch.setattr(whisper_engine.os.path, "exists", lambda p: True)
     monkeypatch.setattr(whisper_engine.torch.cuda, "empty_cache", lambda: None)
+    # pytest keeps every log record, and with it the traceback.
+    monkeypatch.setattr(whisper_engine.logger, "error", lambda *a, **k: None)
 
     with pytest.raises(TranscriptionError):
         WhisperEngine().transcribe("meeting.wav", {"processing_device": "cuda"})

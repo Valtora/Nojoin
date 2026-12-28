@@ -97,19 +97,21 @@ def test_live_backup_projects_current_words_without_writing_snapshot(
         Path(archive_path).unlink(missing_ok=True)
 
 
-def test_a_backup_keeps_the_words_of_a_stopped_capture_with_no_live_step(
-    engine: Engine,
+@pytest.mark.parametrize("enabled", [None, True])
+def test_a_backup_keeps_the_words_of_a_stopped_capture_with_no_live_line(
+    engine: Engine, enabled: bool | None
 ) -> None:
-    """With live transcription off nothing says how the words were transcribed.
+    """Final processing stores them in the row before it writes any line.
 
-    Final processing stores them in the row before it writes any line.
+    ``enabled`` is None with live transcription off, when nothing says how the
+    words were transcribed, and True when the live steps heard none.
     """
     recording_id = _seed(engine)
     with Session(engine) as session:
         transcript = session.exec(select(Transcript)).one()
         transcript.settling_state = {
             **transcript.settling_state,
-            "policy": {"enabled": None},
+            "policy": {"enabled": enabled},
             "phase": "sealed",
         }
         transcript.segments = [

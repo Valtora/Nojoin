@@ -12,6 +12,7 @@ Kept free of heavy imports: the worker and API both import it.
 
 from __future__ import annotations
 
+import traceback
 from collections.abc import Iterator
 
 # Allocator-failure wording across torch (``torch.cuda.OutOfMemoryError``),
@@ -22,6 +23,7 @@ _OUT_OF_MEMORY_MARKERS = (
     "out of memory",
     "failed to allocate memory",
     "cublas_status_alloc_failed",
+    "cublas failure 3",  # the same status, as onnxruntime writes it
 )
 
 # Longest slice of the underlying error carried into the user-facing message.
@@ -65,6 +67,18 @@ def is_out_of_memory(exc: BaseException) -> bool:
         if any(marker in text for marker in _OUT_OF_MEMORY_MARKERS):
             return True
     return False
+
+
+def forget_tracebacks(exc: BaseException) -> None:
+    """Let go of what the frames ``exc`` came through hold, such as a model.
+
+    Clearing the frames is not enough: a frame also keeps its function, and
+    onnx-asr and Whisper both decode in nested functions that close over the
+    model. Log ``exc`` first: its traceback is gone afterwards.
+    """
+    for error in _exception_chain(exc):
+        traceback.clear_frames(error.__traceback__)
+        error.__traceback__ = None
 
 
 def _first_line(exc: BaseException) -> str:
@@ -117,3 +131,18 @@ def is_task_interruption(exc: BaseException) -> bool:
     from celery.exceptions import SoftTimeLimitExceeded, TimeLimitExceeded
 
     return isinstance(exc, (SoftTimeLimitExceeded, TimeLimitExceeded, Terminated))
+
+
+# Set in the live process (backend/live_gpu). When the card is too full for it,
+# the GPU worker takes its work over.
+another_process_takes_over = False
+
+
+def leaves_live_run_undone(exc: BaseException) -> bool:
+    """Whether a live run that ``exc`` ended is still to be done, from the start.
+
+    Otherwise its audio counts as spent and only the final transcript has it.
+    """
+    if is_task_interruption(exc):
+        return True
+    return another_process_takes_over and is_out_of_memory(exc)

@@ -28,7 +28,6 @@ from backend.utils.canonical_pipeline import (
     apply_compatibility_segment_replace,
     ensure_canonical_backfill,
     has_active_utterances,
-    recording_ready_for_canonical_backfill,
 )
 from backend.utils.canonical_pipeline import (
     update_utterance_speaker as update_canonical_utterance_speaker,
@@ -58,6 +57,7 @@ from .edits import (
     ChangesOnly,
     begin_edit,
     commit_edit,
+    edit_reaches_the_lines,
     get_transcript_to_edit,
     run_change,
     whole_transcript,
@@ -143,11 +143,7 @@ async def update_segment_speaker(  # noqa: PLR0913 - FastAPI dependencies are pa
     if segment_index < 0 or segment_index >= len(segments):
         raise HTTPException(status_code=400, detail="Invalid segment index")
 
-    if (
-        settling_required(transcript)
-        or segments[segment_index].get("id")
-        or recording_ready_for_canonical_backfill(recording.status)
-    ):
+    if await edit_reaches_the_lines(db, edit, segments):
         await db.run_sync(ensure_canonical_backfill, recording.id)
         if not edit.live:
             # Lines just built for an older transcript carry their identity here.
@@ -478,11 +474,7 @@ async def update_transcript_segment_text(  # noqa: PLR0913 - FastAPI dependencie
     if segment_index < 0 or segment_index >= len(segments):
         raise HTTPException(status_code=400, detail="Invalid segment index")
 
-    if (
-        settling_required(transcript)
-        or segments[segment_index].get("id")
-        or recording_ready_for_canonical_backfill(recording.status)
-    ):
+    if await edit_reaches_the_lines(db, edit, segments):
         await db.run_sync(ensure_canonical_backfill, recording.id)
         if not edit.live:
             # Lines just built for an older transcript carry their identity here.
@@ -593,11 +585,7 @@ async def find_and_replace(  # noqa: PLR0913 - FastAPI dependencies are paramete
         raise HTTPException(status_code=400, detail="Find text cannot be empty")
 
     settling = settling_required(transcript)
-    canonical = (
-        settling
-        or edit.live
-        or recording_ready_for_canonical_backfill(recording.status)
-    )
+    canonical = await edit_reaches_the_lines(db, edit, transcript.segments)
     # Replaced on a copy, so the stored lines are written once, with the rows.
     # A transcript whose lines are still to be built is replaced as it stands,
     # and they are built from the result.
@@ -675,12 +663,9 @@ async def update_transcript_segments(
 
     edit = await begin_edit(db, recording, transcript)
 
-    if (
-        settling_required(transcript)
-        or edit.live
-        or any(segment.get("id") for segment in update.segments)
-        or recording_ready_for_canonical_backfill(recording.status)
-    ):
+    if any(
+        segment.get("id") for segment in update.segments
+    ) or await edit_reaches_the_lines(db, edit, transcript.segments):
         await db.run_sync(ensure_canonical_backfill, recording.id)
 
         canonical_segments = [dict(segment) for segment in update.segments]

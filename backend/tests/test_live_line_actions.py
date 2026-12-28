@@ -24,6 +24,7 @@ from backend.utils.canonical_pipeline import (
     append_utterances_from_segments,
     apply_compatibility_segment_replace,
     clear_utterance_manual_locks,
+    refresh_transcript_projection_from_canonical,
     serialize_canonical_delta,
     serialize_canonical_utterances,
     split_utterance,
@@ -304,6 +305,10 @@ def test_clearing_manual_protection_updates_durable_projection(
 ) -> None:
     recording_id, ids = _lines(settling_engine)
     with Session(settling_engine) as session:
+        # Stop stores the durable projection, which later changes keep up to date.
+        transcript = session.exec(select(Transcript)).one()
+        transcript.settling_state = {**transcript.settling_state, "phase": "sealed"}
+        refresh_transcript_projection_from_canonical(session, recording_id)
         row = update_utterance_text(
             session,
             recording_id=recording_id,
