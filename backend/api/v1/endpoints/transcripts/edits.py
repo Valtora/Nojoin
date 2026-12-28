@@ -80,6 +80,13 @@ class TranscriptEdit:
     # A capture is under way, so its lines may have no stored copy.
     live: bool
 
+    @property
+    def in_processing(self) -> bool:
+        """Whether the capture has stopped and a run has the meeting."""
+        return not (
+            self.live or recording_ready_for_canonical_backfill(self.recording.status)
+        )
+
 
 async def get_transcript_to_edit(
     db: AsyncSession, recording_id: int
@@ -134,26 +141,22 @@ async def begin_edit(
     return edit
 
 
-async def edit_reaches_the_lines(
+async def require_lines_to_edit(
     db: AsyncSession, edit: TranscriptEdit, stored: list[dict[str, Any]] | None
-) -> bool:
-    """Whether an edit writes the canonical lines, not only their stored copy.
+) -> None:
+    """Refuse an edit that the final words would replace with a 409.
 
-    It does wherever there are any: those a capture leaves wait for the final
-    words, which keep what was set by hand on a line and replace the copy. A 409
-    while those words are in the copy and are not lines yet.
+    They keep what was set by hand on a line the capture left, and replace the
+    stored copy. So an edit must reach a line: there is none where the capture
+    left none, nor while the copy holds final words that are not lines yet.
     """
-    if (
+    if not edit.in_processing:
+        return
+    if not await db.run_sync(has_active_utterances, edit.recording.id) or not (
         settling_required(edit.transcript)
-        or edit.live
-        or recording_ready_for_canonical_backfill(edit.recording.status)
+        or all(line.get("id") for line in stored or [])
     ):
-        return True
-    if not await db.run_sync(has_active_utterances, edit.recording.id):
-        return False
-    if not all(line.get("id") for line in stored or []):
         raise HTTPException(status_code=409, detail=FINAL_WORDS_ON_THEIR_WAY)
-    return True
 
 
 async def run_change(db: AsyncSession, change: Callable[[Session], Any]) -> Any:

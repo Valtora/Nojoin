@@ -16,6 +16,7 @@ from backend.models.recording import (
     LEGACY_RECORDING_REPROCESS_REQUIRED_DETAIL,
     Recording,
     RecordingPipelineGeneration,
+    RecordingStatus,
     recording_supports_unified_mutations,
 )
 from backend.models.recording_public import (
@@ -41,6 +42,7 @@ from backend.services.recording_identity_service import get_recording_by_public_
 from backend.utils.canonical_pipeline import (
     apply_compatibility_segment_replace,
     build_transcript_segments_for_read,
+    has_active_utterances,
     merge_recording_speakers_by_label,
     recording_ready_for_canonical_backfill,
 )
@@ -56,11 +58,13 @@ from backend.utils.canonical_pipeline.notes_propagation import (
     propagate_speaker_merge_to_notes,
 )
 from backend.utils.canonical_pipeline.public_ids import SegmentIdConflictError
+from backend.utils.reprocess_publication import holds_unpublished_live_lines
 from backend.utils.speaker_name_suggestions import (
     supersede_pending_transcript_speaker_suggestions,
 )
 
 from ..edit_fence import (
+    FINAL_WORDS_ON_THEIR_WAY,
     hold_transcript_for_edit,
     refuse_early_while_reprocess_runs,
 )
@@ -213,12 +217,31 @@ def _copy_transcript_segments(raw_segments) -> list[dict]:
     ]
 
 
-def _canonical_lines_lead(recording: Recording, transcript: Transcript) -> bool:
-    """Whether speaker work reads and writes the canonical lines, not the stored copy."""
+async def _canonical_lines_lead(
+    db: AsyncSession, recording: Recording, transcript: Transcript | None
+) -> bool:
+    """Whether speaker work reads and writes the canonical lines, not the stored copy.
+
+    They lead wherever there are any. A finished meeting in flight again, as
+    while its speakers are inferred, keeps the lines it has, and a capture
+    waiting for its final words carries what was set by hand on its own to them.
+    A 409 while those words are stored and not lines yet: the copy names other
+    speakers than the meeting has, and a write would put the live words back.
+    """
+    if recording_ready_for_canonical_backfill(recording.status):
+        return True
+    if transcript is None:
+        return False
+    if (
+        recording.status == RecordingStatus.PROCESSING
+        and transcript.transcript_status == "completed"
+        and await db.run_sync(holds_unpublished_live_lines, recording.id)
+    ):
+        raise HTTPException(status_code=409, detail=FINAL_WORDS_ON_THEIR_WAY)
     return (
         settling_required(transcript)
         or has_deferred_live_projection(transcript)
-        or recording_ready_for_canonical_backfill(recording.status)
+        or await db.run_sync(has_active_utterances, recording.id)
     )
 
 
@@ -236,7 +259,7 @@ async def _read_segments_for_speaker_work(
     """
     if transcript is None:
         return []
-    if _canonical_lines_lead(recording, transcript):
+    if await _canonical_lines_lead(db, recording, transcript):
         # Speaker work writes every line back, those in the background too.
         return await db.run_sync(
             lambda sync_session: build_transcript_segments_for_read(
@@ -272,7 +295,7 @@ async def _persist_segments_for_speaker_work(
     unless ``chosen_ids`` names it as one this change is about."""
     if transcript is None:
         return
-    if _canonical_lines_lead(recording, transcript):
+    if await _canonical_lines_lead(db, recording, transcript):
         try:
             await db.run_sync(
                 lambda sync_session: apply_compatibility_segment_replace(
@@ -387,11 +410,7 @@ async def _merge_local_speakers(
     """
     recording = await db.get(Recording, recording_id)
     transcript = await _recording_transcript(db, recording_id)
-    if (
-        recording is not None
-        and transcript is not None
-        and _canonical_lines_lead(recording, transcript)
-    ):
+    if recording is not None and await _canonical_lines_lead(db, recording, transcript):
         try:
             async with db.begin_nested():
                 await db.run_sync(

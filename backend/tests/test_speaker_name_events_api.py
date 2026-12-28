@@ -595,18 +595,11 @@ async def _move_line_to_person(client, person: int, index: int = 2):
     )
 
 
-# Still in flight, a meeting has no canonical lines to move, so a move edits
-# the transcript's segments; a finished one moves its canonical line (#1222).
-MOVE_PATHS = pytest.mark.parametrize("status", ["PROCESSING", "PROCESSED"])
-
-
-@MOVE_PATHS
 async def test_a_line_moved_to_a_person_adopts_their_speaker_as_the_users(
-    client, session_maker, stub_celery_dispatch, status
+    client, session_maker, stub_celery_dispatch
 ) -> None:
     await _seed(session_maker, people=[{"id": 7, "name": "Alex"}])
     await _offer(session_maker, 1, "Alex")
-    await _set(session_maker, "UPDATE recordings SET status = :status", status=status)
 
     # SPEAKER_01's line, moved to the person Alex: SPEAKER_00 already reads
     # "Alex", so it becomes theirs, and no second Alex joins the meeting.
@@ -616,18 +609,12 @@ async def test_a_line_moved_to_a_person_adopts_their_speaker_as_the_users(
     assert response.json()["speaker"] == "SPEAKER_00"
     speakers = await _speakers(session_maker)
     assert speakers[0] == (1, 7, None, "user", True)
-    # The in-flight path drops SPEAKER_01 once its only line has gone.
-    assert [s[0] for s in speakers] in ([1], [1, 2])
-    if status == "PROCESSED":
-        events = await _events(session_maker)
-        assert _named(events) == [("name", "Alex", 7, "user")]
-        assert (events[0]["recording_speaker_id"], events[0]["anchor_end_ms"]) == (
-            1,
-            8000,
-        )
+    assert [s[0] for s in speakers] == [1, 2]
+    events = await _events(session_maker)
+    assert _named(events) == [("name", "Alex", 7, "user")]
+    assert (events[0]["recording_speaker_id"], events[0]["anchor_end_ms"]) == (1, 8000)
 
 
-@MOVE_PATHS
 @pytest.mark.parametrize(
     "case",
     [
@@ -642,7 +629,7 @@ async def test_a_line_moved_to_a_person_adopts_their_speaker_as_the_users(
     ],
 )
 async def test_a_line_moved_to_a_person_adopts_no_speaker_it_cannot_claim(
-    client, session_maker, stub_celery_dispatch, status, case
+    client, session_maker, stub_celery_dispatch, case
 ) -> None:
     await _seed(
         session_maker, people=[{"id": 7, "name": "Alex"}, {"id": 9, "name": "Alex"}]
@@ -665,9 +652,8 @@ async def test_a_line_moved_to_a_person_adopts_no_speaker_it_cannot_claim(
             "UPDATE recording_speakers SET is_background = 1 WHERE id = 2",
         )
     before = await _speakers(session_maker)
-    await _set(session_maker, "UPDATE recordings SET status = :status", status=status)
 
-    # SPEAKER_00's last line, so both speakers keep lines on either path.
+    # SPEAKER_00's last line, so both speakers keep lines.
     response = await _move_line_to_person(client, 7, index=3)
 
     assert response.status_code == 200, response.text

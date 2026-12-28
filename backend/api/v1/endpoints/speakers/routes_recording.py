@@ -1,6 +1,5 @@
 import logging
 import re
-import uuid
 from typing import List, Optional
 
 from fastapi import Depends, HTTPException
@@ -77,6 +76,7 @@ from .helpers import (
     _serialize_recording_speakers,
     _speaker_is_background,
 )
+from .people_split import choose_lines, chosen_lines_changed, speaker_to_split_to
 from .router import router
 
 logger = logging.getLogger(__name__)
@@ -779,8 +779,10 @@ async def delete_recording_speaker(
             transcript=transcript,
         )
         if transcript_segments:
-            # A line set to the speaker by hand names nobody now either, so a
-            # later run may give it a speaker as it may any other of theirs.
+            # Whoever set them, the lines name nobody now. In a capture, and in a
+            # meeting that settled its words, the write marks each as set by hand,
+            # or the next label pass would undo this; elsewhere a later run may
+            # name them again.
             theirs = [
                 segment
                 for segment in transcript_segments
@@ -896,77 +898,37 @@ async def split_local_speaker(  # noqa: PLR0913 - FastAPI dependencies are param
     if not request.segments:
         raise HTTPException(status_code=400, detail="No segments provided")
 
-    target_label = None
-    stmt = select(RecordingSpeaker).where(RecordingSpeaker.recording_id == recording.id)
-    result = await db.execute(stmt)
-    all_rec_speakers = result.scalars().all()
+    if any(span.recording_id != recording.public_id for span in request.segments):
+        raise chosen_lines_changed()
 
-    for rs in all_rec_speakers:
-        if (
-            rs.local_name == request.new_speaker_name
-            or rs.name == request.new_speaker_name
-            or rs.diarization_label == request.new_speaker_name
-        ):
-            target_label = rs.diarization_label
-            break
-
-    if not target_label:
-        target_label = f"SPLIT_{uuid.uuid4().hex[:8]}"
-        new_rs = RecordingSpeaker(
-            recording_id=recording.id,
-            diarization_label=target_label,
-            local_name=request.new_speaker_name,
-        )
-        db.add(new_rs)
-        await db.flush()
-
-    stmt = select(Transcript).where(Transcript.recording_id == recording.id)
-    result = await db.execute(stmt)
-    transcript = result.scalar_one_or_none()
-
-    transcript_segments = await _load_segments_for_speaker_work(
+    transcript = await _recording_transcript(db, recording.id)
+    chosen = choose_lines(
+        await _load_segments_for_speaker_work(
+            db, recording=recording, transcript=transcript
+        ),
+        request.segments,
+        [source_speaker],
+    )
+    target_label = await speaker_to_split_to(
+        db, source_speaker, request.new_speaker_name
+    )
+    await _persist_segments_for_speaker_work(
         db,
         recording=recording,
         transcript=transcript,
+        segments=chosen.moved_to(target_label),
+        chosen_ids=chosen.ids,
     )
-    if transcript and transcript_segments:
-        segments_to_move = set()
-        for s in request.segments:
-            segments_to_move.add((s.recording_id, s.start, s.end))
-
-        new_segments = []
-        segments_updated = False
-
-        for segment in transcript_segments:
-            seg_copy = dict(segment)
-            matches = False
-            for r_id, start, end in segments_to_move:
-                if (
-                    r_id == recording.public_id
-                    and abs(segment["start"] - start) < 0.01
-                    and abs(segment["end"] - end) < 0.01
-                ):
-                    matches = True
-                    break
-
-            if matches:
-                seg_copy["speaker"] = target_label
-                segments_updated = True
-
-            new_segments.append(seg_copy)
-
-        if segments_updated:
-            await _persist_segments_for_speaker_work(
-                db,
-                recording=recording,
-                transcript=transcript,
-                segments=new_segments,
-            )
 
     await db.execute(change_sequence_bump(recording.id))
     await db.commit()
 
-    stmt = select(RecordingSpeaker).where(RecordingSpeaker.recording_id == recording.id)
+    stmt = (
+        select(RecordingSpeaker)
+        .where(RecordingSpeaker.recording_id == recording.id)
+        # The reply names each speaker's person, and cannot load one itself.
+        .options(selectinload(RecordingSpeaker.global_speaker))
+    )
     result = await db.execute(stmt)
     return _serialize_recording_speakers(
         result.scalars().all(),
