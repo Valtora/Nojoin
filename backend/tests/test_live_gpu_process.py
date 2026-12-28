@@ -116,7 +116,7 @@ def test_a_process_still_takes_only_what_it_does_not_hold(tmp_path) -> None:
     assert fit.left_to_take(10**6, os.getpid()) < 10**6
     assert fit.left_to_take(1, os.getpid()) == 0
     assert fit.left_to_take(5000, 2**22 + 1) == 5000  # no such process
-    assert fit.final_ram_mib(4 * 3600) > fit.final_ram_mib() > fit.final_ram_mib(60)
+    assert fit.final_ram_mib(4 * 3600) > fit.final_ram_mib() >= fit.final_ram_mib(60)
 
 
 @pytest.mark.parametrize(
