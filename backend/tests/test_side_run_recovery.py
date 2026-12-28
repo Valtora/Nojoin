@@ -21,10 +21,11 @@ from typing import Any
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 import backend.worker.tasks as tasks_module
 from backend.models.recording import SPEAKER_INFERENCE_STEP
+from backend.models.transcript import Transcript
 from backend.tests.sqlite_schemas import RECORDINGS_SCHEMA, TRANSCRIPTS_SCHEMA
 from backend.tests.test_generate_notes_task import (
     _create_notes_task_database,
@@ -189,6 +190,21 @@ def test_without_liveness_only_an_expired_hold_is_handed_back(engine: Engine) ->
 
     assert released == [1]
     assert _recording(engine, 2)[0] == "PROCESSING"
+
+
+def test_a_hold_another_run_has_taken_since_is_left_to_it(engine: Engine) -> None:
+    _insert(engine, 1, task_id="lost-task")
+
+    with Session(engine) as session:
+        holds = side_runs.side_run_holds(session)
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE recordings SET celery_task_id = 'new'"))
+        released = side_runs.release_stranded_holds(
+            session, holds, live_task_ids={"new"}
+        )
+
+    assert released == []
+    assert _recording(engine, 1) == ("PROCESSING", SPEAKER_INFERENCE_STEP)
 
 
 def test_a_running_pipeline_is_never_taken_for_a_hold(engine: Engine) -> None:
@@ -411,6 +427,25 @@ def test_a_published_transcript_still_finishes_a_failed_run(engine: Engine) -> N
         update_recording_status(session, 1)
 
     assert _recording(engine, 1)[0] == "PROCESSED"
+
+
+def test_a_transcription_begun_while_the_status_was_worked_out_is_not_finished(
+    engine: Engine,
+) -> None:
+    _insert(engine, 1)
+
+    with Session(engine) as session:
+        # As read before the wait for the transcript's lock.
+        read = session.exec(select(Transcript)).one()
+        assert read.transcript_status == "completed"
+        with engine.begin() as connection:
+            connection.execute(
+                text("UPDATE transcripts SET transcript_status = 'processing'")
+            )
+        update_recording_status(session, 1)
+        assert not session.in_transaction()
+
+    assert _recording(engine, 1)[0] == "PROCESSING"
 
 
 def test_generating_notes_no_longer_hold_a_meeting_in_processing(
