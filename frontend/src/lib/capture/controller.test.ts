@@ -2845,6 +2845,76 @@ describe("a capture taken over or stopped elsewhere (issues #570, #590)", () => 
     expect(started.controller.getState().status).toBe("recording");
   });
 
+  describe("Start after a stop that failed", () => {
+    const capture = (id: string, status = "PAUSED") => ({ id, name: id, status, client_status: status });
+
+    /** The tab holds rec-1, whose offer was put away, and the server lists these. */
+    const failedStop = async (...listed: ReturnType<typeof capture>[]) => {
+      const started = await startCapture();
+      apiMocks.finalizeRecordingCapture.mockRejectedValueOnce(unreachable());
+      apiMocks.getUnfinishedCaptures.mockResolvedValue(listed);
+      await expect(started.controller.stop()).rejects.toThrow("Network Error");
+      await vi.waitFor(() => expect(started.controller.getState().pausedRecording).toMatchObject({ id: "rec-1" }));
+      started.controller.dismissRecoveryOffer();
+      return started;
+    };
+
+    it("offers the recording this tab holds, not another paused one it could not stop", async () => {
+      const { controller } = await failedStop(capture("rec-2"), capture("rec-1"));
+
+      await expect(controller.start("Next")).resolves.toBeNull();
+      expect(controller.getState().pausedRecording).toMatchObject({ id: "rec-1" });
+
+      // Listed as uploading, as before its pause arrives, it cannot be offered.
+      controller.dismissRecoveryOffer();
+      apiMocks.getUnfinishedCaptures.mockResolvedValue([capture("rec-2"), capture("rec-1", "UPLOADING")]);
+      await expect(controller.start("Next")).resolves.toBeNull();
+      expect(controller.getState().pausedRecording).toBeNull();
+      expect(controller.getState().error).toMatch(/was not stopped or discarded/);
+      expect(apiMocks.initRecording).toHaveBeenCalledOnce();
+    });
+
+    it("starts once the recording it held was stopped elsewhere, and says so", async () => {
+      const started = await failedStop(capture("rec-1"));
+      const errors: (string | null)[] = [];
+      started.controller.subscribe(() => errors.push(started.controller.getState().error));
+      apiMocks.getUnfinishedCaptures.mockResolvedValue([]);
+      apiMocks.pauseRecordingCapture.mockRejectedValue(closed());
+      apiMocks.initRecording.mockResolvedValue({ id: "rec-3", name: "Next", capture_epoch: 1 });
+
+      await expect(started.controller.start("Next")).resolves.toMatchObject({ recordingId: "rec-3" });
+
+      expect(errors).toContainEqual(expect.stringMatching(STOPPED));
+      expect(started.uploader.dispose).toHaveBeenCalled();
+      expect(started.controller.getState()).toMatchObject({ status: "recording", recordingId: "rec-3", error: null });
+    });
+
+    it("then offers another paused recording, which this tab can stop", async () => {
+      const { controller } = await failedStop(capture("rec-2"), capture("rec-1"));
+      apiMocks.getUnfinishedCaptures.mockResolvedValue([capture("rec-2")]);
+      apiMocks.pauseRecordingCapture.mockImplementation(async (id: string) => {
+        if (id === "rec-1") throw closed();
+        return { ...lifecycle("PAUSED", 4, 3), recording_id: id };
+      });
+
+      await expect(controller.start("Next")).resolves.toBeNull();
+      expect(controller.getState().pausedRecording).toMatchObject({ id: "rec-2" });
+      expect(controller.getOwnedRecordingId()).toBeNull();
+
+      await controller.stop();
+      expect(apiMocks.finalizeRecordingCapture.mock.lastCall?.[0]).toBe("rec-2");
+    });
+
+    it("never pauses a capture that is running", async () => {
+      const { controller } = await startCapture();
+
+      await expect(controller.start("Next")).resolves.toBeNull();
+
+      expect(apiMocks.pauseRecordingCapture).not.toHaveBeenCalled();
+      expect(controller.getState()).toMatchObject({ status: "recording", recordingId: "rec-1" });
+    });
+  });
+
   describe("once the recording was discarded elsewhere (issue #602)", () => {
     const ALICE = 7;
     const DISCARDED = /discarded in another tab or on another device/;

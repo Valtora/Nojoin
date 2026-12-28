@@ -15,6 +15,7 @@ import { ClientStatus, RecordingStatus, type Recording } from "@/types";
 import CaptureShell from "./CaptureShell";
 import LiveMeetingControls from "./LiveMeetingControls";
 import MeetingControls from "./MeetingControls";
+import RecordingAttentionBadge from "./RecordingAttentionBadge";
 import ProcessingCard from "./dashboardRecordings/ProcessingCard";
 import { useRecordingActions } from "./recordings/_hooks/useRecordingActions";
 import { DashboardRecordingCard } from "./upcomingMeetings/CalendarCards";
@@ -624,17 +625,25 @@ describe("Start Meeting whose share picker is cancelled late", () => {
 });
 
 describe("Not now after a failed stop", () => {
-  it("keeps the dialog away and Resume in the header, until Start or the recording's page offers it again", async () => {
+  const ATTENTION = "Paused, needs attention";
+  const resumeOffer = vi.fn();
+  const page = () => (
+    <CaptureProvider><CaptureShell>
+      <MeetingControls variant="dashboard" />
+      <LiveMeetingControls size="bar" onResumeOffer={resumeOffer} />
+      <RecordingAttentionBadge recordingId={paused.id} />
+    </CaptureShell></CaptureProvider>
+  );
+  const putAway = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByText(ATTENTION)).toBeInTheDocument();
+  };
+  /** The page of a recording this tab made, whose stop failed and whose offer was put away. */
+  const renderPutAway = async () => {
     pathname = "/recordings/rec-1";
     api.getUnfinishedCaptures.mockResolvedValue([]);
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const resumeOffer = vi.fn();
-    const page = () => (
-      <CaptureProvider><CaptureShell>
-        <MeetingControls variant="dashboard" />
-        <LiveMeetingControls size="bar" onResumeOffer={resumeOffer} />
-      </CaptureShell></CaptureProvider>
-    );
     const { rerender } = render(page());
     await act(async () => {});
     fireEvent.click(screen.getByRole("button", { name: "Start Meeting" }));
@@ -642,28 +651,39 @@ describe("Not now after a failed stop", () => {
     api.getUnfinishedCaptures.mockResolvedValue([paused]);
     api.finalizeRecordingCapture.mockRejectedValue(new Error("Internal Server Error"));
     fireEvent.click(screen.getByTitle("Stop recording"));
-
-    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await putAway();
     // The checks that follow the click, and one of the recordings list's.
     for (let check = 0; check < 3; check += 1) await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByText(ATTENTION)).toBeInTheDocument();
+    return (to: string) => { pathname = to; rerender(page()); return act(async () => {}); };
+  };
+
+  it("keeps the dialog away and Resume in the header, until Start or the recording's page offers it again", async () => {
+    const goTo = await renderPutAway();
     fireEvent.click(screen.getByTitle("Resume recording"));
     expect(resumeOffer).toHaveBeenCalledOnce();
     expect(screen.getByTitle("Stop recording")).toBeEnabled();
 
-    pathname = "/";
-    rerender(page());
-    await act(async () => {});
+    await goTo("/recordings/rec-2");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Start Meeting" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await putAway();
     expect(api.initRecording).toHaveBeenCalledOnce();
 
-    pathname = "/recordings/rec-1";
-    rerender(page());
+    await goTo("/recordings/rec-1");
+    fireEvent.click(await screen.findByRole("button", { name: /Resume recording/ }));
+    await screen.findByTitle("Pause recording");
+    await waitFor(() => expect(screen.queryByText(ATTENTION)).not.toBeInTheDocument());
+  });
+
+  it("lasts until the next attempt, which offers it again when it fails", async () => {
+    await renderPutAway();
+
+    fireEvent.click(screen.getByTitle("Stop recording"));
+
     expect(await screen.findByRole("button", { name: "Not now" })).toBeInTheDocument();
+    expect(api.finalizeRecordingCapture).toHaveBeenCalledTimes(2);
   });
 });
 

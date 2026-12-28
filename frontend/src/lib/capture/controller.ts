@@ -637,8 +637,8 @@ export class CaptureController {
     // No offer over this tab's own capture action (notably a permission prompt
     // during Resume); that action looks again itself when it ends. What a failed
     // Stop left is offered again on its own page, like any other.
-    const leftByStop = this.runtime?.mediaReleased && this.runtime.recordingId === recordingId;
-    if (!recordingId || (this.runtime && !leftByStop) || this.state.status === "starting" ||
+    const owned = this.getOwnedRecordingId();
+    if (!recordingId || (owned && owned !== recordingId) || this.state.status === "starting" ||
       this.state.status === "finalizing") return;
     await this.refreshPausedRecording({
       recordingId,
@@ -654,6 +654,17 @@ export class CaptureController {
   dismissRecoveryOffer = () => {
     this.offerPutAwayAt = this.captureActionTicket;
     this.setState({ pausedRecording: null, putAwayOfferId: this.state.pausedRecording?.id ?? null });
+  };
+
+  /**
+   * Lets go of the capture a failed Stop left in this tab if it has ended
+   * elsewhere since. Only the server can say, and asked to pause a paused
+   * capture it changes nothing. A pause still owed finds out by itself.
+   */
+  private releaseIfEndedElsewhere = async () => {
+    if (!this.runtime || this.state.status !== "paused" || this.unconfirmedPause) return;
+    this.unconfirmedPause = owePause(this.runtime.recordingId);
+    await this.sendServerPause({ drainFirst: false });
   };
 
   /** Closes the source question, starting and resuming nothing. */
@@ -740,10 +751,11 @@ export class CaptureController {
     if (!explicit && (this.state.status === "starting" || this.state.status === "finalizing")) {
       return this.state.pausedRecording;
     }
+    if (options.onDemand) await this.releaseIfEndedElsewhere();
     const ticket = this.captureActionTicket;
     const unfinished = await getUnfinishedCaptures();
     const captures = unfinished.filter(isLiveCaptureInProgress);
-    const attentionRecordings = await findAttentionRecordings(
+    const found = await findAttentionRecordings(
       captures, this.getOwnedRecordingId(), reclaimableCapture());
     if (ticket !== this.captureActionTicket || options.isCurrent?.() === false) {
       // An action began meanwhile and will look again itself when it ends.
@@ -752,11 +764,17 @@ export class CaptureController {
     if (explicit) this.offerPutAwayAt = null;
     const putAwayOfferId = this.offerPutAwayAt === ticket ? this.state.putAwayOfferId : null;
     const ownedPause = captures.find((recording) => recording.id === this.getOwnedRecordingId() &&
-      recording.id !== putAwayOfferId && recording.status === RecordingStatus.PAUSED);
+      recording.status === RecordingStatus.PAUSED);
+    // Put away, it is shown by its badge alone.
+    const putAway = ownedPause?.id === putAwayOfferId ? ownedPause : undefined;
+    const attentionRecordings = putAway ? [...found, putAway] : found;
+    // While this tab holds a capture it can stop no other, so it offers none.
+    const request = options.onDemand && this.runtime
+      ? { recordingId: this.runtime.recordingId } : options;
     // Read the current offer at completion, so a passive check that finishes
     // after an explicit one keeps what it offered.
-    const decision = ownedPause ??
-      selectRecoveryOffer(attentionRecordings, this.state.pausedRecording?.id ?? null, options);
+    const decision = (putAway ? undefined : ownedPause) ??
+      selectRecoveryOffer(found, this.state.pausedRecording?.id ?? null, request);
     void this.settleAudioKeptForFinishedCaptures(unfinished);
     // A check that finds what is already shown publishes nothing: the
     // recordings list asks after every poll, and a new state re-renders each
@@ -861,9 +879,10 @@ export class CaptureController {
     if (this.runtime) {
       // Only a failed stop or discard leaves Start enabled over this tab's own
       // capture: until its pause reaches the server and the recording is
-      // offered, or once the user put that offer away. Start makes it again.
-      if (this.runtime.mediaReleased &&
-        await this.refreshPausedRecording({ onDemand: true }).catch(() => null)) return null;
+      // offered, or once the user put that offer away. Start makes it again,
+      // or goes on if the capture has ended elsewhere.
+      if (await this.refreshPausedRecording({ onDemand: true }).catch(() => null)) return null;
+      if (!this.runtime) return this.start(name, options);
       this.setState({
         error: "The last recording was not stopped or discarded. Stop or discard it from its page before starting a new one.",
       });
