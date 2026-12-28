@@ -571,6 +571,8 @@ export class CaptureController {
    * flight cannot put back a recording the action has just resolved.
    */
   private captureActionTicket = 0;
+  /** The tickets under which a Start is asking about the capture this tab holds. */
+  private readonly startsAsking = new Set<number>();
 
   private navigationTicket = 0;
 
@@ -660,11 +662,38 @@ export class CaptureController {
    * Lets go of the capture a failed Stop left in this tab if it has ended
    * elsewhere since. Only the server can say, and asked to pause a paused
    * capture it changes nothing. A pause still owed finds out by itself.
+   * Resolves with whether this very pause found that.
    */
-  private releaseIfEndedElsewhere = async () => {
-    if (!this.runtime || this.state.status !== "paused" || this.unconfirmedPause) return;
+  private releaseIfEndedElsewhere = async (): Promise<boolean> => {
+    if (!this.runtime || this.state.status !== "paused" || this.unconfirmedPause) return false;
     this.unconfirmedPause = owePause(this.runtime.recordingId);
-    await this.sendServerPause({ drainFirst: false });
+    return isEndedForThisTab(await this.sendServerPause({ drainFirst: false }));
+  };
+
+  /**
+   * What a Start does first in a tab that still holds a capture, which only a
+   * failed stop or discard leaves enabled: until the pause reaches the server
+   * and the recording is offered, or once the user put that offer away. It
+   * offers the recording again, or says why nothing starts.
+   *
+   * Resolves with whether the capture has ended elsewhere, so that Start can go
+   * on. An action begun while the server was asked has taken Start's place.
+   */
+  private clearHeldCaptureForStart = async (held: RecordingId): Promise<boolean> => {
+    let ticket = this.captureActionTicket;
+    const ended = await this.releaseIfEndedElsewhere();
+    // Letting go of the capture took a ticket itself.
+    if (ended) ticket += 1;
+    if (ticket !== this.captureActionTicket) return false;
+    const offered = await this.refreshPausedRecording(ended ? { onDemand: true } : { recordingId: held })
+      .catch(() => null);
+    if (offered || ticket !== this.captureActionTicket) return false;
+    if (!ended) {
+      this.setState({
+        error: "The last recording was not stopped or discarded. Stop or discard it from its page before starting a new one.",
+      });
+    }
+    return ended;
   };
 
   /** Closes the source question, starting and resuming nothing. */
@@ -877,16 +906,13 @@ export class CaptureController {
   ): Promise<StartCaptureResponse> => {
     if (this.state.status === "starting" || this.state.status === "finalizing") return null;
     if (this.runtime) {
-      // Only a failed stop or discard leaves Start enabled over this tab's own
-      // capture: until its pause reaches the server and the recording is
-      // offered, or once the user put that offer away. Start makes it again,
-      // or goes on if the capture has ended elsewhere.
-      if (await this.refreshPausedRecording({ onDemand: true }).catch(() => null)) return null;
-      if (!this.runtime) return this.start(name, options);
-      this.setState({
-        error: "The last recording was not stopped or discarded. Stop or discard it from its page before starting a new one.",
-      });
-      return null;
+      // Another click while the first still asks the server adds nothing.
+      const ticket = this.captureActionTicket;
+      if (this.startsAsking.has(ticket)) return null;
+      this.startsAsking.add(ticket);
+      const goOn = await this.clearHeldCaptureForStart(this.runtime.recordingId);
+      this.startsAsking.delete(ticket);
+      return goOn ? this.start(name, options) : null;
     }
     this.captureActionTicket += 1;
     const support = detectCaptureSupport();
