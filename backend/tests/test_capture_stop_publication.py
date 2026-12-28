@@ -28,7 +28,6 @@ from backend.tests.test_canonical_publication_fence import (
     publication_database as publication_database,
 )
 from backend.tests.test_live_settling_publication import _request as _settling_pass
-from backend.utils.browser_capture_audio import BrowserAudioFormatError
 from backend.utils.canonical_pipeline import (
     serialize_canonical_utterances,
     update_utterance_text,
@@ -257,11 +256,6 @@ def test_a_stop_that_cannot_write_the_audio_can_be_made_again(
         raise OSError("No space left on device")
 
     monkeypatch.setattr(recordings, "write_browser_master_audio", fill_the_disk)
-    monkeypatch.setattr(
-        recordings,
-        "move_recording_upload_to_failed",
-        lambda recording_id, *, logger: directory.rename(directory.parent / "failed"),
-    )
 
     with pytest.raises(HTTPException) as failed:
         _stop(capture_harness)
@@ -293,41 +287,6 @@ def test_a_stop_that_cannot_write_the_audio_can_be_made_again(
     assert _stop(capture_harness).status == RecordingStatus.QUEUED
     with Session(engine) as session:
         assert session.get_one(Recording, recording_id).duration_seconds == 0.1
-
-
-@pytest.mark.parametrize("marked", [False, True])
-def test_failed_stop_seals_before_abandoning_audio_and_fences_its_publisher(
-    capture_harness: CaptureHarness, monkeypatch: pytest.MonkeyPatch, marked: bool
-) -> None:
-    engine, recording_id, _, _, directory = capture_harness
-    token = _capture_token(capture_harness, monkeypatch, marked)
-    failed = directory.parent / "failed"
-    masters: list[Path] = []
-
-    def build(paths: list[Path], destination: str) -> float:
-        masters.append(Path(destination))
-        masters[-1].write_bytes(b"partial")
-        raise BrowserAudioFormatError("failed encoding")
-
-    def move(recording_id: int, *, logger: Any) -> Path:
-        directory.rename(failed)
-        return failed
-
-    monkeypatch.setattr(recordings, "write_browser_master_audio", build)
-    monkeypatch.setattr(recordings, "move_recording_upload_to_failed", move)
-    with pytest.raises(HTTPException) as rejected:
-        _stop(capture_harness)
-    assert rejected.value.status_code == 400
-    assert (failed / "0.wav").exists()
-    assert all(not path.exists() for path in masters)
-    with Session(engine) as session:
-        transcript = session.exec(select(Transcript)).one()
-        assert bool(transcript.settling_state) == marked
-        if marked:
-            assert transcript.settling_state["sealed"]
-        recording = session.get(Recording, recording_id)
-        assert recording.status == RecordingStatus.ERROR
-    assert not _publish(recording_id, token)
 
 
 def test_stop_waits_for_a_publisher_before_touching_the_window_rows(

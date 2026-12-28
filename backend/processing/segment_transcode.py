@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import subprocess
 from pathlib import Path
+from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -23,8 +24,10 @@ from backend.utils.browser_capture_audio import (
     BrowserAudioFormatError,
     decode_browser_flac_segment,
     partial_path,
+    put_in_place,
 )
 from backend.utils.config_manager import config_manager
+from backend.utils.import_audio_probe import ffmpeg_failed_on_the_server
 from backend.utils.media_commands import FFMPEG
 from backend.utils.recording_audio_registration import (
     ChunkStream,
@@ -33,12 +36,16 @@ from backend.utils.recording_audio_registration import (
 )
 from backend.utils.recording_audio_sync import (
     STAGED_BROWSER_SEGMENT_SUFFIXES,
+    STAGED_WAV_SUFFIX,
     TRANSCODE_FAILED_SUFFIX,
     build_recording_audio_chunk_fields,
 )
 from backend.utils.recording_storage import recording_upload_temp_dir
 
 BROWSER_SOURCE_KIND = "browser"
+# The least audio data a WAV holds for a second of speech, that of a telephone
+# line: 8 kHz, one channel, 8 bits.
+LEANEST_WAV_BYTES_PER_SECOND = 8_000
 
 logger = logging.getLogger(__name__)
 
@@ -95,8 +102,26 @@ def _locate_staged_browser_segment(recording_id: int, sequence: int) -> Path | N
     return None
 
 
+def _longest_segment_seconds(source: Path) -> float:
+    """How much audio a segment may hold: ten minutes, or all a WAV has room for.
+
+    The limit is there because compressed audio packs silence so tightly that a
+    small upload can hold hours. A WAV cannot, whatever rate its header states.
+    """
+    if source.suffix not in {".wav", STAGED_WAV_SUFFIX}:
+        return MAX_SEGMENT_SECONDS
+    return max(
+        MAX_SEGMENT_SECONDS, source.stat().st_size / LEANEST_WAV_BYTES_PER_SECOND
+    )
+
+
 def _run_ffmpeg_transcode(input_path: Path, output_path: Path) -> None:
-    """Transcode browser WebM/Ogg into canonical stereo live-capture WAV."""
+    """Transcode a segment into the canonical stereo live-capture WAV.
+
+    Raises ``BrowserAudioFormatError`` when ffmpeg cannot read the segment, and
+    ``RuntimeError`` or ``OSError`` when the server stopped it, as a full disk
+    does: the segment may be fine then.
+    """
     command = [
         *FFMPEG,
         "-nostdin",
@@ -110,7 +135,7 @@ def _run_ffmpeg_transcode(input_path: Path, output_path: Path) -> None:
         str(BROWSER_LIVE_CHANNEL_COUNT),
         # A second past the limit, so _refuse_long_segment can tell.
         "-t",
-        str(MAX_SEGMENT_SECONDS + 1),
+        str(int(_longest_segment_seconds(input_path)) + 1),
         "-f",
         "wav",
         "-y",
@@ -128,18 +153,43 @@ def _run_ffmpeg_transcode(input_path: Path, output_path: Path) -> None:
     error_output = completed.stderr.strip() or completed.stdout.strip()
     if not error_output:
         error_output = f"ffmpeg exited with status {completed.returncode}"
-    raise RuntimeError(error_output)
+    if ffmpeg_failed_on_the_server(completed.returncode, error_output):
+        raise RuntimeError(error_output)
+    raise BrowserAudioFormatError(error_output)
 
 
-def _refuse_long_segment(wav_path: Path) -> None:
+def _refuse_long_segment(source: Path, wav_path: Path) -> None:
     """Raise on a transcoded segment longer than a segment may be."""
     second = BROWSER_LIVE_SAMPLE_RATE_HZ * BROWSER_LIVE_CHANNEL_COUNT
     second *= PCM_SAMPLE_WIDTH_BYTES
+    limit = _longest_segment_seconds(source)
     # Half a second of allowance covers the WAV header.
-    if wav_path.stat().st_size > (MAX_SEGMENT_SECONDS + 0.5) * second:
+    if wav_path.stat().st_size > (limit + 0.5) * second:
         raise BrowserAudioFormatError(
-            f"The segment holds more than {MAX_SEGMENT_SECONDS} seconds of audio."
+            f"The segment holds more than {limit:.0f} seconds of audio."
         )
+
+
+def convert_segment(source: Path, wav_path: Path) -> None:
+    """Write ``source`` as the canonical WAV ``wav_path``, which it may itself be.
+
+    Raises ``BrowserAudioFormatError`` when the audio cannot be read, whoever
+    tries. Any other error leaves both files as they were, to be tried again.
+    """
+    if source.suffix == BROWSER_FLAC_SEGMENT_SUFFIX:
+        decode_browser_flac_segment(source, wav_path)
+        source.unlink(missing_ok=True)
+        return
+    # Renamed when it is whole: the live process looks for chunks by name. Each
+    # conversion writes a file of its own, for Stop converts a segment the
+    # worker may be converting at that moment.
+    partial = partial_path(wav_path.with_name(f"{wav_path.name}.{uuid4().hex}"))
+    try:
+        _run_ffmpeg_transcode(source, partial)
+        _refuse_long_segment(source, partial)
+        put_in_place(partial, wav_path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def transcode_staged_browser_segment(recording_id: int, sequence: int) -> Path:
@@ -154,18 +204,7 @@ def transcode_staged_browser_segment(recording_id: int, sequence: int) -> Path:
             f"No staged browser segment found for recording {recording_id} sequence {sequence}"
         )
 
-    if raw_segment_path.suffix == BROWSER_FLAC_SEGMENT_SUFFIX:
-        decode_browser_flac_segment(raw_segment_path, wav_path)
-        raw_segment_path.unlink(missing_ok=True)
-    else:
-        # Renamed when it is whole: the live process looks for chunks by name.
-        partial = partial_path(wav_path)
-        try:
-            _run_ffmpeg_transcode(raw_segment_path, partial)
-            _refuse_long_segment(partial)
-            partial.replace(wav_path)
-        finally:
-            partial.unlink(missing_ok=True)
+    convert_segment(raw_segment_path, wav_path)
     try:
         failure_marker.unlink()
     except FileNotFoundError:

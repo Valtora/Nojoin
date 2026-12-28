@@ -895,6 +895,28 @@ describe("capture controller", () => {
     expect(controller.getState().status).toBe("idle");
   });
 
+  it.each([
+    [1, "About 2 seconds of"],
+    [90, "About 3 minutes of"],
+    [undefined, null],
+  ])("says how much damaged audio a stop left out: %s segments", async (leftOut, said) => {
+    apiMocks.finalizeRecordingCapture.mockResolvedValue({
+      id: "rec-1",
+      status: "QUEUED",
+      left_out_segments: leftOut,
+    });
+    const controller = new CaptureController();
+    await offerRecovery(controller);
+
+    await controller.stop();
+
+    expect(notificationMocks.addNotification.mock.calls).toEqual(
+      said
+        ? [[{ type: "warning", persistent: true, message: expect.stringContaining(said) }]]
+        : [],
+    );
+  });
+
   it("finalizes a paused recording identified only by the server", async () => {
     // A fresh tab has no sessionStorage context, so the id has to be passed in.
     apiMocks.finalizeRecordingCapture.mockResolvedValue({

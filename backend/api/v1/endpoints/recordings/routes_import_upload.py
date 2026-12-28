@@ -35,6 +35,7 @@ from backend.utils.import_audio import KEEPING_AUDIO_STEP, MEDIA_CONTAINER_SUFFI
 from backend.utils.import_batch import MAX_UPLOAD_PART_BYTES, normalize_import_tags
 from backend.utils.languages import validate_transcription_language
 from backend.utils.rate_limit import enforce_upload_concurrency
+from backend.utils.recording_storage import RECORDING_UPLOAD_RETENTION_HOURS
 from backend.utils.stored_paths import require_recording_path
 from backend.utils.time import utc_now
 from backend.utils.timezones import get_user_timezone_name
@@ -66,7 +67,10 @@ from .router import router
 
 logger = logging.getLogger(__name__)
 
-FINALIZE_FAILED_DETAIL = "Failed to finalize the uploaded recording."
+FINALIZE_FAILED_DETAIL = (
+    "Nojoin could not put the uploaded file together, so import it again. The "
+    f"server keeps the uploaded parts for {RECORDING_UPLOAD_RETENTION_HOURS} hours."
+)
 
 SUPPORTED_AUDIO_FORMATS = {
     ".wav",

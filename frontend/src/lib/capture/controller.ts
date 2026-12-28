@@ -1473,6 +1473,7 @@ export class CaptureController {
       await this.segmentStore.clear(targetRecordingId).catch(() => {});
       await this.disposeRuntime();
       this.reportCoverageOnStop(recording);
+      this.reportDamagedAudio(recording);
       this.setState({
         status: "idle",
         error: null,
@@ -2774,6 +2775,24 @@ export class CaptureController {
           ? "Nojoin lost contact with the server during the meeting; anything " +
             "that finished uploading has been kept."
           : "The missing audio was not recorded."),
+    });
+  };
+
+  /** Says what the server left out of the recording, which nothing else will. */
+  private reportDamagedAudio = (recording: Recording) => {
+    const seconds = (recording.left_out_segments ?? 0) * CAPTURE_SEGMENT_SECONDS;
+    if (seconds === 0) {
+      return;
+    }
+
+    const minutes = Math.round(seconds / 60);
+    const amount = seconds < 90 ? `${seconds} seconds` : `${minutes} minutes`;
+    useNotificationStore.getState().addNotification({
+      type: "warning",
+      persistent: true,
+      message:
+        `About ${amount} of this recording's audio were damaged and are left out. ` +
+        "The rest is being processed.",
     });
   };
 

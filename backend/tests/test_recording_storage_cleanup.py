@@ -18,6 +18,7 @@ from backend.utils.recording_storage import (
     cleanup_stale_recording_artifacts,
     delete_recording_artifacts,
     mark_recording_audio_chunks_ready_for_cleanup,
+    move_recording_upload_to_failed,
     recording_upload_temp_dir,
     recordings_failed_dir,
 )
@@ -190,6 +191,22 @@ def test_cleanup_stale_recording_artifacts_removes_old_temp_and_failed_entries(
     assert not failed_dir.exists()
 
 
+def test_an_upload_set_aside_is_kept_for_a_day_from_then(storage_root: Path) -> None:
+    logger = logging.getLogger(__name__)
+    temp_dir = recording_upload_temp_dir(404, create=True)
+    (temp_dir / "0.part").write_bytes(b"part of an import")
+    three_days_ago = time.time() - 3 * 24 * 60 * 60
+    os.utime(temp_dir, (three_days_ago, three_days_ago))
+
+    failed = move_recording_upload_to_failed(404, logger=logger)
+
+    assert failed is not None
+    assert cleanup_stale_recording_artifacts(logger=logger) == 0
+    assert (failed / "0.part").exists()
+    os.utime(failed, (three_days_ago, three_days_ago))
+    assert cleanup_stale_recording_artifacts(logger=logger) == 1
+
+
 def test_cleanup_recording_audio_chunks_deletes_eligible_files_and_marks_rows(
     storage_root: Path,
 ) -> None:
@@ -301,11 +318,10 @@ def test_mark_recording_audio_chunks_ready_for_cleanup_sets_deadline_without_del
 def test_delete_recording_artifacts_without_recording_id_keeps_upload_temp_dir(
     storage_root: Path,
 ) -> None:
-    """The failed-finalize paths rely on this: only the master goes, not temp/<id>/.
+    """The failed import finalize relies on this: only the assembled file goes.
 
-    When a capture's master cannot be built, the routes delete the partial
-    master with ``recording_id=None`` so the segments - already moved to
-    failed/, or left in temp/<id>/ when the move itself failed - survive for
+    The route deletes it with ``recording_id=None`` so the parts - already moved
+    to failed/, or left in temp/<id>/ when the move itself failed - survive for
     the 24-hour chunk sweep the failed chunk rows point at.
     """
     master_path = storage_root / "recording.wav"

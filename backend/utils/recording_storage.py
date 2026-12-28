@@ -7,11 +7,16 @@ import time
 from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sqlmodel import select
 
 from backend.models.pipeline import RecordingAudioChunk
+from backend.utils.browser_capture_audio import browser_master_path, partial_path
 from backend.utils.time import utc_now
+
+if TYPE_CHECKING:
+    from backend.models.recording import Recording
 
 RECORDING_UPLOAD_RETENTION_HOURS = 24
 
@@ -196,15 +201,37 @@ def delete_recording_artifacts(
         )
 
 
+def recording_artifacts(
+    recording: Recording,
+) -> list[tuple[int | None, str | None, str | None]]:
+    """What ``delete_recording_artifacts_after_commit`` removes for a recording.
+
+    Read it while the delete holds the row locked. A Stop writes the master
+    beside the row's planned path before it commits, so a capture whose Stop
+    never did, for a lost database or a killed process, can have one that no
+    row names, whole or as the partial file it is written under.
+    """
+    from backend.models.recording import RecordingStatus
+
+    artifacts: list[tuple[int | None, str | None, str | None]] = [
+        (recording.id, recording.audio_path, recording.proxy_path)
+    ]
+    unfinished = {RecordingStatus.UPLOADING, RecordingStatus.PAUSED}
+    if recording.status in unfinished and recording.audio_path:
+        master = browser_master_path(recording.audio_path)
+        artifacts.append((None, master, str(partial_path(Path(master)))))
+    return artifacts
+
+
 def delete_recording_artifacts_after_commit(
-    artifacts: Iterable[tuple[int, str | None, str | None]],
+    artifacts: Iterable[tuple[int | None, str | None, str | None]],
     *,
     logger: logging.Logger,
 ) -> None:
     """Remove the files of recordings whose delete has committed. Never raises.
 
-    Each ``(id, audio_path, proxy_path)`` is read while the delete holds the row
-    locked ``FOR UPDATE``, and this runs only once the delete has committed, so
+    The artifacts are read (``recording_artifacts``) while the delete holds the
+    row locked ``FOR UPDATE``, and this runs only once the delete has committed, so
     a failed commit keeps every file its surviving row names. A process killed
     between the commit and this call leaves the files behind, for storage
     hygiene to report. Each recording's files are removed on their own, and a
@@ -222,7 +249,8 @@ def delete_recording_artifacts_after_commit(
             )
         except Exception:
             logger.exception(
-                "Failed to remove the files of deleted recording %s", recording_id
+                "Failed to remove the files of deleted recording %s",
+                recording_id or audio_path,
             )
 
 
@@ -418,10 +446,16 @@ def move_recording_upload_to_failed(
     *,
     logger: logging.Logger,
 ) -> Path | None:
+    """Set an upload's folder aside in ``failed/``, for the daily clean-up to remove.
+
+    That goes by the folder's age, so it counts from now: a folder that last
+    changed days ago would otherwise go at the next clean-up.
+    """
     temp_dir = recording_upload_temp_dir(recording_id, create=False)
     if not temp_dir.exists():
         return None
 
+    os.utime(temp_dir)
     failed_path = recordings_failed_dir() / f"{recording_id}_failed_{int(time.time())}"
     shutil.move(str(temp_dir), str(failed_path))
     logger.info("Moved failed recording upload %s to %s", recording_id, failed_path)

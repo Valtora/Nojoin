@@ -26,9 +26,9 @@ from backend.utils.import_audio_probe import (
     ToolFailure,
     UnreadableMediaError,
     decoded_audio_stream,
+    ffmpeg_failed_on_the_server,
     has_audio,
     is_empty_track,
-    killed_by_server_signal,
     probe_streams,
     seconds,
     track_end,
@@ -110,21 +110,6 @@ _DOWNMIX_CHANNELS = "2"
 # 1 s floor covers a last packet that reports no duration.
 _DURATION_TOLERANCE_S = 1.0
 _DURATION_TOLERANCE_RATIO = 0.001
-
-# ffmpeg's exit status once it has trapped SIGTERM or SIGINT. A file error
-# maps to it only through AVERROR(EPERM), itself a server-side failure.
-_FFMPEG_SIGNALLED_EXIT = 255
-
-# ffmpeg error text that points at the server rather than at the file.
-_SERVER_FAULT_MARKERS = (
-    "No space left on device",
-    "Disk quota exceeded",
-    "File too large",
-    "Input/output error",
-    "Read-only file system",
-    "Permission denied",
-    "Cannot allocate memory",
-)
 
 
 class ImportRefusedError(RuntimeError):
@@ -383,24 +368,11 @@ def _reason(exc: BaseException) -> str:
 
 
 def _is_server_fault(exc: BaseException) -> bool:
-    """The failure lies with the server (tools, disk, time), not the file.
-
-    An ffmpeg that was stopped is the server's failure, whoever stopped it:
-    the timeout (``TimeoutExpired``), or a signal from outside. ffmpeg traps
-    SIGTERM and SIGINT and exits 255 (``_FFMPEG_SIGNALLED_EXIT``), whatever
-    it printed about the file before; a signal it cannot trap shows as that
-    signal: SIGKILL or SIGXFSZ is the server's, a crash on the file (SIGSEGV,
-    SIGABRT) the file's. Any other error ffmpeg reports is the file's unless
-    it names the server (``_SERVER_FAULT_MARKERS``).
-    """
+    """The failure lies with the server (tools, disk, time), not the file."""
     if isinstance(exc, (ToolFailure, subprocess.TimeoutExpired, OSError)):
         return True
     if isinstance(exc, subprocess.CalledProcessError):
-        if exc.returncode < 0:
-            return killed_by_server_signal(exc.returncode)
-        return exc.returncode == _FFMPEG_SIGNALLED_EXIT or any(
-            marker in _reason(exc) for marker in _SERVER_FAULT_MARKERS
-        )
+        return ffmpeg_failed_on_the_server(exc.returncode, _reason(exc))
     return False
 
 

@@ -29,7 +29,10 @@ from backend.utils.document_storage import (
     delete_document_files,
     recording_document_paths,
 )
-from backend.utils.recording_storage import delete_recording_artifacts_after_commit
+from backend.utils.recording_storage import (
+    delete_recording_artifacts_after_commit,
+    recording_artifacts,
+)
 from backend.utils.time import utc_now
 from backend.utils.timezones import get_user_timezone_name
 from backend.utils.transcript_settling import new_capture_state
@@ -190,8 +193,7 @@ async def batch_permanently_delete_recordings(
     # Read before any delete is flushed, which would cascade the rows away. The
     # files go once the delete has committed, so a failed commit keeps them.
     artifacts = [
-        (recording.id, recording.audio_path, recording.proxy_path)
-        for recording in binned
+        artifact for recording in binned for artifact in recording_artifacts(recording)
     ]
     document_paths = await recording_document_paths(
         db, [recording.id for recording in binned]

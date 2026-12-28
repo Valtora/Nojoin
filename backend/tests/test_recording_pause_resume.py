@@ -291,10 +291,10 @@ def set_session_cookie(client: AsyncClient) -> None:
 
 def make_wav_bytes(*, duration_s: float = 0.25, sample_rate: int = 16000) -> bytes:
     frame_count = int(duration_s * sample_rate)
-    pcm_frames = b"\x00\x00" * frame_count
+    pcm_frames = b"\x00\x00" * frame_count * 2
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav_file:
-        wav_file.setnchannels(1)
+        wav_file.setnchannels(2)
         wav_file.setsampwidth(2)
         wav_file.setframerate(sample_rate)
         wav_file.writeframes(pcm_frames)

@@ -31,10 +31,26 @@ _TAIL_WINDOW_S = 30.0
 
 # Signals that end ffprobe (or an ffmpeg that cannot trap them) from outside:
 # the OOM killer (SIGKILL), a disk quota (SIGXFSZ), a container stopping
-# (SIGTERM, which ffmpeg traps instead; see ``import_audio._is_server_fault``).
+# (SIGTERM, which ffmpeg traps instead; see ``ffmpeg_failed_on_the_server``).
 # Any other signal, such as SIGSEGV or SIGABRT, is the tool crashing on the
 # file.
 SERVER_SIGNALS = frozenset({signal.SIGKILL, signal.SIGXFSZ, signal.SIGTERM})
+
+
+# ffmpeg's exit status once it has trapped SIGTERM or SIGINT. A file error
+# maps to it only through AVERROR(EPERM), itself a server-side failure.
+_FFMPEG_SIGNALLED_EXIT = 255
+
+# ffmpeg error text that points at the server rather than at the file.
+_SERVER_FAULT_MARKERS = (
+    "No space left on device",
+    "Disk quota exceeded",
+    "File too large",
+    "Input/output error",
+    "Read-only file system",
+    "Permission denied",
+    "Cannot allocate memory",
+)
 
 
 class ToolFailure(Exception):
@@ -52,6 +68,23 @@ class UnreadableMediaError(RuntimeError):
 def killed_by_server_signal(returncode: int) -> bool:
     """The process was ended by one of ``SERVER_SIGNALS``."""
     return returncode < 0 and -returncode in SERVER_SIGNALS
+
+
+def ffmpeg_failed_on_the_server(returncode: int, stderr: str) -> bool:
+    """Whether ffmpeg failed for the server's reasons, not the file's.
+
+    An ffmpeg that was stopped is the server's failure, whoever stopped it.
+    ffmpeg traps SIGTERM and SIGINT and exits 255 (``_FFMPEG_SIGNALLED_EXIT``),
+    whatever it printed about the file before; a signal it cannot trap shows
+    as that signal: SIGKILL or SIGXFSZ is the server's, a crash on the file
+    (SIGSEGV, SIGABRT) the file's. Any other error is the file's unless it
+    names the server (``_SERVER_FAULT_MARKERS``).
+    """
+    if returncode < 0:
+        return killed_by_server_signal(returncode)
+    return returncode == _FFMPEG_SIGNALLED_EXIT or any(
+        marker in stderr for marker in _SERVER_FAULT_MARKERS
+    )
 
 
 def _failure(returncode: int, stderr: bytes, path: str) -> Exception:

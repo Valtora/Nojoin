@@ -37,21 +37,29 @@ from backend.processing.speaker_cap import (
 from backend.services.restore_requests import close_asks_for_deleted
 from backend.utils.browser_capture_audio import (
     BROWSER_FLAC_SEGMENT_SUFFIX,
-    BrowserAudioFormatError,
+    is_capture_wav,
+    put_in_place,
 )
-from backend.utils.capture_resume import mark_capture_resume, persist_resume_boundaries
+from backend.utils.capture_resume import mark_capture_resume
 from backend.utils.document_storage import (
     delete_document_files,
     recording_document_paths,
 )
 from backend.utils.rate_limit import enforce_upload_concurrency
-from backend.utils.recording_audio_sync import BROWSER_AUDIO_SEGMENT_SUFFIXES
-from backend.utils.recording_storage import delete_recording_artifacts_after_commit
-from backend.utils.stored_paths import require_recording_path
+from backend.utils.recording_audio_sync import (
+    STAGED_WAV_SUFFIX,
+    TRANSCODED_SEGMENT_SUFFIXES,
+)
+from backend.utils.recording_storage import (
+    delete_recording_artifacts_after_commit,
+    recording_artifacts,
+)
 from backend.utils.time import utc_now
 from backend.utils.transcript_settling import update_capture_settling_state
 from backend.utils.upload_limit import UPLOAD_LIMIT_SEGMENT, stream_and_validate_upload
 
+from .capture_audio import _segment_filename
+from .capture_join import join_capture, set_damaged_segments_aside
 from .capture_provenance_store import (
     place_capture_provenance,
     store_capture_source_report,
@@ -386,8 +394,9 @@ async def _store_uploaded_segment(
     """Bank an uploaded segment. Returns whether it reached the live lane.
 
     FLAC is decoded and registered here, which is all a segment needs before
-    live transcription can read it. Older clients' WAV registers directly, and
-    their compressed formats wait for the transcode task.
+    live transcription can read it. Older clients' WAV registers directly when
+    it is already in the stored format. Any other WAV and their compressed
+    formats wait for the transcode task.
     """
     if segment_suffix == BROWSER_FLAC_SEGMENT_SUFFIX:
         return await recordings_module._accept_browser_flac_segment(
@@ -428,7 +437,7 @@ async def _dispatch_segment_followup(
                 e,
             )
         return
-    if segment_suffix in BROWSER_AUDIO_SEGMENT_SUFFIXES:
+    if segment_suffix in TRANSCODED_SEGMENT_SUFFIXES:
         try:
             await dispatch_task(
                 "backend.processing.segment_transcode.transcode_segment_task",
@@ -471,7 +480,7 @@ async def upload_segment(
             recording.id, create=True
         )
 
-        filename = os.path.basename(f"{int(sequence)}{segment_suffix}")
+        filename = _segment_filename(sequence, segment_suffix)
         segment_path = recording_temp_dir / filename
         # Streamed under a name no directory scan reads, and given its sequence
         # only once the epoch check has passed: a refused segment must never be
@@ -484,12 +493,20 @@ async def upload_segment(
                 dest_path=str(staging_path),
                 max_size=UPLOAD_LIMIT_SEGMENT,
             )
+            if segment_suffix == ".wav" and not is_capture_wav(staging_path):
+                segment_suffix = STAGED_WAV_SUFFIX
+                filename = _segment_filename(sequence, segment_suffix)
+                segment_path = recording_temp_dir / filename
             await recordings_module._lock_capture(db, recording)
             recordings_module._ensure_capture_epoch(recording, epoch)
             recordings_module._ensure_recording_accepts_uploads(recording)
             if resume_mark is not None:
                 await move_resume_break(db, recording, resume_mark, sequence)
-            os.replace(staging_path, segment_path)
+            if segment_suffix == BROWSER_FLAC_SEGMENT_SUFFIX:
+                # Gone in a moment: it is stored as the WAV it decodes to.
+                os.replace(staging_path, segment_path)
+            else:
+                await asyncio.to_thread(put_in_place, staging_path, segment_path)
             file_size = segment_path.stat().st_size
             live_ready = await _store_uploaded_segment(
                 db,
@@ -601,39 +618,6 @@ async def log_capture_source_report(
     return {"status": "logged"}
 
 
-async def _abandon_failed_master(
-    db: AsyncSession, recording: Recording, final_audio_path: str
-) -> None:
-    """Set aside segments that no master can be built from, whenever it is tried."""
-    # The segments are kept for recovery; the live speaker labels are not needed.
-    remove_live_label_state(
-        recordings_module.recording_upload_temp_dir(recording.id, create=False) / "live"
-    )
-    failed_root: Path | None = None
-    try:
-        failed_root = recordings_module.move_recording_upload_to_failed(
-            recording.id, logger=logger
-        )
-    except Exception as move_error:  # noqa: BLE001 -- boundary: the move is cleanup; the original error is what the client needs
-        logger.error(f"Failed to move segments to failed dir: {move_error}")
-    await recordings_module._mark_recording_audio_chunks_failed(
-        db,
-        recording_id=recording.id,
-        failed_root=failed_root,
-    )
-    await db.commit()
-
-    # The segments (or, if the move failed, temp/<id>/) must stay for the
-    # 24-hour chunk sweep the rows above rely on, so remove only the partial
-    # master: passing an id here would also rmtree temp/<id>/.
-    recordings_module.delete_recording_artifacts(
-        recording_id=None,
-        audio_path=final_audio_path,
-        proxy_path=None,
-        logger=logger,
-    )
-
-
 @router.post("/{recording_id}/finalize", response_model=RecordingPublicRead)
 async def finalize_upload(
     recording_id: str,
@@ -651,6 +635,9 @@ async def finalize_upload(
 ):
     """
     Finalize the upload, concatenate segments, and trigger processing.
+
+    ``left_out_segments`` in the answer counts the segments left out because
+    they were damaged. It is absent when there were none.
     """
     recording = await recordings_module._get_owned_recording(
         db, recording_id, current_user.id
@@ -665,105 +652,15 @@ async def finalize_upload(
     # then marks windows processed, so taking it later could deadlock.
     transcript = await seal_live_settling(db, recording)
 
-    await recordings_module._sync_recording_audio_chunks_from_directory(
-        db,
-        recording_id=recording.id,
-        source_kind="browser",
-        suffix=".wav",
-    )
-    await recordings_module._sync_recording_audio_window_manifests(
-        db,
-        recording_id=recording.id,
-        source_kind="browser",
-        seal_tail=True,
-    )
-    # Live registration stops here. A segment task still queued would otherwise
-    # unseal every window this rebuild just sealed and reset its progress.
-    await recordings_module._seal_recording_audio_cursor(db, recording_id=recording.id)
-    chunk_rows = await recordings_module._list_recording_audio_chunks(
-        db,
-        recording_id=recording.id,
-        source_kind="browser",
-    )
-    pending_transcode_sequences = recordings_module._find_pending_transcode_sequences(
-        recording.id,
-        chunk_rows=chunk_rows,
-    )
-    if pending_transcode_sequences:
-        (
-            chunk_rows,
-            pending_transcode_sequences,
-        ) = await recordings_module._rescue_pending_browser_segments_for_finalize(
-            db,
-            recording_id=recording.id,
-            pending_sequences=pending_transcode_sequences,
-        )
+    joined = await join_capture(db, recording, transcript)
 
-    if pending_transcode_sequences:
-        raise HTTPException(
-            status_code=409,
-            detail="Recording upload is still in progress; finalize after all segment uploads complete.",
-        )
-    if not chunk_rows:
-        raise HTTPException(status_code=400, detail="No valid segments found")
-
-    corrupt_sequences = recordings_module._list_corrupt_browser_segment_sequences(
-        recording.id
-    )
-    missing_sequences = [
-        sequence
-        for sequence in recordings_module._find_missing_chunk_sequences(chunk_rows)
-        if sequence not in corrupt_sequences
-    ]
-    if missing_sequences:
-        raise HTTPException(
-            status_code=409,
-            detail="Recording upload is still in progress; finalize after all segment uploads complete.",
-        )
-
-    persist_resume_boundaries(transcript, chunk_rows)
-
-    final_audio_path = recordings_module._browser_master_output_path(recording)
-
-    def _build_master_audio() -> float:
-        """Join the segments into the FLAC master and return its exact length.
-
-        Reading thousands of segment files is blocking I/O, and the API serves
-        from a single event loop, so it runs on a worker thread. The master is
-        built from the canonical WAVs rather than from what the browser sent,
-        so it is sample-exact whatever the client uploaded: joining the WebM
-        segments of older clients overlapped every boundary by 60 ms and
-        understated the duration by 3% (issue #417).
-        """
-        return recordings_module.write_browser_master_audio(
-            [require_recording_path(row.storage_path) for row in chunk_rows],
-            require_recording_path(final_audio_path),
-        )
-
-    try:
-        duration_seconds = await asyncio.to_thread(_build_master_audio)
-    except BrowserAudioFormatError as exc:
-        await _abandon_failed_master(db, recording, final_audio_path)
-        await recordings_module._mark_recording_upload_error(db, recording, str(exc))
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as e:  # noqa: BLE001 -- boundary: any failure to build the master audio leaves the capture as it was and is reported
-        # Such as a full disk, so the same Stop can work later. It has committed
-        # nothing, and the segments stay where a resume or another Stop looks.
-        raise sanitized_http_exception(
-            logger=logger,
-            status_code=500,
-            client_message="Failed to finalize the uploaded recording.",
-            log_message=f"Failed to finalize segmented upload for recording {recording_id}.",
-            exc=e,
-        )
-
-    file_stats = os.stat(final_audio_path)
+    file_stats = os.stat(joined.audio_path)
     await db.refresh(recording)
-    place_capture_provenance(recording, transcript, chunk_rows)
-    recording.audio_path = final_audio_path
-    recording.proxy_path = recordings_module.get_initial_proxy_path(final_audio_path)
+    place_capture_provenance(recording, transcript, joined.chunk_rows)
+    recording.audio_path = joined.audio_path
+    recording.proxy_path = recordings_module.get_initial_proxy_path(joined.audio_path)
     recording.file_size_bytes = file_stats.st_size
-    recording.duration_seconds = duration_seconds
+    recording.duration_seconds = joined.duration_seconds
 
     # Re-read above picked up any pause committed while segments were being
     # concatenated. PAUSED finalizes just like UPLOADING (issue #166); only a
@@ -792,11 +689,12 @@ async def finalize_upload(
     remove_live_label_state(
         recordings_module.recording_upload_temp_dir(recording.id, create=False) / "live"
     )
+    set_damaged_segments_aside(recording.id, joined.segments)
 
     _record_finalize_capture_metrics(
         recording,
-        chunk_rows=chunk_rows,
-        duration_seconds=duration_seconds,
+        chunk_rows=joined.chunk_rows,
+        duration_seconds=joined.duration_seconds,
         finalized_from_paused=finalized_from_paused,
         client_elapsed_seconds=client_elapsed_seconds,
     )
@@ -817,9 +715,11 @@ async def finalize_upload(
     if proxy_task:
         await register_task_ownership(db, proxy_task.id, recording.user_id)
 
-    return serialize_recording(
+    stopped = serialize_recording(
         recording, has_proxy=recordings_module._recording_has_proxy(recording)
     )
+    stopped.left_out_segments = len(joined.segments.left_out) or None
+    return stopped
 
 
 @router.post("/{recording_id}/discard")
@@ -901,7 +801,7 @@ async def discard_upload(
     # delete commits, so none can land between this read and the cascade. The
     # files, the upload's segments included, go once the delete has committed,
     # so a failed commit keeps them for the capture it leaves.
-    artifacts = [(recording.id, recording.audio_path, recording.proxy_path)]
+    artifacts = recording_artifacts(recording)
     document_paths = await recording_document_paths(db, [recording.id])
     await close_asks_for_deleted(db, [recording.id])
 

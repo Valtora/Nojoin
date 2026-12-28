@@ -597,6 +597,7 @@ async def test_a_finalize_that_fails_keeps_the_parts_its_failed_rows_name(
     response = await _post(env, "chunked", source)
 
     assert response.status_code == 500
+    assert "keeps the uploaded parts for 24 hours" in response.json()["detail"]
     row = _recording(env)
     assert row["status"] == "ERROR"
     assert not Path(row["audio_path"]).exists()

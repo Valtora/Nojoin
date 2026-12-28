@@ -52,7 +52,10 @@ from backend.utils.document_storage import (
 )
 from backend.utils.invitation_roles import resolve_invitation_role
 from backend.utils.rate_limit import enforce_rate_limit
-from backend.utils.recording_storage import delete_recording_artifacts_after_commit
+from backend.utils.recording_storage import (
+    delete_recording_artifacts_after_commit,
+    recording_artifacts,
+)
 from backend.utils.time import utc_now
 
 router = APIRouter()
@@ -469,8 +472,9 @@ async def delete_user(
     # files are removed once the delete has committed, so the locks are not
     # held while files are unlinked, and a failed commit keeps them.
     artifacts = [
-        (recording.id, recording.audio_path, recording.proxy_path)
+        artifact
         for recording in recordings
+        for artifact in recording_artifacts(recording)
     ]
     document_paths = await recording_document_paths(
         db, [recording.id for recording in recordings]

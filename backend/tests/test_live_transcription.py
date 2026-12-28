@@ -256,16 +256,22 @@ def build_test_user(
     )
 
 
-def _make_wav_bytes(*, duration_s: float = 0.5, sample_rate: int = 16000) -> bytes:
+def _make_wav_bytes(
+    *, duration_s: float = 0.5, sample_rate: int = 16000, channels: int = 1
+) -> bytes:
     frame_count = int(duration_s * sample_rate)
-    pcm_frames = b"\x00\x00" * frame_count
+    pcm_frames = b"\x00\x00" * frame_count * channels
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav_file:
-        wav_file.setnchannels(1)
+        wav_file.setnchannels(channels)
         wav_file.setsampwidth(2)
         wav_file.setframerate(sample_rate)
         wav_file.writeframes(pcm_frames)
     return buffer.getvalue()
+
+
+# A segment as it is stored, so its upload registers it as it is.
+STORED_WAV = _make_wav_bytes(channels=2)
 
 
 @pytest.fixture
@@ -2575,7 +2581,7 @@ async def test_segment_upload_dispatches_live_task_when_enabled(
     response = await client.post(
         "/api/v1/recordings/live-rec-public-id/segment",
         params={"sequence": 0},
-        files={"file": ("0.wav", b"fake-wav-bytes", "audio/wav")},
+        files={"file": ("0.wav", STORED_WAV, "audio/wav")},
     )
 
     assert response.status_code == 200
@@ -2593,7 +2599,7 @@ async def test_segment_upload_dispatches_live_task_when_enabled(
         ).one()
         assert chunk_row[0] == 0
         assert chunk_row[1] == "received"
-        assert chunk_row[2] == len(b"fake-wav-bytes")
+        assert chunk_row[2] == len(STORED_WAV)
         assert chunk_row[3] == str(tmp_path / "0.wav")
 
 
@@ -2634,7 +2640,7 @@ async def test_segment_upload_skips_live_task_when_disabled(
     response = await client.post(
         "/api/v1/recordings/live-rec-public-id/segment",
         params={"sequence": 0},
-        files={"file": ("0.wav", b"fake-wav-bytes", "audio/wav")},
+        files={"file": ("0.wav", STORED_WAV, "audio/wav")},
     )
 
     assert response.status_code == 200
@@ -2673,7 +2679,7 @@ async def test_segment_upload_swallows_live_task_dispatch_failure(
     response = await client.post(
         "/api/v1/recordings/live-rec-public-id/segment",
         params={"sequence": 5},
-        files={"file": ("5.wav", b"fake-wav-bytes", "audio/wav")},
+        files={"file": ("5.wav", STORED_WAV, "audio/wav")},
     )
 
     assert response.status_code == 200
@@ -2711,7 +2717,7 @@ async def test_segment_upload_swallows_metric_failure_after_commit(
     response = await client.post(
         "/api/v1/recordings/live-rec-public-id/segment",
         params={"sequence": 7},
-        files={"file": ("7.wav", b"fake-wav-bytes", "audio/wav")},
+        files={"file": ("7.wav", STORED_WAV, "audio/wav")},
     )
 
     assert response.status_code == 200
@@ -2757,12 +2763,12 @@ async def test_segment_upload_retry_reuses_existing_chunk_row(
     first_response = await client.post(
         "/api/v1/recordings/live-rec-public-id/segment",
         params={"sequence": 3},
-        files={"file": ("3.wav", b"fake-wav-bytes", "audio/wav")},
+        files={"file": ("3.wav", STORED_WAV, "audio/wav")},
     )
     second_response = await client.post(
         "/api/v1/recordings/live-rec-public-id/segment",
         params={"sequence": 3},
-        files={"file": ("3.wav", b"fake-wav-bytes", "audio/wav")},
+        files={"file": ("3.wav", STORED_WAV, "audio/wav")},
     )
 
     assert first_response.status_code == 200
@@ -2833,7 +2839,7 @@ async def test_segment_upload_persists_chunk_metadata_and_finalize_seals_window_
 
     monkeypatch.setattr(recordings_module.celery_app, "send_task", fake_send_task)
 
-    wav_bytes = _make_wav_bytes(duration_s=0.5, sample_rate=16000)
+    wav_bytes = _make_wav_bytes(duration_s=0.5, channels=2)
     upload_response = await client.post(
         "/api/v1/recordings/live-rec-public-id/segment",
         params={"sequence": 0},
@@ -2877,7 +2883,7 @@ async def test_segment_upload_persists_chunk_metadata_and_finalize_seals_window_
         ).one()
 
     assert chunk_row[0] == 16000
-    assert chunk_row[1] == 1
+    assert chunk_row[1] == 2
     assert chunk_row[2] == 500
     assert chunk_row[3] == hashlib.sha256(wav_bytes).hexdigest()
     assert chunk_row[4] == "received"
@@ -2920,12 +2926,12 @@ async def test_finalize_upload_rejects_missing_chunk_sequences(
     first_response = await client.post(
         "/api/v1/recordings/live-rec-public-id/segment",
         params={"sequence": 0},
-        files={"file": ("0.wav", _make_wav_bytes(duration_s=0.5), "audio/wav")},
+        files={"file": ("0.wav", STORED_WAV, "audio/wav")},
     )
     second_response = await client.post(
         "/api/v1/recordings/live-rec-public-id/segment",
         params={"sequence": 2},
-        files={"file": ("2.wav", _make_wav_bytes(duration_s=0.5), "audio/wav")},
+        files={"file": ("2.wav", STORED_WAV, "audio/wav")},
     )
     finalize_response = await client.post(
         "/api/v1/recordings/live-rec-public-id/finalize"
@@ -3015,7 +3021,7 @@ async def test_finalize_upload_stops_when_recording_is_cancelled_mid_finalize(
 
     monkeypatch.setattr(recordings_module.celery_app, "send_task", fake_send_task)
 
-    wav_bytes = _make_wav_bytes(duration_s=0.5, sample_rate=16000)
+    wav_bytes = _make_wav_bytes(duration_s=0.5, channels=2)
     upload_response = await client.post(
         "/api/v1/recordings/live-rec-public-id/segment",
         params={"sequence": 0},

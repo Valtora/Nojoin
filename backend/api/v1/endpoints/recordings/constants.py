@@ -21,6 +21,16 @@ CAPTURE_SUPERSEDED_CODE = "capture_superseded"
 CAPTURE_SUPERSEDED_MESSAGE = (
     "This recording continued elsewhere: another tab or device resumed it."
 )
+# Both answer a Stop that changed nothing, so neither may promise more than that
+# the audio is still there.
+CAPTURE_NOT_SAVED_DETAIL = (
+    "Nojoin could not save this recording, for example because the server's disk "
+    "is full. Its audio is still on the server: stop it again later, or resume it."
+)
+NO_READABLE_AUDIO_DETAIL = (
+    "None of this recording's audio can be read, so there is nothing to process. "
+    "Its files stay on the server until you discard the recording."
+)
 STATUS_UPDATES_CLOSED_DETAIL = "Recording is no longer accepting capture status updates"
 UNSUPPORTED_SEGMENT_MEDIA_DETAIL = "Unsupported audio segment format. Use audio/flac, audio/wav, audio/webm, audio/ogg, or audio/mp4 with a matching filename suffix."
 SEGMENT_CONTENT_TYPE_SUFFIXES = {

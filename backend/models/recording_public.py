@@ -372,6 +372,11 @@ class RecordingPublicRead(PublicModel):
     notes_status: Optional[str] = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # The segments a Stop left out of the recording because they were damaged,
+    # so the page can say so. Only on the answer to a Stop that left any out.
+    left_out_segments: Optional[int] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     processing_eta_seconds: Optional[int] = None
     processing_eta_learning: bool = False
     processing_eta_sample_size: int = 0
