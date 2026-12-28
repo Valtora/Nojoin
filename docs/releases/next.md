@@ -40,7 +40,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Changing a line's text or speaker, and **Replace All**, are about three times as fast in a long meeting (#1377).
 - The final transcript of a long meeting is ready sooner: about 17 seconds sooner after 90 minutes (#1379).
 - Parakeet takes about 650 MB less of a GPU's memory (#1384).
-- Whisper takes about half the GPU memory it did, 2.5 GB instead of 5.3 GB for Turbo, and transcribes a little faster (#0000).
+- Whisper takes about half the GPU memory it did, 2.5 GB instead of 5.3 GB for Turbo, and transcribes a little faster (#1387).
 - When Parakeet or Whisper runs out of GPU memory in final processing, the second attempt starts with the first one's memory free. It used to start with that memory still taken, and could end in **Error** for want of it (#1384).
 - A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
 - A speaker change made just as a reprocess starts is refused with a message instead of being accepted and then lost, and splitting a person, extracting a voiceprint or scanning for matching voices no longer holds up live text or undoes a change made meanwhile. A speech model can no longer be deleted while it is being downloaded, however long that takes (#1382).
