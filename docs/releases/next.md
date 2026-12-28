@@ -30,8 +30,6 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
-- With a GPU that has room for live and final transcription together, Nojoin 4.4.0 loaded the speech model again every minute once the first meeting had been recorded, with nobody recording. The GPU now rests between meetings. No meeting was affected (#1397).
-
 ### Meetings, tags and search
 
 ### Notes and AI providers
