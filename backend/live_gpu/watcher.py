@@ -108,15 +108,17 @@ def chunks_in(folder: Path, seen: set[str]) -> set[str]:
 
 
 def just_came(path: Path) -> bool:
-    """Whether a file got its name in the last seconds, for one never seen before.
+    """Whether a file was written in the last seconds, for one never seen before.
 
-    One from the future is old: the host's clock was set back since.
+    Not when it last changed: each Nojoin process that starts sets the modes in the
+    data folder again, this one included. One from the future is old: the host's
+    clock was set back since.
     """
     try:
-        named_at = path.stat().st_ctime_ns
+        written_at = path.stat().st_mtime_ns
     except OSError:
         return False
-    return 0 <= time.time_ns() - named_at < LOOK_BACK_S * 1e9
+    return 0 <= time.time_ns() - written_at < LOOK_BACK_S * 1e9
 
 
 def capture_started_at(root: Path) -> int:
