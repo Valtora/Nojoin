@@ -29,6 +29,12 @@ FINAL_MIB: dict[Engine, int] = {
     ("parakeet", "parakeet-tdt-0.6b-v3"): 3100,
     ("whisper", "turbo"): 2800,
 }
+# Room that must stay free beside the two. Whisper's pair would pass on an empty
+# 6 GB card, and nobody has measured one: with this it never does, and an 8 GB card
+# with a desktop on it still can.
+SPARE_MIB: dict[Engine, int] = {
+    ("whisper", "turbo"): 600,
+}
 # A final pass that transcribes through an endpoint runs no engine here.
 FINAL_WITHOUT_ENGINE_MIB = 2690
 # What the live process adds to the host's memory at its peak, with some room.
@@ -139,7 +145,10 @@ def gpu_refusals() -> int:
 
 def too_small(card: Card) -> bool:
     """Whether no measured pair would fit even with this card empty."""
-    return card.total_mib < min(LIVE_MIB.values()) + min(FINAL_MIB.values())
+    return card.total_mib < min(
+        LIVE_MIB[engine] + FINAL_MIB[engine] + SPARE_MIB.get(engine, 0)
+        for engine in LIVE_MIB
+    )
 
 
 def read_free_ram_mib(
@@ -189,7 +198,7 @@ def fits(
         return Verdict(False, "two have not been measured with this pass's engine")
     if free_mib is None:
         return Verdict(False, "the card's free memory could not be read")
-    need = live_mib + final_mib
+    need = live_mib + final_mib + SPARE_MIB.get(live, 0)
     room = (
         f"{free_mib} MiB of GPU memory is free and two need {need} "
         f"with {' '.join(live)}"

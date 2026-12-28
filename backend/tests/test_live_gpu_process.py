@@ -47,6 +47,7 @@ PARAKEET = {
     "parakeet_model": "parakeet-tdt-0.6b-v3",
 }
 ENGINE = fit.engine_of(PARAKEET)
+WHISPER = {"transcription_backend": "whisper", "whisper_model_size": "turbo"}
 BOTH_MIB = fit.LIVE_MIB[ENGINE] + fit.FINAL_MIB[ENGINE]
 RAM_MIB = fit.LIVE_RAM_MIB[ENGINE] + fit.final_ram_mib()
 CAPTURE = 7
@@ -72,6 +73,8 @@ def _until[T](true: Callable[[], T], seconds: float = 20.0) -> T:
         (PARAKEET, fit.FINAL_MIB[ENGINE], BOTH_MIB, None, False),
         (PARAKEET, fit.FINAL_MIB[ENGINE], None, RAM_MIB, False),
         (PARAKEET, None, 99_999, RAM_MIB, False),
+        (WHISPER, fit.FINAL_MIB[fit.engine_of(WHISPER)], 6144, 99_999, False),
+        (WHISPER, fit.FINAL_MIB[fit.engine_of(WHISPER)], 7726 - 1200, 99_999, True),
         ({**PARAKEET, "processing_device": "cpu"}, 1, 99_999, RAM_MIB, False),
         ({**PARAKEET, "parakeet_model": "another"}, 1, 99_999, RAM_MIB, False),
     ],
@@ -82,6 +85,8 @@ def _until[T](true: Callable[[], T], seconds: float = 20.0) -> T:
         "host unread",
         "card unread",
         "final engine unmeasured",
+        "Whisper on an empty 6 GB card",
+        "Whisper on an 8 GB card with a desktop",
         "processing on the CPU",
         "live engine unmeasured",
     ],
@@ -169,7 +174,7 @@ def test_the_first_decision_does_not_stand_when_something_it_rests_on_changes(
     ("change", "says"),
     [
         ({"switch": "off"}, "NOJOIN_LIVE_GPU_PROCESS is off"),
-        ({"card": fit.Card(4096, 4000)}, "4096 MiB are too few"),
+        ({"card": fit.Card(6144, 6144)}, "6144 MiB are too few"),
         ({"gpu": False}, ""),
         ({"pool": PreforkPool}, "does not run with --pool=solo"),
         ({"pool": PreforkPool, "queues": ["cpu"]}, ""),
