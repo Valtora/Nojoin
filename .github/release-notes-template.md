@@ -20,23 +20,16 @@ detail of the problem, and take it out again for the next release
 
 ## Nojoin {{VERSION}}
 
-Nojoin 4.4.0 makes long meetings and large libraries faster, keeps live text up to date, and uses less memory. It also fixes several ways to lose part of a recording.
+Nojoin 4.4.1 fixes one fault in 4.4.0: on some servers the GPU never rested between meetings. No meeting was affected.
 
 ### Before you upgrade
 
 - Let any recording finish first.
-- Two database migrations run on the first start. With more than a thousand meetings it can take a couple of minutes longer. If `docker compose up -d` calls the api unhealthy, wait until it is healthy and run it again.
-- If you keep your own `nginx.conf`, copy the new `gzip` lines to have replies compressed.
-- To use less CPU at rest, copy the new `healthcheck` blocks into your `docker-compose.yml`.
-- If you added PgBouncer yourself, change its `ignore_startup_parameters` first, as the full notes show.
+- If you come from 4.3.0 or earlier, read [what to do before 4.4.0](https://github.com/Valtora/Nojoin/releases/tag/v4.4.0) too. Coming from 4.4.0, there is nothing else to do and no migration.
 
 ### What's new
 
-- Long meetings open much faster, the page no longer freezes while loading, and correcting a line or using **Replace All** is about three times as fast.
-- Live text appears about a second sooner, and keeps up while another meeting is processed on a GPU with room for both.
-- Final processing takes about half the host memory for a long recording, and Whisper about half the GPU memory.
-- A full disk, a damaged piece of audio or a recording left paused for a day no longer costs you the recording.
-- **Model downloads** shows the speech models nothing uses, so an administrator can delete them.
+- With a GPU that has room for live and final transcription together, Nojoin no longer loads the speech model again every minute while nobody records.
 
 ### Upgrade
 
