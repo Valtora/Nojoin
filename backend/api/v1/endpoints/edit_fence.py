@@ -22,10 +22,10 @@ from backend.utils.reprocess_publication import (
     reprocess_replacement_running,
 )
 
-# A first pass stores its final words before it makes lines of them.
+# A first pass replaces what the capture left, but for lines changed by hand.
 FINAL_WORDS_ON_THEIR_WAY = (
-    "The final transcript of this recording is being saved. Please try again in a "
-    "moment."
+    "This recording is still being processed. Please try again once its final "
+    "transcript is ready."
 )
 
 

@@ -2,7 +2,6 @@ from backend.utils.speaker_assignment import (
     matches_speaker_name,
     reconcile_segment_assignment,
     remap_overlapping_speakers,
-    segment_references_label,
 )
 
 
@@ -69,17 +68,6 @@ def test_remap_overlapping_speakers_drops_the_lines_own_speaker():
     assert remap_overlapping_speakers([" SPEAKER_01 ", None], primary="SPEAKER_00") == [
         "SPEAKER_01"
     ]
-
-
-def test_segment_references_label_checks_primary_and_overlap_labels():
-    segment = {
-        "speaker": "SPEAKER_00",
-        "overlapping_speakers": ["SPEAKER_01", "SPEAKER_02"],
-    }
-
-    assert segment_references_label(segment, "SPEAKER_00") is True
-    assert segment_references_label(segment, "SPEAKER_02") is True
-    assert segment_references_label(segment, "SPEAKER_03") is False
 
 
 def test_matches_speaker_name_is_case_insensitive_and_trim_aware():

@@ -14,11 +14,6 @@ def matches_speaker_name(candidate: str | None, target: str) -> bool:
     ) == normalise_speaker_name(target)
 
 
-def segment_references_label(segment: dict[str, Any], label: str) -> bool:
-    overlapping_labels = segment.get("overlapping_speakers") or []
-    return segment.get("speaker") == label or label in overlapping_labels
-
-
 def segments_overlap(first: dict[str, Any], second: dict[str, Any]) -> bool:
     first_start = float(first.get("start", 0.0))
     first_end = float(first.get("end", 0.0))

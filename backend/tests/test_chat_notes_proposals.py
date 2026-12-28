@@ -14,6 +14,7 @@ from backend.models.recording import Recording, RecordingStatus
 from backend.models.recording_share import RecordingShare
 from backend.models.transcript import Transcript
 from backend.tests.sso_sharing_support import build_harness
+from backend.utils.canonical_pipeline import ensure_canonical_backfill
 from backend.utils.notes_proposal import notes_changes, propose_notes
 from backend.utils.notes_revision import notes_revision
 from backend.utils.reprocess_publication import REPROCESS_PENDING_KEY
@@ -132,6 +133,14 @@ async def test_no_notes_are_saved_while_a_run_will_write_them(
     model, state = RUNS_UNDER_WAY[run]
     row = Recording.id if model is Recording else Transcript.recording_id
     async with harness.session_maker() as session:
+        # A meeting being processed takes an edit only where it has lines.
+        line = {"start": 0.0, "end": 2.0, "text": "Morning.", "speaker": "SPEAKER_00"}
+        await session.execute(
+            update(Transcript)
+            .where(Transcript.recording_id == recording.id)
+            .values(segments=[line])
+        )
+        await session.run_sync(ensure_canonical_backfill, recording.id)
         await session.execute(
             update(model)
             .where(row == recording.id)

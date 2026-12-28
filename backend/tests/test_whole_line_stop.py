@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import update
 from sqlmodel import Session, select
 
 from backend.api.v1.endpoints.speakers import routes_recording
@@ -30,6 +31,7 @@ from backend.api.v1.endpoints.transcripts.helpers import (
     TranscriptUtteranceSpeakerPatch,
     TranscriptUtteranceTextPatch,
 )
+from backend.models.pipeline import TranscriptUtterance
 from backend.models.recording import Recording, RecordingStatus
 from backend.models.transcript import Transcript
 from backend.tests.test_canonical_publication_fence import Database
@@ -133,23 +135,30 @@ def test_a_line_heard_after_a_failed_stop_stays_before_what_is_said_next(
         lines[1]["text"] = "corrected"
         asyncio.run(_run(library, _write_all(library, lines)))
     turn("live", (30, 35, "after the resume"))
+    turn("live", (25, 30, "heard at the second try"))
 
     said = [SPOKEN[0], "corrected" if edited else SPOKEN[1], *SPOKEN[2:]]
-    assert _words(library) == [*said, "a late line", "after the resume"]
+    assert _words(library) == [
+        *said,
+        "a late line",
+        "heard at the second try",
+        "after the resume",
+    ]
 
 
 def _by_place(library: Library, kind: str) -> Edit:
-    """An edit that names no line by its identity, as API clients may send."""
+    """An edit of the whole transcript, or of a place in it, as API clients send."""
     public_id = library.meetings[0].public_id
     if kind == "replace all":
         return _replace(library, "old", "new")
-    if kind == "every line":
+    if kind.startswith("every line"):
         lines = [
             {**line, "text": line["text"].replace("old", "new")}
             for line in _lines(library)
         ]
-        for line in lines:
-            line.pop("id")
+        if kind == "every line":
+            for line in lines:
+                line.pop("id")
         return _write_all(library, lines)
     if kind == "a line's words":
         return lambda db, user: routes_segments.update_transcript_segment_text(
@@ -164,6 +173,7 @@ REPLACED = ["new one", "new two", "new 3", "blair's"]
 AFTER = {
     "replace all": (REPLACED, ALICE),
     "every line": (REPLACED, ALICE),
+    "every line by its id": (REPLACED, ALICE),
     "a line's words": (["new one", *SPOKEN[1:]], ALICE),
     "a line's speaker": (SPOKEN, CAROL),
 }
@@ -191,17 +201,31 @@ def test_an_edit_made_before_the_final_words_outlives_them(
     assert _words(library) == words
 
 
+WORD_BY_WORD = {"eligible": True, "phase": "live", "policy": {"enabled": True}}
+
+
 @pytest.mark.parametrize("kind", list(AFTER))
+@pytest.mark.parametrize(
+    ("state", "heard"),
+    [
+        (CAPTURES["settling off"], SPOKEN),
+        (CAPTURES["settling off"], []),
+        (WORD_BY_WORD, []),
+    ],
+    ids=["live lines", "no live lines", "word by word, no live lines"],
+)
 def test_an_edit_waits_for_final_words_that_are_not_lines_yet(
-    publication_database: Database, kind: str
+    publication_database: Database, state: dict[str, Any], heard: list[str], kind: str
 ) -> None:
     """The first pass stores its words, names the speakers, then writes the lines.
     Until it does, the copy and the lines differ, and it replaces the copy."""
-    library = _capture(publication_database, CAPTURES["settling off"])
+    library = _capture(publication_database, state)
     _stop(library)
     edit = _by_place(library, kind)
     final = [{"start": 0.0, "end": 20.0, "text": "old final", "speaker": SPEAKER}]
     with Session(library.engine) as session:
+        if not heard:
+            session.execute(update(TranscriptUtterance).values(state="superseded"))
         recording = session.get_one(Recording, library.meetings[0].id)
         recording.status = RecordingStatus.PROCESSING
         transcript = _transcript(session, library)
@@ -218,6 +242,22 @@ def test_an_edit_waits_for_final_words_that_are_not_lines_yet(
     )
     with Session(library.engine) as session:
         assert _transcript(session, library).segments == final
+    assert _words(library) == heard
+
+
+def test_a_bulk_save_cannot_take_out_a_line_before_the_final_words(
+    publication_database: Database,
+) -> None:
+    """They keep a line changed by hand, and would bring this one back."""
+    library = _capture(publication_database, CAPTURES["settling off"])
+    _stop(library)
+
+    lines = [{**line, "id": None} for line in _lines(library)[1:]]
+
+    refused = asyncio.run(_run(library, _write_all(library, lines)))
+
+    assert isinstance(refused, HTTPException)
+    assert refused.detail == edits.FINAL_WORDS_ON_THEIR_WAY
     assert _words(library) == SPOKEN
 
 
