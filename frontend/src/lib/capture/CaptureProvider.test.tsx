@@ -49,6 +49,7 @@ const initialState = (): CaptureState => ({
   elapsedSeconds: 0,
   recordingId: "rec-1",
   pausedRecording: null,
+  putAwayOfferId: null,
   attentionRecordings: [],
   runtimeActive: true,
   ownedRecordingId: "rec-1",

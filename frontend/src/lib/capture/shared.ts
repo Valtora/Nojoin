@@ -175,6 +175,8 @@ export interface CaptureState {
   elapsedSeconds: number;
   recordingId: RecordingId | null;
   pausedRecording: Recording | null;
+  /** The recording whose recovery offer the user put away with Not now. */
+  putAwayOfferId: RecordingId | null;
   /** Lock-free captures needing a decision, independently of an open dialog. */
   attentionRecordings: Recording[];
   runtimeActive: boolean;

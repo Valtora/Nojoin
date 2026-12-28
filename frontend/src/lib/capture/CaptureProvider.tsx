@@ -159,6 +159,7 @@ export function useCapture() {
     error: state.error,
     recordingId: state.recordingId,
     pausedRecording: state.pausedRecording,
+    putAwayOfferId: state.putAwayOfferId,
     attentionRecordings: state.attentionRecordings,
     ownedRecordingId: state.ownedRecordingId,
     runtimeActive: state.runtimeActive,

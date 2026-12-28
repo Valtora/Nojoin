@@ -623,6 +623,50 @@ describe("Start Meeting whose share picker is cancelled late", () => {
   });
 });
 
+describe("Not now after a failed stop", () => {
+  it("keeps the dialog away and Resume in the header, until Start or the recording's page offers it again", async () => {
+    pathname = "/recordings/rec-1";
+    api.getUnfinishedCaptures.mockResolvedValue([]);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const resumeOffer = vi.fn();
+    const page = () => (
+      <CaptureProvider><CaptureShell>
+        <MeetingControls variant="dashboard" />
+        <LiveMeetingControls size="bar" onResumeOffer={resumeOffer} />
+      </CaptureShell></CaptureProvider>
+    );
+    const { rerender } = render(page());
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", { name: "Start Meeting" }));
+    await screen.findByTitle("Pause recording");
+    api.getUnfinishedCaptures.mockResolvedValue([paused]);
+    api.finalizeRecordingCapture.mockRejectedValue(new Error("Internal Server Error"));
+    fireEvent.click(screen.getByTitle("Stop recording"));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    // The checks that follow the click, and one of the recordings list's.
+    for (let check = 0; check < 3; check += 1) await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTitle("Resume recording"));
+    expect(resumeOffer).toHaveBeenCalledOnce();
+    expect(screen.getByTitle("Stop recording")).toBeEnabled();
+
+    pathname = "/";
+    rerender(page());
+    await act(async () => {});
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Start Meeting" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(api.initRecording).toHaveBeenCalledOnce();
+
+    pathname = "/recordings/rec-1";
+    rerender(page());
+    expect(await screen.findByRole("button", { name: "Not now" })).toBeInTheDocument();
+  });
+});
+
 describe("Start Meeting after a failed stop", () => {
   it("says why it does not start while this tab still holds the capture", async () => {
     pathname = "/";

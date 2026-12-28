@@ -574,6 +574,13 @@ export class CaptureController {
 
   private navigationTicket = 0;
 
+  /**
+   * The capture action ticket at which the user put the recovery offer away
+   * (`putAwayOfferId`). Until their next action, or a navigation, checks leave
+   * this tab's own paused capture alone too, which they otherwise always offer.
+   */
+  private offerPutAwayAt: number | null = null;
+
   private unconfirmedPause: UnconfirmedPause | null = null;
 
   /** The attempt to send the unconfirmed pause under way, so only one runs. */
@@ -598,6 +605,7 @@ export class CaptureController {
       elapsedSeconds: recordedSecondsThrough(pausedContext?.lastSequence ?? -1),
       recordingId: pausedContext?.recordingId ?? null,
       pausedRecording: null,
+      putAwayOfferId: null,
       attentionRecordings: [],
       runtimeActive: false,
       ownedRecordingId: null,
@@ -627,8 +635,10 @@ export class CaptureController {
   openRecording = async (recordingId: RecordingId | null) => {
     const ticket = ++this.navigationTicket;
     // No offer over this tab's own capture action (notably a permission prompt
-    // during Resume); that action looks again itself when it ends.
-    if (!recordingId || this.runtime || this.state.status === "starting" ||
+    // during Resume); that action looks again itself when it ends. What a failed
+    // Stop left is offered again on its own page, like any other.
+    const leftByStop = this.runtime?.mediaReleased && this.runtime.recordingId === recordingId;
+    if (!recordingId || (this.runtime && !leftByStop) || this.state.status === "starting" ||
       this.state.status === "finalizing") return;
     await this.refreshPausedRecording({
       recordingId,
@@ -642,7 +652,8 @@ export class CaptureController {
    * again, since passive checks keep an offer but never make one.
    */
   dismissRecoveryOffer = () => {
-    this.setState({ pausedRecording: null });
+    this.offerPutAwayAt = this.captureActionTicket;
+    this.setState({ pausedRecording: null, putAwayOfferId: this.state.pausedRecording?.id ?? null });
   };
 
   /** Closes the source question, starting and resuming nothing. */
@@ -738,8 +749,10 @@ export class CaptureController {
       // An action began meanwhile and will look again itself when it ends.
       return this.state.pausedRecording;
     }
-    const ownedPause = captures.find((recording) =>
-      recording.id === this.getOwnedRecordingId() && recording.status === RecordingStatus.PAUSED);
+    if (explicit) this.offerPutAwayAt = null;
+    const putAwayOfferId = this.offerPutAwayAt === ticket ? this.state.putAwayOfferId : null;
+    const ownedPause = captures.find((recording) => recording.id === this.getOwnedRecordingId() &&
+      recording.id !== putAwayOfferId && recording.status === RecordingStatus.PAUSED);
     // Read the current offer at completion, so a passive check that finishes
     // after an explicit one keeps what it offered.
     const decision = ownedPause ??
@@ -751,8 +764,9 @@ export class CaptureController {
     const unchanged =
       JSON.stringify(decision) === JSON.stringify(this.state.pausedRecording) &&
       JSON.stringify(attentionRecordings) === JSON.stringify(this.state.attentionRecordings) &&
+      putAwayOfferId === this.state.putAwayOfferId &&
       this.state.ownedRecordingId === this.getOwnedRecordingId();
-    if (!unchanged) this.setState({ pausedRecording: decision, attentionRecordings });
+    if (!unchanged) this.setState({ pausedRecording: decision, putAwayOfferId, attentionRecordings });
     if (this.runtime || captures.length === 0) {
       this.stopCaptureRecheck();
     } else {
@@ -846,7 +860,10 @@ export class CaptureController {
     if (this.state.status === "starting" || this.state.status === "finalizing") return null;
     if (this.runtime) {
       // Only a failed stop or discard leaves Start enabled over this tab's own
-      // capture, until its pause reaches the server and the recording is offered.
+      // capture: until its pause reaches the server and the recording is
+      // offered, or once the user put that offer away. Start makes it again.
+      if (this.runtime.mediaReleased &&
+        await this.refreshPausedRecording({ onDemand: true }).catch(() => null)) return null;
       this.setState({
         error: "The last recording was not stopped or discarded. Stop or discard it from its page before starting a new one.",
       });
