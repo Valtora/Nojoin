@@ -75,6 +75,7 @@ from .helpers import (
     _recording_transcript,
     _serialize_recording_speakers,
     _speaker_is_background,
+    require_lines_to_move,
 )
 from .people_split import choose_lines, chosen_lines_changed, speaker_to_split_to
 from .router import router
@@ -772,6 +773,7 @@ async def delete_recording_speaker(
     result = await db.execute(statement)
     transcript = result.scalar_one_or_none()
 
+    await require_lines_to_move(db, recording, transcript)
     if transcript is not None:
         transcript_segments = await _load_segments_for_speaker_work(
             db,
@@ -902,6 +904,7 @@ async def split_local_speaker(  # noqa: PLR0913 - FastAPI dependencies are param
         raise chosen_lines_changed()
 
     transcript = await _recording_transcript(db, recording.id)
+    await require_lines_to_move(db, recording, transcript)
     chosen = choose_lines(
         await _load_segments_for_speaker_work(
             db, recording=recording, transcript=transcript

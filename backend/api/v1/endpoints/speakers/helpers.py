@@ -17,6 +17,7 @@ from backend.models.recording import (
     Recording,
     RecordingPipelineGeneration,
     RecordingStatus,
+    is_side_run_hold,
     recording_supports_unified_mutations,
 )
 from backend.models.recording_public import (
@@ -243,6 +244,26 @@ async def _canonical_lines_lead(
         or has_deferred_live_projection(transcript)
         or await db.run_sync(has_active_utterances, recording.id)
     )
+
+
+async def require_lines_to_move(
+    db: AsyncSession, recording: Recording, transcript: Transcript | None
+) -> None:
+    """A 409 while a first pass has its final words and has written no line.
+
+    It writes the lines from the words it holds, not from the stored copy, so a
+    line moved to another speaker there would go back. A name or a merge is kept,
+    since the speakers carry it.
+    """
+    if (
+        recording.status == RecordingStatus.PROCESSING
+        and transcript is not None
+        and transcript.transcript_status == "completed"
+        # An older finished meeting can have its lines in the copy alone.
+        and not is_side_run_hold(recording)
+        and not await db.run_sync(has_active_utterances, recording.id)
+    ):
+        raise HTTPException(status_code=409, detail=FINAL_WORDS_ON_THEIR_WAY)
 
 
 async def _read_segments_for_speaker_work(
