@@ -274,8 +274,10 @@ def test_live_work_is_open_again_a_minute_after_the_worker_did_the_last(
         owners.append(board.owner)
         if len(owners) == 2:  # one more meeting, whose tasks go to the worker
             announce_capture(tmp_path)
+        if len(owners) == 3:
             (tmp_path / "7").mkdir()
-        if len(owners) == 5:
+            (tmp_path / "7" / "1.wav").write_bytes(b"audio")
+        if len(owners) == 6:
             raise watcher.WorkerGone
         clock.now += watcher.QUIET_S - 1
         return False
@@ -283,15 +285,31 @@ def test_live_work_is_open_again_a_minute_after_the_worker_did_the_last(
     monkeypatch.setattr(watcher, "wait_for_call", wait)
     with pytest.raises(watcher.WorkerGone):
         watcher.watch(board, 0, tmp_path)
-    assert owners == [WORKER, WORKER, WORKER, WORKER, OPEN]
+    assert owners == [WORKER] * 5 + [OPEN]
 
 
-def test_a_folder_that_cannot_be_read_does_not_hide_the_others(tmp_path) -> None:
+def test_a_folder_that_goes_as_it_is_read_ends_nothing(tmp_path) -> None:
     for number in range(9):
         path = tmp_path / str(number)
         path.symlink_to(path) if number in (1, 4, 7) else path.mkdir()
-    found = {int(folder.name) for folder in watcher.upload_folders(tmp_path)}
+    found = {int(folder.name) for folder in watcher.upload_folders(tmp_path, {})}
     assert found == {0, 2, 3, 5, 6, 8}
+    assert watcher.chunks_in(tmp_path / "9", {"1.wav"}) == {"1.wav"}
+
+
+def _change(root: Path, name: str, how: str) -> None:
+    path = root / name
+    if how == "unreadable":
+        root.rename(root.parent / "aside")
+        return root.touch()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if how == "removed":
+        return path.unlink()
+    part = path.with_suffix(".part")
+    part.write_bytes(b"audio")
+    if how == "named late":  # it waited for the database
+        os.utime(part, (time.time() - 60, time.time() - 60))
+    part.rename(path)
 
 
 @pytest.fixture
@@ -302,20 +320,11 @@ def watched(monkeypatch, tmp_path) -> Callable[..., bool]:
     and then from when something changes.
     """
 
-    def change(name: str, how: str) -> None:
-        path = tmp_path / name
-        path.parent.mkdir(exist_ok=True)
-        if how == "removed":
-            return path.unlink()
-        part = path.with_suffix(".part")
-        part.write_bytes(b"audio")
-        if how == "named late":  # it waited for the database
-            os.utime(part, (time.time() - 60, time.time() - 60))
-        part.rename(path)
+    root, aside = tmp_path / "uploads", tmp_path / "aside"
 
     def run(before: dict[str, str], clock: tuple[int, int], then: dict) -> bool:
         for name, how in before.items():
-            change(name, how)
+            _change(root, name, how)
         looks = 0
         real = time.time_ns
 
@@ -324,7 +333,10 @@ def watched(monkeypatch, tmp_path) -> Callable[..., bool]:
             looks += 1
             if looks == 2:
                 for name, how in then.items():
-                    change(name, how)
+                    _change(root, name, how)
+            if looks == 3 and aside.exists():
+                root.unlink()
+                aside.rename(root)
             if looks == 4:
                 raise watcher.WorkerGone
             return False
@@ -336,7 +348,7 @@ def watched(monkeypatch, tmp_path) -> Callable[..., bool]:
         monkeypatch.setattr(watcher, "wait_for_call", wait)
         board = Board()
         with contextlib.suppress(watcher.WorkerGone):
-            watcher.watch(board, 0, tmp_path)
+            watcher.watch(board, 0, root)
         return board.owner == LIVE_PROCESS
 
     monkeypatch.setattr(watcher, "decide", lambda _board: fit.Verdict(True, ""))
@@ -365,6 +377,8 @@ FEW = {"7/3.wav": "named late", "7/4.wav": "named late"}
         ({}, (0, 0), {"7/5.wav": "named late"}, True),
         ({}, (0, 0), {"7/0.wav": "written"}, False),
         (FEW, (-HOUR, -HOUR), {"7/3.wav": "removed"}, False),
+        (START, (HOUR, 5), {"": "unreadable"}, False),
+        (FEW, (HOUR, 5), {"": "unreadable"}, False),
     ],
     ids=[
         "started while this process was starting",
@@ -379,6 +393,8 @@ FEW = {"7/3.wav": "named late", "7/4.wav": "named late"}
         "chunk that waited for the database",
         "imported WAV file",
         "clock set back and a paused meeting stopped",
+        "a start, and the folders cannot be read for a look",
+        "a chunk, and the folders cannot be read for a look",
     ],
 )
 def test_what_is_news_to_a_process_that_starts_watching(

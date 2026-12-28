@@ -58,7 +58,7 @@ class LiveDrain:
         from backend.processing.live_drain_lock import drain_live_recording_now
         from backend.worker.tasks.live_between_stages import newest_waiting_chunk
 
-        folders = upload_folders(self.root)
+        folders = upload_folders(self.root, self.seen)
         self.seen = {f: at for f, at in self.seen.items() if f in folders}
         ran = False
         for folder, changed_at in folders.items():
