@@ -2,6 +2,7 @@
 
 import logging
 import warnings
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -729,21 +730,37 @@ def test_whisper_missing_audio_raises():
 
 
 @pytest.mark.parametrize(
-    ("on_cuda", "steps", "decoded"),
+    ("card", "steps", "done"),
     [
-        (True, [2, 3, 4], ["file", "longest", "file", "file"]),
-        (True, [40], ["longest", "file", "file"]),
-        (True, ["load", 2, 3], ["longest", "file", "file"]),
-        (False, ["load", 2, 3], ["file", "file"]),
+        ("room", [2, 3, 4], "load file longest file file"),
+        ("room", [40], "load longest file file"),
+        ("room", ["load", 2, 3], "load longest file file"),
+        ("none", ["load", 2, 3], "load file file"),
+        ("full", [2, 3, 4], "load file longest load file file"),
+        # Tried again after a release for a long file only.
+        ("full", [40, "release", 2, 3], "load longest load file file load file file"),
+        (
+            "full",
+            ["load", "release", 40],
+            "load longest load load longest load file file",
+        ),
     ],
-    ids=["words-wait", "long-file", "loaded-ahead", "on-the-cpu"],
+    ids=[
+        "words-wait",
+        "long-file",
+        "loaded-ahead",
+        "on-the-cpu",
+        "no-room",
+        "no-room-and-loaded-again",
+        "no-room-and-a-long-file",
+    ],
 )
 def test_onnx_asr_takes_memory_for_the_longest_window_once(
-    on_cuda, steps, decoded, tmp_path, monkeypatch
+    card, steps, done, tmp_path, monkeypatch
 ):
     """The GPU's memory grows with each window longer than all before it, so a
     silent one of the longest length goes early. A meeting's first words do not
-    wait for it."""
+    wait for it, and none are lost where the card has no room for it."""
     import onnx_asr
 
     from backend.processing.engines import onnx_asr_engine
@@ -760,23 +777,38 @@ def test_onnx_asr_takes_memory_for_the_longest_window_once(
         def recognize(self, audio):
             assert len(audio) == 30 * 16_000 and not audio.any()
             order.append("longest")
+            if card == "full":
+                raise RuntimeError("Failed to allocate memory for requested buffer")
 
         def with_timestamps(self):
             return _Recognizer()
 
-    monkeypatch.setattr(onnx_asr, "load_model", lambda *a, **k: _Model())
+    def _load_model(*_args, **_kwargs):
+        # What a failed window took of the card has gone with its model.
+        assert not [m for m in models if m() is not None]
+        order.append("load")
+        model = _Model()
+        models.append(weakref.ref(model))
+        return model
+
+    models: list = []
+    monkeypatch.setattr(onnx_asr, "load_model", _load_model)
     monkeypatch.setattr(onnx_asr_engine, "verify_gpu_providers", lambda *a, **k: True)
-    monkeypatch.setattr(onnx_asr_engine, "sessions_use_cuda", lambda *a, **k: on_cuda)
+    monkeypatch.setattr(
+        onnx_asr_engine, "sessions_use_cuda", lambda *a, **k: card != "none"
+    )
     monkeypatch.setattr(onnx_asr_engine, "gpu_is_present", lambda: True)
     engine = ParakeetEngine()
     for step in steps:
         if step == "load":
             engine.load({})
-            continue
-        path = tmp_path / f"{step}.wav"
-        _write_tone(path, step)
-        engine.transcribe(str(path), {})
-    assert order == decoded
+        elif step == "release":
+            engine.release()
+        else:
+            path = tmp_path / f"{step}.wav"
+            _write_tone(path, step)
+            assert engine.transcribe(str(path), {})["text"]
+    assert order == done.split()
 
 
 @pytest.mark.parametrize(

@@ -277,13 +277,7 @@ async def init_upload(
     temp_dir = recordings_module.recording_upload_temp_dir(recording.id, create=False)
     if temp_dir.exists():
         shutil.rmtree(temp_dir)
-    # Not left to the first chunk: the GPU worker's live process watches for the
-    # folder, and gets ready while that chunk is still being recorded. An empty
-    # one means nothing else, and the first chunk makes it if this cannot.
-    try:
         recordings_module.recording_upload_temp_dir(recording.id, create=True)
-    except OSError as exc:
-        logger.warning("Could not make recording %s's folder: %s", recording.id, exc)
 
     return RecordingInitResponse(
         id=recording.public_id,

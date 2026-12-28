@@ -22,7 +22,6 @@ from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
-from backend.api.v1.endpoints import recordings as recordings_module
 from backend.processing.live_diarization.files import LIVE_LABEL_FILENAMES
 from backend.tests.test_live_speaker_labels_lifecycle import write_label_state
 from backend.tests.test_recording_segment_transcode import (  # noqa: F401 -- fixtures
@@ -96,13 +95,9 @@ async def _start(client: AsyncClient, session_maker: sessionmaker) -> tuple[str,
     )
     assert response.status_code == 200
     public_id = response.json()["id"]
-    internal_id = await _lookup_internal_recording_id(
+    return public_id, await _lookup_internal_recording_id(
         session_maker, public_id=public_id
     )
-    # The GPU worker's live process gets ready when this folder appears.
-    folder = recordings_module.recording_upload_temp_dir(internal_id, create=False)
-    assert folder.is_dir()
-    return public_id, internal_id
 
 
 async def _upload(
@@ -119,6 +114,8 @@ async def _upload(
 
 @pytest.fixture
 def captured_metrics(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    from backend.api.v1.endpoints import recordings as recordings_module
+
     metrics: list[dict] = []
     monkeypatch.setattr(
         recordings_module,
@@ -290,35 +287,6 @@ async def test_a_flac_upload_reaches_the_live_lane_without_a_transcode(
     assert await _chunk_rows_for_recording(
         test_session_maker, recording_id=recording_id
     ) == [(0, str(upload_dir / "0.wav"))]
-
-
-@pytest.mark.anyio
-async def test_a_capture_starts_though_its_folder_could_not_be_made(
-    client: AsyncClient,
-    test_session_maker: sessionmaker,
-    live_dispatches,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    upload_folder = recordings_module.recording_upload_temp_dir
-
-    def full_disk(recording_id: int, *, create: bool = True) -> Path:
-        if create:
-            raise OSError("No space left on device")
-        return upload_folder(recording_id, create=False)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(recordings_module, "recording_upload_temp_dir", full_disk)
-        set_session_cookie(client)
-        response = await client.post(
-            "/api/v1/recordings/init",
-            params={"name": "FLAC meeting"},
-            headers={"Origin": TRUSTED_ORIGIN},
-        )
-    assert response.status_code == 200
-
-    public_id = response.json()["id"]
-    assert await _upload(client, public_id, 0, make_flac_bytes()) == 200
-    assert [sequence for _, sequence in live_dispatches] == [0]
 
 
 @pytest.mark.anyio

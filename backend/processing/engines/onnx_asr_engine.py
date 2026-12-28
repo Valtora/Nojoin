@@ -535,6 +535,8 @@ class OnnxAsrEngine(TranscriptionEngine):
         # Models on the GPU still to decode the longest window, by onnx-asr id,
         # and whether a short window may go before it (_take_memory).
         self._longest_window_due: dict[str, bool] = {}
+        # Those the card had no room to do it with, over every later load.
+        self._no_room_for_longest: set[str] = set()
         # The live process loads the model in a thread while it imports the rest.
         self._load_lock = threading.RLock()
 
@@ -593,9 +595,7 @@ class OnnxAsrEngine(TranscriptionEngine):
         }
 
     def load(self, config: dict) -> None:
-        with self._load_lock:
-            self._get_model(config)
-            self._take_memory(config, short=False)
+        self._take_memory(config, short=False)
 
     def _get_model(self, config: dict):
         """Load (once, lazily) and return the onnx-asr model for the given config."""
@@ -651,17 +651,43 @@ class OnnxAsrEngine(TranscriptionEngine):
         return self._model_cache[onnx_id]
 
     def _take_memory(self, config: dict, *, short: bool) -> None:
-        """Decode the longest window once, before any other but a first short one.
+        """Load the model and decode the longest window once, ahead of the others.
 
-        That one may be the first words of a meeting, which somebody waits for.
+        One short window goes before it, since it may be the first words of a
+        meeting. A card with no room for the longest may still have it for short
+        ones, so a failure costs one more load and nothing else. Short windows
+        then never bring another try. A long file does: it needs that memory.
         """
         onnx_id = self._onnx_id_for(config)
         with self._load_lock:
+            self._get_model(config)
             may_wait = self._longest_window_due.pop(onnx_id, None)
-            if may_wait and short:
+            if may_wait is None:
+                return
+            if short and (may_wait or onnx_id in self._no_room_for_longest):
                 self._longest_window_due[onnx_id] = False
-            elif may_wait is not None:
+                return
+            try:
                 _take_memory_for_the_longest_window(self._model_cache[onnx_id])
+            except Exception as exc:  # noqa: BLE001 -- boundary: only silence was decoded, and the words that follow report a failure of their own
+                if is_task_interruption(exc):
+                    raise
+                logger.warning(
+                    "%s could not take GPU memory for its longest window, so it "
+                    "takes some as each window needs it: %s",
+                    self.name,
+                    exc,
+                )
+                forget_tracebacks(exc)
+            else:
+                self._no_room_for_longest.discard(onnx_id)
+                return
+            # What the failed window took of the card goes with the model.
+            self._no_room_for_longest.add(onnx_id)
+            self.release()
+            gc.collect()
+            self._get_model(config)
+            self._longest_window_due.pop(onnx_id, None)
 
     def transcribe(self, audio_path: str, config: dict) -> dict:
         """Transcribe the given audio file using onnx-asr.
@@ -695,9 +721,6 @@ class OnnxAsrEngine(TranscriptionEngine):
 
         model = recognizer = None
         try:
-            model = self._get_model(config or {})
-            recognizer = model.with_timestamps()
-
             # Audio duration is optional; failure to read it must not abort, but
             # without it the audio cannot be safely chunked (single-pass only).
             audio_duration: float | None = None
@@ -712,6 +735,8 @@ class OnnxAsrEngine(TranscriptionEngine):
                 short=audio_duration is not None
                 and audio_duration <= MAX_CHUNK_DURATION_S,
             )
+            model = self._get_model(config or {})
+            recognizer = model.with_timestamps()
 
             logger.info(f"Starting {self.name} transcription for {audio_path}")
             word_length_cap_s = resolve_tuning(config, ASR_WORD_LENGTH_CAP_KEY)
