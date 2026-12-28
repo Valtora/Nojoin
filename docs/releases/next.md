@@ -29,6 +29,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 ### Recording and capture
 
 - In a long meeting, new lines reach the live transcript sooner, and the database work of each live transcription step takes about half the time it did after three hours (#1375).
+- While one recording is processed, the live transcript of another meeting keeps up instead of falling minutes behind, on a GPU with room for both: an 8 GB card with Parakeet, or one with more than 12 GB with Whisper Turbo. Other hosts work as before (#1384).
 - Correcting a line during a long recording no longer makes the live transcript fall behind for the rest of the meeting (#1377).
 - Correcting a line while a long recording is paused takes effect at once instead of after several seconds, and pausing is quicker (#1383).
 - A long recording transcribed on the CPU, or with **Refine live words** off, stays quick too: after three hours, correcting a line takes effect at once instead of after three seconds, and each live transcription step no longer spends about five seconds on the database (#1385).
@@ -42,6 +43,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Splitting, merging or deleting a speaker while recording on the CPU, or with **Refine live words** off, is no longer undone by the next live text or lost when you stop (#1385).
 - A line whose speaker you had set by hand no longer shows a label such as `MANUAL_1a2b3c4d` after you delete that speaker, or merge them into another while recording (#1385).
 - An API client's find and replace, or edit of a line by its position, is no longer lost when it is made between the end of a recording and its final transcript (#1385).
+- Parakeet takes about 650 MB less of a GPU's memory (#1384).
+- When Parakeet or Whisper runs out of GPU memory in final processing, the second attempt starts with the first one's memory free. It used to start with that memory still taken, and could end in **Error** for want of it (#1384).
 - A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
 - A speaker change made just as a reprocess starts is refused with a message instead of being accepted and then lost, and splitting a person, extracting a voiceprint or scanning for matching voices no longer holds up live text or undoes a change made meanwhile. A speech model can no longer be deleted while it is being downloaded, however long that takes (#1382).
 

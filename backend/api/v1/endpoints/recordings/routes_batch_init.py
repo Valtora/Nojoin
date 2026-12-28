@@ -14,6 +14,7 @@ from backend.api.deps import (
     get_current_user,
     get_db,
 )
+from backend.live_gpu import announce_capture
 from backend.models.recording import (
     ClientStatus,
     Recording,
@@ -276,6 +277,7 @@ async def init_upload(
     if temp_dir.exists():
         shutil.rmtree(temp_dir)
         recordings_module.recording_upload_temp_dir(recording.id, create=True)
+    announce_capture(temp_dir.parent)
 
     return RecordingInitResponse(
         id=recording.public_id,

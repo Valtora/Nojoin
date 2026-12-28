@@ -11,7 +11,11 @@ from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
-from backend.processing.engines.errors import TranscriptionError, is_task_interruption
+from backend.processing.engines.errors import (
+    TranscriptionError,
+    is_task_interruption,
+    leaves_live_run_undone,
+)
 from backend.processing.live_asr_payload import (
     _build_live_confidence_payload,
     _prepare_live_region,
@@ -649,7 +653,9 @@ def _decode_step(
             return SettlingStepResult(False)
         config["_settling_device"] = device
         return _publish_step(step, snapshot, language.tag(payload), evidence)
-    except (TranscriptionError, ValueError):
+    except (TranscriptionError, ValueError) as exc:
+        if leaves_live_run_undone(exc):
+            raise
         logger.warning(
             "Retained live words after failed settling decode", exc_info=True
         )

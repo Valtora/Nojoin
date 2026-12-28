@@ -22,6 +22,7 @@ from backend.utils.browser_capture_audio import (
     PCM_SAMPLE_WIDTH_BYTES,
     BrowserAudioFormatError,
     decode_browser_flac_segment,
+    partial_path,
 )
 from backend.utils.config_manager import config_manager
 from backend.utils.media_commands import FFMPEG
@@ -131,12 +132,11 @@ def _run_ffmpeg_transcode(input_path: Path, output_path: Path) -> None:
 
 
 def _refuse_long_segment(wav_path: Path) -> None:
-    """Remove a transcoded segment longer than a segment may be, and raise."""
+    """Raise on a transcoded segment longer than a segment may be."""
     second = BROWSER_LIVE_SAMPLE_RATE_HZ * BROWSER_LIVE_CHANNEL_COUNT
     second *= PCM_SAMPLE_WIDTH_BYTES
     # Half a second of allowance covers the WAV header.
     if wav_path.stat().st_size > (MAX_SEGMENT_SECONDS + 0.5) * second:
-        wav_path.unlink()
         raise BrowserAudioFormatError(
             f"The segment holds more than {MAX_SEGMENT_SECONDS} seconds of audio."
         )
@@ -158,8 +158,14 @@ def transcode_staged_browser_segment(recording_id: int, sequence: int) -> Path:
         decode_browser_flac_segment(raw_segment_path, wav_path)
         raw_segment_path.unlink(missing_ok=True)
     else:
-        _run_ffmpeg_transcode(raw_segment_path, wav_path)
-        _refuse_long_segment(wav_path)
+        # Renamed when it is whole: the live process looks for chunks by name.
+        partial = partial_path(wav_path)
+        try:
+            _run_ffmpeg_transcode(raw_segment_path, partial)
+            _refuse_long_segment(partial)
+            partial.replace(wav_path)
+        finally:
+            partial.unlink(missing_ok=True)
     try:
         failure_marker.unlink()
     except FileNotFoundError:

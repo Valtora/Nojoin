@@ -295,9 +295,26 @@ Worker tasks are split across four Celery queues, each drained by its own contai
 
 `worker-parse` runs the `worker-io` image, because visual parsing can use a subscription CLI that ships only there. It is a separate lane because a parse has no page cap, and one large upload on the IO lane could slow Meeting Edge during a live meeting. Routing is `TASK_ROUTES` in `backend/celery_app.py`, and an unrouted task goes to the GPU lane.
 
-Tune the pools in `docker-compose.yml` to your host: `--autoscale=<most>,<fewest>` children on a prefork lane, or a fixed `--concurrency`. Keep the GPU lane at `--concurrency=1` unless you have several GPUs or one card that can hold two pipelines. With one slot, final processing lets live transcription run between its stages, so a meeting recorded during another recording's processing falls behind for one stage at a time. PostgreSQL's default `max_connections` (100) covers the shipped sizing, so raise it if you widen the lanes a lot.
+Tune the pools in `docker-compose.yml` to your host: `--autoscale=<most>,<fewest>` children on a prefork lane, or a fixed `--concurrency`. Keep the GPU lane at `--concurrency=1` unless you have several GPUs or one card that can hold two pipelines. With the shipped `--pool=solo`, [live transcription during final processing](#live-transcription-during-final-processing) has a process of its own where the card has room. A prefork GPU lane does not get one, and says so in its log. PostgreSQL's default `max_connections` (100) covers the shipped sizing, so raise it if you widen the lanes a lot.
 
 Keep `--pool` at `solo` or `prefork`. Worker code queues follow-on tasks with a blocking call, which is safe only while each task has an operating-system process to itself. A pool that runs several tasks in one process, such as `gevent`, `eventlet` or `threads`, lets one blocked dispatch stall the others, and no test catches the change.
+
+#### Live Transcription During Final Processing
+
+While one recording is processed, another meeting may still be recording. Where both fit, `worker-gpu` transcribes that meeting in a second process, and its live transcript keeps up. Otherwise final processing pauses between its stages to let live transcription catch up, and the live transcript falls behind for one stage at a time, which for a 90-minute recording can be minutes.
+
+The worker decides each time somebody starts to record, on what is free at that moment, and writes one line to its log with the reason. Two processes need:
+
+| Speech model | Free GPU memory | Free host memory |
+| --- | --- | --- |
+| Parakeet `parakeet-tdt-0.6b-v3` | 6.9 GiB, so an 8 GB card with little else on it | 8.8 GiB |
+| Whisper `turbo` | 11.8 GiB, so a card with more than 12 GB | 11.3 GiB |
+
+Any other model, and a host without a GPU, keeps one process. About 6 GiB of the host memory is for final processing, with one process or two: it needs that much for a few seconds with a 90-minute recording, and more with a longer one, which is checked again before its processing starts. A memory limit on the container counts as the host's.
+
+While nobody records, the second process uses no GPU memory and about 20 MB of host memory. Soon after other work it is about 600 MB, until the worker's [idle restart](#idle-worker-restart). If final processing still runs out of GPU memory, it finishes alone, with live transcription between its stages, and nothing is lost.
+
+There is nothing to set. To keep one process, add `NOJOIN_LIVE_GPU_PROCESS: "off"` to `worker-gpu`'s `environment:` block.
 
 #### Worker Child Recycling
 
@@ -434,6 +451,7 @@ Not in `.env.example` and not passed by the shipped compose file. Set them in th
 | --- | --- | --- |
 | `SECRET_KEY` | `api` | Replaces the JWT keyring with one static key ([SECURITY.md](SECURITY.md#jwt-signing-key-rotation)). |
 | `ORT_INTRA_OP_NUM_THREADS` | Workers | ONNX Runtime thread count ([Limiting the Workers' CPUs](#limiting-the-workers-cpus)). |
+| `NOJOIN_LIVE_GPU_PROCESS` | `worker-gpu` | `off` keeps live transcription and final processing in one process ([Live Transcription During Final Processing](#live-transcription-during-final-processing)). |
 | `FASTEMBED_CACHE_PATH` | `worker-io`, `worker-parse` | Text embedding model cache. |
 | `NOJOIN_SKIP_STARTUP_CANONICAL_CUTOVER`, `NOJOIN_STARTUP_CANONICAL_CUTOVER_BATCH_SIZE` | `api` | Debugging only ([DEVELOPMENT.md](DEVELOPMENT.md)). |
 

@@ -34,6 +34,13 @@ from .final_segments import (
 )
 from .line_voices import voices_before_merge
 from .live_between_stages import run_waiting_live_work
+from .live_handover import (
+    alone_if_the_card_is_full,
+    begin_final_pass,
+    end_final_pass,
+    free_the_card,
+    wait_for_last_live_step,
+)
 from .notes_handoff import defer_automatic_notes
 from .side_runs import release_holds_among
 from .speaker_assignment import assign_and_identify_speakers
@@ -224,7 +231,9 @@ def _run_final_asr_stage(
     ) as metric:
         try:
             transcription_result = transcribe_with_gpu_oom_retry(
-                audio_path, merged_config, free_gpu=_release_pipeline_vram
+                audio_path,
+                merged_config,
+                free_gpu=partial(free_the_card, _release_pipeline_vram),
             )
         except Exception as exc:
             if is_task_interruption(exc):
@@ -295,13 +304,21 @@ def _run_final_diarization_stage(
         ) as metric:
             speaker_pass, native = {}, {}
             metric["payload"]["speaker_pass"] = speaker_pass
-            diarization_result = diarize_final_audio(
-                audio_path,
-                config=merged_config,
-                max_speakers=getattr(recording, "max_speakers", None),
-                status=speaker_pass,
-                recording_id=recording_id,
-                native=native,
+
+            def diarize():
+                speaker_pass.clear()
+                native.clear()
+                return diarize_final_audio(
+                    audio_path,
+                    config=merged_config,
+                    max_speakers=getattr(recording, "max_speakers", None),
+                    status=speaker_pass,
+                    recording_id=recording_id,
+                    native=native,
+                )
+
+            diarization_result = alone_if_the_card_is_full(
+                diarize, _release_pipeline_vram
             )
             metric["payload"]["result_available"] = diarization_result is not None
 
@@ -510,6 +527,7 @@ def process_recording_task(
     -> speaker assignment -> finalize/notes). The surrounding try/except/finally
     owns Celery retry and error semantics, temp-file cleanup, and VRAM release.
     """
+    wait_for_last_live_step(self, recording_id)
     start_time = time.time()
     session = self.session
     temp_files: list[str] = []
@@ -544,6 +562,7 @@ def process_recording_task(
             )
         merged_config = ctx.merged_config
         device_suffix = ctx.device_suffix
+        begin_final_pass(merged_config, engine_override, recording.duration_seconds)
 
         recording.status = RecordingStatus.PROCESSING
         # The startup sweep tells a live run from a dead worker's by its task.
@@ -690,6 +709,7 @@ def process_recording_task(
             partial(final_record.end, record_token),
             *(partial(cleanup_temp_file, temp_file) for temp_file in temp_files),
             _release_pipeline_vram,
+            end_final_pass,
             # For an end without a notes step, where a local provider's are queued.
             partial(queue_waiting_captures, session, recording_id),
             partial(clear_superseded_evidence_after_run, session, recording_id),

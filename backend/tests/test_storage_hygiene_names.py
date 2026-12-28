@@ -29,7 +29,7 @@ from backend.tests.storage_hygiene_harness import (
     uuid_name,
     write_file,
 )
-from backend.utils.browser_capture_audio import _partial_path
+from backend.utils.browser_capture_audio import partial_path
 from backend.utils.storage_hygiene import (
     AUDIO,
     PARTIAL_UPLOADS,
@@ -155,7 +155,7 @@ def test_a_capture_master_whose_finalize_never_committed_is_kept(
         Recording(name="m", audio_path=audio_path)
     )
     master = write_file(layout.app / master_path, size=5)
-    partial = write_file(_partial_path(master), size=5)
+    partial = write_file(partial_path(master), size=5)
     orphan = write_file(layout.recordings / uuid_name(".flac"))
 
     report = run(any_db, delete=True)

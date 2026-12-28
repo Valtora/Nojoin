@@ -150,7 +150,7 @@ def test_the_environment_variable_overrides_the_limit(cgroup_fs, monkeypatch, va
 def test_preparation_and_the_engine_both_load_with_the_sized_options(
     on_gpu, monkeypatch
 ):
-    sized = object()
+    sized = types.SimpleNamespace()
     passed: list[object] = []
 
     def record_load(model_id, **kwargs):
