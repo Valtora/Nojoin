@@ -52,6 +52,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Splitting a speaker to the name of one you had merged into them no longer reports success with nothing moved, and splitting to the name they already have is refused with a message (#1386).
 - Splitting, merging or deleting a speaker while a meeting's speakers are being inferred, or between the end of a recording and its final transcript, now reaches the transcript. In the seconds before the first lines of an import are written, a split or a deletion is refused with a message instead of being lost (#1386, #1390).
 - Deleting a speaker while **Retry Speaker Inference** is running no longer leaves the meeting processing for 15 minutes or more, and the names found for the other speakers are kept. Deleting one while the first notes are being written no longer costs the notes (#1390).
+- Notes no longer end in an error because speaker inference finished, or was started again, as they were being saved. When a local model's notes cannot be saved, the meeting shows a notes error instead of a processing one (#1390).
 - People no longer counts a meeting for someone whose last line in it you split away (#1386).
 
 ### Meetings, tags and search
