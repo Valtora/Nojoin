@@ -408,13 +408,14 @@ class WhisperEngine(TranscriptionEngine):
                 exc_info=True,
             )
 
-            if model_size in _model_cache and isinstance(
-                e, RuntimeError
-            ):  # e.g., CUDA out of memory
-                logger.warning(f"Clearing model cache for {model_size} due to error.")
-                del _model_cache[model_size]
-                # The traceback still holds the model; drop that too, or
-                # emptying the CUDA cache frees nothing.
+            if isinstance(e, RuntimeError):  # e.g., CUDA out of memory
+                if _model_cache.pop(model_size, None) is not None:
+                    logger.warning(
+                        f"Clearing model cache for {model_size} due to error."
+                    )
+                # The traceback still holds the model, or the part of it that was
+                # on the card when loading failed. Drop that too, or emptying the
+                # CUDA cache frees nothing.
                 model = None
                 forget_tracebacks(e)
                 gc.collect()

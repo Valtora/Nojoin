@@ -922,7 +922,8 @@ def test_onnx_asr_oom_frees_the_session(message, tmp_path, monkeypatch):
     assert sessions[0]() is None
 
 
-def test_whisper_oom_frees_the_model(monkeypatch):
+@pytest.mark.parametrize("while_loading", [False, True])
+def test_whisper_oom_frees_the_model(monkeypatch, while_loading):
     import weakref
 
     import torch
@@ -942,6 +943,8 @@ def test_whisper_oom_frees_the_model(monkeypatch):
     def _load_model(*args, **kwargs):
         model = _OomModel()
         models.append(weakref.ref(model))
+        if while_loading:  # with part of it on the card
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
         return model
 
     monkeypatch.setattr(whisper_engine, "_model_cache", {})
@@ -951,10 +954,11 @@ def test_whisper_oom_frees_the_model(monkeypatch):
     # pytest keeps every log record, and with it the traceback.
     monkeypatch.setattr(whisper_engine.logger, "error", lambda *a, **k: None)
 
-    with pytest.raises(TranscriptionError):
+    # The retry runs while the first failure is still at hand.
+    with pytest.raises(TranscriptionError) as failure:
         WhisperEngine().transcribe("meeting.wav", {"processing_device": "cuda"})
 
-    assert models[0]() is None
+    assert models[0]() is None and failure.value.gpu_out_of_memory
 
 
 def test_task_interruptions_pass_through_engine_and_dispatcher(tmp_path, monkeypatch):
