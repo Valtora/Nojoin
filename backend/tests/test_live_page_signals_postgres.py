@@ -151,3 +151,15 @@ async def test_a_poll_shows_that_a_restore_took_the_cursors_event(
     # From here on, the cursor is good again.
     later = await _poll(client, meeting, now["revision"])
     assert later["after_revision_at"] == now["revision_at"]
+
+
+async def test_a_cursor_whose_number_went_to_another_recording_has_no_time(
+    db: Database, client: AsyncClient, meeting: str
+) -> None:
+    """As after a restore, when the next event written was another meeting's."""
+    with Session(db.engine) as session:
+        other = session.get_one(Recording, _meeting(db, SPEAKERS)).public_id
+    number = (await _poll(client, other))["revision"]
+
+    assert "after_revision_at" in await _poll(client, other, number)
+    assert "after_revision_at" not in await _poll(client, meeting, number)

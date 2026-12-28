@@ -153,7 +153,7 @@ export function useDetailTranscript(
     const recordingId = recordingRef.current?.id;
     const held = transcriptStateRef.current;
     return recordingId && !inFlightRef.current && held?.recordingId === recordingId && held.revision > 0
-      ? { recordingId, generation: generationRef.current, revision: held.revision }
+      ? { recordingId, generation: generationRef.current, revision: held.revision, revisionAt: held.revisionAt }
       : null;
   }, []);
 
@@ -161,7 +161,7 @@ export function useDetailTranscript(
   // stand in for the read, and from the server otherwise.
   const syncTranscriptState = useCallback(
     async (
-      mode: "full" | "delta" = "delta",
+      asked: "full" | "delta" = "delta",
       options: { deferActiveEdit?: boolean; edit?: TranscriptEditReply } = {},
     ) => {
       const recording = recordingRef.current;
@@ -172,6 +172,7 @@ export function useDetailTranscript(
       const editReply = usableEditReply(options.edit, transcriptStateRef.current, generation);
       let transcriptDelta: TranscriptUtteranceList;
       let latestTranscriptState: LocalTranscriptState | null;
+      let mode = asked;
       let overtaken: boolean;
       do {
         const heldWhenSent = transcriptStateRef.current;
@@ -185,8 +186,13 @@ export function useDetailTranscript(
         if (generationRef.current !== generation || recordingRef.current?.id !== recording.id) return null;
 
         latestTranscriptState = transcriptStateRef.current;
-        overtaken = mode === "full" && !editReply &&
-          fullReadOvertaken(transcriptDelta.revision, heldWhenSent, latestTranscriptState);
+        // The events the cursor counted are gone, as after a database restore,
+        // so it no longer says what changed.
+        const cursorLost = afterRevision !== undefined && !editReply &&
+          transcriptDelta.after_revision_at !== heldWhenSent?.revisionAt;
+        if (cursorLost) mode = "full";
+        overtaken = cursorLost || (mode === "full" && !editReply &&
+          fullReadOvertaken(transcriptDelta.revision, heldWhenSent, latestTranscriptState));
       } while (overtaken);
       if (
         (mode === "delta" || editReply) &&

@@ -132,9 +132,10 @@ const retryRestMs = (failures: number): number =>
  *   do the page takes them for lines still settling.
  * - A line has another speaker, and a line spoken at the same time still lists
  *   the old one as talking over it. The server relabels those overlaps too.
- * - Speakers merged before (`merged`) were taken apart, and a line may list the
- *   one they had become. The page cannot tell which of them it was. A new merge
- *   it follows by itself (`showMerged`).
+ * - Speakers merged before (`merged`) were taken apart, and a line lists the one
+ *   they had become, or is theirs: no line lists its own speaker. The page
+ *   cannot tell which of them it was. A new merge it follows by itself
+ *   (`showMerged`).
  */
 function changesOtherLines(
   held: readonly TranscriptSegment[],
@@ -145,7 +146,8 @@ function changesOtherLines(
   const now = delta.merged_speakers ?? {};
   const apart = new Set(Object.entries(merged)
     .filter(([label, into]) => now[label] !== (now[into] ?? into)).map(([, into]) => into));
-  if (apart.size > 0 && held.some((line) => line.overlapping_speakers?.some((label) => apart.has(label)))) {
+  if (apart.size > 0 && held.some((line) =>
+    apart.has(line.speaker) || line.overlapping_speakers?.some((label) => apart.has(label)))) {
     return true;
   }
   if (delta.utterances.length === 0) return false;
@@ -212,7 +214,6 @@ export function useLiveTranscript(
       setLiveBehind(false);
       setLiveSpeakerNames(NO_NAMES);
       setLiveSpeakerMerges(NO_NAMES);
-      setMergedSpeakers(NO_NAMES);
       setLiveSpeakerSuggestions(NO_NAMES);
       setLiveSpeakerSuggestionSources(NO_NAMES);
       setLiveSpeakerSuggestionStarts(NO_NAMES);
@@ -239,8 +240,6 @@ export function useLiveTranscript(
     // spaced by when the last one ended, whether or not it answered, so that
     // one the server cannot finish does not hold up the text.
     let cursorHolds = false;
-    // When the event the cursor names was written, as its read said.
-    let cursorWrittenAt: string | undefined;
     let merged: Readonly<Record<string, string>> = NO_NAMES;
     let othersChanged = false;
     let relabelReadAfter = LIVE_TRANSCRIPT_RELABEL_READ_INTERVAL_MS;
@@ -273,7 +272,7 @@ export function useLiveTranscript(
     const show = (asked: "full" | "delta", delta: TranscriptUtteranceList) => {
       const held = stateRef.current;
       if (asked === "delta" && held &&
-        (delta.revision < held.revision || delta.after_revision_at !== cursorWrittenAt)) {
+        (delta.revision < held.revision || delta.after_revision_at !== held.revisionAt)) {
         // The events the cursor counted are gone, so it no longer says what
         // changed: the lines were replaced as a whole, or the database was
         // restored. New events may have passed the cursor since, and even
@@ -293,7 +292,6 @@ export function useLiveTranscript(
       } else if (held && changesOtherLines(held.segments, delta, merged)) {
         othersChanged = true;
       }
-      cursorWrittenAt = delta.revision_at;
       merged = delta.merged_speakers ?? NO_NAMES;
 
       const nextState = applyTranscriptDelta({

@@ -722,10 +722,13 @@ describe("useLiveTranscript", () => {
       expect(askedFrom().filter((from) => from === undefined)).toHaveLength(1);
     });
 
-    it("reads the whole transcript once when a merge is undone, since the lines held no longer say who it was", async () => {
+    it.each([
+      ["another speaker's line", "SPEAKER_00", ["SPEAKER_01"]],
+      ["the other merged speaker's line, which could not list its own", "SPEAKER_01", []],
+    ])("reads the whole transcript once when the merge of who talked over %s is undone", async (_line, speaker, whileMerged) => {
       let undone = false;
       getTranscriptUtterances.mockImplementation(async (_id: string, afterRevision?: number) => ({
-        ...buildDelta(5, afterRevision === undefined ? [line("a", 0, "SPEAKER_00", [undone ? "SPEAKER_02" : "SPEAKER_01"])] : []),
+        ...buildDelta(5, afterRevision === undefined ? [line("a", 0, speaker, undone ? ["SPEAKER_02"] : whileMerged)] : []),
         ...(undone ? {} : merged),
       }));
       const { result } = renderHook(() => useLiveTranscript(buildRecording()));
@@ -739,9 +742,9 @@ describe("useLiveTranscript", () => {
       expect(askedFrom().filter((from) => from === undefined)).toHaveLength(2);
     });
 
-    it("reads nothing more when the merge undone is of nobody the lines list", async () => {
+    it("reads nothing more when the merge undone is of nobody in the lines", async () => {
       getTranscriptUtterances
-        .mockResolvedValueOnce({ ...buildDelta(5, [line("a", 0, "SPEAKER_01", ["SPEAKER_00"])]), ...merged })
+        .mockResolvedValueOnce({ ...buildDelta(5, [line("a", 0, "SPEAKER_03", ["SPEAKER_00"])]), ...merged })
         .mockResolvedValue(buildDelta(5, []));
       renderHook(() => useLiveTranscript(buildRecording()));
       await flushPendingRequests();
