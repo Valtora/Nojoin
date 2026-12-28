@@ -16,8 +16,10 @@ from sqlmodel import Session, select
 import backend.core.db as core_db
 from backend.api.v1.endpoints import recordings
 from backend.api.v1.endpoints.recordings import routes_capture
+from backend.api.v1.endpoints.transcripts import routes_segments
+from backend.api.v1.endpoints.transcripts.helpers import TranscriptSegmentsUpdate
 from backend.models.pipeline import TranscriptUtterance
-from backend.models.recording import Recording, RecordingStatus
+from backend.models.recording import ClientStatus, Recording, RecordingStatus
 from backend.models.transcript import Transcript
 from backend.models.user import User
 from backend.processing.live_persistence import _persist_live_run
@@ -233,13 +235,69 @@ def test_a_second_tab_waits_for_stop_and_is_refused(
     assert not _publish(recording_id, token)
 
 
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_stop_that_cannot_write_the_audio_can_be_made_again(
+    capture_harness: CaptureHarness, monkeypatch: pytest.MonkeyPatch, paused: bool
+) -> None:
+    """As with a full disk. The capture stays as it was, so its words can still be
+    edited, and it can be resumed or stopped with all its audio."""
+    engine, recording_id, public_id, _, directory = capture_harness
+    _capture_token(capture_harness, monkeypatch, True)
+    with Session(engine) as session:
+        recording = session.get_one(Recording, recording_id)
+        recording.client_status = ClientStatus.RECORDING
+        session.commit()
+    if paused:
+        asyncio.run(_request(capture_harness, _pause_route, "first-tab"))
+    with Session(engine) as session:
+        lines = serialize_canonical_utterances(session, recording_id)
+    build = recordings.write_browser_master_audio
+
+    def fill_the_disk(paths: list[Path], destination: str) -> float:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(recordings, "write_browser_master_audio", fill_the_disk)
+    monkeypatch.setattr(
+        recordings,
+        "move_recording_upload_to_failed",
+        lambda recording_id, *, logger: directory.rename(directory.parent / "failed"),
+    )
+
+    with pytest.raises(HTTPException) as failed:
+        _stop(capture_harness)
+
+    assert failed.value.status_code == 500
+    assert [path.name for path in directory.parent.iterdir()] == ["segments"]
+
+    save = TranscriptSegmentsUpdate(
+        segments=[{**line, "id": None} for line in lines[1:]]
+    )
+    asyncio.run(
+        _request(
+            capture_harness,
+            lambda db, public_id, user: routes_segments.update_transcript_segments(
+                public_id, save, db, user
+            ),
+            "api-client",
+        )
+    )
+    with Session(engine) as session:
+        kept = serialize_canonical_utterances(session, recording_id)
+    assert [line["text"] for line in kept] == [line["text"] for line in lines[1:]]
+
+    # The tab numbers its next segment after this one, or it would replace it.
+    resumed = asyncio.run(_request(capture_harness, _resume_route, "first-tab"))
+    assert resumed.last_sequence == 0
+
+    monkeypatch.setattr(recordings, "write_browser_master_audio", build)
+    assert _stop(capture_harness).status == RecordingStatus.QUEUED
+    with Session(engine) as session:
+        assert session.get_one(Recording, recording_id).duration_seconds == 0.1
+
+
 @pytest.mark.parametrize("marked", [False, True])
-@pytest.mark.parametrize("failure", [RuntimeError, BrowserAudioFormatError])
 def test_failed_stop_seals_before_abandoning_audio_and_fences_its_publisher(
-    capture_harness: CaptureHarness,
-    monkeypatch: pytest.MonkeyPatch,
-    marked: bool,
-    failure: type[Exception],
+    capture_harness: CaptureHarness, monkeypatch: pytest.MonkeyPatch, marked: bool
 ) -> None:
     engine, recording_id, _, _, directory = capture_harness
     token = _capture_token(capture_harness, monkeypatch, marked)
@@ -249,7 +307,7 @@ def test_failed_stop_seals_before_abandoning_audio_and_fences_its_publisher(
     def build(paths: list[Path], destination: str) -> float:
         masters.append(Path(destination))
         masters[-1].write_bytes(b"partial")
-        raise failure("failed encoding")
+        raise BrowserAudioFormatError("failed encoding")
 
     def move(recording_id: int, *, logger: Any) -> Path:
         directory.rename(failed)
@@ -259,9 +317,7 @@ def test_failed_stop_seals_before_abandoning_audio_and_fences_its_publisher(
     monkeypatch.setattr(recordings, "move_recording_upload_to_failed", move)
     with pytest.raises(HTTPException) as rejected:
         _stop(capture_harness)
-    assert rejected.value.status_code == (
-        400 if failure is BrowserAudioFormatError else 500
-    )
+    assert rejected.value.status_code == 400
     assert (failed / "0.wav").exists()
     assert all(not path.exists() for path in masters)
     with Session(engine) as session:
@@ -270,14 +326,8 @@ def test_failed_stop_seals_before_abandoning_audio_and_fences_its_publisher(
         if marked:
             assert transcript.settling_state["sealed"]
         recording = session.get(Recording, recording_id)
-        expected = (
-            RecordingStatus.ERROR
-            if failure is BrowserAudioFormatError
-            else RecordingStatus.UPLOADING
-        )
-        assert recording.status == expected
-    # Unmarked captures keep upstream's generic-error behaviour.
-    assert _publish(recording_id, token) == (not marked and failure is RuntimeError)
+        assert recording.status == RecordingStatus.ERROR
+    assert not _publish(recording_id, token)
 
 
 def test_stop_waits_for_a_publisher_before_touching_the_window_rows(

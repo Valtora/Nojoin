@@ -35,6 +35,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - A long recording transcribed on the CPU, or with **Refine live words** off, stays quick too: after three hours, correcting a line takes effect at once instead of after three seconds, and each live transcription step no longer spends about five seconds on the database (#1385).
 - Live text shows about a second sooner after it is spoken. Three hours into a meeting, an open page downloads under 1 MB a minute instead of about 14 MB, and audio uploads no longer wait while pages read the whole transcript again (#1381).
 - While recording, the box for naming a speaker on the newest line stays open as more speech arrives. It used to close after about two seconds and lose the name (#1381).
+- The daily clean-up no longer deletes the audio of a recording that has been paused, or cut off from its tab, for more than a day (#1391).
+- When the audio cannot be saved as you stop a recording, as on a full disk, the recording stays as it was, so you can stop it again or resume it. Its audio used to be set aside and deleted after a day, and new audio could replace the start of the meeting if you resumed (#1391).
 
 ### Transcription and speakers
 
@@ -45,6 +47,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - An API client's find and replace, edit of a line by its position or save of the whole transcript is no longer lost when it is made between the end of a recording and its final transcript. Where it cannot be kept, it is refused with 409 (#1385, #1386).
 - Parakeet takes about 650 MB less of a GPU's memory (#1384).
 - Whisper takes about half the GPU memory it did, 2.5 GB instead of 5.3 GB for Turbo, and transcribes a little faster (#1387).
+- Final processing of a long recording takes about half the host's memory it did: the GPU worker peaks at about 2.7 GB instead of 5.7 GB for 90 minutes, and 4.6 GB instead of 9.2 GB for two and a half hours, with Parakeet. On a processor where that would change the speakers in any way, it works as before and the worker's log says so (#1388).
 - When Parakeet or Whisper runs out of GPU memory in final processing, the second attempt starts with the first one's memory free. It used to start with that memory still taken, and could end in **Error** for want of it (#1384).
 - A model file that turns out damaged when it is first used is named in the worker's log with what to do about it, and is checked in full at the next start (#1378).
 - A speaker change made just as a reprocess starts is refused with a message instead of being accepted and then lost, and splitting a person, extracting a voiceprint or scanning for matching voices no longer holds up live text or undoes a change made meanwhile. A speech model can no longer be deleted while it is being downloaded, however long that takes (#1382).
@@ -61,6 +64,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Opening a meeting downloads far less, and a recordings list left open downloads next to nothing while no meeting changes. A browser tab in the background stops checking for changes unless a recording it shows is in progress, and catches up when you return to it (#1376).
 - Searching your meetings and opening a transcript are faster, most of all in a large library (#1375).
 - The words of a recording in which live transcription heard no speech no longer go missing from search, backups and the page if its final processing ends in an error after transcribing (#1385).
+- A failure while a meeting's delivery figures are being saved now shows as an error you can retry, instead of leaving them generating (#1391).
 
 ### Notes and AI providers
 

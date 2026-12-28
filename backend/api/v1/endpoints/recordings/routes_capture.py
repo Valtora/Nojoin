@@ -604,7 +604,7 @@ async def log_capture_source_report(
 async def _abandon_failed_master(
     db: AsyncSession, recording: Recording, final_audio_path: str
 ) -> None:
-    """Set a recording's segments aside after its master could not be built."""
+    """Set aside segments that no master can be built from, whenever it is tried."""
     # The segments are kept for recovery; the live speaker labels are not needed.
     remove_live_label_state(
         recordings_module.recording_upload_temp_dir(recording.id, create=False) / "live"
@@ -746,8 +746,9 @@ async def finalize_upload(
         await _abandon_failed_master(db, recording, final_audio_path)
         await recordings_module._mark_recording_upload_error(db, recording, str(exc))
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as e:  # noqa: BLE001 -- boundary: any failure to build the master audio is recorded on the recording and reported
-        await _abandon_failed_master(db, recording, final_audio_path)
+    except Exception as e:  # noqa: BLE001 -- boundary: any failure to build the master audio leaves the capture as it was and is reported
+        # Such as a full disk, so the same Stop can work later. It has committed
+        # nothing, and the segments stay where a resume or another Stop looks.
         raise sanitized_http_exception(
             logger=logger,
             status_code=500,

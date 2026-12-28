@@ -310,7 +310,7 @@ The worker decides each time somebody starts to record, on what is free at that 
 | Parakeet `parakeet-tdt-0.6b-v3` | 6.9 GiB, so an 8 GB card with little else on it | 8.8 GiB |
 | Whisper `turbo` | 6.3 GiB, so an 8 GB card | 10.9 GiB |
 
-Any other model, and a host without a GPU, keeps one process. About 6 GiB of the host memory is for final processing, with one process or two: it needs that much for a few seconds with a 90-minute recording, and more with a longer one, which is checked again before its processing starts. A memory limit on the container counts as the host's.
+Any other model, and a host without a GPU, keeps one process. About 6 GiB of the host memory is kept for final processing, with one process or two, and more for a recording longer than 90 minutes, which is checked again before its processing starts. Only one processor has been measured, with AVX2 and without AVX-512: 90 minutes with Parakeet took 2.7 GiB there. The rest is for a processor on which the worker cannot save memory without changing the result, and the worker's log says when it is one. A memory limit on the container counts as the host's.
 
 What the worker itself still holds counts as taken. After other work it keeps about 200 MiB of the card until its [idle restart](#idle-worker-restart), 15 minutes after its last task. So an 8 GB card with a desktop on it can get two processes for one meeting, and one process for a meeting that starts soon after other work. That begins at about 1.1 GB in use elsewhere with Whisper, and 0.5 GB with Parakeet. From about 1.3 GB and 0.7 GB it always keeps one.
 

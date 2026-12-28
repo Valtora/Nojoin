@@ -169,7 +169,7 @@ class LiveProcess:
         there, it may start now: a pass begins with speech detection, on the CPU.
         """
         need, free = fit.final_need_mib(final), fit.read_free_gpu_mib()
-        need_ram = fit.final_ram_mib(seconds)
+        need_ram = fit.final_ram_mib(final, seconds)
         ram_left = fit.left_to_take(need_ram, os.getpid())
         # Before asking whether it is loaded: it asks the other way round.
         self.board.begin_pass(need, free, need_ram)
@@ -286,7 +286,9 @@ def start_live_process(sender: Any = None, **_kwargs: Any) -> None:
     config = config_manager.get_all()
     final = None if endpoint_enabled(config) else fit.engine_of(config)
     free = card.free_mib if card else None
-    verdict = fit.fits(config, fit.final_need_mib(final), free, fit.final_ram_mib())
+    verdict = fit.fits(
+        config, fit.final_need_mib(final), free, fit.final_ram_mib(final)
+    )
     if verdict.two:
         logger.info(
             "Live transcription gets a GPU process of its own while someone "
