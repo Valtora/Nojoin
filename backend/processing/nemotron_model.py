@@ -19,7 +19,11 @@ from typing import Any
 
 import numpy as np
 
-from backend.processing.nemotron_frontend import CudaFrontend, check_streaming_frontend
+from backend.processing.nemotron_frontend import (
+    CudaFrontend,
+    check_streaming_frontend,
+    offline_features,
+)
 from backend.processing.nemotron_types import (
     NativeWindowResult,
     NemotronGeometry,
@@ -205,17 +209,10 @@ class NemotronRuntime:
             torch.inference_mode(),
             torch.autocast(device_type=self.device.split(":")[0], enabled=False),
         ):
-            inputs = self.offline_processor(
-                audio, sampling_rate=16000, is_streaming=False, return_tensors="pt"
+            inputs = offline_features(
+                self.offline_processor.feature_extractor, audio, device=self.device
             )
-            if (
-                set(inputs) != {"input_features", "attention_mask"}
-                or inputs["input_features"].shape != (1, frames, 128)
-                or inputs["attention_mask"].shape != (1, frames)
-                or int(inputs["attention_mask"].sum()) != frames - 1
-            ):
-                raise NemotronStateError("Nemotron offline feature geometry differs")
-            output = self.model(**inputs.to(self.device))
+            output = self.model(**inputs)
             logits = getattr(output, "logits", None)
             if (
                 not isinstance(logits, torch.Tensor)

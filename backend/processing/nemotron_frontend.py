@@ -12,6 +12,46 @@ import numpy as np
 
 from backend.processing.nemotron_types import NemotronGeometry, NemotronStateError
 
+# One minute. The whole recording at once takes 45 MB of RAM a minute.
+OFFLINE_PART_FRAMES = 6_000
+
+
+def offline_features(extractor: Any, audio: np.ndarray, *, device: str) -> Any:
+    """The offline processor's features, made in parts that go straight to ``device``.
+
+    Every value is the one the processor gives for the whole recording. Each
+    frame depends only on its own 512 samples, and the last part takes in a
+    short rest, since a matrix product with a few columns rounds differently.
+    """
+    import torch
+
+    hop, half = extractor.hop_length, extractor.n_fft // 2
+    frames = len(audio) // hop + 1
+    # Laid out in memory as the processor's: (batch, mel, frame) underneath.
+    features = torch.empty(
+        (1, extractor.feature_size, frames), dtype=torch.float32, device=device
+    ).permute(0, 2, 1)
+    parts = max(frames // OFFLINE_PART_FRAMES, 1)
+    for part in range(parts):
+        start = part * OFFLINE_PART_FRAMES
+        end = frames if part == parts - 1 else start + OFFLINE_PART_FRAMES
+        first, last = start * hop - half, (end - 1) * hop + half
+        # One sample more in front, for the pre-emphasis of the first.
+        samples = torch.tensor(audio[max(first - 1, 0) : last])
+        emphasised = samples[1:] - extractor.preemphasis * samples[:-1]
+        if start == 0:
+            emphasised = torch.cat((samples[:1], emphasised))
+        before = max(-first, 0)
+        after = last - first - before - len(emphasised)
+        waveform = torch.nn.functional.pad(emphasised, (before, after))[None]
+        made = extractor._torch_extract_fbank_features(waveform, "cpu", center=False)
+        if made.shape != (1, end - start, extractor.feature_size):
+            raise NemotronStateError("Nemotron offline feature geometry differs")
+        features[:, start:end] = made
+    mask = torch.arange(frames, device=device)[None, :] < frames - 1
+    features *= mask.unsqueeze(-1)
+    return {"input_features": features, "attention_mask": mask}
+
 
 class CudaFrontend:
     """Move pre-emphasis, EOF padding, filters and masks to the chosen CUDA device."""

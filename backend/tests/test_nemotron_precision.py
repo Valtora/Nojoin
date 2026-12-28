@@ -86,8 +86,14 @@ def test_inference_precision_is_local_on_success_and_failure(
         )
 
     monkeypatch.setattr(NemotronRuntime, "_validate_native_cache", lambda *args: None)
+    monkeypatch.setattr(
+        runtime_module,
+        "offline_features",
+        lambda extractor, audio, device: extractor(audio, is_streaming=False),
+    )
+    offline = SimpleNamespace(feature_extractor=processor)
     runtime = NemotronRuntime(
-        model, processor, processor, processor, "cpu", "assets", "runtime"
+        model, processor, offline, processor, "cpu", "assets", "runtime"
     )
     expectation = nullcontext() if failure is None else pytest.raises(failure)
     with expectation:
