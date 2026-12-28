@@ -308,9 +308,11 @@ The worker decides each time somebody starts to record, on what is free at that 
 | Speech model | Free GPU memory | Free host memory |
 | --- | --- | --- |
 | Parakeet `parakeet-tdt-0.6b-v3` | 6.9 GiB, so an 8 GB card with little else on it | 8.8 GiB |
-| Whisper `turbo` | 11.8 GiB, so a card with more than 12 GB | 11.3 GiB |
+| Whisper `turbo` | 6.3 GiB, so an 8 GB card | 10.9 GiB |
 
 Any other model, and a host without a GPU, keeps one process. About 6 GiB of the host memory is for final processing, with one process or two: it needs that much for a few seconds with a 90-minute recording, and more with a longer one, which is checked again before its processing starts. A memory limit on the container counts as the host's.
+
+What the worker itself still holds counts as taken. After other work it keeps about 200 MiB of the card until its [idle restart](#idle-worker-restart), 15 minutes after its last task. So an 8 GB card with a desktop on it can get two processes for one meeting, and one process for a meeting that starts soon after other work. That begins at about 1.1 GB in use elsewhere with Whisper, and 0.5 GB with Parakeet. From about 1.3 GB and 0.7 GB it always keeps one.
 
 While nobody records, the second process uses no GPU memory and about 20 MB of host memory. Soon after other work it is about 600 MB, until the worker's [idle restart](#idle-worker-restart). If final processing still runs out of GPU memory, it finishes alone, with live transcription between its stages, and nothing is lost.
 

@@ -22,16 +22,16 @@ Engine = tuple[str, str]
 # within seconds of a capture's first words and does not grow with the meetings.
 LIVE_MIB: dict[Engine, int] = {
     ("parakeet", "parakeet-tdt-0.6b-v3"): 3900,
-    ("whisper", "turbo"): 5850,
+    ("whisper", "turbo"): 3000,
 }
 # Final processing with the engine. Speaker separation alone peaks at 2,690.
 FINAL_MIB: dict[Engine, int] = {
     ("parakeet", "parakeet-tdt-0.6b-v3"): 3100,
-    ("whisper", "turbo"): 5600,
+    ("whisper", "turbo"): 2800,
 }
-# Whisper's pair does not fit on the card it was measured on, so its two figures
-# come from separate peaks. They get as much room again as Parakeet's pair, which
-# did run side by side, left free there.
+# Room that must stay free beside the two. Whisper's pair would pass on an empty
+# 6 GB card, and nobody has measured one: with this it never does, and an 8 GB card
+# with a desktop on it still can.
 SPARE_MIB: dict[Engine, int] = {
     ("whisper", "turbo"): 600,
 }
@@ -41,7 +41,7 @@ FINAL_WITHOUT_ENGINE_MIB = 2690
 # Whisper is built there before it moves to the card.
 LIVE_RAM_MIB: dict[Engine, int] = {
     ("parakeet", "parakeet-tdt-0.6b-v3"): 2560,
-    ("whisper", "turbo"): 5120,
+    ("whisper", "turbo"): 4700,
 }
 # What final processing adds to it at its peak. The speaker model's sound features
 # are made for the whole recording at once, so that grows with the recording.
@@ -145,7 +145,10 @@ def gpu_refusals() -> int:
 
 def too_small(card: Card) -> bool:
     """Whether no measured pair would fit even with this card empty."""
-    return card.total_mib < min(LIVE_MIB.values()) + min(FINAL_MIB.values())
+    return card.total_mib < min(
+        LIVE_MIB[engine] + FINAL_MIB[engine] + SPARE_MIB.get(engine, 0)
+        for engine in LIVE_MIB
+    )
 
 
 def read_free_ram_mib(
