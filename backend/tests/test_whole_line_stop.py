@@ -16,8 +16,8 @@ from fastapi import HTTPException
 from sqlalchemy import update
 from sqlmodel import Session, select
 
-from backend.api.v1.endpoints.speakers import routes_recording
-from backend.api.v1.endpoints.speakers.helpers import MergeRequestLabels
+from backend.api.v1.endpoints.speakers import routes_global, routes_recording
+from backend.api.v1.endpoints.speakers.helpers import MergeRequest, MergeRequestLabels
 from backend.api.v1.endpoints.transcripts import (
     edits,
     routes_segments,
@@ -32,7 +32,8 @@ from backend.api.v1.endpoints.transcripts.helpers import (
     TranscriptUtteranceTextPatch,
 )
 from backend.models.pipeline import TranscriptUtterance
-from backend.models.recording import Recording, RecordingStatus
+from backend.models.recording import SPEAKER_INFERENCE_STEP, Recording, RecordingStatus
+from backend.models.speaker import GlobalSpeaker
 from backend.models.transcript import Transcript
 from backend.tests.test_canonical_publication_fence import Database
 from backend.tests.test_canonical_publication_fence import (
@@ -202,6 +203,30 @@ def test_an_edit_made_before_the_final_words_outlives_them(
 
 
 WORD_BY_WORD = {"eligible": True, "phase": "live", "policy": {"enabled": True}}
+FINAL = [{"start": 0.0, "end": 20.0, "text": "old final", "speaker": SPEAKER}]
+
+
+def _store_the_final_words(library: Library) -> None:
+    """As the first pass does before it names the speakers and writes the lines."""
+    with Session(library.engine) as session:
+        recording = session.get_one(Recording, library.meetings[0].id)
+        recording.status = RecordingStatus.PROCESSING
+        transcript = _transcript(session, library)
+        transcript.segments, transcript.text = FINAL, "old final"
+        transcript.complete_transcription()
+        session.commit()
+
+
+def _assert_an_edit_waits_for_the_final_words(library: Library, edit: Edit) -> None:
+    refused = asyncio.run(_run(library, edit))
+
+    assert isinstance(refused, HTTPException)
+    assert (refused.status_code, refused.detail) == (
+        409,
+        edits.FINAL_WORDS_ON_THEIR_WAY,
+    )
+    with Session(library.engine) as session:
+        assert _transcript(session, library).segments == FINAL
 
 
 @pytest.mark.parametrize("kind", list(AFTER))
@@ -222,33 +247,49 @@ def test_an_edit_waits_for_final_words_that_are_not_lines_yet(
     library = _capture(publication_database, state)
     _stop(library)
     edit = _by_place(library, kind)
-    final = [{"start": 0.0, "end": 20.0, "text": "old final", "speaker": SPEAKER}]
-    with Session(library.engine) as session:
-        if not heard:
+    if not heard:
+        with Session(library.engine) as session:
             session.execute(update(TranscriptUtterance).values(state="superseded"))
-        recording = session.get_one(Recording, library.meetings[0].id)
-        recording.status = RecordingStatus.PROCESSING
-        transcript = _transcript(session, library)
-        transcript.segments, transcript.text = final, "old final"
-        transcript.complete_transcription()
-        session.commit()
+            session.commit()
+    _store_the_final_words(library)
 
-    refused = asyncio.run(_run(library, edit))
-
-    assert isinstance(refused, HTTPException)
-    assert (refused.status_code, refused.detail) == (
-        409,
-        edits.FINAL_WORDS_ON_THEIR_WAY,
-    )
-    with Session(library.engine) as session:
-        assert _transcript(session, library).segments == final
+    _assert_an_edit_waits_for_the_final_words(library, edit)
     assert _words(library) == heard
+
+
+def test_merging_people_leaves_the_final_words_that_are_not_lines_yet(
+    publication_database: Database,
+) -> None:
+    """Into someone new to the meeting, it put the live words back in the copy, and
+    an edit of them was then taken, for the final words to replace."""
+    library = _capture(publication_database, CAPTURES["settling off"])
+    with Session(library.engine) as session:
+        carol = GlobalSpeaker(name=CAROL, user_id=library.owner)
+        session.add(carol)
+        session.commit()
+        people = MergeRequest(
+            source_speaker_id=library.blair, target_speaker_id=int(carol.id or 0)
+        )
+    _stop(library)
+    _store_the_final_words(library)
+
+    merged = asyncio.run(
+        _run(library, lambda db, user: routes_global.merge_speakers(people, db, user))
+    )
+
+    assert not isinstance(merged, HTTPException), merged.detail
+    _assert_an_edit_waits_for_the_final_words(library, _replace(library, "old", "new"))
+
+    _publish_the_final_words(library)
+
+    assert _who(library)[-1] == ("blair's", CAROL)
 
 
 def test_a_bulk_save_cannot_take_out_a_line_before_the_final_words(
     publication_database: Database,
 ) -> None:
-    """They keep a line changed by hand, and would bring this one back."""
+    """They keep a line changed by hand, and would bring this one back. Once they
+    are lines it can, as while the meeting's speakers are inferred."""
     library = _capture(publication_database, CAPTURES["settling off"])
     _stop(library)
 
@@ -259,6 +300,19 @@ def test_a_bulk_save_cannot_take_out_a_line_before_the_final_words(
     assert isinstance(refused, HTTPException)
     assert refused.detail == edits.FINAL_WORDS_ON_THEIR_WAY
     assert _words(library) == SPOKEN
+
+    _publish_the_final_words(library)
+    with Session(library.engine) as session:
+        _transcript(session, library).complete_transcription()
+        recording = session.get_one(Recording, library.meetings[0].id)
+        recording.status = RecordingStatus.PROCESSING
+        recording.processing_step = SPEAKER_INFERENCE_STEP
+        session.commit()
+
+    saved = asyncio.run(_run(library, _write_all(library, lines)))
+
+    assert not isinstance(saved, HTTPException), saved.detail
+    assert _words(library) == SPOKEN[1:]
 
 
 @pytest.mark.parametrize("capture", list(CAPTURES))

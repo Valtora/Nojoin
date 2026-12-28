@@ -38,7 +38,7 @@ from backend.models.pipeline import (
     TranscriptUtterance,
     TranscriptUtteranceState,
 )
-from backend.models.recording import Recording, RecordingStatus
+from backend.models.recording import SPEAKER_INFERENCE_STEP, Recording, RecordingStatus
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.transcript import Transcript
 from backend.models.user import User
@@ -53,6 +53,7 @@ from backend.tests.test_reprocess_running_edits import EDITOR, _api_engine, _sna
 from backend.utils.canonical_pipeline import (
     append_utterances_from_segments,
     apply_compatibility_segment_replace,
+    ensure_canonical_backfill,
     finalize_utterances_from_segments,
     serialize_canonical_utterances,
     update_utterance_speaker,
@@ -788,34 +789,46 @@ def test_a_split_of_what_is_no_longer_the_speakers_line_is_refused(
     assert worker.spans == []
 
 
+@pytest.mark.parametrize("inferring", [False, True])
 def test_a_split_of_an_older_meeting_moves_a_chosen_line_set_by_hand(
-    publication_database: Database, worker: Worker
+    publication_database: Database, worker: Worker, inferring: bool
 ) -> None:
-    """Its lines are only in the stored copy, which names a speaker as shown."""
+    """Its lines are only in the stored copy, which names a speaker as shown. The
+    list chosen from was read before the first grew, and covers most of it."""
     library = _library(publication_database)
     meeting = library.meetings[0]
     with _meanwhile(library) as session:
+        session.get_one(RecordingSpeaker, meeting.speaker).name = "Speaker 1"
         for line in list_active_utterances(session, meeting.id):
             session.delete(line)
         transcript = _load_transcript(session, meeting.id)
         transcript.segments = [
             {
                 "start": start,
-                "end": start + 5,
+                "end": end,
                 "text": words,
                 "speaker": ALICE,
                 "speaker_manually_edited": True,
             }
-            for start, words in ((0.0, "old one"), (5.0, "old two"))
+            for start, end, words in ((0.0, 6.0, "old one"), (6.0, 10.0, "old two"))
         ]
+        if inferring:
+            transcript.complete_transcription()
+            recording = session.get_one(Recording, meeting.id)
+            recording.status = RecordingStatus.PROCESSING
+            recording.processing_step = SPEAKER_INFERENCE_STEP
 
     asyncio.run(_run(library, _split(library, meeting)))
 
+    with _meanwhile(library) as session:
+        session.get_one(Recording, meeting.id).status = RecordingStatus.PROCESSED
+        ensure_canonical_backfill(session, meeting.id)
+
     assert _lines(library, meeting) == [
         ("old one", CAROL, True),
-        ("old two", ALICE, True),
+        ("old two", "Speaker 1", True),
     ]
-    assert worker.spans == [[(0.0, 5.0)], [(5.0, 10.0)]]
+    assert worker.spans == [[(0.0, 5.0)], [(6.0, 10.0)]]
 
 
 def test_a_split_adds_to_the_voice_the_new_person_has_by_then(

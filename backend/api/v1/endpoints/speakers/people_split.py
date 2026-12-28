@@ -26,6 +26,7 @@ from .helpers import (
     SegmentSelection,
     _read_segments_for_speaker_work,
     _recording_transcript,
+    require_lines_to_move,
 )
 from .people_changes import lock_person
 from .split_voiceprints import (
@@ -195,6 +196,7 @@ async def read_meeting_split(
     """Work out a split of ``person`` in one meeting, as it is now."""
     assert recording.id is not None
     transcript = await _recording_transcript(db, recording.id)
+    await require_lines_to_move(db, recording, transcript)
     lines = await _read_segments_for_speaker_work(
         db, recording=recording, transcript=transcript
     )
