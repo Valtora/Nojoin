@@ -30,8 +30,12 @@ from backend.models.recording import Recording
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.models.transcript import Transcript
-from backend.utils.canonical_pipeline import update_recording_speaker_identity
+from backend.utils.canonical_pipeline import (
+    recording_ready_for_canonical_backfill,
+    update_recording_speaker_identity,
+)
 from backend.utils.canonical_pipeline.constants import _recording_speaker_display_name
+from backend.utils.canonical_pipeline.guards import settling_required
 from backend.utils.canonical_pipeline.notes_propagation import (
     propagate_person_rename_to_notes,
     propagate_speaker_rename_to_notes,
@@ -181,9 +185,14 @@ async def _merge_in_meeting(
     link: RecordingSpeaker,
     target_id: int,
     *,
+    canonical: bool,
     actor_user_id: int,
 ) -> None:
-    """Join one speaker to the target's own in the meeting, or make it theirs."""
+    """Join one speaker to the target's own in the meeting, or make it theirs.
+
+    ``canonical`` says the meeting's lines lead. Without it the meeting is still
+    being captured, and a speaker not joined here is left to ``_hand_over_links``.
+    """
     recording_id, label = link.recording_id, link.diarization_label
     joined = await _standing_link(db, recording_id, target_id)
     if joined is not None:
@@ -197,7 +206,7 @@ async def _merge_in_meeting(
             joined.diarization_label,
             actor_user_id=actor_user_id,
         )
-    else:
+    elif canonical:
         # A confirmed speaker's name now names the target, so a later run
         # carries it there; a pending match moves without being confirmed.
         confirm = bool(link.identity_locked)
@@ -223,8 +232,8 @@ def _hand_over_links(
 
     Deleting a person clears the links to them, and a speaker left so would
     lose its name. These are the speakers merged into another, the ones in a
-    recording being processed again, and any whose lines could not be moved:
-    they keep their lines and read as the target.
+    recording still being captured or processed again, and any whose lines
+    could not be moved: they keep their lines and read as the target.
     """
     links = session.execute(
         select(RecordingSpeaker, Recording.user_id)
@@ -338,6 +347,8 @@ async def move_links_to_person(
                     db,
                     link,
                     target_id,
+                    canonical=settling_required(transcript)
+                    or recording_ready_for_canonical_backfill(recording.status),
                     actor_user_id=actor_user_id,
                 )
         except (LookupError, TypeError, ValueError):
