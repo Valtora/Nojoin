@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 
 from backend.processing import nemotron_frontend
 from backend.processing.nemotron_model import NemotronRuntime
@@ -61,6 +62,14 @@ def test_offline_preserves_physical_final_frame_and_uses_cpu_frontend(
 
 def _noise(samples: int) -> np.ndarray:
     return np.random.default_rng(samples).standard_normal(samples, dtype=np.float32)
+
+
+def _long_after(frames: int, parts: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A worker that has checked nothing, with ``parts`` for longer recordings."""
+    monkeypatch.setattr(nemotron_frontend, "PART_FRAMES", frames)
+    monkeypatch.setattr(nemotron_frontend, "_same_in_parts", {})
+    monkeypatch.setattr(nemotron_frontend, "_logged", set())
+    monkeypatch.setattr(nemotron_frontend, "_in_parts", parts)
 
 
 @pytest.mark.parametrize(
@@ -123,34 +132,47 @@ def test_offline_keeps_the_processors_features_where_parts_do_not_match(
         made["input_features"][0, -2, 5] *= 1 + 2**-23
         return made
 
-    monkeypatch.setattr(nemotron_frontend, "PART_FRAMES", 100)
-    monkeypatch.setattr(nemotron_frontend, "_same_in_parts", {})
-    monkeypatch.setattr(nemotron_frontend, "_in_parts", parts)
+    _long_after(100, parts, monkeypatch)
     audio = _noise(160 * 250)
     for _recording in range(2):
         made = nemotron_frontend.offline_inputs(processor, audio)
         whole = nemotron_frontend._whole(processor, audio)
         assert torch.equal(made["input_features"], whole["input_features"])
-    assert len(tried) == 1, "it is tried once, and not on the recording"
+    # Never on the recording, and again only where there was no answer.
+    assert tried == [160 * 300] * (2 if fault == "no memory" else 1)
     assert len(caplog.records) == 1
+
+
+def test_offline_a_time_limit_during_the_check_ends_the_pass(
+    offline_runtime: NemotronRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def parts(*_args: Any) -> None:
+        raise SoftTimeLimitExceeded
+
+    _long_after(100, parts, monkeypatch)
+    with pytest.raises(SoftTimeLimitExceeded):
+        offline_runtime.infer_offline(_noise(160 * 250))
 
 
 def test_offline_makes_a_long_recording_in_parts_where_they_match(
     offline_runtime: NemotronRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import torch
+
     made: list[int] = []
 
     def parts(_extractor: Any, audio: np.ndarray) -> Any:
         made.append(len(audio))
         return nemotron_frontend._whole(offline_runtime.offline_processor, audio)
 
-    monkeypatch.setattr(nemotron_frontend, "PART_FRAMES", 100)
-    monkeypatch.setattr(nemotron_frontend, "_same_in_parts", {})
-    monkeypatch.setattr(nemotron_frontend, "_in_parts", parts)
-    for samples in (160 * 250, 160 * 260, 160 * 90):
-        offline_runtime.infer_offline(_noise(samples))
+    _long_after(100, parts, monkeypatch)
+    # How a processor rounds can depend on its threads, so each count is checked.
+    for threads, frames in ((2, 250), (2, 260), (2, 90), (3, 270), (2, 280)):
+        monkeypatch.setattr(torch, "get_num_threads", lambda count=threads: count)
+        offline_runtime.infer_offline(_noise(160 * frames))
     checked = [160 * 300, 160 * 300 * 10 // 11]
-    assert made == [*checked, 160 * 250, 160 * 260]
+    recordings = [160 * frames for frames in (250, 260, 270, 280)]
+    assert made == [*checked, *recordings[:2], *checked, *recordings[2:]]
 
 
 @pytest.mark.parametrize(
