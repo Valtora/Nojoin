@@ -108,15 +108,17 @@ def chunks_in(folder: Path, seen: set[str]) -> set[str]:
 
 
 def just_came(path: Path) -> bool:
-    """Whether a file got its name in the last seconds, for one never seen before.
+    """Whether a file was written in the last seconds, for the first look.
 
-    One from the future is old: the host's clock was set back since.
+    Not when it last changed: each Nojoin process that starts sets the modes in the
+    data folder again, this one included. One from the future is old: the host's
+    clock was set back since.
     """
     try:
-        named_at = path.stat().st_ctime_ns
+        written_at = path.stat().st_mtime_ns
     except OSError:
         return False
-    return 0 <= time.time_ns() - named_at < LOOK_BACK_S * 1e9
+    return 0 <= time.time_ns() - written_at < LOOK_BACK_S * 1e9
 
 
 def capture_started_at(root: Path) -> int:
@@ -205,6 +207,7 @@ def watch(board: Board, call_fd: int, root: Path) -> None:
     capture_seen = 0
     seen: dict[Path, int] = {}
     chunks: dict[Path, set[str]] = {}
+    first_look = True
     changed_at = time.monotonic()
     warmth = Warmth()
     while True:
@@ -218,17 +221,14 @@ def watch(board: Board, call_fd: int, root: Path) -> None:
         capture_seen = started or capture_seen
         folders = upload_folders(root, seen)
         changed = [folder for folder, at in folders.items() if seen.get(folder) != at]
-        # News is a chunk that was not there at the last look. No time says so: a
+        # News is a chunk that was not there at an earlier look. No time says so: a
         # chunk can wait before it gets its name, and the clock can be set back.
+        # Only the first look has nothing else to go by.
         seen, had = folders, chunks
-        chunks = {
-            f: chunks_in(f, had.get(f, set())) if f in changed else had[f]
-            for f in folders
-        }
-        arrived = any(
-            chunks[f] - had[f] if f in had else any(just_came(f / c) for c in chunks[f])
-            for f in changed
-        )
+        chunks = had | {f: chunks_in(f, had.get(f, set())) for f in changed}
+        new = [f / c for f in changed for c in chunks[f] - had.get(f, set())]
+        arrived = any(map(just_came, new)) if first_look else bool(new)
+        first_look = False
         if changed or called or starting:
             changed_at = time.monotonic()
         if board.owner == WORKER:

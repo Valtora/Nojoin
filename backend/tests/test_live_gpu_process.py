@@ -352,6 +352,9 @@ def _change(root: Path, name: str, how: str) -> None:
     if how == "named late":  # it waited for the database
         os.utime(part, (time.time() - 60, time.time() - 60))
     part.rename(path)
+    if how == "last meeting's":  # and a process that started since set its mode
+        os.utime(path, (time.time() - 60, time.time() - 60))
+        path.chmod(0o600)
 
 
 @pytest.fixture
@@ -401,7 +404,8 @@ def watched(monkeypatch, tmp_path) -> Callable[..., bool]:
 
 HOUR = 3600
 START = {CAPTURE_STARTED: "written"}
-FEW = {"7/3.wav": "named late", "7/4.wav": "named late"}
+FEW = {"7/3.wav": "written", "7/4.wav": "written"}
+LAST_MEETING = {CAPTURE_STARTED: "last meeting's", "7/3.wav": "last meeting's"}
 
 
 @pytest.mark.parametrize(
@@ -409,6 +413,9 @@ FEW = {"7/3.wav": "named late", "7/4.wav": "named late"}
     [
         (START, (5, 5), {}, True),
         (START, (HOUR, HOUR), {}, False),
+        (LAST_MEETING, (0, 0), {}, False),
+        (LAST_MEETING, (0, 0), START, True),
+        (LAST_MEETING, (0, 0), {"7/4.wav": "written"}, True),
         (START, (HOUR, HOUR), {CAPTURE_STARTED: "removed"}, False),
         (START, (-HOUR, -HOUR), {}, False),
         (START, (-HOUR, -HOUR), {CAPTURE_STARTED: "written"}, True),
@@ -417,6 +424,7 @@ FEW = {"7/3.wav": "named late", "7/4.wav": "named late"}
         (FEW, (-HOUR, -HOUR), {"7/5.wav": "written"}, True),
         (FEW, (HOUR, 0), {"7/5.wav": "written"}, True),
         ({}, (0, 0), {"7/5.wav": "named late"}, True),
+        (LAST_MEETING, (0, 0), {"7/4.wav": "named late"}, True),
         ({}, (0, 0), {"7/0.wav": "written"}, False),
         (FEW, (-HOUR, -HOUR), {"7/3.wav": "removed"}, False),
         (START, (HOUR, 5), {"": "unreadable"}, False),
@@ -425,6 +433,9 @@ FEW = {"7/3.wav": "named late", "7/4.wav": "named late"}
     ids=[
         "started while this process was starting",
         "started long ago",
+        "the last meeting's files, with their modes set again",
+        "another start after the last meeting",
+        "the last meeting resumed",
         "cleaned up",
         "clock set back since a start",
         "clock set back and another start",
@@ -432,7 +443,8 @@ FEW = {"7/3.wav": "named late", "7/4.wav": "named late"}
         "clock set back since a chunk",
         "clock set back and the meeting resumed",
         "clock set back as a chunk arrived",
-        "chunk that waited for the database",
+        "first chunk of a meeting, which waited for the database",
+        "next chunk of a meeting, which waited for the database",
         "imported WAV file",
         "clock set back and a paused meeting stopped",
         "a start, and the folders cannot be read for a look",
