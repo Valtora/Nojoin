@@ -347,13 +347,13 @@ def live_speaker_names(
     if labels is not None:
         heard_labels = set(labels)
         return {label: name for label, name in named.items() if label in heard_labels}
-    from backend.utils.canonical_pipeline.constants import ACTIVE_UTTERANCE_STATES
+    from backend.utils.canonical_pipeline.constants import active_line_clause
 
     heard = set(
         session.execute(
             select(TranscriptUtterance.speaker_label)
             .where(TranscriptUtterance.recording_id == recording_id)
-            .where(col(TranscriptUtterance.state).in_(ACTIVE_UTTERANCE_STATES))
+            .where(active_line_clause())
             .where(col(TranscriptUtterance.speaker_label).in_(set(named)))
             .distinct()
         ).scalars()
