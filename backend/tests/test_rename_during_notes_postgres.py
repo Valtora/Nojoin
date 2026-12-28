@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlmodel import Session, col, select
 
 import backend.worker.tasks as tasks_module
@@ -31,6 +31,7 @@ from backend.models.recording import (
 from backend.models.speaker import RecordingSpeaker
 from backend.models.timeline_note import TimelineNote
 from backend.models.transcript import Transcript
+from backend.tests.test_capture_stop_publication import _wait_for_lock_wait
 from backend.tests.test_meeting_edge_toggle import _run_live_edge_refresh
 from backend.tests.test_people_rename_merge_postgres import (
     Database,
@@ -46,15 +47,21 @@ from backend.tests.test_people_rename_merge_postgres import (
 )
 from backend.tests.test_people_rename_merge_postgres import client as client
 from backend.tests.test_people_rename_merge_postgres import db as db
+from backend.tests.test_reprocess_running_edits import EDITOR
 from backend.tests.test_speaker_edit_races import _is_free
+from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.canonical_pipeline.notes_propagation import names_since_prompt
 from backend.utils.generation_claim import NOTES_RUN
 from backend.utils.generation_run import acquire_run
+from backend.utils.held_processing_step import HELD_STEP_KEY
 from backend.utils.meeting_intelligence import AutomaticMeetingIntelligenceResult
 from backend.utils.notes_speaker_labels import shown_names
 from backend.utils.speaker_name_suggestions import (
     build_mapping_based_speaker_suggestions,
 )
+from backend.utils.status_manager import update_recording_status
+from backend.worker.tasks import side_runs
+from backend.worker.tasks.final_publication import record_failed_run
 from backend.worker.tasks.speaker_name_apply import speakers_as_they_are
 
 # Generated notes are indexed for search, which embeds them (#689).
@@ -345,9 +352,11 @@ async def _infer(
                 eligible_labels=["SPEAKER_00", "SPEAKER_01"],
             )
 
+    reads: list[bool] = []
+
     def read_under_the_lock(session: Session, recording_id: int) -> Any:
         speakers = speakers_as_they_are(session, recording_id)
-        assert not _is_free(db.engine, "transcripts"), "a speaker can change now"
+        reads.append(_is_free(db.engine, "transcripts"))
         return speakers
 
     monkeypatch.setattr(
@@ -356,6 +365,7 @@ async def _infer(
     task: Any = tasks_module.infer_speakers_task
     await _run_task(db, monkeypatch, task, FakeLLM(), recording_id)
 
+    assert reads == [False], "a speaker could change before the names were saved"
     with Session(db.engine) as session:
         recording = session.get_one(Recording, recording_id)
         assert (
@@ -410,6 +420,18 @@ async def test_a_speaker_changed_while_they_are_inferred_leaves_the_others_names
     } == names
 
 
+async def test_a_name_found_without_a_model_is_saved_under_the_lock_too(
+    db: Database, monkeypatch
+) -> None:
+    line = {"start": 0.0, "end": 4.0, "speaker": "SPEAKER_00", "text": f"I'm {ALICE}."}
+    recording_id = _meeting(db, UNNAMED_SPEAKERS, segments=[line])
+    monkeypatch.setitem(SETTINGS, "llm_provider", "")
+
+    await _infer(db, monkeypatch, recording_id, lambda: pytest.fail("asked a model"))
+
+    assert _names(db, recording_id)["SPEAKER_00"] == ALICE
+
+
 def _fail_the_next_commit(session: Session) -> None:
     """As when the person a speaker was matched to is deleted at that moment."""
 
@@ -429,6 +451,78 @@ async def test_names_that_cannot_be_saved_leave_the_meeting_as_it_was(
     )
 
     assert _names(db, recording_id) == {"SPEAKER_00": None, "SPEAKER_01": None}
+
+
+def _fail_the_run(session: Session, recording_id: int) -> None:
+    record_failed_run(session, recording_id, None, RuntimeError("lost"), staged=False)
+
+
+def _finish_the_inference(session: Session, recording_id: int) -> None:
+    recording = session.get(Recording, recording_id)
+    tasks_module._complete_speaker_inference_task(session, recording)
+
+
+def _release_the_hold(session: Session, recording_id: int) -> None:
+    holds = side_runs.side_run_holds(session)
+    side_runs.release_stranded_holds(session, holds, live_task_ids=set())
+
+
+@pytest.mark.parametrize(
+    ("hand_back", "meanwhile", "ends"),
+    [
+        (_finish_the_inference, RecordingStatus.PROCESSING, RecordingStatus.PROCESSED),
+        (_release_the_hold, RecordingStatus.PROCESSING, RecordingStatus.PROCESSED),
+        (
+            update_recording_status,
+            RecordingStatus.PROCESSING,
+            RecordingStatus.PROCESSED,
+        ),
+        (_fail_the_run, RecordingStatus.PROCESSING, RecordingStatus.PROCESSED),
+        # Its hold was released, and a reprocess queued.
+        (_finish_the_inference, RecordingStatus.QUEUED, RecordingStatus.QUEUED),
+        (_release_the_hold, RecordingStatus.QUEUED, RecordingStatus.QUEUED),
+    ],
+)
+async def test_a_meeting_is_handed_back_under_its_transcripts_lock(
+    db: Database,
+    hand_back: Callable[[Session, int], None],
+    meanwhile: RecordingStatus,
+    ends: RecordingStatus,
+) -> None:
+    """Finishing notes, a deletion and Infer Speakers lock the transcript, then the
+    recording. A task that held the recording by then would deadlock with them."""
+    recording_id = _meeting(db, UNNAMED_SPEAKERS)
+    with Session(db.engine) as session:
+        recording = session.get_one(Recording, recording_id)
+        recording.status = RecordingStatus.PROCESSING
+        transcript = _load_transcript(session, recording_id)
+        assert transcript is not None
+        # Each makes the end of a run write the transcript too.
+        transcript.settling_state = {HELD_STEP_KEY: "Notes failed"}
+        transcript.meeting_edge_error_message = "No answer"
+        recording.processing_step = SPEAKER_INFERENCE_STEP
+        session.commit()
+
+    def run() -> None:
+        with db.engine.connect() as connection:
+            connection.execute(text(f"SET application_name = '{EDITOR}'"))
+            connection.commit()
+            with Session(connection) as session:
+                hand_back(session, recording_id)
+
+    with Session(db.engine) as finishing:
+        _load_transcript(finishing, recording_id, lock=True)
+        handing_back = asyncio.create_task(asyncio.to_thread(run))
+        await asyncio.to_thread(_wait_for_lock_wait, db.engine, EDITOR)
+        assert _is_free(db.engine, "recordings", f"id = {recording_id}")
+        recording = finishing.get_one(Recording, recording_id)
+        recording.name, recording.status = "Named by the notes", meanwhile
+        finishing.commit()
+    await handing_back
+
+    with Session(db.engine) as session:
+        recording = session.get_one(Recording, recording_id)
+        assert (recording.name, recording.status) == ("Named by the notes", ends)
 
 
 async def test_guidance_that_cannot_be_saved_does_not_stay_updating(

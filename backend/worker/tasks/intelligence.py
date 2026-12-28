@@ -1,6 +1,5 @@
 from uuid import UUID
 
-from backend.models.recording import is_side_run_hold
 from backend.models.transcript import TRANSCRIPTION_FAILED_NOTES_MESSAGE
 from backend.processing.engines.errors import is_task_interruption
 from backend.services.meeting_captures import place_generated_captures
@@ -28,7 +27,11 @@ from .capture_reading import files_notes_read, wait_for_captures
 from .constants import *
 from .notes_index import index_notes
 from .notes_progress import notes_progress_writer
-from .side_runs import claim_heartbeat, hand_back_side_run_hold
+from .side_runs import (
+    claim_heartbeat,
+    hand_back_side_run_hold,
+    lock_side_run_hold,
+)
 from .speaker_name_apply import apply_inferred_names, speakers_as_they_are
 
 
@@ -281,6 +284,8 @@ def infer_speakers_task(self, recording_id: int):
         suggestion_count = 0
         rule_based_result = SpeakerInferenceResult()
         if missing_llm_config:
+            transcript = _load_transcript(session, recording_id, lock=True)
+            speakers = speakers_as_they_are(session, recording_id)
             rule_based_result = detect_rule_based_speaker_suggestions(
                 segments,
                 eligible_labels,
@@ -587,14 +592,15 @@ def _complete_speaker_inference_task(session, recording: Recording | None) -> No
     # The API holds the finished meeting in PROCESSING for the run. Anything
     # else belongs to something else: a capture above all, which a PROCESSED
     # here would end before its audio was assembled (issue #832), or a
-    # reprocess that started once a lost run's hold was released (#828). Read
-    # it afresh: the copy loaded when the run began may be stale.
-    session.refresh(recording)
-    if is_side_run_hold(recording):
-        hand_back_side_run_hold(session, recording)
+    # reprocess that started once a lost run's hold was released (#828).
+    recording_id = recording.id
+    assert recording_id is not None
+    held = lock_side_run_hold(session, recording_id)
+    if held is not None:
+        hand_back_side_run_hold(session, held)
     # The status returns to where another tab last saw it, so only the counter
     # tells that tab the speakers and suggestions changed.
-    session.execute(change_sequence_bump(recording.id))
+    session.execute(change_sequence_bump(recording_id))
     session.commit()
 
 

@@ -180,9 +180,15 @@ def restore_retained_publication(session: Session, recording_id: int) -> None:
     marker: the recording reports the failure over the retained transcript,
     and a later Retry retains it again. Nothing runs after a failure, so a
     replacement that had already published stops reading as one in progress.
+
+    The caller goes on to write the recording, so this takes the transcript's
+    lock even when it changes nothing.
     """
     transcript = session.exec(
-        select(Transcript).where(Transcript.recording_id == recording_id)
+        select(Transcript)
+        .where(Transcript.recording_id == recording_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).first()
     if transcript is None:
         return

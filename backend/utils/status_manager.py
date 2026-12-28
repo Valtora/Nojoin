@@ -59,9 +59,8 @@ def update_recording_status(session: Session, recording_id: int) -> None:
     if recording.status in {RecordingStatus.UPLOADING, RecordingStatus.PAUSED}:
         return
 
-    transcript = session.exec(
-        select(Transcript).where(Transcript.recording_id == recording_id)
-    ).first()
+    of_recording = select(Transcript).where(Transcript.recording_id == recording_id)
+    transcript = session.exec(of_recording).first()
 
     if not transcript:
         # No transcript yet: leave the status to whatever is driving it.
@@ -72,6 +71,12 @@ def update_recording_status(session: Session, recording_id: int) -> None:
 
     new_status = _status_from_transcription(recording.status, t_status)
     if new_status != recording.status:
+        # Locked before the recording is written, as whoever writes both does.
+        transcript = session.exec(
+            of_recording.with_for_update().execution_options(populate_existing=True)
+        ).first()
+        if transcript is None:
+            return
         _retire_run_state(transcript, new_status)
         logger.info(
             f"Transitioning Recording {recording_id} from {recording.status} to {new_status}"
