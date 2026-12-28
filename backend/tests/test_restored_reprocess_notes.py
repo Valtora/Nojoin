@@ -16,7 +16,7 @@ from sqlalchemy import Engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlmodel import Session, select
 
-from backend.api.v1.endpoints.recordings import routes_actions, routes_query
+from backend.api.v1.endpoints.recordings import helpers, routes_actions, routes_query
 from backend.core.backup import BackupManager, runtime
 from backend.models.chat import ChatMessage
 from backend.models.context_chunk import ContextChunk
@@ -196,7 +196,7 @@ def test_a_restored_failed_reprocess_keeps_its_notes_through_retries(
     backed_up: str,
     provider: str,
 ) -> None:
-    monkeypatch.setattr(routes_actions, "_recording_has_audio", lambda recording: True)
+    monkeypatch.setattr(helpers, "_recording_has_audio", lambda recording: True)
     original_id = _published_meeting(engine)
     _retry(engine, original_id)
     if backed_up == "after it failed":

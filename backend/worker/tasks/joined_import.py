@@ -42,6 +42,7 @@ from backend.models.recording_import_file import (
 from backend.models.timeline_note import TimelineNote, TimelineNoteKind
 from backend.utils.import_audio import (
     KEEPING_AUDIO_STEP,
+    UPLOAD_GONE_DETAIL,
     ImportRefusedError,
     ImportServerError,
 )
@@ -216,7 +217,7 @@ def _read_files(files: list[_File], temp_dir: Path, work_dir: Path) -> _Outcome:
             continue
         source = _assemble(item, temp_dir, work_dir)
         if source is None:
-            outcome.left_out[item.row_id] = FILE_NOT_UPLOADED_DETAIL
+            outcome.left_out[item.row_id] = UPLOAD_GONE_DETAIL
             continue
         try:
             track = read_join_source(str(source))

@@ -137,6 +137,18 @@ describe("TranscriptSection transcription failure", () => {
     expect(screen.queryByText(NOT_YET)).not.toBeInTheDocument();
   });
 
+  it.each(["owner", "view"] as const)("offers no retry that can only fail, to someone with %s access", (access) => {
+    renderSection({
+      ...recordingWith({ transcript_status: "pending" }, RecordingStatus.ERROR),
+      processing_step: "The upload is no longer on the server. Import it again.",
+      can_retry: false,
+      access,
+    } as Recording);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("The upload is no longer on the server. Import it again.");
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/retry/i);
+  });
+
   it("keeps the provisional transcript visible under the failure notice", () => {
     const liveSegment = {
       start: 0,

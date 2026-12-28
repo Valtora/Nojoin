@@ -93,6 +93,7 @@ from .helpers import (
     _get_owned_recording,
     _recording_has_audio,
     _recording_has_proxy,
+    _say_whether_to_retry,
     _should_hide_in_flight_transcript_content,
 )
 from .lines_summary import LinesSummary, summarise_lines
@@ -280,6 +281,7 @@ async def list_recordings(
                 owner=owners.get(recording.user_id),
                 can_leave=recording.id in leavable,
             )
+            _say_whether_to_retry(read, recording)
             read.transcript_status, read.notes_status = statuses.get(
                 recording.id, (None, None)
             )
@@ -744,6 +746,7 @@ async def get_recording(
         can_leave=not grant.is_owner
         and recording.id in await directly_shared(db, [recording.id], current_user),
     )
+    _say_whether_to_retry(read, recording)
     if read.transcript is not None and lines_summary is not None:
         read.transcript.has_lines = lines_summary.has_lines
         read.transcript.lines_revision = lines_summary.revision

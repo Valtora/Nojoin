@@ -37,6 +37,12 @@ from backend.tests.test_recording_pause_resume import (
     TAGS_SCHEMA,
     TRANSCRIPTS_SCHEMA,
 )
+from backend.utils.import_audio import (
+    KEEPING_AUDIO_FAILED_STEP,
+    UPLOAD_GONE_DETAIL,
+    NoAudioStreamError,
+)
+from backend.utils.import_batch import JOINING_FILES_FAILED_STEP
 
 
 def _recording(tmp_path: Path, *, audio: bytes | None, proxy: bool) -> SimpleNamespace:
@@ -255,3 +261,53 @@ async def test_list_and_detail_reads_say_whether_the_audio_exists(
     assert detail.json()["has_audio"] is audio_on_disk
     assert listed.status_code == 200
     assert [item["has_audio"] for item in listed.json()] == [audio_on_disk]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "case",
+    [
+        (KEEPING_AUDIO_FAILED_STEP, "meeting.mkv", True, KEEPING_AUDIO_FAILED_STEP),
+        (KEEPING_AUDIO_FAILED_STEP, None, False, UPLOAD_GONE_DETAIL),
+        (JOINING_FILES_FAILED_STEP, "temp/1/1.part", True, JOINING_FILES_FAILED_STEP),
+        (JOINING_FILES_FAILED_STEP, None, False, UPLOAD_GONE_DETAIL),
+        (NoAudioStreamError.detail, None, False, NoAudioStreamError.detail),
+        ("Error: out of memory", "meeting.mkv", True, "Error: out of memory"),
+        (None, "meeting.mkv", None, None),
+    ],
+)
+async def test_a_failed_recording_says_whether_a_retry_can_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    session_maker: sessionmaker,
+    client: AsyncClient,
+    case: tuple[str | None, str | None, bool | None, str | None],
+) -> None:
+    """The page offers a retry only then, and never says a file is kept that has
+    gone since. Each case is the stored step, the file still on the server, and
+    the ``can_retry`` and step that the reads give."""
+    step, left, can_retry, said = case
+    monkeypatch.setenv("RECORDINGS_DIR", str(tmp_path))
+    if left is not None:
+        (tmp_path / left).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / left).write_bytes(b"audio")
+    async with session_maker() as session:
+        session.add(
+            Recording(
+                id=1,
+                public_id="rec-1",
+                meeting_uid="meeting-1",
+                name="Weekly sync",
+                audio_path=str(tmp_path / "meeting.mkv"),
+                status=RecordingStatus.ERROR if step else RecordingStatus.PROCESSED,
+                processing_step=step,
+                user_id=1,
+            )
+        )
+        await session.commit()
+
+    detail = await client.get("/api/v1/recordings/rec-1")
+    listed = await client.get("/api/v1/recordings/")
+
+    for read in (detail.json(), *listed.json()):
+        assert (read["can_retry"], read["processing_step"]) == (can_retry, said)

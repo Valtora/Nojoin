@@ -48,8 +48,14 @@ from backend.tests.test_reprocess import (
     TRANSCRIPTS_SCHEMA,
     build_test_user,
 )
-from backend.utils import import_join, rate_limit
-from backend.utils.import_audio import KEEPING_AUDIO_STEP, NoAudioStreamError
+from backend.utils import import_audio, import_join, rate_limit
+from backend.utils.import_audio import (
+    KEEPING_AUDIO_STEP,
+    UPLOAD_GONE_DETAIL,
+    AudioExtractionError,
+    ImportServerError,
+    NoAudioStreamError,
+)
 from backend.utils.import_batch import (
     FILE_NOT_UPLOADED_DETAIL,
     JOINING_FILES_FAILED_STEP,
@@ -701,7 +707,7 @@ async def test_files_the_server_cannot_read_are_kept_until_a_retry(
     ]
     await _upload_batch(env, sources)
     recording_id = _recording(env)["id"]
-    real_read = import_join.read_through
+    real_read = import_audio.read_through
 
     def fail(path: str) -> None:
         if Path(path).name.startswith("1."):
@@ -709,7 +715,7 @@ async def test_files_the_server_cannot_read_are_kept_until_a_retry(
         real_read(path)
 
     with monkeypatch.context() as disk:
-        disk.setattr(import_join, "read_through", fail)
+        disk.setattr(import_audio, "read_through", fail)
         _run_join(env, recording_id)
 
     row = _recording(env)
@@ -741,6 +747,70 @@ async def test_files_the_server_cannot_read_are_kept_until_a_retry(
         [recording_id],
         {"engine_override": chosen},
     )
+
+
+@needs_ffmpeg
+@pytest.mark.anyio
+async def test_a_file_that_has_gone_from_the_server_is_left_out_and_noted(
+    env: _Env,
+) -> None:
+    sources = [
+        write_silent_wav(env.tmp / f"standup-part{seconds}.wav", seconds)
+        for seconds in (1, 2)
+    ]
+    await _upload_batch(env, sources)
+    recording_id = _recording(env)["id"]
+    first = _files_rows(env)[0]["first_sequence"]
+    (recording_upload_temp_dir(recording_id) / f"{first}.part").unlink()
+
+    _run_join(env, recording_id)
+
+    assert [(f["status"], f["detail"]) for f in _files_rows(env)] == [
+        ("skipped", UPLOAD_GONE_DETAIL),
+        ("joined", None),
+    ]
+
+
+@needs_ffmpeg
+def test_a_disk_that_fails_after_the_first_read_blames_no_file_of_a_join(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    damaged = tmp_path / "standup.mp4"
+    damaged.write_bytes(b"what a failing disk left to read")
+    with pytest.raises(AudioExtractionError):
+        import_join.read_join_source(str(damaged))
+
+    disk = iter([None, OSError(errno.EIO, "Input/output error")])
+
+    def read(path: str) -> None:
+        fault = next(disk)
+        if fault is not None:
+            raise fault
+
+    monkeypatch.setattr(import_audio, "read_through", read)
+    with pytest.raises(ImportServerError):
+        import_join.read_join_source(str(damaged))
+
+
+def test_a_join_that_fails_blames_the_files_only_when_all_can_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = [tmp_path / "0.wav", tmp_path / "1.wav"]
+    for path in files:
+        path.write_bytes(b"audio")
+    tracks = [import_join.JoinTrack(str(path), 0, 2, 1_000) for path in files]
+
+    def refuse(*_args, **_kwargs):
+        raise AudioExtractionError("ffmpeg could not read them")
+
+    monkeypatch.setattr(import_join, "_run", refuse)
+    joined = str(tmp_path / "joined.webm")
+
+    with pytest.raises(import_join.JoinFailedError):
+        import_join.join_tracks(tracks, joined)
+    files[1].unlink()
+    with pytest.raises(ImportServerError):
+        import_join.join_tracks(tracks, joined)
 
 
 @needs_ffmpeg
