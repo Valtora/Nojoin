@@ -55,6 +55,9 @@ class _FakeSession:
     def commit(self):
         self.commit_count += 1
 
+    def rollback(self):
+        return None
+
     def close(self):
         return None
 

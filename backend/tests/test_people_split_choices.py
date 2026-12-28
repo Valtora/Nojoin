@@ -253,7 +253,7 @@ AFTER = {
     "merge": [DANA] * 4,
     "delete": ["UNKNOWN"] * 3 + [DANA],
 }
-KINDS = ["inferring speakers", "waiting for the final words"]
+KINDS = ["inferring speakers", "waiting for the final words", "writing its notes"]
 
 
 def _names(library: Library) -> list[str]:
@@ -299,7 +299,9 @@ def test_a_speaker_change_reaches_the_lines_of_a_meeting_in_flight(
             transcript.settling_state = {"phase": "sealed"}
         else:
             recording.status = RecordingStatus.PROCESSING
-            recording.processing_step = SPEAKER_INFERENCE_STEP
+            recording.processing_step = (
+                SPEAKER_INFERENCE_STEP if kind == KINDS[0] else "Generating notes..."
+            )
 
     _change(library, go_in_flight)
 
@@ -358,6 +360,78 @@ def test_a_speaker_change_waits_for_final_words_that_are_not_lines_yet(
             Transcript.recording_id == library.meetings[0].id
         )
         assert session.exec(stored).one() == final
+
+
+@pytest.mark.parametrize("change", list(AFTER))
+@pytest.mark.parametrize("settling", [None, {"phase": "sealed"}])
+def test_a_first_pass_with_no_live_lines_loses_no_speaker_change(
+    publication_database: Database, worker: Worker, settling: Any, change: str
+) -> None:
+    """As an import's, once its speakers are saved and before its lines are."""
+    library = _library(publication_database, local_name=ALICE)
+    final = [
+        {"start": start, "end": start + 5.0, "text": "final", "speaker": who}
+        for start, who in (
+            (0.0, SPEAKER),
+            (5.0, SPEAKER),
+            (10.0, SPEAKER),
+            (15.0, DANAS),
+        )
+    ]
+
+    def store(session: Session, meeting: Meeting) -> None:
+        _add_danas_line(session, meeting)
+        for line in list_active_utterances(session, meeting.id):
+            session.delete(line)
+        session.get_one(Recording, meeting.id).status = RecordingStatus.PROCESSING
+        transcript = session.exec(
+            select(Transcript).where(Transcript.recording_id == meeting.id)
+        ).one()
+        transcript.settling_state, transcript.segments = settling, final
+        transcript.complete_transcription()
+
+    _change(library, store)
+
+    result = asyncio.run(_run(library, _changes(library)[change]))
+
+    if change == "merge":
+        assert not isinstance(result, HTTPException), result.detail
+    else:
+        assert (result.status_code, result.detail) == (409, FINAL_WORDS_ON_THEIR_WAY)
+    assert worker.spans == []
+    _change(
+        library,
+        lambda session, meeting: finalize_utterances_from_segments(
+            session, recording_id=meeting.id, segments=final
+        ),
+    )
+    assert _names(library) == (
+        [DANA] * 4 if change == "merge" else [ALICE] * 3 + [DANA]
+    )
+
+
+def test_a_speaker_can_be_deleted_before_the_first_pass_has_its_words(
+    publication_database: Database,
+) -> None:
+    """It can transcribe for an hour, and there is nothing to lose until it ends."""
+    library = _library(publication_database)
+
+    def begin(session: Session, meeting: Meeting) -> None:
+        for line in list_active_utterances(session, meeting.id):
+            session.delete(line)
+        session.get_one(Recording, meeting.id).status = RecordingStatus.PROCESSING
+        transcript = session.exec(
+            select(Transcript).where(Transcript.recording_id == meeting.id)
+        ).one()
+        transcript.segments, transcript.transcript_status = [], "processing"
+
+    _change(library, begin)
+
+    result = asyncio.run(_run(library, _delete(library)))
+
+    assert not isinstance(result, HTTPException), result.detail
+    with Session(library.engine) as session:
+        assert session.get(RecordingSpeaker, library.meetings[0].speaker) is None
 
 
 @both_routes

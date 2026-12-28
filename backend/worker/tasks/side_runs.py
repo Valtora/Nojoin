@@ -29,6 +29,7 @@ from backend.models.recording import (
     is_side_run_hold,
 )
 from backend.models.transcript import Transcript
+from backend.utils.canonical_pipeline.constants import _load_transcript
 from backend.utils.generation_claim import GENERATING, GENERATION_CLAIM_EXPIRY, RunKind
 from backend.utils.generation_run import run_predicate
 from backend.utils.held_processing_step import take_held_processing_step
@@ -113,8 +114,23 @@ def renewing(
         thread.join(timeout=10)
 
 
+def lock_side_run_hold(session: Session, recording_id: int) -> Recording | None:
+    """The meeting as it is now, under its transcript's lock, if a side run holds it.
+
+    What held it may have ended while this waited for the lock, and something
+    else begun: a capture, a reprocess, or the recording's deletion.
+    """
+    _load_transcript(session, recording_id, lock=True)
+    recording = session.get(Recording, recording_id, populate_existing=True)
+    return recording if recording is not None and is_side_run_hold(recording) else None
+
+
 def hand_back_side_run_hold(session: Session, recording: Recording) -> None:
     """Return a held meeting to the state its transcript describes, uncommitted.
+
+    The caller has it from ``lock_side_run_hold``: this writes the recording and
+    the transcript, and whoever writes both locks the transcript first
+    (docs/ARCHITECTURE.md, "Transcript Publication Fence").
 
     A side run never repairs a failed transcription, so a recording whose ASR
     failed goes back to ERROR rather than reading as finished. Nor does it
@@ -161,27 +177,32 @@ def release_stranded_holds(
     A task still waiting in the broker is not among them either; handing its
     hold back early only lets its result land on a finished meeting. Without
     them, only a hold untouched for longer than the claim expiry is gone.
+    Each is committed on its own, so no meeting waits for another's lock.
     """
     cutoff = utc_now() - GENERATION_CLAIM_EXPIRY
-    released: list[int] = []
-    for recording in holds:
+
+    def run_is_gone(recording: Recording) -> bool:
         if live_task_ids is not None:
-            if recording.celery_task_id in live_task_ids:
-                continue
-        elif recording.updated_at > cutoff:
+            return recording.celery_task_id not in live_task_ids
+        return recording.updated_at <= cutoff
+
+    released: list[int] = []
+    for recording_id in [hold.id for hold in holds if run_is_gone(hold)]:
+        assert recording_id is not None
+        recording = lock_side_run_hold(session, recording_id)
+        if recording is None or not run_is_gone(recording):
+            session.rollback()
             continue
         logger.warning(
             "Recording %s was held in PROCESSING by %s (task %s), which is no "
             "longer running. Handing it back.",
-            recording.id,
+            recording_id,
             recording.processing_step or "a side run",
             recording.celery_task_id or "<unrecorded>",
         )
         hand_back_side_run_hold(session, recording)
-        assert recording.id is not None
-        released.append(recording.id)
-    if released:
         session.commit()
+        released.append(recording_id)
     return released
 
 
@@ -254,6 +275,7 @@ __all__ = [
     "CLAIM_HEARTBEAT_INTERVAL_SECONDS",
     "claim_heartbeat",
     "hand_back_side_run_hold",
+    "lock_side_run_hold",
     "release_holds_among",
     "release_side_run_holds_on_io_start",
     "release_stale_side_run_holds_task",

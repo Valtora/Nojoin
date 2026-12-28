@@ -561,6 +561,7 @@ def _refresh_meeting_edge(self, recording_id: int):
             raise
         log_failed_run(logger, "Meeting Edge refresh", recording_id, exc)
 
+        session.rollback()  # A session whose write failed takes no other statement.
         transcript = session.exec(
             select(Transcript).where(Transcript.recording_id == recording_id)
         ).first()
