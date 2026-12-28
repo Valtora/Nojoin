@@ -7,7 +7,11 @@ from backend.utils.transcript_change import change_sequence_bump
 from .assignment import _resolve_recording_speaker_for_value, _state_for_segment
 from .constants import *
 from .guards import freeze_live_line, protect_text_replacement, settling_required
-from .live_compatibility import capture_segment_sort_key, store_projection
+from .live_compatibility import (
+    capture_segment_sort_key,
+    has_deferred_live_projection,
+    store_projection,
+)
 from .projection_segments import _build_projection_segment
 from .public_ids import public_ids_for_write
 from .queries import (
@@ -285,6 +289,7 @@ def apply_compatibility_segment_replace(
         recording = session.get(Recording, recording_id)
         recording_speakers = ensure_recording_speaker_aliases(session, recording_id)
         aliases = SpeakerAliases()
+        live = has_deferred_live_projection(transcript)
         utterances: list[TranscriptUtterance] = []
         projection_segments: list[dict[str, Any]] = []
         for index, segment in enumerate(segments):
@@ -352,11 +357,11 @@ def apply_compatibility_segment_replace(
                 else segment.get("speaker_edit_source")
             )
 
-            # Rolling lines use capture-clock keys so later windows can append
+            # Live lines use capture-clock keys so later windows can append
             # between existing lines. An explicit edit must retain that order.
             effective_sort_key = (
                 utterance.sort_key
-                if (transcript.settling_state or {}).get("eligible")
+                if live or (transcript.settling_state or {}).get("eligible")
                 else _sort_key_for_index(index)
             )
             effective_start_ms = _segment_to_ms(segment.get("start", 0.0))
@@ -370,7 +375,8 @@ def apply_compatibility_segment_replace(
                 if recording_speaker is not None
                 else str(effective_segment.get("speaker") or UNKNOWN_SPEAKER)
             )
-            if settling_required(transcript):
+            if live or settling_required(transcript):
+                # Set by hand, or the next live label or the final pass undoes it.
                 if effective_text != utterance.text:
                     effective_segment.update(
                         text_manually_edited=True, text_edit_source="api"
