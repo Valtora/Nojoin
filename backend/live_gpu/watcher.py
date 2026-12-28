@@ -191,8 +191,13 @@ def decide(board: Board) -> Verdict:
 
 def watch(board: Board, call_fd: int, root: Path) -> None:
     """Return once this process has taken the live work."""
-    capture_seen = time.time_ns() - int(LOOK_BACK_S * 1e9)
-    seen = dict.fromkeys(upload_folders(root), capture_seen)
+    now = time.time_ns()
+    recent = now - int(LOOK_BACK_S * 1e9)
+    # What lies in the future was there before the host's clock was set back.
+    # Taken for new, it would have this process begin and give up over and over.
+    started = capture_started_at(root)
+    capture_seen = 0 if recent < started <= now else started
+    seen = {f: at if at > now else recent for f, at in upload_folders(root).items()}
     changed_at = time.monotonic()
     warmth = Warmth()
     while True:
@@ -201,7 +206,7 @@ def watch(board: Board, call_fd: int, root: Path) -> None:
         warmth.look(board)
         folders = upload_folders(root)
         started = capture_started_at(root)  # two seconds before its first chunk
-        starting, capture_seen = started > capture_seen, max(started, capture_seen)
+        starting, capture_seen = started not in (0, capture_seen), started
         changed = {
             f: seen.get(f, 0) for f, at in folders.items() if at > seen.get(f, 0)
         }

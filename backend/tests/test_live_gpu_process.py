@@ -375,13 +375,22 @@ def test_it_gets_ready_when_a_capture_starts_and_not_when_a_file_is_sent(
     (probe.uploads / "44" / "0.part").write_bytes(b"audio")
     left_alone()
 
+    an_hour = 3600
+    for since_then in (an_hour, -an_hour):  # the second: the clock was set back
+        announce_capture(probe.uploads)
+        _until(probe.serving)
+        # Once given up, neither its start nor its chunk is news again.
+        chunk = probe.uploads / "45" / "0.wav"
+        chunk.parent.mkdir(exist_ok=True)
+        chunk.write_bytes(b"audio")
+        at = time.time() - since_then
+        for path in (chunk, chunk.parent, probe.uploads / CAPTURE_STARTED):
+            os.utime(path, (at, at))
+        probe.order("done")
+        _until(lambda: not probe.process.board.loaded)
+        left_alone()
     announce_capture(probe.uploads)
     _until(probe.serving)
-    # It never sends a chunk: once given up, its start is not news again.
-    os.utime(probe.uploads / CAPTURE_STARTED, (1, 1))
-    probe.order("done")
-    _until(lambda: not probe.process.board.loaded)
-    left_alone()
 
 
 def test_it_keeps_its_libraries_while_the_worker_does(probe, monkeypatch) -> None:
