@@ -7,6 +7,7 @@ worker must share the recording's existing audio and checkpoint directory.
 """
 
 import fcntl
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -66,6 +67,32 @@ def recording_live_drain_lock(recording_dir: Path) -> Iterator[bool]:
             yield True
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def wait_for_live_drain(recording_id: int, timeout_s: float) -> bool:
+    """Wait for a live step of this recording to end. False if one still runs.
+
+    A capture's last live step may be under way in the live process when final
+    processing starts. Nothing can start one after this returns True: a drain
+    reads the recording's status again under the lock, and the status changed
+    before final processing was queued.
+    """
+    from backend.utils.recording_storage import recording_upload_temp_dir
+
+    folder = recording_upload_temp_dir(recording_id, create=False)
+    if not (folder / DRAIN_LOCK_FILENAME).exists():
+        return True
+    until = time.monotonic() + timeout_s
+    while True:
+        try:
+            with recording_live_drain_lock(folder) as acquired:
+                if acquired:
+                    return True
+        except FileNotFoundError:
+            return True  # the upload folder was removed meanwhile
+        if time.monotonic() >= until:
+            return False
+        time.sleep(0.1)
 
 
 def drain_live_recording_now(recording_id: int, sequence: int) -> bool:

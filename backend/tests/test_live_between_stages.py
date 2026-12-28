@@ -60,7 +60,7 @@ from backend.tests.test_pipeline_stages import (
 from backend.utils.config_manager import config_manager
 from backend.utils.recording_storage import recording_upload_temp_dir
 from backend.worker import tasks as tasks_module
-from backend.worker.tasks import live_between_stages
+from backend.worker.tasks import live_between_stages, live_handover
 
 PROCESSING = 701
 CAPTURE = 7
@@ -359,6 +359,32 @@ def test_final_processing_is_unchanged_when_no_live_work_waits(
     assert looked_up == waiting
 
 
+def test_final_processing_leaves_live_work_to_its_own_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list = []
+    _capture_behind(monkeypatch)
+    monkeypatch.setattr(
+        live_between_stages, "live_process_owns_live_work", lambda: True
+    )
+    process = types.SimpleNamespace(
+        begin_pass=lambda _config, final, _seconds: order.append(("needs", final)),
+        end_pass=lambda: order.append("over"),
+        board=types.SimpleNamespace(loaded=True),
+    )
+    monkeypatch.setattr(live_handover, "live_process", lambda: process)
+
+    def live_run(recording_id: int, sequence: int) -> None:
+        raise AssertionError("the live process does this capture's live work")
+
+    result, _ = _process(monkeypatch, order, live_run)
+
+    assert result == {"status": "success", "recording_id": PROCESSING}
+    # Its memory is settled with its models off the card, before the first stage.
+    engine = ("whisper", "base")
+    assert order == ["release", ("needs", engine), *STAGES, "release", "over"]
+
+
 def test_a_failing_live_run_leaves_final_processing_to_finish(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -515,7 +541,7 @@ def test_a_drain_between_stages_matches_a_queued_task_and_later_tasks_skip(
     monkeypatch.setattr(core_db, "get_sync_session", lambda: between_session)
     monkeypatch.setattr(
         live_between_stages,
-        "_uploads_with_waiting_chunks",
+        "uploads_with_waiting_chunks",
         lambda processing_id: {31: 2},
     )
     live_between_stages.run_waiting_live_work(_ctx(), "diarisation")

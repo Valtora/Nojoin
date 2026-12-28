@@ -12,6 +12,7 @@ import torch
 
 from backend.processing import live_settling as worker
 from backend.processing import transcribe
+from backend.processing.engines import errors
 from backend.processing.engines.errors import TranscriptionError
 from backend.processing.live_endpoint import ENDPOINT_CAPTURE
 from backend.processing.live_settling_audio import chunk_has_speech, rolling_audio_tail
@@ -197,6 +198,19 @@ def test_failed_decode_adds_no_observation_and_only_resolved_policy_expires(
     result = worker.run_settling_step(_step(tmp_path), {})
     assert result.handled and result.accepted
     assert rolling_lane.observations == [{"step": 6, "payload": None}]
+
+
+def test_a_step_a_full_card_ended_is_left_for_the_process_that_takes_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rolling_lane: Any
+) -> None:
+    def full(*_args: Any) -> Any:
+        raise TranscriptionError("CUDA out of memory", engine="whisper")
+
+    monkeypatch.setattr(worker, "_decode_words", full)
+    monkeypatch.setattr(errors, "another_process_takes_over", True)
+    with pytest.raises(TranscriptionError):
+        worker.run_settling_step(_step(tmp_path), {})
+    assert rolling_lane.observations == []
 
 
 def test_failed_speech_decode_locks_expired_words_as_is_without_comparison(

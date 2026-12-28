@@ -1,6 +1,7 @@
 """Concurrent workers must not rewind live audio or strand a contending upload."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from multiprocessing import get_context
 from pathlib import Path
 from threading import Event
@@ -16,6 +17,7 @@ from celery.exceptions import Retry
 from backend.core import db
 from backend.models.recording import RecordingStatus
 from backend.processing import live_transcribe, vad
+from backend.processing.engines import errors
 from backend.processing.live_drain_lock import recording_live_drain_lock
 from backend.processing.live_persistence import LivePublicationResult
 from backend.processing.live_settling import SettlingStepResult
@@ -198,7 +200,7 @@ def test_missing_upload_directory_cannot_become_an_unlocked_drain(
 
 
 @pytest.mark.parametrize("mode", ["on", "off"])
-@pytest.mark.parametrize("outcome", ["stale", "terminal", "failure"])
+@pytest.mark.parametrize("outcome", ["stale", "terminal", "full card", "failure"])
 def test_drain_releases_lock_after_rejection_early_return_and_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, outcome: str
 ) -> None:
@@ -218,6 +220,14 @@ def test_drain_releases_lock_after_rejection_early_return_and_failure(
         )
     elif outcome == "terminal":
         db.get_sync_session().get(None, 42).status = RecordingStatus.PROCESSING
+    elif outcome == "full card":
+        # In the live process: the GPU worker takes over, and finds the run undone.
+        monkeypatch.setattr(errors, "another_process_takes_over", True)
+
+        def full(**_kwargs: Any) -> None:
+            raise RuntimeError("CUDA out of memory")
+
+        monkeypatch.setattr(live_transcribe, "_build_live_combined_buffer", full)
     else:
 
         def fail(**_kwargs: Any) -> None:
@@ -227,7 +237,8 @@ def test_drain_releases_lock_after_rejection_early_return_and_failure(
         monkeypatch.setattr(
             live_run_failure, "record_pipeline_metric", lambda **_k: None
         )
-    task.run(42, 1)
+    with pytest.raises(RuntimeError) if outcome == "full card" else nullcontext():
+        task.run(42, 1)
     with recording_live_drain_lock(tmp_path) as acquired:
         assert acquired
     if outcome != "failure":

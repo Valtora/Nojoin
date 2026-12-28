@@ -1862,14 +1862,18 @@ def test_a_failed_label_pass_still_locks_the_paused_tail_with_the_look_ahead(
     assert tail.locks == [_PausedTail.LOOK_AHEAD]
 
 
-def test_live_engine_failure_loses_only_that_region(monkeypatch, tmp_path):
+@pytest.mark.parametrize("taken_over", [False, True])
+def test_live_engine_failure_loses_only_that_region(monkeypatch, tmp_path, taken_over):
     """A TranscriptionError on one chunk drops that chunk's text only: the lane
-    keeps draining in order and later chunks keep their real timestamps."""
+    keeps draining in order and later chunks keep their real timestamps. In the
+    live process a full card loses nothing, as the GPU worker does it again."""
     from backend.models.recording import RecordingStatus
     from backend.processing import live_transcribe as lt
     from backend.processing import transcribe as transcribe_module
+    from backend.processing.engines import errors
     from backend.processing.engines.errors import TranscriptionError
 
+    monkeypatch.setattr(errors, "another_process_takes_over", taken_over)
     temp_dir = tmp_path / "16"
     temp_dir.mkdir()
     monkeypatch.setattr(
@@ -1900,12 +1904,17 @@ def test_live_engine_failure_loses_only_that_region(monkeypatch, tmp_path):
     session = _FakeSession(_FakeRecording(RecordingStatus.UPLOADING, transcript))
     for seq in (0, 1, 2):
         _make_segment_wav(temp_dir, seq, 2.0, audio_store)
-        _run_live_task(monkeypatch, 16, seq, session)
+        try:
+            _run_live_task(monkeypatch, 16, seq, session)
+        except TranscriptionError:
+            assert taken_over and seq == 1
+            _run_live_task(monkeypatch, 16, seq, session)
 
-    assert [(s["start"], s["text"]) for s in transcript.segments] == [
-        (0.0, "chunk 1"),
-        (2.0, "chunk 3"),
-    ]
+    assert [(s["start"], s["text"]) for s in transcript.segments] == (
+        [(0.0, "chunk 1"), (1.0, "chunk 3"), (2.0, "chunk 4")]
+        if taken_over
+        else [(0.0, "chunk 1"), (2.0, "chunk 3")]
+    )
     state = lt.read_live_state(temp_dir / "live")
     assert state["next_expected"] == 3
     assert {o["outcome"] for o in state["sequence_outcomes"].values()} == {"consumed"}

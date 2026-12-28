@@ -5,7 +5,6 @@ import contextlib
 import gc
 import logging
 import os
-import traceback
 import warnings
 from collections.abc import Iterator
 from typing import Literal
@@ -22,6 +21,7 @@ from ...utils.model_receipts import loading, whisper_receipt
 from .base import CAPTURE_LANGUAGE, LANGUAGE_DETECTION_AUDIO, TranscriptionEngine
 from .errors import (
     TranscriptionError,
+    forget_tracebacks,
     is_task_interruption,
     transcription_error_from,
 )
@@ -366,10 +366,10 @@ class WhisperEngine(TranscriptionEngine):
             ):  # e.g., CUDA out of memory
                 logger.warning(f"Clearing model cache for {model_size} due to error.")
                 del _model_cache[model_size]
-                # The traceback's frames still hold the model; drop those
-                # references too, or emptying the CUDA cache frees nothing.
+                # The traceback still holds the model; drop that too, or
+                # emptying the CUDA cache frees nothing.
                 model = None
-                traceback.clear_frames(e.__traceback__)
+                forget_tracebacks(e)
                 gc.collect()
                 if device == "cuda":
                     torch.cuda.empty_cache()
