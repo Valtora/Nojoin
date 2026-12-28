@@ -132,12 +132,24 @@ const retryRestMs = (failures: number): number =>
  *   do the page takes them for lines still settling.
  * - A line has another speaker, and a line spoken at the same time still lists
  *   the old one as talking over it. The server relabels those overlaps too.
+ * - Speakers merged before (`merged`) were taken apart, and a line lists the one
+ *   they had become, or is theirs: no line lists its own speaker. The page
+ *   cannot tell which of them it was. A new merge it follows by itself
+ *   (`showMerged`).
  */
 function changesOtherLines(
   held: readonly TranscriptSegment[],
-  delta: Pick<TranscriptUtteranceList, "settling_required" | "utterances">,
+  delta: Pick<TranscriptUtteranceList, "settling_required" | "utterances" | "merged_speakers">,
+  merged: Readonly<Record<string, string>>,
 ): boolean {
   if (delta.settling_required && held.some((line) => !line.settling_required)) return true;
+  const now = delta.merged_speakers ?? {};
+  const apart = new Set(Object.entries(merged)
+    .filter(([label, into]) => now[label] !== (now[into] ?? into)).map(([, into]) => into));
+  if (apart.size > 0 && held.some((line) =>
+    apart.has(line.speaker) || line.overlapping_speakers?.some((label) => apart.has(label)))) {
+    return true;
+  }
   if (delta.utterances.length === 0) return false;
   const brought = new Map(delta.utterances.map((utterance) => [utterance.id, utterance]));
   const overlapped = held.filter((line) => line.overlapping_speakers?.length && !brought.has(line.id ?? ""));
@@ -183,6 +195,8 @@ export function useLiveTranscript(
     useState<Readonly<Record<string, string>>>(NO_NAMES);
   const [liveSpeakerMerges, setLiveSpeakerMerges] =
     useState<Readonly<Record<string, string>>>(NO_NAMES);
+  const [mergedSpeakers, setMergedSpeakers] =
+    useState<Readonly<Record<string, string>>>(NO_NAMES);
   const [liveSpeakerSuggestions, setLiveSpeakerSuggestions] =
     useState<Readonly<Record<string, string>>>(NO_NAMES);
   const [liveSpeakerSuggestionSources, setLiveSpeakerSuggestionSources] =
@@ -226,6 +240,7 @@ export function useLiveTranscript(
     // spaced by when the last one ended, whether or not it answered, so that
     // one the server cannot finish does not hold up the text.
     let cursorHolds = false;
+    let merged: Readonly<Record<string, string>> = NO_NAMES;
     let othersChanged = false;
     let relabelReadAfter = LIVE_TRANSCRIPT_RELABEL_READ_INTERVAL_MS;
     let lastFullReadAt = 0;
@@ -256,9 +271,12 @@ export function useLiveTranscript(
 
     const show = (asked: "full" | "delta", delta: TranscriptUtteranceList) => {
       const held = stateRef.current;
-      if (asked === "delta" && held && delta.revision < held.revision) {
+      if (asked === "delta" && held &&
+        (delta.revision < held.revision || delta.after_revision_at !== held.revisionAt)) {
         // The events the cursor counted are gone, so it no longer says what
-        // changed: the lines were replaced as a whole.
+        // changed: the lines were replaced as a whole, or the database was
+        // restored. New events may have passed the cursor since, and even
+        // taken its number, but not its time.
         cursorHolds = false;
         readAgain = true;
         return;
@@ -271,9 +289,10 @@ export function useLiveTranscript(
         cursorHolds = true;
         othersChanged = false;
         relabelReadAfter = LIVE_TRANSCRIPT_RELABEL_READ_INTERVAL_MS;
-      } else if (held && changesOtherLines(held.segments, delta)) {
+      } else if (held && changesOtherLines(held.segments, delta, merged)) {
         othersChanged = true;
       }
+      merged = delta.merged_speakers ?? NO_NAMES;
 
       const nextState = applyTranscriptDelta({
         currentState: held,
@@ -285,6 +304,7 @@ export function useLiveTranscript(
 
       stateRef.current = nextState;
       setSegments(nextState.segments);
+      setMergedSpeakers((previous) => sameOrNext(previous, delta.merged_speakers));
       setSpeakers((previous) => JSON.stringify(previous) === JSON.stringify(delta.speakers) ? previous : delta.speakers);
       if (delta.live_behind === true) {
         caughtUpSince = null;
@@ -397,16 +417,22 @@ export function useLiveTranscript(
 
   // A merge rewrites no line, so each read's lines are shown under the label
   // their speaker was merged into: one speaker in the lines, the panel and
-  // the colours. Each shown line is kept per source line until the merges
-  // change: lines redraw by identity, and a poll must redraw only the lines
-  // it changed, not every line under a merged label.
+  // the colours. Merging two speakers of the recording does rewrite their
+  // lines, but not the lines that list one of them as talking over another
+  // (`mergedSpeakers`). Each shown line is kept per source line until the
+  // merges change: lines redraw by identity, and a poll must redraw only the
+  // lines it changed, not every line under a merged label.
   const remapped = useMemo(
-    () => ({ merges: liveSpeakerMerges, lines: new WeakMap<TranscriptSegment, TranscriptSegment>() }),
-    [liveSpeakerMerges],
+    () => ({
+      merges: liveSpeakerMerges,
+      overlaps: mergedSpeakers,
+      lines: new WeakMap<TranscriptSegment, TranscriptSegment>(),
+    }),
+    [liveSpeakerMerges, mergedSpeakers],
   );
   const shown = useMemo(
-    () => (Object.keys(remapped.merges).length === 0 ? segments
-      : segments.map((segment) => showMerged(segment, remapped.merges, remapped.lines))),
+    () => (remapped.merges === NO_NAMES && remapped.overlaps === NO_NAMES ? segments
+      : segments.map((segment) => showMerged(segment, remapped))),
     [segments, remapped],
   );
 
@@ -419,27 +445,25 @@ export function useLiveTranscript(
   };
 }
 
-/** A line under the label its speaker was merged into; the same object for the same line. */
+/** A line under the labels its speakers were merged into; the same object for the same line. */
 function showMerged(
   segment: TranscriptSegment,
-  merges: Readonly<Record<string, string>>,
-  shown: WeakMap<TranscriptSegment, TranscriptSegment>,
+  { merges, overlaps, lines }: {
+    merges: Readonly<Record<string, string>>;
+    overlaps: Readonly<Record<string, string>>;
+    lines: WeakMap<TranscriptSegment, TranscriptSegment>;
+  },
 ): TranscriptSegment {
-  const kept = shown.get(segment);
+  const kept = lines.get(segment);
   if (kept) return kept;
-  const into = merges[segment.speaker];
-  const overlaps = segment.overlapping_speakers;
-  const remapsOverlaps = !!overlaps?.length && (!!into || overlaps.some((label) => label in merges));
-  if (!into && !remapsOverlaps) return segment;
-  const speaker = into ?? segment.speaker;
-  const line = {
-    ...segment,
-    speaker,
-    ...(remapsOverlaps ? {
-      overlapping_speakers: [...new Set(overlaps!.map((label) => merges[label] ?? label))]
-        .filter((label) => label !== speaker),
-    } : {}),
-  };
-  shown.set(segment, line);
+  const speaker = merges[segment.speaker] ?? segment.speaker;
+  const listed = segment.overlapping_speakers;
+  const over = listed && [...new Set(listed
+    .map((label) => overlaps[label] ?? label)
+    .map((label) => merges[label] ?? label))].filter((label) => label !== speaker);
+  const listChanges = !!over && (over.length !== listed.length || over.some((label, at) => label !== listed[at]));
+  if (speaker === segment.speaker && !listChanges) return segment;
+  const line = { ...segment, speaker, ...(listChanges ? { overlapping_speakers: over } : {}) };
+  lines.set(segment, line);
   return line;
 }

@@ -6,6 +6,7 @@ export interface HeldTranscript {
   recordingId: RecordingId;
   generation: number;
   revision: number;
+  revisionAt?: string;
 }
 
 /** An edit's reply, with the transcript it adds to. */
@@ -22,7 +23,8 @@ export interface TranscriptEditReply {
 /**
  * The reply when it brings the page's transcript up to date by itself, or null
  * when the transcript has to be read: there was none to add to, it has been
- * replaced since, or the server answered with something else.
+ * replaced since, here or by a database restore, or the server answered with
+ * something else.
  */
 export const usableEditReply = (
   edit: TranscriptEditReply | undefined,
@@ -30,8 +32,9 @@ export const usableEditReply = (
   generation: number,
 ): TranscriptEdit | null => {
   if (!edit?.held || !edit.reply?.utterances) return null;
-  const { recordingId, revision, generation: sentUnder } = edit.held;
-  return sentUnder === generation && shown?.recordingId === recordingId && shown.revision >= revision
+  const { recordingId, revision, revisionAt, generation: sentUnder } = edit.held;
+  return sentUnder === generation && shown?.recordingId === recordingId && shown.revision >= revision &&
+    edit.reply.after_revision_at === revisionAt
     ? edit.reply
     : null;
 };

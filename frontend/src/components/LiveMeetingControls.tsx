@@ -85,6 +85,7 @@ export default function LiveMeetingControls({
     recordingId,
     ownedRecordingId,
     pausedRecording,
+    putAwayOfferId,
     resume,
     runtimeActive,
     status,
@@ -102,9 +103,10 @@ export default function LiveMeetingControls({
   const canControl = Boolean(recordingId &&
     (ownedRecordingId === recordingId || pausedRecording?.id === recordingId));
   const stopDisabled = status === "finalizing" || !canControl;
-  // An offer is resumed as the dialog does it, sharing again, so it needs no tracks.
-  const resumesOffer = Boolean(onResumeOffer && !runtimeActive && recordingId &&
-    pausedRecording?.id === recordingId);
+  // An offer is resumed as the dialog does it, sharing again, so it needs no
+  // tracks. So is what a failed stop left once the user put its offer away.
+  const resumesOffer = Boolean(onResumeOffer && !runtimeActive && canControl &&
+    (pausedRecording?.id === recordingId || putAwayOfferId === recordingId));
   const barResumeDisabled = resumesOffer ? status === "finalizing" : transportDisabled;
   // Any tab can open the recording page; only one captures. The others show
   // the server's state, "Live" rather than "Recording" since nothing records

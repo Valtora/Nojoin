@@ -66,20 +66,26 @@ def update_recording_status(session: Session, recording_id: int) -> None:
         # No transcript yet: leave the status to whatever is driving it.
         return
 
-    t_status = transcript.transcript_status
+    status, t_status = recording.status, transcript.transcript_status
     logger.info(f"Updating status for Recording {recording_id}. Transcript: {t_status}")
 
-    new_status = _status_from_transcription(recording.status, t_status)
-    if new_status != recording.status:
+    new_status = _status_from_transcription(status, t_status)
+    if new_status != status:
         # Locked before the recording is written, as whoever writes both does.
         transcript = session.exec(
             of_recording.with_for_update().execution_options(populate_existing=True)
         ).first()
         if transcript is None:
             return
+        # Whoever held the lock may have written either one, and theirs stands.
+        # Only the caller's own changes are saved then, and the lock let go.
+        session.refresh(recording)
+        if (recording.status, transcript.transcript_status) != (status, t_status):
+            session.commit()
+            return
         _retire_run_state(transcript, new_status)
         logger.info(
-            f"Transitioning Recording {recording_id} from {recording.status} to {new_status}"
+            f"Transitioning Recording {recording_id} from {status} to {new_status}"
         )
         recording.status = new_status
         session.add(recording)

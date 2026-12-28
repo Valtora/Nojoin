@@ -182,9 +182,24 @@ class TranscriptUtteranceListRead(BaseModel):
         default=False, exclude_if=lambda value: value is False
     )
     revision: int
+    # When the event behind ``revision`` was written, and the one behind the
+    # request's ``after_revision``, absent if there is none. A cursor whose time
+    # is no longer the one it came with counts events that are gone, as after a
+    # database restore, and only a read without it brings the changes.
+    revision_at: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    after_revision_at: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     utterances: List[TranscriptUtteranceRead]
     tombstones: List[str] = []
     speakers: List[RecordingSpeakerPublicRead] = []
+    # Label of a merged speaker -> that of the speaker it is part of now, whole
+    # on every read: a merge relabels ``overlapping_speakers`` without an event.
+    merged_speakers: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     # Live label -> the name the user gave it during capture. Sent whole on every
     # read, delta or not: naming a live speaker changes no utterance.
     live_speaker_names: dict[str, str] = {}
