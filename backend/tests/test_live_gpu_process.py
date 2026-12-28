@@ -287,8 +287,10 @@ def test_live_work_is_open_again_a_minute_after_the_worker_did_the_last(
         owners.append(board.owner)
         if len(owners) == 2:  # one more meeting, whose tasks go to the worker
             announce_capture(tmp_path)
+        if len(owners) == 3:
             (tmp_path / "7").mkdir()
-        if len(owners) == 5:
+            (tmp_path / "7" / "1.wav").write_bytes(b"audio")
+        if len(owners) == 6:
             raise watcher.WorkerGone
         clock.now += watcher.QUIET_S - 1
         return False
@@ -296,24 +298,100 @@ def test_live_work_is_open_again_a_minute_after_the_worker_did_the_last(
     monkeypatch.setattr(watcher, "wait_for_call", wait)
     with pytest.raises(watcher.WorkerGone):
         watcher.watch(board, 0, tmp_path)
-    assert owners == [WORKER, WORKER, WORKER, WORKER, OPEN]
+    assert owners == [WORKER] * 5 + [OPEN]
+
+
+def test_a_folder_that_goes_as_it_is_read_ends_nothing(tmp_path) -> None:
+    for number in range(9):
+        path = tmp_path / str(number)
+        path.symlink_to(path) if number in (1, 4, 7) else path.mkdir()
+    found = {int(folder.name) for folder in watcher.upload_folders(tmp_path, {})}
+    assert found == {0, 2, 3, 5, 6, 8}
+    assert watcher.chunks_in(tmp_path / "9", {"1.wav"}) == {"1.wav"}
+
+
+def _change(root: Path, name: str, how: str) -> None:
+    path = root / name
+    if how == "unreadable":
+        root.rename(root.parent / "aside")
+        return root.touch()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if how == "removed":
+        return path.unlink()
+    part = path.with_suffix(".part")
+    part.write_bytes(b"audio")
+    if how == "named late":  # it waited for the database
+        os.utime(part, (time.time() - 60, time.time() - 60))
+    part.rename(path)
+
+
+@pytest.fixture
+def watched(monkeypatch, tmp_path) -> Callable[..., bool]:
+    """Whether a process that starts watching these files takes the live work.
+
+    ``clock`` is how far its clock is ahead of the files', first when it starts
+    and then from when something changes.
+    """
+
+    root, aside = tmp_path / "uploads", tmp_path / "aside"
+
+    def run(before: dict[str, str], clock: tuple[int, int], then: dict) -> bool:
+        for name, how in before.items():
+            _change(root, name, how)
+        looks = 0
+        real = time.time_ns
+
+        def wait(*_args: Any) -> bool:
+            nonlocal looks
+            looks += 1
+            if looks == 2:
+                for name, how in then.items():
+                    _change(root, name, how)
+            if looks == 3 and aside.exists():
+                root.unlink()
+                aside.rename(root)
+            if looks == 4:
+                raise watcher.WorkerGone
+            return False
+
+        fake = SimpleNamespace(
+            monotonic=time.monotonic, time_ns=lambda: real() + clock[looks > 1] * 10**9
+        )
+        monkeypatch.setattr(watcher, "time", fake)
+        monkeypatch.setattr(watcher, "wait_for_call", wait)
+        board = Board()
+        with contextlib.suppress(watcher.WorkerGone):
+            watcher.watch(board, 0, root)
+        return board.owner == LIVE_PROCESS
+
+    monkeypatch.setattr(watcher, "decide", lambda _board: fit.Verdict(True, ""))
+    monkeypatch.setattr(watcher.config_manager, "reload", lambda: None)
+    monkeypatch.setattr(watcher.config_manager, "get", lambda _key: True)
+    return run
 
 
 HOUR = 3600
+START = {CAPTURE_STARTED: "written"}
+FEW = {"7/3.wav": "named late", "7/4.wav": "named late"}
 
 
 @pytest.mark.parametrize(
-    ("before", "then", "news"),
+    ("before", "clock", "then", "news"),
     [
-        ({CAPTURE_STARTED: -5}, {}, True),
-        ({CAPTURE_STARTED: -HOUR}, {}, False),
-        ({CAPTURE_STARTED: -HOUR}, {CAPTURE_STARTED: "removed"}, False),
-        ({CAPTURE_STARTED: HOUR}, {}, False),
-        ({CAPTURE_STARTED: HOUR}, {CAPTURE_STARTED: "written"}, True),
-        ({"7/4.wav": -5}, {}, True),
-        ({"7/4.wav": HOUR}, {}, False),
-        ({"7/4.wav": HOUR}, {"7/5.wav": "written"}, True),
-        ({"7/3.wav": -HOUR, "7/4.wav": -HOUR}, {"7/3.wav": "removed"}, False),
+        (START, (5, 5), {}, True),
+        (START, (HOUR, HOUR), {}, False),
+        (START, (HOUR, HOUR), {CAPTURE_STARTED: "removed"}, False),
+        (START, (-HOUR, -HOUR), {}, False),
+        (START, (-HOUR, -HOUR), {CAPTURE_STARTED: "written"}, True),
+        (FEW, (5, 5), {}, True),
+        (FEW, (-HOUR, -HOUR), {}, False),
+        (FEW, (-HOUR, -HOUR), {"7/5.wav": "written"}, True),
+        (FEW, (HOUR, 0), {"7/5.wav": "written"}, True),
+        ({}, (0, 0), {"7/5.wav": "named late"}, True),
+        ({}, (0, 0), {"7/0.wav": "written"}, False),
+        (FEW, (-HOUR, -HOUR), {"7/3.wav": "removed"}, False),
+        (START, (HOUR, 5), {"": "unreadable"}, False),
+        (FEW, (HOUR, 5), {"": "unreadable"}, False),
     ],
     ids=[
         "started while this process was starting",
@@ -324,41 +402,18 @@ HOUR = 3600
         "chunk while this process was starting",
         "clock set back since a chunk",
         "clock set back and the meeting resumed",
-        "stopped after a pause",
+        "clock set back as a chunk arrived",
+        "chunk that waited for the database",
+        "imported WAV file",
+        "clock set back and a paused meeting stopped",
+        "a start, and the folders cannot be read for a look",
+        "a chunk, and the folders cannot be read for a look",
     ],
 )
 def test_what_is_news_to_a_process_that_starts_watching(
-    monkeypatch, tmp_path, before, then, news
+    watched, before, clock, then, news
 ) -> None:
-    for name, age in before.items():
-        path = tmp_path / name
-        path.parent.mkdir(exist_ok=True)
-        path.write_bytes(b"audio")
-        at = time.time() + age
-        os.utime(path, (at, at))
-        if path.parent != tmp_path:
-            os.utime(path.parent, (at, at))
-    looks = 0
-
-    def wait(*_args: Any) -> bool:
-        nonlocal looks
-        looks += 1
-        if looks == 2:
-            for name, what in then.items():
-                path = tmp_path / name
-                path.unlink() if what == "removed" else path.write_bytes(b"audio")
-        if looks == 4:
-            raise watcher.WorkerGone
-        return False
-
-    monkeypatch.setattr(watcher, "wait_for_call", wait)
-    monkeypatch.setattr(watcher, "decide", lambda _board: fit.Verdict(True, ""))
-    monkeypatch.setattr(watcher.config_manager, "reload", lambda: None)
-    monkeypatch.setattr(watcher.config_manager, "get", lambda _key: True)
-    board = Board()
-    with contextlib.suppress(watcher.WorkerGone):
-        watcher.watch(board, 0, tmp_path)
-    assert (board.owner == LIVE_PROCESS) is news
+    assert watched(before, clock, then) is news
 
 
 # -- the second process itself -------------------------------------------------
@@ -372,9 +427,9 @@ class Probe:
         self.uploads = folder / "uploads"
         self.orders.mkdir()
         (self.uploads / str(CAPTURE)).mkdir(parents=True)
-        os.utime(self.uploads / str(CAPTURE), (1, 1))  # a capture of some time ago
+        (self.uploads / str(CAPTURE) / "0.wav").write_bytes(b"audio")
         self.queued: list[dict[int, int]] = []
-        self.sequence = 0
+        self.sequence = 1
         self.process: worker.LiveProcess
 
     def chunk(self) -> None:
@@ -428,7 +483,7 @@ def test_live_work_goes_to_the_live_process_and_its_tasks_return_at_once(
     _until(lambda: not probe.process.board.loaded)
     lane = probe.uploads / str(CAPTURE) / "live"
     lane.mkdir()
-    write_live_state(lane, {**read_live_state(lane), "next_expected": 1})
+    write_live_state(lane, {**read_live_state(lane), "next_expected": probe.sequence})
     task.run(CAPTURE, 0)
     assert drained == [0]
     assert probe.process.board.owner == OPEN
@@ -482,9 +537,8 @@ def test_it_keeps_its_libraries_while_the_worker_does(probe, monkeypatch) -> Non
     # It starts again after a meeting, to give the card back, and is ready again.
     probe.chunk()
     _until(probe.serving)
-    folder = probe.uploads / str(CAPTURE)
-    for path in (*folder.iterdir(), folder):
-        os.utime(path, (1, 1))  # it stops only when a chunk is long past
+    for path in (probe.uploads / str(CAPTURE)).iterdir():
+        path.unlink()  # it stops only when a chunk is long past
     probe.order("done")
     _until(lambda: imported() == everything * 2)
 
