@@ -37,7 +37,7 @@ class BrowserAudioFormatError(ValueError):
     """Audio that is not in the format browser capture produces."""
 
 
-def _partial_path(destination: Path) -> Path:
+def partial_path(destination: Path) -> Path:
     # Not a ``<sequence>.<ext>`` name, so directory scans that parse a
     # sequence from the file stem never mistake it for a segment.
     return destination.with_name(destination.name + _PARTIAL_SUFFIX)
@@ -85,7 +85,7 @@ def decode_browser_flac_segment(source: Path, destination: Path) -> int:
             f"FLAC segment decoded to {frame_count} of {info.frames} frames."
         )
 
-    partial = _partial_path(destination)
+    partial = partial_path(destination)
     try:
         with wave.open(str(partial), "wb") as wav_file:
             wav_file.setnchannels(BROWSER_LIVE_CHANNEL_COUNT)
@@ -129,7 +129,7 @@ def write_browser_master_audio(
         )
 
     destination_path = Path(destination)
-    partial = _partial_path(destination_path)
+    partial = partial_path(destination_path)
     total_frames = 0
     try:
         with soundfile.SoundFile(
