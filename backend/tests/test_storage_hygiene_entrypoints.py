@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import tempfile
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,6 +23,7 @@ import backend.storage_hygiene as cli
 import backend.utils.storage_hygiene as hygiene
 import backend.worker.tasks.constants as task_constants
 import backend.worker.tasks.system as system_tasks
+from backend.models.recording import ClientStatus, Recording, RecordingStatus
 from backend.tests.storage_hygiene_harness import (
     FakeLockStore,
     Layout,
@@ -398,6 +400,38 @@ def test_the_daily_cleanup_runs_storage_hygiene_in_the_configured_mode(
     assert len(messages) == 2  # the summary, and a line naming the file
     verb = "removed" if removed else "would remove"
     assert f"Storage hygiene {verb} {orphan} (audio, 10 bytes" in caplog.text
+
+
+@pytest.mark.usefixtures("lock", "daily_mode")
+def test_the_daily_cleanup_keeps_the_audio_of_a_capture_nobody_ended(
+    layout: Layout, db: Engine
+) -> None:
+    """Paused, or cut off from its tab, it can still be resumed or stopped. A
+    file import whose page closed cannot."""
+    segments = {}
+    with Session(db) as session:
+        for name, status, client in (
+            ("paused", RecordingStatus.PAUSED, ClientStatus.PAUSED),
+            ("cut off", RecordingStatus.UPLOADING, ClientStatus.RECORDING),
+            ("import", RecordingStatus.UPLOADING, None),
+        ):
+            recording = Recording(
+                name=name, audio_path=name, status=status, client_status=client
+            )
+            session.add(recording)
+            session.flush()
+            directory = layout.recordings / "temp" / str(recording.id)
+            segments[name] = write_file(directory / "0.wav")
+            two_days_ago = time.time() - 48 * 60 * 60
+            os.utime(directory, (two_days_ago, two_days_ago))
+        session.commit()
+
+    system_tasks.cleanup_temp_recordings.run()
+
+    assert [name for name, path in segments.items() if path.exists()] == [
+        "paused",
+        "cut off",
+    ]
 
 
 @pytest.mark.usefixtures("lock")
