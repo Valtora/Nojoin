@@ -39,7 +39,6 @@ from backend.utils.browser_capture_audio import (
     BROWSER_FLAC_SEGMENT_SUFFIX,
     BrowserAudioFormatError,
 )
-from backend.utils.canonical_pipeline.live_compatibility import store_missing_lines
 from backend.utils.capture_resume import mark_capture_resume, persist_resume_boundaries
 from backend.utils.document_storage import (
     delete_document_files,
@@ -285,8 +284,6 @@ async def resume_upload(
     update_capture_settling_state(
         transcript, capture_epoch=recording.capture_epoch, sealed=False, phase="live"
     )
-    if transcript is not None:
-        await db.run_sync(store_missing_lines, transcript)
     recording.client_status = ClientStatus.RECORDING
     recording.last_activity_at = utc_now()
     db.add(recording)

@@ -135,13 +135,12 @@ def test_actual_cpu_fallback_closes_last_successful_words_before_legacy_lane(
             .one()
         )
         assert transcript.settling_state["policy"]["enabled"] is False
-        words = [
-            word
-            for row in _active(session, worker_db.recording_id)
-            for word in row_words(row)
-        ]
+        rows = _active(session, worker_db.recording_id)
+        words = [word for row in rows for word in row_words(row)]
         assert words[0]["locked"] and words[0]["lock_reason"] == "closure"
-        assert transcript.segments[0]["text"] == "hello"
+        # The whole-line lane adds to the rows, so no copy is stored for it.
+        assert [row.text for row in rows] == ["hello"]
+        assert transcript.segments == []
 
 
 def test_whisper_without_word_times_locks_untimed_lines_without_the_aligner(

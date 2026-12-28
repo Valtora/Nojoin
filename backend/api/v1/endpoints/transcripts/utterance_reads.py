@@ -18,7 +18,9 @@ from backend.utils.canonical_pipeline import (
     serialize_canonical_delta,
 )
 from backend.utils.canonical_pipeline.guards import settling_required
-from backend.utils.canonical_pipeline.live_settling import settling_enabled
+from backend.utils.canonical_pipeline.live_compatibility import (
+    rows_are_the_transcript,
+)
 from backend.utils.config_manager import config_manager
 from backend.utils.speaker_names.live import live_speaker_groups, live_speaker_names
 from backend.utils.speaker_names.live_suggestions import (
@@ -72,7 +74,11 @@ async def read_utterances(
     (revision, utterances, tombstones), live_names, live_merges = await db.run_sync(
         _read_delta
     )
-    if not utterances and transcript.segments and not settling_enabled(transcript):
+    if (
+        not utterances
+        and transcript.segments
+        and not rows_are_the_transcript(transcript.settling_state)
+    ):
         # A poll holds the lines already, so only a whole read is given them.
         if after_revision is None:
             utterances = build_transient_utterance_payloads_from_segments(transcript)

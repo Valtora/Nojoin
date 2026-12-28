@@ -75,7 +75,7 @@ TASK_SUGGESTION = {
     "due_text": "by Thursday",
 }
 MEETING_UID = "meeting-uid-weekly-sync"
-SETTLING = {"eligible": True, "policy": {"enabled": True}}
+SETTLING = {"eligible": True, "policy": {"enabled": True}, "settled": True}
 
 
 @pytest.fixture(autouse=True)

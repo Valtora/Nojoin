@@ -13,7 +13,6 @@ from backend.models.pipeline import (
     RecordingAudioWindowManifest,
     TranscriptUtteranceState,
 )
-from backend.models.transcript import Transcript
 from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.utils.audio_windows import (
     PROCESSED_ASR_WINDOW_STATUSES,
@@ -22,7 +21,6 @@ from backend.utils.audio_windows import (
     mark_audio_windows_processed,
 )
 from backend.utils.canonical_pipeline import append_utterances_from_segments
-from backend.utils.canonical_pipeline.live_compatibility import store_missing_lines
 from backend.utils.capture_resume import load_resume_boundaries, mark_capture_intervals
 from backend.utils.config_manager import is_meeting_edge_enabled
 from backend.utils.meeting_brief import get_live_title_delay_minutes
@@ -118,21 +116,6 @@ def _load_recording_audio_chunks(
         return []
 
 
-def _resolve_settling_policy(
-    session: Any, transcript: Transcript | None, live_config: dict, *, stored: bool
-) -> None:
-    """Say how the episode's words are transcribed, and keep a copy if it needs one.
-
-    A capture that settled its words before a pause and transcribes whole lines
-    after it has none yet.
-    """
-    resolve_capture_settling_policy(
-        transcript, device=live_config.get("_settling_device")
-    )
-    if stored and transcript is not None:
-        store_missing_lines(session, transcript)
-
-
 def _persist_live_run(
     *,
     recording_id: int,
@@ -163,14 +146,14 @@ def _persist_live_run(
         lock_recording_audio(session, recording_id)
         transcript, recording = load_capture_publication(session, recording_id)
         if publication_is_current(recording, transcript, expected_token):
+            resolve_capture_settling_policy(
+                transcript, device=live_config.get("_settling_device")
+            )
             # A database session writes canonical lines. The lightweight stand-in
             # sessions some tests pass have no canonical store, so their lines
             # go to the projection.
             use_canonical_live_writes = hasattr(session, "exec") and hasattr(
                 session, "execute"
-            )
-            _resolve_settling_policy(
-                session, transcript, live_config, stored=use_canonical_live_writes
             )
             if new_segments:
                 mark_capture_intervals(

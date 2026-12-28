@@ -153,11 +153,27 @@ async def test_library_search_reads_live_text_in_canonical_order_and_keeps_legac
         state={**unresolved, "phase": "sealed"},
         snapshot="Current budget decision",
     )
-    disabled = {**POLICY, "policy": {"enabled": False}}
+    # Stopped before its final words are in the rows, however many words it settled.
+    await _recording(
+        reader_sessions,
+        "heard-nothing",
+        state={**POLICY, "phase": "sealed"},
+        snapshot="Current budget decision",
+    )
+    whole_lines = {**POLICY, "policy": {"enabled": False}}
     off = await _recording(
-        reader_sessions, "off", state=disabled, snapshot="Current budget decision"
+        reader_sessions,
+        "off",
+        state={**whole_lines, "phase": "sealed"},
+        snapshot="Current budget decision",
     )
     await _line(reader_sessions, off, "not the legacy contract", "a")
+    # Under way, a capture's rows are its transcript, whole lines too.
+    for name, state in (("cpu", whole_lines), ("settling-off", {"phase": "paused"})):
+        capture = await _recording(
+            reader_sessions, name, state=state, snapshot="obsolete"
+        )
+        await _line(reader_sessions, capture, "Current budget decision", "a")
     other = await _recording(reader_sessions, "private", state=POLICY, owner=2)
     await _line(reader_sessions, other, "Current budget decision", "a")
 
@@ -171,7 +187,10 @@ async def test_library_search_reads_live_text_in_canonical_order_and_keeps_legac
         "resumed",
         "stopped",
         "legacy",
+        "heard-nothing",
         "off",
+        "cpu",
+        "settling-off",
     }
     for absent in ("obsolete", "superseded", "deleted", "not the legacy contract"):
         response = await reader_client.get("/api/v1/recordings/", params={"q": absent})
@@ -249,3 +268,52 @@ async def test_notes_still_refuse_a_live_transcript_without_active_speech(
     response = await reader_client.get("/api/v1/transcripts/silent/utterances")
     assert response.status_code == 200, response.text
     assert response.json()["utterances"] == []
+
+
+@pytest.mark.parametrize(
+    ("status", "settled"),
+    [
+        (RecordingStatus.PROCESSING, False),
+        # Publishing its lines failed, and so did both ways to fall back.
+        (RecordingStatus.PROCESSED, False),
+        (RecordingStatus.PROCESSING, True),
+    ],
+)
+async def test_a_stopped_capture_that_heard_nothing_live_shows_its_final_words(
+    reader_client: AsyncClient,
+    reader_sessions: async_sessionmaker[AsyncSession],
+    status: RecordingStatus,
+    settled: bool,
+) -> None:
+    """Final processing commits them to the copy before any row holds them.
+
+    Settled words stage them instead, so a meeting that has some and no row left
+    had every line deleted, and an old copy must not bring those back.
+    """
+    recording_id = await _recording(
+        reader_sessions,
+        "stopped",
+        state={**POLICY, "phase": "sealed", "settled": settled},
+    )
+    async with reader_sessions() as session:
+        transcript = (await session.execute(select(Transcript))).scalar_one()
+        transcript.segments = [
+            {"start": 0.0, "end": 1.0, "text": "Hello world", "speaker": "UNKNOWN"}
+        ]
+        transcript.text = "Hello world"
+        recording = await session.get(Recording, recording_id)
+        assert recording is not None
+        recording.status = status
+        await session.commit()
+    expected = [] if settled else ["Hello world"]
+
+    found = await reader_client.get("/api/v1/recordings/", params={"q": "hello"})
+    page = await reader_client.get("/api/v1/recordings/stopped")
+    lines = await reader_client.get("/api/v1/transcripts/stopped/utterances")
+
+    assert [line["text"] for line in lines.json()["utterances"]] == expected
+    if status == RecordingStatus.PROCESSED:  # Before that the read leaves them out.
+        transcript = page.json()["transcript"]
+        assert [line["text"] for line in transcript["segments"]] == expected
+        assert transcript["text"] == "Hello world"
+    assert len(found.json()) == len(expected)

@@ -538,8 +538,20 @@ async def test_meeting_talk_time_matches_the_recordings_analytics(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("state", "talk_time"),
+    [
+        ({"phase": "live"}, 0),
+        ({"phase": "sealed", "settled": True}, 0),
+        # Settling heard no words, so the final ones are in the JSON alone.
+        ({"phase": "sealed"}, 800),
+    ],
+)
 async def test_empty_authoritative_settling_transcript_never_resurrects_old_json(
-    history: HistoryDatabase, client: AsyncClient
+    history: HistoryDatabase,
+    client: AsyncClient,
+    state: dict[str, Any],
+    talk_time: int,
 ) -> None:
     with Session(history.engine) as session:
         recording = _meeting(session, history.owner, "settling")
@@ -553,15 +565,15 @@ async def test_empty_authoritative_settling_transcript_never_resurrects_old_json
                 settling_state={
                     "eligible": True,
                     "policy": {"enabled": True},
-                    "phase": "live",
+                    **state,
                 },
             )
         )
         session.commit()
     result = await _read(client, history.person)
     assert result["meeting_count"] == 1
-    assert result["total_talk_time_seconds"] == 0
-    assert result["meetings"][0]["talk_time_seconds"] == 0
+    assert result["total_talk_time_seconds"] == talk_time
+    assert result["meetings"][0]["talk_time_seconds"] == talk_time
 
 
 @pytest.mark.anyio
