@@ -572,15 +572,22 @@ def test_no_llm_final_processing_applies_only_real_self_introductions(
         engine.dispose()
 
 
+@pytest.mark.parametrize("saving", [False, True], ids=["no-answer", "not-saved"])
 def test_run_automatic_meeting_intelligence_stage_marks_notes_error_on_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saving: bool
 ) -> None:
+    """The stage runs inside the pipeline, so a failure that escaped it, as one to
+    save the notes did, failed the whole processing run."""
     engine = _create_worker_ai_database(tmp_path)
 
     class FakeLLM:
         def generate_meeting_intelligence(self, request, timeout: int = 60):
-            raise RuntimeError("Unified AI contract failed")
+            if not saving:
+                raise RuntimeError("Unified AI contract failed")
+            session.add(RecordingSpeaker(diarization_label="no recording"))
+            return AutomaticMeetingIntelligenceResult(
+                speaker_mapping={}, title="Review", notes_markdown="## Summary\nNotes."
+            )
 
     monkeypatch.setattr(
         tasks_module, "_llm_backend_from_config", lambda config: FakeLLM()
@@ -623,7 +630,8 @@ def test_run_automatic_meeting_intelligence_stage_marks_notes_error_on_failure(
         assert recording.processing_step == "Generating meeting notes... (CPU)"
         assert recording.processing_progress == 97
         assert transcript.notes_status == "error"
-        assert transcript.error_message == "Unified AI contract failed"
+        expected = "NOT NULL constraint" if saving else "Unified AI contract failed"
+        assert expected in transcript.error_message
     finally:
         engine.dispose()
 

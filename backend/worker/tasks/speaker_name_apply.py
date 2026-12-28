@@ -21,6 +21,8 @@ import logging
 from datetime import UTC, datetime
 from typing import Any, Sequence
 
+from sqlmodel import Session, select
+
 from backend.models.speaker import GlobalSpeaker, RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.utils.canonical_pipeline.identity_fields import (
@@ -127,6 +129,21 @@ def _record_event(  # noqa: PLR0913 - one argument per part of the act
             evidence=dict(suggestion),
         ),
     )
+
+
+def speakers_as_they_are(
+    session: Session, recording_id: int
+) -> Sequence[RecordingSpeaker]:
+    """The meeting's speakers, read afresh once a model has answered.
+
+    One deleted meanwhile is left out, since naming it would fail the whole run.
+    The caller holds the transcript's lock.
+    """
+    return session.exec(
+        select(RecordingSpeaker)
+        .where(RecordingSpeaker.recording_id == recording_id)
+        .execution_options(populate_existing=True)
+    ).all()
 
 
 def apply_inferred_names(
