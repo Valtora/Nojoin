@@ -70,18 +70,20 @@ def _load_model(model_size: str, device: str):
     half here, which gives the same numbers. The norms and embeddings, which
     Whisper uses in full precision, get it back.
     """
-    on_gpu = device.startswith("cuda")
+    # A published checkpoint is in half. A file of one's own, by a path in
+    # config.json, may hold weights that half precision would round.
+    in_half = device == "cuda" and model_size in whisper.available_models()
     # The root model status and preparation use, from one resolver.
     with loading(whisper_receipt(model_size)):
         # Put together in the host's memory, in half so that it takes no more there
         # than it did.
-        with _BuiltInHalf() if on_gpu else contextlib.nullcontext():
+        with _BuiltInHalf() if in_half else contextlib.nullcontext():
             model = whisper.load_model(
                 model_size,
-                device="cpu" if on_gpu else device,
+                device="cpu" if in_half else device,
                 download_root=whisper_cache_root(),
             )
-    if not on_gpu:
+    if not in_half:
         return model
     for module in model.modules():
         if not isinstance(module, torch.nn.Linear | torch.nn.Conv1d):

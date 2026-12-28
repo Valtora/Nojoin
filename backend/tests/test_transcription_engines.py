@@ -720,7 +720,14 @@ def test_whisper_cuda_oom_raises_and_drops_the_cached_model(monkeypatch):
     assert model_cache == {}
 
 
-def test_whisper_keeps_half_precision_on_a_gpu_and_computes_the_same(monkeypatch):
+@pytest.mark.parametrize(
+    ("size", "device", "in_half"),
+    [("turbo", "cuda", True), ("turbo", "cpu", False), ("/my.pt", "cuda", False)],
+    ids=["GPU", "CPU", "a file of one's own"],
+)
+def test_whisper_keeps_half_precision_on_a_gpu_and_computes_the_same(
+    monkeypatch, size, device, in_half
+):
     """whisper.load_model leaves turbo's weights on the GPU in full precision, and
     its layers cast them to half at every use. They are half from the start here."""
     import torch
@@ -733,9 +740,10 @@ def test_whisper_keeps_half_precision_on_a_gpu_and_computes_the_same(monkeypatch
 
     torch.manual_seed(0)
     reference = built()
-    # In half precision in the file, as Whisper publishes them.
+    # Whisper publishes them in half. One's own may be in full.
+    in_file = torch.float32 if size == "/my.pt" else torch.half
     checkpoint = {
-        name: torch.randn_like(value).half()
+        name: torch.randn_like(value).to(in_file)
         for name, value in reference.state_dict().items()
     }
     reference.load_state_dict(checkpoint)
@@ -745,6 +753,8 @@ def test_whisper_keeps_half_precision_on_a_gpu_and_computes_the_same(monkeypatch
 
     def load_model(_size, device, download_root):
         asked.append(device)
+        # Reading a file builds tensors that name their type.
+        assert torch.empty(1, dtype=torch.float32).dtype == torch.float32
         model = built()
         in_full.update(n for n, p in model.named_parameters() if p.dtype != torch.half)
         model.load_state_dict(checkpoint)
@@ -752,25 +762,28 @@ def test_whisper_keeps_half_precision_on_a_gpu_and_computes_the_same(monkeypatch
 
     monkeypatch.setattr(whisper_engine.whisper, "load_model", load_model)
     monkeypatch.setattr(Whisper, "to", lambda m, device: placed.append(device) or m)
-    model = whisper_engine._load_model("turbo", "cuda")
+    model = whisper_engine._load_model(size, device)
 
-    assert (asked, placed) == (["cpu"], ["cuda"])
-    assert not in_full, "a full-precision copy was held beside the file's"
-    mel = torch.randn(1, 80, 16).half()
+    mel = torch.randn(1, 80, 16).half() if in_half else torch.randn(1, 80, 16)
     tokens = torch.tensor([[1, 2, 3]])
     with torch.inference_mode():
         assert torch.equal(model(mel, tokens), reference(mel, tokens))
-    in_half = {n for n, p in model.named_parameters() if p.dtype == torch.half}
-    layers = {
+    half = {n for n, p in model.named_parameters() if p.dtype == torch.half}
+    mask = model.decoder.mask
+    assert mask.dtype == torch.float32 and torch.equal(mask, reference.decoder.mask)
+    if not in_half:
+        assert (asked, placed, half) == ([device], [], set())
+        return
+
+    assert (asked, placed) == (["cpu"], ["cuda"])
+    assert not in_full, "a full-precision copy was held beside the file's"
+    # Whisper itself uses the norms and embeddings in full precision.
+    assert half == {
         f"{name}.{own}"
         for name, module in model.named_modules()
         if isinstance(module, torch.nn.Linear | torch.nn.Conv1d)
         for own, _ in module.named_parameters()
     }
-    # Whisper itself uses the norms and embeddings in full precision.
-    assert in_half == layers
-    mask = model.decoder.mask
-    assert mask.dtype == torch.float32 and torch.equal(mask, reference.decoder.mask)
 
 
 def test_whisper_missing_audio_raises():
