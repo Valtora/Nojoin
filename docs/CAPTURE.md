@@ -49,7 +49,7 @@ Nojoin keeps none of the shared video. While you record, it reads one still from
 
 Microphone-only recording has no shared picture: the camera button is hidden and the shortcut does nothing. In desktop Chromium, a hint explains that screen captures need a shared tab, window or screen. You can still attach files to notes.
 
-A damaged segment is set aside and left out, whether it arrives damaged or its stored copy is found damaged when you stop, so the audio after it moves two seconds earlier. When you stop, a message that stays until you close it says about how much audio was left out. The API logs each one as a `segment_corrupt_skipped` pipeline metric.
+A segment that cannot be read is left out, whether it arrives damaged or its stored copy is found damaged when you stop, so the audio after it moves two seconds earlier. A stored WAV that has lost its end is kept as far as it goes. When you stop, a message that stays until you close it says that audio was damaged, and about how much was left out whole. For a segment kept in part it gives no amount. The API logs a `segment_corrupt_skipped` pipeline metric for each segment left out and a `segment_kept_in_part` one for each kept in part.
 
 ## Starting A Recording
 

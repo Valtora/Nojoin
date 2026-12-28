@@ -1,7 +1,7 @@
 """Joining a stopped capture's stored segments into its master.
 
-Either the whole join works, or the Stop fails with the segments, their rows
-and the recording as they were: nothing here commits.
+Either the whole join works, or the Stop fails with the rows and the recording
+as they were, and every segment's audio still stored: nothing here commits.
 """
 
 import asyncio
@@ -46,7 +46,7 @@ class JoinedCapture:
 async def join_capture(
     db: AsyncSession, recording: Recording, transcript: Transcript | None
 ) -> JoinedCapture:
-    """Join the capture's segments, leaving out the damaged ones.
+    """Join the capture's segments, leaving out what is damaged.
 
     Raises the HTTP answer to a Stop that cannot be made: 409 while segments
     are still uploading, 400 with no audio that can be read, and 500 when the
@@ -58,16 +58,10 @@ async def join_capture(
         chunk_rows = await _reconciled_rows(db, recording.id, segments)
         persist_resume_boundaries(transcript, chunk_rows)
         audio_path = recordings_module._browser_master_output_path(recording)
-        # Reading thousands of segment files is blocking I/O, and the API serves
-        # from a single event loop, so it runs on a worker thread. The master is
-        # built from the canonical WAVs rather than from what the browser sent,
-        # so it is sample-exact whatever the client uploaded: joining the WebM
-        # segments of older clients overlapped every boundary by 60 ms and
-        # understated the duration by 3% (issue #417).
+        # Finding and reading thousands of segment files is blocking I/O, and the
+        # API serves from a single event loop, so it runs on a worker thread.
         duration_seconds = await asyncio.to_thread(
-            recordings_module.write_browser_master_audio,
-            [require_recording_path(row.storage_path) for row in chunk_rows],
-            require_recording_path(audio_path),
+            _write_master, [row.storage_path for row in chunk_rows], audio_path
         )
     except HTTPException:
         raise
@@ -80,6 +74,20 @@ async def join_capture(
             exc=exc,
         )
     return JoinedCapture(audio_path, duration_seconds, chunk_rows, segments)
+
+
+def _write_master(segment_paths: list[str], audio_path: str) -> float:
+    """Join the segments into the FLAC master. Returns its exact length.
+
+    It is built from the canonical WAVs rather than from what the browser sent,
+    so it is sample-exact whatever the client uploaded: joining the WebM
+    segments of older clients overlapped every boundary by 60 ms and understated
+    the duration by 3% (issue #417).
+    """
+    return recordings_module.write_browser_master_audio(
+        [require_recording_path(path) for path in segment_paths],
+        require_recording_path(audio_path),
+    )
 
 
 async def _ready_segments(db: AsyncSession, recording_id: int) -> StoredSegments:
@@ -164,24 +172,32 @@ async def _reconciled_rows(
 
 
 def set_damaged_segments_aside(recording_id: int, segments: StoredSegments) -> None:
-    """Rename the segments a committed Stop left out, and log each as a metric."""
+    """Rename the segments a committed Stop left out, and log every damaged one."""
     set_aside_damaged_segments(
         recordings_module.recording_upload_temp_dir(recording_id, create=False),
         recording_id,
         segments.damaged,
     )
-    for sequence, reason in segments.damaged.items():
-        try:
-            recordings_module.record_pipeline_metric(
-                stage="segment_corrupt_skipped",
-                recording_id=recording_id,
-                payload={"sequence": sequence, "error": reason},
-                log=logger,
-            )
-        except Exception as exc:  # noqa: BLE001 -- boundary: metrics must never fail a stop
-            logger.warning(
-                "Failed to record corrupt segment metric for recording %s segment %s: %s",
-                recording_id,
-                sequence,
-                exc,
-            )
+    for stage, found in (
+        ("segment_corrupt_skipped", segments.damaged),
+        ("segment_kept_in_part", segments.cut_short),
+    ):
+        for sequence, reason in found.items():
+            _record_damage(recording_id, sequence, stage, reason)
+
+
+def _record_damage(recording_id: int, sequence: int, stage: str, reason: str) -> None:
+    try:
+        recordings_module.record_pipeline_metric(
+            stage=stage,
+            recording_id=recording_id,
+            payload={"sequence": sequence, "error": reason},
+            log=logger,
+        )
+    except Exception as exc:  # noqa: BLE001 -- boundary: metrics must never fail a stop
+        logger.warning(
+            "Failed to record the damage to segment %s of recording %s: %s",
+            sequence,
+            recording_id,
+            exc,
+        )

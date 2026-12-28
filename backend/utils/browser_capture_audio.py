@@ -17,6 +17,7 @@ import contextlib
 import io
 import os
 import wave
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Sequence
 
@@ -41,6 +42,10 @@ CAPTURE_WAV_FORMAT: WavFormat = (
 # hold hours. Ten minutes decode to a 38 MB WAV, in memory in the API.
 MAX_SEGMENT_SECONDS = 10 * 60
 _PARTIAL_SUFFIX = ".part"
+# A program that streams its WAV cannot go back and fill in the length, so it
+# leaves zero there, or about the most the field holds: 2 or 4 GiB. No segment
+# is that long, so from here up a length is not one.
+_UNFILLED_WAV_BYTES = 0x7FFF0000
 
 
 class BrowserAudioFormatError(ValueError):
@@ -58,15 +63,20 @@ def partial_path(destination: Path) -> Path:
     return destination.with_name(destination.name + _PARTIAL_SUFFIX)
 
 
-def put_in_place(partial: Path, destination: Path) -> None:
+def put_in_place(
+    partial: Path, destination: Path, *, keep_old_as: Path | None = None
+) -> None:
     """Give a finished file its own name, once it is on the disk.
 
     The kernel can hold a new file in memory for half a minute, so a power cut
     would leave it empty after the browser was told the segment is stored, and
-    so had dropped its own copy.
+    so had dropped its own copy. ``keep_old_as`` keeps the file that has the
+    name now, under another.
     """
     with partial.open("rb") as finished:
         os.fsync(finished.fileno())
+    if keep_old_as is not None:
+        os.replace(destination, keep_old_as)
     os.replace(partial, destination)
     # The name is the folder's to store. Some network filesystems cannot sync a
     # folder, and an unsynced one only risks the last few seconds.
@@ -155,36 +165,90 @@ def _open_wav(handle: BinaryIO, name: str) -> tuple[wave.Wave_read, WavFormat]:
     )
 
 
-def read_wav_format(path: Path) -> WavFormat | None:
-    """The format of a WAV that holds all the audio its header says it does.
+@dataclass(frozen=True)
+class _WavHeader:
+    """What a WAV's header states, beside what the file holds."""
 
-    None for one that only a conversion can read: not PCM, or a header whose
-    length was never filled in, as a program streaming its WAV leaves it. That
-    length is zero, or far more than the file and any segment hold.
+    format: WavFormat
+    stated_frames: int
+    held_frames: int
+    # The size the file gives itself, which most readers stop at.
+    ends_after_audio: bool
 
-    Raises ``BrowserAudioFormatError`` for an empty file and one cut short, and
-    ``OSError`` for one that cannot be read.
-    """
+    @property
+    def length_unknown(self) -> bool:
+        _, channels, width = self.format
+        stated = self.stated_frames * channels * width
+        return stated >= _UNFILLED_WAV_BYTES or (
+            self.stated_frames == 0 and self.held_frames > 0
+        )
+
+    @property
+    def is_whole(self) -> bool:
+        return (
+            self.stated_frames <= self.held_frames
+            and self.ends_after_audio
+            and not self.length_unknown
+        )
+
+
+def _read_wav_header(path: Path) -> _WavHeader | None:
+    """A WAV's header, or None when it cannot be made out or is not PCM."""
     with path.open("rb") as handle:
         size = os.fstat(handle.fileno()).st_size
         if size == 0:
             raise BrowserAudioFormatError(f"Segment {path.name} is empty")
+        stated_end = 8 + int.from_bytes(handle.read(8)[4:], "little")
+        handle.seek(0)
         try:
             wav_file, wav_format = _open_wav(handle, path.name)
         except BrowserAudioFormatError:
             return None
         # The header has been read, so the file stands at its first sample.
-        rate, channels, width = wav_format
-        held = (size - handle.tell()) // (channels * width)
-        stated = int(wav_file.getnframes())
-    if rate <= 0 or (held and not stated):
+        first_sample = handle.tell()
+        stated_frames = int(wav_file.getnframes())
+    rate, channels, width = wav_format
+    if rate <= 0:
         return None
-    if stated <= held:
-        return wav_format
-    if stated > MAX_SEGMENT_SECONDS * rate:
+    frame_bytes = channels * width
+    return _WavHeader(
+        format=wav_format,
+        stated_frames=stated_frames,
+        held_frames=(size - first_sample) // frame_bytes,
+        ends_after_audio=stated_end >= first_sample + stated_frames * frame_bytes,
+    )
+
+
+def read_wav_format(path: Path) -> WavFormat | None:
+    """The format of a WAV that holds all the audio its header says it does.
+
+    None for one that only a conversion can read: not PCM, cut short, or with a
+    length in its header that was never filled in.
+
+    Raises ``BrowserAudioFormatError`` for a file with no audio in it, and
+    ``OSError`` for one that cannot be read.
+    """
+    header = _read_wav_header(path)
+    if header is None:
         return None
-    raise BrowserAudioFormatError(
-        f"Segment {path.name} holds {held} of its {stated} frames"
+    if header.held_frames == 0:
+        raise BrowserAudioFormatError("The segment holds no audio")
+    return header.format if header.is_whole else None
+
+
+def why_cut_short(path: Path) -> str | None:
+    """How much of a WAV is missing, or None when nothing is or nobody can tell.
+
+    Its header gives it away: it states more audio than the file holds.
+    """
+    header = _read_wav_header(path)
+    if header is None or header.length_unknown:
+        return None
+    if header.stated_frames <= header.held_frames:
+        return None
+    return (
+        f"Segment {path.name} holds {header.held_frames} of its "
+        f"{header.stated_frames} frames"
     )
 
 
@@ -239,8 +303,13 @@ def write_browser_master_audio(
                             f"Segment {path.name} does not match the first "
                             "segment's format."
                         )
-                    pcm = np.frombuffer(
-                        wav_file.readframes(wav_file.getnframes()), dtype="<i2"
+                    stated_frames = int(wav_file.getnframes())
+                    pcm = np.frombuffer(wav_file.readframes(stated_frames), dtype="<i2")
+                if pcm.size != stated_frames * channels:
+                    # Checked before the join, so it is the reading that fell short.
+                    raise OSError(
+                        f"Only {pcm.size // channels} of the {stated_frames} frames "
+                        f"of segment {path.name} could be read"
                     )
                 master.write(pcm.reshape(-1, channels))
                 total_frames += pcm.size // channels

@@ -10,6 +10,8 @@ import signal
 import subprocess
 import tempfile
 import threading
+from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 from backend.utils.audio import ensure_ffmpeg_in_path
@@ -41,7 +43,8 @@ SERVER_SIGNALS = frozenset({signal.SIGKILL, signal.SIGXFSZ, signal.SIGTERM})
 # maps to it only through AVERROR(EPERM), itself a server-side failure.
 _FFMPEG_SIGNALLED_EXIT = 255
 
-# ffmpeg error text that points at the server rather than at the file.
+# ffmpeg error text that points at the server, unless it is about the input
+# (``_INPUT_NOT_OPENED``).
 _SERVER_FAULT_MARKERS = (
     "No space left on device",
     "Disk quota exceeded",
@@ -51,6 +54,10 @@ _SERVER_FAULT_MARKERS = (
     "Permission denied",
     "Cannot allocate memory",
 )
+# How ffmpeg reports an input it could not open. It has the same words for a
+# disk that cannot be read and for a damaged file: a WebM cut inside its header
+# is an "Input/output error" too.
+_INPUT_NOT_OPENED = "Error opening input"
 
 
 class ToolFailure(Exception):
@@ -70,21 +77,42 @@ def killed_by_server_signal(returncode: int) -> bool:
     return returncode < 0 and -returncode in SERVER_SIGNALS
 
 
-def ffmpeg_failed_on_the_server(returncode: int, stderr: str) -> bool:
-    """Whether ffmpeg failed for the server's reasons, not the file's.
+def read_through(path: str | Path) -> None:
+    """Read a file from start to end. ``OSError`` when the server cannot."""
+    with open(path, "rb") as handle:
+        while handle.read(1024 * 1024):
+            pass
+
+
+def _server_can_read(path: str | Path) -> bool:
+    try:
+        read_through(path)
+    except OSError:
+        return False
+    return True
+
+
+def ffmpeg_failed_on_the_server(
+    returncode: int, stderr: str, sources: Iterable[str | Path]
+) -> bool:
+    """Whether ffmpeg failed for the server's reasons, not those of ``sources``.
 
     An ffmpeg that was stopped is the server's failure, whoever stopped it.
     ffmpeg traps SIGTERM and SIGINT and exits 255 (``_FFMPEG_SIGNALLED_EXIT``),
     whatever it printed about the file before; a signal it cannot trap shows
     as that signal: SIGKILL or SIGXFSZ is the server's, a crash on the file
     (SIGSEGV, SIGABRT) the file's. Any other error is the file's unless it
-    names the server (``_SERVER_FAULT_MARKERS``).
+    names the server (``_SERVER_FAULT_MARKERS``). A source that ffmpeg could
+    not open is judged by the server itself: one it can read from start to end
+    is to blame, whatever ffmpeg called the error.
     """
     if returncode < 0:
         return killed_by_server_signal(returncode)
-    return returncode == _FFMPEG_SIGNALLED_EXIT or any(
-        marker in stderr for marker in _SERVER_FAULT_MARKERS
-    )
+    if returncode == _FFMPEG_SIGNALLED_EXIT:
+        return True
+    if _INPUT_NOT_OPENED in stderr:
+        return not all(_server_can_read(source) for source in sources)
+    return any(marker in stderr for marker in _SERVER_FAULT_MARKERS)
 
 
 def _failure(returncode: int, stderr: bytes, path: str) -> Exception:

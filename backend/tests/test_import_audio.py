@@ -30,6 +30,7 @@ from backend.utils.import_audio import (
 from backend.utils.import_audio_probe import (
     ToolFailure,
     decoded_audio_stream,
+    ffmpeg_failed_on_the_server,
     track_span,
 )
 
@@ -68,6 +69,19 @@ def _track(index: int, *, default: int, channels: int, **fields) -> dict:
     return _audio(
         index=index, channels=channels, disposition={"default": default}, **fields
     )
+
+
+@pytest.mark.parametrize("reason", ["Input/output error", "End of file"])
+def test_a_file_ffmpeg_cannot_open_is_to_blame_when_the_server_can_read_it(
+    tmp_path: Path, reason: str
+) -> None:
+    """ffmpeg has the same words for a cut file and for a disk that fails."""
+    file, gone = tmp_path / "cut.webm", tmp_path / "gone.webm"
+    file.write_bytes(b"\x1aE")
+    stderr = f"[in#0 @ 0x5] Error opening input: {reason}"
+
+    assert not ffmpeg_failed_on_the_server(251, stderr, [file])
+    assert ffmpeg_failed_on_the_server(251, stderr, [file, gone])
 
 
 # A Matroska track that holds no packets.

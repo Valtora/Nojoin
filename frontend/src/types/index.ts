@@ -817,6 +817,8 @@ export interface Recording extends Omit<BaseDBModel, "id"> {
    * alone and only when there were any.
    */
   left_out_segments?: number;
+  /** Likewise, how many were damaged and are kept as far as they could be read. */
+  cut_short_segments?: number;
   processing_eta_seconds?: number | null;
   processing_eta_learning?: boolean;
   processing_eta_sample_size?: number;

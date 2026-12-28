@@ -349,7 +349,7 @@ def _write_audio_track(
         _remove_quietly(target)
         message = f"Could not extract the audio of {source_path}: {_reason(exc)}"
         logger.warning("%s", message)
-        if _is_server_fault(exc):
+        if _is_server_fault(exc, [source_path]):
             raise ImportServerError(message) from exc
         raise AudioExtractionError(message) from exc
     except BaseException:
@@ -367,12 +367,12 @@ def _reason(exc: BaseException) -> str:
     return str(exc)
 
 
-def _is_server_fault(exc: BaseException) -> bool:
-    """The failure lies with the server (tools, disk, time), not the file."""
+def _is_server_fault(exc: BaseException, sources: list[str]) -> bool:
+    """The failure lies with the server (tools, disk, time), not the sources."""
     if isinstance(exc, (ToolFailure, subprocess.TimeoutExpired, OSError)):
         return True
     if isinstance(exc, subprocess.CalledProcessError):
-        return ffmpeg_failed_on_the_server(exc.returncode, _reason(exc))
+        return ffmpeg_failed_on_the_server(exc.returncode, _reason(exc), sources)
     return False
 
 

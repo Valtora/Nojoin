@@ -3,12 +3,13 @@
 Stop joins the canonical WAVs in ``temp/<id>/``. A sequence may hold something
 else there: an upload whose transcode has not run or has failed, a WAV in
 another format stored by an earlier version, or a file damaged since, as a
-power cut leaves one empty. This converts what can be converted and names what
-is damaged, so one bad segment costs its own audio and not the meeting's.
+power cut leaves one empty or cut short. This converts what can be converted and
+names what is damaged, so one bad segment costs only the audio it has lost.
 
 Only the file itself makes a segment damaged (``BrowserAudioFormatError``).
 Anything else, such as a full disk or a refused permission, is raised: the Stop
-fails, and every segment is still there for the next one.
+fails, and every segment is still there for the next one. What has been
+converted by then stays, beside the upload or the WAV it was made from.
 """
 
 from __future__ import annotations
@@ -26,10 +27,12 @@ from backend.utils.browser_capture_audio import (
     BrowserAudioFormatError,
     WavFormat,
     read_wav_format,
+    why_cut_short,
 )
 from backend.utils.recording_audio_sync import (
     SEGMENT_CORRUPT_SUFFIX,
     STAGED_BROWSER_SEGMENT_SUFFIXES,
+    STAGED_WAV_SUFFIX,
     TRANSCODE_FAILED_SUFFIX,
 )
 
@@ -46,6 +49,8 @@ class StoredSegments:
     # Damaged ones this Stop found, with the reason. They keep their names
     # until ``set_aside_damaged_segments``.
     damaged: dict[int, str] = field(default_factory=dict)
+    # Readable ones that lack the end of their audio, with how much.
+    cut_short: dict[int, str] = field(default_factory=dict)
     # Set aside earlier, most of them as they were uploaded.
     set_aside: set[int] = field(default_factory=set)
 
@@ -91,26 +96,39 @@ def _why_no_audio(files: dict[str, Path]) -> str:
     return marker.read_text(encoding="utf-8", errors="replace").strip()
 
 
-def _ready_segment(temp_dir: Path, sequence: int, files: dict[str, Path]) -> WavFormat:
-    """Leave the sequence with a WAV that can be read, and return its format."""
+def _convert(temp_dir: Path, sequence: int, files: dict[str, Path]) -> WavFormat:
+    """Make the sequence's WAV again, from its upload where that is still there."""
     from backend.processing.segment_transcode import convert_segment
 
-    stored = files.get(WAV_SUFFIX)
-    staged = _staged_upload(files)
-    if stored is not None:
-        try:
-            wav_format = read_wav_format(stored)
-        except BrowserAudioFormatError:
-            if staged is None:
-                raise
-            wav_format = None
-        if wav_format is not None:
-            return wav_format
-    source = staged or stored
+    source = _staged_upload(files) or files.get(WAV_SUFFIX)
     if source is None:
         raise BrowserAudioFormatError(_why_no_audio(files))
     convert_segment(source, stored_wav_path(temp_dir, sequence))
     return CAPTURE_WAV_FORMAT
+
+
+def _ready_segment(temp_dir: Path, sequence: int, files: dict[str, Path]) -> WavFormat:
+    """Leave the sequence with a WAV that can be joined, and return its format."""
+    stored = files.get(WAV_SUFFIX)
+    if stored is not None:
+        try:
+            wav_format = read_wav_format(stored)
+        except BrowserAudioFormatError:
+            if _staged_upload(files) is None:
+                raise
+            wav_format = None
+        if wav_format is not None:
+            return wav_format
+    return _convert(temp_dir, sequence, files)
+
+
+def _why_kept_in_part(files: dict[str, Path]) -> str | None:
+    """What a joined segment lacks. Only a WAV says how much it should hold.
+
+    Its upload says so too, once converted: that is kept beside the WAV.
+    """
+    upload = files.get(STAGED_WAV_SUFFIX) or files.get(WAV_SUFFIX)
+    return why_cut_short(upload) if upload is not None else None
 
 
 def _can_be_joined(formats: Iterable[WavFormat]) -> bool:
@@ -127,8 +145,6 @@ def ready_stored_segments(temp_dir: Path, registered: Iterable[int]) -> StoredSe
     ``registered`` are the sequences that have a row, so one whose file has gone
     is counted too. Blocking: it reads every segment's header.
     """
-    from backend.processing.segment_transcode import convert_segment
-
     found = StoredSegments()
     files = _files_by_sequence(temp_dir)
     formats: dict[int, WavFormat] = {}
@@ -138,18 +154,21 @@ def ready_stored_segments(temp_dir: Path, registered: Iterable[int]) -> StoredSe
             found.set_aside.add(sequence)
             continue
         try:
+            in_part = _why_kept_in_part(own)
             formats[sequence] = _ready_segment(temp_dir, sequence, own)
         except BrowserAudioFormatError as exc:
             found.damaged[sequence] = str(exc)
+            continue
+        if in_part is not None:
+            found.cut_short[sequence] = in_part
 
     # A meeting sent in one format throughout is joined in it, as it always was.
     if not _can_be_joined(formats.values()):
         for sequence, wav_format in list(formats.items()):
             if wav_format == CAPTURE_WAV_FORMAT:
                 continue
-            stored = stored_wav_path(temp_dir, sequence)
             try:
-                convert_segment(stored, stored)
+                _convert(temp_dir, sequence, files[sequence])
             except BrowserAudioFormatError as exc:
                 found.damaged[sequence] = str(exc)
                 del formats[sequence]

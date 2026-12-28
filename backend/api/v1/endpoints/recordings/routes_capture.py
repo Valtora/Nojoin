@@ -637,7 +637,8 @@ async def finalize_upload(
     Finalize the upload, concatenate segments, and trigger processing.
 
     ``left_out_segments`` in the answer counts the segments left out because
-    they were damaged. It is absent when there were none.
+    they were damaged, and ``cut_short_segments`` those of which only the
+    readable start is kept. Each is absent when there were none.
     """
     recording = await recordings_module._get_owned_recording(
         db, recording_id, current_user.id
@@ -719,6 +720,7 @@ async def finalize_upload(
         recording, has_proxy=recordings_module._recording_has_proxy(recording)
     )
     stopped.left_out_segments = len(joined.segments.left_out) or None
+    stopped.cut_short_segments = len(joined.segments.cut_short) or None
     return stopped
 
 

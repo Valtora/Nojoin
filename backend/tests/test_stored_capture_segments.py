@@ -1,14 +1,16 @@
 # ruff: noqa: F811 -- the API fixtures are imported from test_recording_segment_transcode and requested by name
 """What Stop does with stored segments it cannot join as they are.
 
-A damaged one is left out and the answer says so. One the server cannot read or
-convert for now fails the Stop, and leaves everything as it was for the next.
+A damaged one is left out, or kept as far as it can be read, and the answer says
+so. One the server cannot read or convert for now fails the Stop, and leaves its
+audio for the next.
 """
 
 import io
 import os
 import shutil
 import subprocess
+import threading
 import wave
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlmodel import Session
 
+from backend.api.v1.endpoints.recordings import capture_join
 from backend.api.v1.endpoints.recordings.constants import (
     CAPTURE_NOT_SAVED_DETAIL,
     NO_READABLE_AUDIO_DETAIL,
@@ -61,6 +64,7 @@ from backend.utils.browser_capture_audio import (
     put_in_place,
     write_browser_master_audio,
 )
+from backend.utils.stored_paths import require_recording_path
 
 needs_ffmpeg = pytest.mark.skipif(
     shutil.which("ffmpeg") is None, reason="ffmpeg is not installed"
@@ -143,14 +147,25 @@ async def capture(
 
 STATUS = "SELECT status FROM recordings"
 AUDIO_PATH = "SELECT audio_path FROM recordings"
+# The start of a WebM, as a browser records it, up to its first cluster's place.
+WEBM_HEADER = bytes.fromhex(
+    "1a45dfa39f4286810142f7810142f2810442f381084282847765626d4287810442858102"
+    "18538067010000000001f0a2114d9b74ba4dbb8b53ab841549a96653ac81a1"
+)
 
 
 def _files(folder: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in folder.iterdir()}
 
 
-def _cut_short(path: Path) -> None:
-    path.write_bytes(path.read_bytes()[:-2_000])
+def _with_sizes(wav: bytes, *, riff: int | None = None, data: int | None = None):
+    """A WAV whose header gives these sizes, for the file and for its audio."""
+    changed = bytearray(wav)
+    if riff is not None:
+        changed[4:8] = riff.to_bytes(4, "little")
+    if data is not None:
+        changed[40:44] = data.to_bytes(4, "little")
+    return bytes(changed)
 
 
 @pytest.mark.anyio
@@ -158,7 +173,10 @@ def _cut_short(path: Path) -> None:
     "damage",
     [
         pytest.param(lambda path: path.write_bytes(b""), id="empty"),
-        pytest.param(_cut_short, id="cut-short"),
+        pytest.param(
+            lambda path: path.write_bytes(make_wav(0, rate=16_000, channels=2)),
+            id="no-audio",
+        ),
         pytest.param(
             lambda path: path.write_bytes(bytes(path.stat().st_size)),
             id="zeroes",
@@ -200,6 +218,96 @@ async def test_stop_leaves_out_a_damaged_segment_and_says_so(
 
 
 @pytest.mark.anyio
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        # ffmpeg calls this one an "Input/output error".
+        pytest.param(WEBM_HEADER, "webm", id="webm-cut-in-its-header"),
+        pytest.param(make_wav(0, rate=44_100, channels=1), "wav", id="no-audio"),
+    ],
+)
+async def test_an_upload_no_audio_comes_out_of_is_left_out(
+    capture: Capture, body: bytes, kind: str
+) -> None:
+    await capture.record(1)
+    await capture.upload(1, body, kind)
+
+    stopped = await capture.post("finalize")
+
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["left_out_segments"] == 1
+    assert stopped.json()["duration_seconds"] == pytest.approx(2.0)
+
+
+@pytest.mark.anyio
+@needs_ffmpeg
+@pytest.mark.parametrize("arrives_cut", [False, True])
+@pytest.mark.parametrize("missing", [1, 500])
+async def test_stop_keeps_what_a_cut_short_segment_still_holds(
+    capture: Capture, captured_metrics: list[dict], missing: int, arrives_cut: bool
+) -> None:
+    whole = make_wav(SEGMENT_FRAMES, rate=16_000, channels=2)
+    cut = whole[: -4 * missing]
+    await capture.record(1)
+    await capture.upload(1, cut if arrives_cut else whole, "wav")
+    if arrives_cut:
+        segment_transcode.transcode_segment_task.run(capture.recording_id, 1)
+    else:
+        (capture.folder / "1.wav").write_bytes(cut)
+    await capture.upload(2, make_flac_bytes(seed=2), "flac")
+    # A Stop that then fails at the last segment must not hide the damage.
+    last = capture.folder / "2.wav"
+    last.rename(capture.folder / "aside")
+    last.mkdir()
+    assert (await capture.post("finalize")).status_code == 500
+    last.rmdir()
+    (capture.folder / "aside").rename(last)
+    assert _files(capture.folder)["1.wave"] == cut
+
+    stopped = await capture.post("finalize")
+
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["cut_short_segments"] == 1
+    assert "left_out_segments" not in stopped.json()
+    ((audio_path,),) = await capture.query(AUDIO_PATH)
+    master, _ = soundfile.read(audio_path, dtype="int16")
+    spoken = [_pcm(SEGMENT_FRAMES, seed=seed) for seed in (0, 9, 2)]
+    spoken[1] = spoken[1][:-missing]
+    assert np.array_equal(master, np.concatenate(spoken))
+    (metric,) = [m for m in captured_metrics if m["stage"] == "segment_kept_in_part"]
+    assert metric["payload"]["sequence"] == 1
+
+
+@pytest.mark.anyio
+@needs_ffmpeg
+@pytest.mark.parametrize(
+    "sizes",
+    [
+        pytest.param({"riff": 36}, id="file-size-from-before-the-audio"),
+        pytest.param({"riff": 36, "data": 0}, id="zero"),
+        pytest.param({"riff": 0xFFFFFFFF, "data": 0xFFFFFFFF}, id="the-most"),
+        pytest.param({"riff": 0x7FFFFFFF, "data": 0x7FFFFFDB}, id="the-most-signed"),
+    ],
+)
+async def test_a_wav_that_never_learnt_its_length_is_saved_whole(
+    capture: Capture, sizes: dict[str, int]
+) -> None:
+    streamed = _with_sizes(make_wav(SEGMENT_FRAMES, rate=16_000, channels=2), **sizes)
+    await capture.record(2)
+    (capture.folder / "1.wav").write_bytes(streamed)
+
+    stopped = await capture.post("finalize")
+
+    assert stopped.status_code == 200, stopped.text
+    assert not {"left_out_segments", "cut_short_segments"} & stopped.json().keys()
+    ((audio_path,),) = await capture.query(AUDIO_PATH)
+    master, _ = soundfile.read(audio_path, dtype="int16")
+    spoken = [_pcm(SEGMENT_FRAMES, seed=0), _pcm(SEGMENT_FRAMES, seed=9)]
+    assert np.array_equal(master, np.concatenate(spoken))
+
+
+@pytest.mark.anyio
 async def test_a_segment_the_server_cannot_read_fails_the_stop_and_changes_nothing(
     capture: Capture,
 ) -> None:
@@ -238,7 +346,7 @@ async def test_a_stop_with_no_audio_it_can_read_keeps_the_files(
     await capture.record(2)
     folder = capture.folder
     for path in folder.glob("*.wav"):
-        _cut_short(path)
+        path.write_bytes(b"")
     before = _files(folder)
 
     refused = await capture.post("finalize")
@@ -389,6 +497,39 @@ def test_stop_and_the_worker_can_convert_one_segment_at_once(
     assert _files(tmp_path) == {"0.ogg": b"compressed", "0.wav": whole}
 
 
+@pytest.mark.skipif(not Path("/proc/self/mem").exists(), reason="needs /proc")
+def test_a_segment_the_disk_gives_up_on_is_not_converted_in_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ffmpeg converts what it could read by then, and reports success."""
+    source = tmp_path / "0.ogg"
+    # Opens, then fails every read with an I/O error.
+    source.symlink_to("/proc/self/mem")
+    half = make_wav(SEGMENT_FRAMES // 2, rate=16_000, channels=2)
+    monkeypatch.setattr(
+        segment_transcode,
+        "_run_ffmpeg_transcode",
+        lambda _source, output: output.write_bytes(half),
+    )
+
+    with pytest.raises(OSError):
+        segment_transcode.convert_segment(source, tmp_path / "0.wav")
+
+    assert list(tmp_path.iterdir()) == [source]
+
+
+def test_a_segment_read_short_leaves_no_master(tmp_path: Path) -> None:
+    segment = tmp_path / "0.wav"
+    whole = make_wav(SEGMENT_FRAMES, rate=16_000, channels=2)
+    # Readers stop where the file says it ends, before its audio.
+    segment.write_bytes(_with_sizes(whole, riff=36))
+
+    with pytest.raises(OSError, match="Only 0 of the 32000 frames"):
+        write_browser_master_audio([segment], tmp_path / "master.flac")
+
+    assert list(tmp_path.iterdir()) == [segment]
+
+
 def test_a_disk_that_fills_on_the_last_block_leaves_no_master(tmp_path: Path) -> None:
     """The file size limit stands in for the disk: the last write fails alike."""
     resource = pytest.importorskip("resource")
@@ -410,6 +551,60 @@ def test_a_disk_that_fills_on_the_last_block_leaves_no_master(tmp_path: Path) ->
         resource.setrlimit(resource.RLIMIT_FSIZE, before)
 
     assert sorted(tmp_path.iterdir()) == paths
+
+
+@pytest.fixture
+def synced(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """What is synced to the disk, by its name at that moment.
+
+    Never on the thread the event loop runs on: it waits for the disk.
+    """
+    found: list[Path] = []
+    event_loop = threading.get_ident()
+
+    def record(descriptor: int) -> None:
+        assert threading.get_ident() != event_loop
+        found.append(Path(os.readlink(f"/proc/self/fd/{descriptor}")))
+
+    monkeypatch.setattr(os, "fsync", record)
+    return found
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(not Path("/proc/self/fd").exists(), reason="needs /proc")
+@pytest.mark.parametrize("kind", ["flac", "wav", "ogg"])
+async def test_an_upload_and_a_master_are_on_the_disk_before_they_have_a_name(
+    capture: Capture, synced: list[Path], kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = {
+        "flac": make_flac_bytes(seed=0),
+        "wav": make_wav(SEGMENT_FRAMES, rate=16_000, channels=2),
+        "ogg": b"an Opus segment",
+    }[kind]
+
+    await capture.upload(0, body, kind)
+
+    segment, folder = synced
+    stored = "ogg" if kind == "ogg" else "wav"
+    assert segment.parent == folder == capture.folder
+    assert segment.name != f"0.{stored}" and (folder / f"0.{stored}").exists()
+    if kind == "ogg":
+        return
+
+    synced.clear()
+    event_loop = threading.get_ident()
+
+    def find(path: str) -> Path:
+        # Once for every segment, and there can be thousands.
+        assert threading.get_ident() != event_loop
+        return require_recording_path(path)
+
+    monkeypatch.setattr(capture_join, "require_recording_path", find)
+    assert (await capture.post("finalize")).status_code == 200
+
+    ((audio_path,),) = await capture.query(AUDIO_PATH)
+    master = Path(audio_path).resolve()
+    assert synced == [master.with_name(f"{master.name}.part"), master.parent]
 
 
 def test_a_file_the_disk_did_not_take_is_never_given_its_name(

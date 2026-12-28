@@ -25,9 +25,13 @@ from backend.utils.browser_capture_audio import (
     decode_browser_flac_segment,
     partial_path,
     put_in_place,
+    read_wav_format,
 )
 from backend.utils.config_manager import config_manager
-from backend.utils.import_audio_probe import ffmpeg_failed_on_the_server
+from backend.utils.import_audio_probe import (
+    ffmpeg_failed_on_the_server,
+    read_through,
+)
 from backend.utils.media_commands import FFMPEG
 from backend.utils.recording_audio_registration import (
     ChunkStream,
@@ -133,7 +137,7 @@ def _run_ffmpeg_transcode(input_path: Path, output_path: Path) -> None:
         str(BROWSER_LIVE_SAMPLE_RATE_HZ),
         "-ac",
         str(BROWSER_LIVE_CHANNEL_COUNT),
-        # A second past the limit, so _refuse_long_segment can tell.
+        # A second past the limit, so _refuse_unusable_segment can tell.
         "-t",
         str(int(_longest_segment_seconds(input_path)) + 1),
         "-f",
@@ -153,13 +157,15 @@ def _run_ffmpeg_transcode(input_path: Path, output_path: Path) -> None:
     error_output = completed.stderr.strip() or completed.stdout.strip()
     if not error_output:
         error_output = f"ffmpeg exited with status {completed.returncode}"
-    if ffmpeg_failed_on_the_server(completed.returncode, error_output):
+    if ffmpeg_failed_on_the_server(completed.returncode, error_output, [input_path]):
         raise RuntimeError(error_output)
     raise BrowserAudioFormatError(error_output)
 
 
-def _refuse_long_segment(source: Path, wav_path: Path) -> None:
-    """Raise on a transcoded segment longer than a segment may be."""
+def _refuse_unusable_segment(source: Path, wav_path: Path) -> None:
+    """Raise on a transcoded segment with no audio, or more than one may hold."""
+    # ffmpeg is content with a file that has headers and nothing else.
+    read_wav_format(wav_path)
     second = BROWSER_LIVE_SAMPLE_RATE_HZ * BROWSER_LIVE_CHANNEL_COUNT
     second *= PCM_SAMPLE_WIDTH_BYTES
     limit = _longest_segment_seconds(source)
@@ -173,6 +179,9 @@ def _refuse_long_segment(source: Path, wav_path: Path) -> None:
 def convert_segment(source: Path, wav_path: Path) -> None:
     """Write ``source`` as the canonical WAV ``wav_path``, which it may itself be.
 
+    ``source`` is kept, as ``<sequence>.wave`` when ``wav_path`` takes its name.
+    A FLAC is not: its WAV is sample for sample the same.
+
     Raises ``BrowserAudioFormatError`` when the audio cannot be read, whoever
     tries. Any other error leaves both files as they were, to be tried again.
     """
@@ -184,10 +193,14 @@ def convert_segment(source: Path, wav_path: Path) -> None:
     # conversion writes a file of its own, for Stop converts a segment the
     # worker may be converting at that moment.
     partial = partial_path(wav_path.with_name(f"{wav_path.name}.{uuid4().hex}"))
+    kept = source.with_suffix(STAGED_WAV_SUFFIX) if source == wav_path else None
+    # When a disk fails to deliver the rest of a file, ffmpeg converts what it
+    # has and reports success. So the server reads it through first.
+    read_through(source)
     try:
         _run_ffmpeg_transcode(source, partial)
-        _refuse_long_segment(source, partial)
-        put_in_place(partial, wav_path)
+        _refuse_unusable_segment(source, partial)
+        put_in_place(partial, wav_path, keep_old_as=kept)
     finally:
         partial.unlink(missing_ok=True)
 

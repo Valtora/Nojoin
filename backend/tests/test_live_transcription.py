@@ -999,6 +999,34 @@ def test_build_audio_window_specs_tracks_overlap_independent_of_chunk_cadence():
     ]
 
 
+def test_audio_windows_do_not_read_every_chunk_for_every_window():
+    """Stop builds them on the API's event loop, so four hours must be cheap."""
+    from backend.utils.audio_windows import build_audio_window_specs
+
+    reads = 0
+
+    class Chunk:
+        source_kind = "browser"
+
+        def __init__(self, sequence: int) -> None:
+            self.sequence_no = sequence
+            self.absolute_start_ms = sequence * 2_000
+
+        @property
+        def absolute_end_ms(self) -> int:
+            nonlocal reads
+            reads += 1
+            return self.absolute_start_ms + 2_000
+
+    specs = build_audio_window_specs([Chunk(sequence) for sequence in range(7_200)])
+
+    assert [(spec.chunk_start_sequence, spec.chunk_end_sequence) for spec in specs] == [
+        (start // 2_000, (start + 20_000 - 1) // 2_000)
+        for start in range(0, 14_400_000 - 20_000 + 1, 5_000)
+    ]
+    assert reads < 100 * len(specs)
+
+
 def test_infer_resume_state_from_manifest_rows():
     from types import SimpleNamespace
 

@@ -36,9 +36,10 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 - Live text shows about a second sooner after it is spoken. Three hours into a meeting, an open page downloads under 1 MB a minute instead of about 14 MB, and audio uploads no longer wait while pages read the whole transcript again (#1381).
 - While recording, the box for naming a speaker on the newest line stays open as more speech arrives. It used to close after about two seconds and lose the name (#1381).
 - The daily clean-up no longer deletes the audio of a recording that has been paused, or cut off from its tab, for more than a day (#1391).
-- A damaged stretch of audio no longer makes a recording impossible to stop. It is left out, a message says about how much, and the rest is processed as usual (#1392).
+- A damaged stretch of audio no longer makes a recording impossible to stop. Nojoin keeps what it can read of it, leaves out the rest, says so in a message, and processes the recording as usual (#1392).
+- Stopping a recording of several hours no longer holds up everyone else on the server: after four hours, for under a second instead of about eleven. The stop itself takes about half as long (#1392).
 - When the server's disk fills while you stop a recording, audio still waiting to be converted is no longer left out, and the recording can no longer be saved with its end missing. Stop it again once there is space (#1392).
-- A recording sent as WAV in more than one format, by an API client or an older tab, is now converted and processed. It used to end in an error, and its audio was deleted later (#1392).
+- A recording sent as WAV in more than one format, by an API client or an older tab, is now converted and processed. It used to end in an error, and its audio was deleted later. WAV from a program that never fills in the length is no longer lost without a word (#1392).
 - Recorded audio is written to the disk before the browser drops its own copy, so a power cut on the server no longer costs up to half a minute of a meeting (#1392).
 - After an import fails while Nojoin puts it together, the uploaded parts are kept for a full 24 hours, and the message says so (#1392).
 - Discarding or deleting a recording whose stop failed no longer leaves its audio file on the server (#1392).

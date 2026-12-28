@@ -896,14 +896,17 @@ describe("capture controller", () => {
   });
 
   it.each([
-    [1, "About 2 seconds of"],
-    [90, "About 3 minutes of"],
-    [undefined, null],
-  ])("says how much damaged audio a stop left out: %s segments", async (leftOut, said) => {
+    [1, undefined, /^About 2 seconds of .* left out\. The rest is being processed\.$/],
+    [90, undefined, /^About 3 minutes of/],
+    [undefined, 3, /^Some of this recording's audio was damaged\. Everything/],
+    [2, 3, /^About 4 seconds of .* left out\. More of it was damaged and is kept/],
+    [undefined, undefined, null],
+  ])("says what a stop found damaged: %s left out, %s cut short", async (leftOut, cut, said) => {
     apiMocks.finalizeRecordingCapture.mockResolvedValue({
       id: "rec-1",
       status: "QUEUED",
       left_out_segments: leftOut,
+      cut_short_segments: cut,
     });
     const controller = new CaptureController();
     await offerRecovery(controller);
@@ -912,7 +915,7 @@ describe("capture controller", () => {
 
     expect(notificationMocks.addNotification.mock.calls).toEqual(
       said
-        ? [[{ type: "warning", persistent: true, message: expect.stringContaining(said) }]]
+        ? [[{ type: "warning", persistent: true, message: expect.stringMatching(said) }]]
         : [],
     );
   });

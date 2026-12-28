@@ -373,8 +373,12 @@ class RecordingPublicRead(PublicModel):
         default=None, exclude_if=lambda value: value is None
     )
     # The segments a Stop left out of the recording because they were damaged,
-    # so the page can say so. Only on the answer to a Stop that left any out.
+    # and those of which it kept the readable start, so the page can say so.
+    # Only on the answer to a Stop that found any.
     left_out_segments: Optional[int] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    cut_short_segments: Optional[int] = Field(
         default=None, exclude_if=lambda value: value is None
     )
     processing_eta_seconds: Optional[int] = None
