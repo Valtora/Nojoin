@@ -191,6 +191,7 @@ describe("isPlaceholderSpeakerName", () => {
     "SPEAKER_03",
     "Speaker 1",
     "unknown",
+    " Unassigned ",
     "New Voice 3",
     "N:L0",
     "n:l7",
