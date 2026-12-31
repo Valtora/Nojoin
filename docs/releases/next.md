@@ -30,7 +30,7 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Transcription and speakers
 
-- **Retry Processing** no longer joins distinct speakers just because they had the same unconfirmed name suggestion.
+- **Retry Processing** no longer joins distinct speakers just because they had the same unconfirmed name suggestion (#1404).
 
 ### Meetings, tags and search
 
