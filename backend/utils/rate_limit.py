@@ -375,7 +375,9 @@ async def _consume_redis_window(
 
         return count, ttl
     except Exception as exc:  # noqa: BLE001 -- boundary: Redis is optional for rate limiting; the in-memory window takes over
-        logger.warning(f"Redis-backed rate limiting failed for {key}: {exc}")
+        # The key holds the client's address and a digest of what was submitted,
+        # such as a username, so it stays out of the log.
+        logger.warning(f"Redis-backed rate limiting failed: {exc}")
         return None
 
 
