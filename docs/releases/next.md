@@ -38,6 +38,8 @@ Keep every heading, empty or not. Cutting the release drops the empty ones
 
 ### Settings and administration
 
+- When Redis fails during a rate limit check, the warning in the API log no longer includes the client's address or a hash of the username.
+
 ### API and MCP
 
 ### Deployment and dependencies

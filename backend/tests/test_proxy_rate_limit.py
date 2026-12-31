@@ -77,6 +77,31 @@ async def test_what_the_limits_count_as_one_client(
     assert await attempt(second_address) is not same_count
 
 
+@pytest.mark.anyio
+async def test_a_redis_failure_logs_nothing_of_the_client(monkeypatch, caplog) -> None:
+    class FailingRedis:
+        async def incr(self, key: str) -> int:
+            raise ConnectionError("Redis went away")
+
+    async def failing_redis() -> FailingRedis:
+        return FailingRedis()
+
+    monkeypatch.setenv("NOJOIN_TRUSTED_PROXIES", "127.0.0.1,::1")
+    monkeypatch.setattr(_rate_limit_module, "_get_redis", failing_redis)
+
+    with caplog.at_level("WARNING"):
+        await enforce_rate_limit(
+            make_mock_request("203.0.113.77", {}),
+            namespace="redis-failure",
+            limit=1,
+            window_seconds=60,
+            discriminator="alice",
+        )
+
+    # The whole message, so neither the address nor the username's digest is in it.
+    assert caplog.messages == ["Redis-backed rate limiting failed: Redis went away"]
+
+
 def test_direct_access_untrusted_peer():
     # Direct peer is untrusted, headers must be ignored
     req = make_mock_request(
