@@ -206,6 +206,89 @@ def _run(
     db.commit()
 
 
+@pytest.mark.parametrize(
+    ("source", "has_library_match", "expected_names"),
+    [
+        pytest.param("llm", False, ("Speaker 1", "Speaker 2"), id="pending"),
+        pytest.param("llm", True, ("Carol", "Speaker 1"), id="voiceprint"),
+        pytest.param("user", False, ("Alex", "Alex"), id="confirmed"),
+    ],
+)
+def test_reprocessing_duplicate_local_names(
+    session: Session,
+    source: str,
+    has_library_match: bool,
+    expected_names: tuple[str, str],
+) -> None:
+    labels = ("SPEAKER_00", "SPEAKER_01")
+    for index, label in enumerate(labels, start=1):
+        _add_speaker(
+            session,
+            index,
+            label,
+            name=f"Speaker {index}",
+            local_name="Alex",
+            name_source=source,
+            locked=source == "user",
+        )
+    if has_library_match:
+        _add_person(session, 1, "Carol", PERSON)
+    session.commit()
+    segments = _segments((labels[0], 0.0, 2.0), (labels[1], 3.0, 5.0))
+    ctx = SimpleNamespace(
+        session=session,
+        recording_id=1,
+        merged_config={},
+        speaker_voiceprints={
+            label: SimpleNamespace(embedding=embedding, speech_seconds=2.0)
+            for label, embedding in zip(labels, (PERSON, _at_cosine(0.0)), strict=True)
+        },
+    )
+    speaker_assignment.assign_and_identify_speakers(
+        ctx, session.get(Recording, 1), segments, None
+    )
+    session.commit()
+
+    first, second = (session.get(RecordingSpeaker, index) for index in (1, 2))
+    assert first is not None and second is not None
+    assert first.merged_into_id is None
+    if source == "user":
+        assert second.merged_into_id == first.id
+        assert [segment["speaker"] for segment in segments] == [labels[0]] * 2
+    else:
+        assert second.merged_into_id is None
+        assert tuple(segment["speaker"] for segment in segments) == labels
+        assert first.local_name is None and second.local_name is None
+        assert not name_is_pending(second)
+    assert (first.name, second.name) == expected_names
+    assert first.global_speaker_id == (1 if has_library_match else None)
+
+
+def test_a_kept_merge_does_not_register_its_survivors_pending_name(
+    session: Session,
+) -> None:
+    _add_speaker(session, 1, "SPEAKER_00", merged_into_id=2)
+    _add_speaker(
+        session, 2, "SPEAKER_01", name="Speaker 1", local_name="Alex", name_source="llm"
+    )
+    _add_speaker(
+        session, 3, "SPEAKER_02", local_name="Alex", name_source="user", locked=True
+    )
+    session.commit()
+    segments = _segments(("SPEAKER_00", 0.0, 2.0), ("SPEAKER_02", 3.0, 5.0))
+    ctx = SimpleNamespace(
+        session=session, recording_id=1, merged_config={}, speaker_voiceprints={}
+    )
+    speaker_assignment.assign_and_identify_speakers(
+        ctx, session.get(Recording, 1), segments, None
+    )
+    session.commit()
+
+    assert [segment["speaker"] for segment in segments] == ["SPEAKER_01", "SPEAKER_02"]
+    confirmed = session.get(RecordingSpeaker, 3)
+    assert confirmed is not None and confirmed.merged_into_id is None
+
+
 def _speakers(db) -> dict[str, dict[str, Any]]:
     rows = db.execute(
         text(

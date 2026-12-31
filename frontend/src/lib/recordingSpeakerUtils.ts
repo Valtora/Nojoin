@@ -280,7 +280,7 @@ export const normaliseSpeakerName = (name: string): string => {
 // are the labels final diarisation with a native engine gives an unnamed
 // speaker; a real name that starts with "N:" or "C:" is still a name.
 const PLACEHOLDER_SPEAKER_NAME =
-  /^(SPEAKER_\d+|Speaker \d+|Unknown|New Voice .*|N:L\d+|C:SPEAKER_\d+)$/i;
+  /^(SPEAKER_\d+|Speaker \d+|Unknown|Unassigned|New Voice .*|N:L\d+|C:SPEAKER_\d+)$/i;
 
 /**
  * A fallback label such as "Speaker 2", "Unknown" or "N:L0", or no name at

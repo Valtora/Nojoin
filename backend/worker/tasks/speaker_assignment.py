@@ -6,9 +6,9 @@ saved people by voiceprint, and runs the embedding-based duplicate-merge pass.
 
 Two load-bearing invariants run through the whole stage:
 
-* **Manual-edit authority** -- a speaker carrying a ``local_name`` (or a merge
-  target) is treated as identified and is never re-matched against global
-  voiceprints.
+* **Manual-edit authority** -- a speaker carrying a non-pending ``local_name``
+  (or a merge target) is treated as identified and is never re-matched against
+  global voiceprints.
 * **Stable-id alignment** -- when a resolved name was already assigned to an
   earlier label, this label is auto-merged into the first one and the in-memory
   ``final_segments`` (and any ``overlapping_speakers``) are rewritten to the
@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from sqlmodel import col
 
 from backend.models.pipeline import TranscriptUtterance
+from backend.models.speaker import RecordingSpeaker
 from backend.models.speaker_name_event import SpeakerNameEvent
 from backend.utils.canonical_pipeline.background_carry import (
     speakers_ending_in_background,
@@ -43,6 +44,7 @@ from backend.utils.speaker_names.sources import (
     KIND_NAME,
     SOURCE_AUTO,
     SOURCE_VOICEPRINT,
+    name_is_pending,
 )
 
 from .constants import *  # noqa: F403
@@ -160,6 +162,14 @@ def _extract_speaker_voiceprints(ctx, recording: Recording, diarization_result) 
     session.add(recording)
     session.commit()
     return extract_run_voiceprints(ctx, diarization_result)
+
+
+def _clear_pending_local_name(speaker: RecordingSpeaker | None) -> None:
+    """Discard the previous run's local suggestion, not an established name."""
+    if speaker is not None and speaker.local_name and name_is_pending(speaker):
+        speaker.local_name = None
+        speaker.name_source = None
+        speaker.identity_confidence = None
 
 
 def _identity_from_existing_row(
@@ -364,7 +374,7 @@ def _identifying_name(session, speaker: RecordingSpeaker) -> str | None:
     Its own name, else its person's. A sequential "Speaker N" identifies no
     one: this run numbers its unnamed speakers afresh.
     """
-    names = [speaker.local_name]
+    names = [] if name_is_pending(speaker) else [speaker.local_name]
     if speaker.global_speaker_id is not None:
         person = session.get(GlobalSpeaker, speaker.global_speaker_id)
         names.append(person.name if person is not None else None)
@@ -438,9 +448,13 @@ def _absorb_into_existing_name(
     target = session.get(RecordingSpeaker, target_id)
     if target is not None:
         survivor = _merge_survivor(session, target)
-        if survivor is None or (
-            work.existing_speaker is not None
-            and survivor.id == work.existing_speaker.id
+        if (
+            survivor is None
+            or survivor.id is None
+            or (
+                work.existing_speaker is not None
+                and survivor.id == work.existing_speaker.id
+            )
         ):
             logger.warning(
                 "Not merging %s into %s: their merges would loop",
@@ -849,6 +863,7 @@ def assign_and_identify_speakers(
             landed[label] = kept
             continue
 
+        _clear_pending_local_name(existing_speaker)
         voiceprint = speaker_voiceprints.get(label)
         embedding = voiceprint.embedding if voiceprint is not None else None
         # A user's name for this speech outranks the row's own name and any

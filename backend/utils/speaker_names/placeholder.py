@@ -16,7 +16,7 @@ import re
 # real name that happens to start with ``N:`` or ``C:`` stays a name. "New Voice
 # N" is a name earlier releases gave unmatched voices.
 PLACEHOLDER_SPEAKER_PATTERN = re.compile(
-    r"^(SPEAKER_\d+|Speaker \d+|Unknown|New Voice .*|N:L\d+|C:SPEAKER_\d+)$",
+    r"^(SPEAKER_\d+|Speaker \d+|Unknown|Unassigned|New Voice .*|N:L\d+|C:SPEAKER_\d+)$",
     re.IGNORECASE,
 )
 
