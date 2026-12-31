@@ -45,6 +45,7 @@ from backend.processing.embedding import (
 )
 from backend.processing.pipeline_metrics import record_pipeline_metric
 from backend.utils.speaker_assignment import remap_overlapping_speakers
+from backend.utils.speaker_names.sources import name_is_pending
 
 logger = logging.getLogger(__name__)
 
@@ -134,8 +135,8 @@ def _merge_is_blocked(a: RecordingSpeaker, b: RecordingSpeaker) -> str | None:
     ):
         return "distinct_global_speakers"
 
-    a_local = (a.local_name or "").strip().casefold()
-    b_local = (b.local_name or "").strip().casefold()
+    a_local = _local_name_key(a)
+    b_local = _local_name_key(b)
     if a_local and b_local and a_local != b_local:
         return "distinct_manual_names"
 
@@ -143,6 +144,8 @@ def _merge_is_blocked(a: RecordingSpeaker, b: RecordingSpeaker) -> str | None:
 
 
 def _local_name_key(speaker: RecordingSpeaker) -> str:
+    if name_is_pending(speaker):
+        return ""
     return (speaker.local_name or "").strip().casefold()
 
 
@@ -332,7 +335,7 @@ def _survivor_sort_key(
     """
     return (
         1 if speaker.global_speaker_id is not None else 0,
-        1 if (speaker.local_name or "").strip() else 0,
+        1 if _local_name_key(speaker) else 0,
         float(speech_seconds.get(speaker.diarization_label, 0.0)),
         utterance_counts.get(int(speaker.id), 0),
         len(speaker.embedding or []),

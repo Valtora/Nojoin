@@ -12,6 +12,7 @@ from backend.utils.speaker_names.placeholder import is_placeholder_speaker_name
         "SPEAKER_03",
         "Speaker 1",
         "unknown",
+        " Unassigned ",
         "New Voice 3",
         "N:L0",
         "n:l7",

@@ -34,6 +34,7 @@ class FakeSpeaker:
     local_name: Optional[str] = None
     global_speaker_id: Optional[int] = None
     embedding_version: Optional[int] = EMBEDDING_METHOD_VERSION
+    name_source: str | None = None
 
 
 @dataclass
@@ -352,28 +353,31 @@ def test_speakers_resolved_to_different_people_are_never_merged(
     assert pair["blocked_by"] == "distinct_global_speakers"
 
 
+@pytest.mark.parametrize("name_source", [None, "llm"], ids=["manual", "pending"])
 @patch("backend.processing.speaker_merge._count_utterances_per_speaker")
-def test_speakers_manually_named_differently_are_never_merged(
-    mock_counts: MagicMock,
+def test_only_a_manual_name_can_veto_a_voiceprint_merge(
+    mock_counts: MagicMock, name_source: str | None
 ) -> None:
     speakers = [
         FakeSpeaker(
             id=1,
             diarization_label="SPEAKER_00",
             embedding=_make_embedding(1.0),
-            local_name="Alice",
+            local_name="Alex",
+            name_source=name_source,
         ),
         FakeSpeaker(
             id=2,
             diarization_label="SPEAKER_01",
             embedding=_make_embedding(1.0),
-            local_name="Bob",
+            local_name="Carol",
         ),
     ]
     mock_counts.return_value = {}
     session = _fake_session_with_speakers(speakers)
 
-    assert merge_duplicate_speakers(session, recording_id=1, threshold=0.70) == []
+    merges = merge_duplicate_speakers(session, recording_id=1, threshold=0.70)
+    assert merges == ([(1, 2)] if name_source == "llm" else [])
 
 
 @patch("backend.processing.speaker_merge._count_utterances_per_speaker")
