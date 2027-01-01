@@ -1,5 +1,5 @@
 -r base.txt
-fastapi==0.168.4
+fastapi==0.170.1
 uvicorn[standard]==0.58.0
 mcp==2.4.1
 # Backend specific dependencies
