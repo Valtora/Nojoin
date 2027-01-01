@@ -20,7 +20,7 @@ watchdog==7.1.1
 # so no headless-office renderer is needed here. python-docx is also pinned in
 # backend.txt (Markdown-to-DOCX export); the worker needs its own copy because
 # the two images share no layer.
-pypdfium2==5.16.0
+pypdfium2==5.16.1
 pdfplumber==0.11.11
 pdfminer.six==20260107
 python-pptx==1.0.2
@@ -83,7 +83,7 @@ pooch==1.9.0
 platformdirs==4.16.0
 # Transformers' CLI dependency and its helpers, present in a clean
 # worker-stack resolution even though native inference uses neither CLI.
-typer==0.29.5
+typer==0.30.3
 shellingham==1.5.4
 annotated-doc==0.0.7
 torch-audiomentations==0.12.0
